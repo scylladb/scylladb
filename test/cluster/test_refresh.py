@@ -270,7 +270,7 @@ async def test_refresh_generates_view_updates(manager: ScyllaClusterManager, tab
             await wait_for_row_count_on_host(cql, host, ks, f'{idx}_index', expected_rows)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_refresh_does_not_claim_sstables_created_by_another_shard(manager: ScyllaClusterManager):
     '''
     A regular refresh mutates the level of every uploaded sstable, which hard-links

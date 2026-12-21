@@ -9,7 +9,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import new_test_keyspace, reconnect_driver
 
 
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_create_table_notification_deadlock_with_shutdown(manager: ScyllaClusterManager):
     """
     Execute a CREATE TABLE query during node shutdown and reproduce a deadlock between

@@ -56,7 +56,7 @@ async def insert_with_concurrency(cql, table, value_count, concurrency):
 # The "view_update_limit" error injections will cause the test to fail due to a failed
 # replica write if the view update limit is exceeded. If, thanks to throttling, we never
 # exceed the limit, the test will pass
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_delete_partition_rows_from_table_with_mv(manager: ScyllaClusterManager) -> None:
     node_count = 2
     servers = await manager.servers_add(node_count, config={'error_injections_at_startup': ['view_update_limit', 'delay_before_remote_view_update', 'update_backlog_immediately']})

@@ -54,7 +54,7 @@ async def flush_while_create_table_is_parked(manager: ScyllaClusterManager, clea
     assert [r.v for r in rows] == [1]
 
 
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_flush_during_table_creation(manager: ScyllaClusterManager):
     """
     Idea: a schema change registers a new table and marks it ready for writes
@@ -79,7 +79,7 @@ async def test_flush_during_table_creation(manager: ScyllaClusterManager):
     await flush_while_create_table_is_parked(manager, clear_snapshots_before_commit=False)
 
 
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_flush_during_table_creation_after_clear_snapshot(manager: ScyllaClusterManager):
     """
     Idea: a table being created gets its data directory before it is

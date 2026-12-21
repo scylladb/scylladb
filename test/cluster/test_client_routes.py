@@ -89,7 +89,7 @@ async def test_client_routes_node_restart(request, manager: ScyllaClusterManager
     cql = await manager.get_cql_exclusive(server_to_restart)
     await wait_for_expected_client_routes_size(cql, 1)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_client_routes_upgrade(request, manager: ScyllaClusterManager):
     """
     This test verifies updating the system to a version with the CLIENT_ROUTES feature in the following steps:
@@ -242,7 +242,7 @@ async def test_events(request, manager: ScyllaClusterManager, monkeypatch):
     assert received_events[2]["connection_ids"] == [generate_connection_id(0)]
     assert received_events[2]["host_ids"] == [generate_host_id(0)]
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_client_routes_snapshot_transfer(request, manager: ScyllaClusterManager, monkeypatch):
     """
     This test verifies that client routes change events are sent when client_routes

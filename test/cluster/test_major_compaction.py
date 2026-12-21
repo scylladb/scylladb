@@ -22,7 +22,7 @@ async def disable_autocompaction_across_keyspaces(manager: ScyllaClusterManager,
         await manager.api.disable_autocompaction(server_ip_addr, ks)
 
 @pytest.mark.parametrize("consider_only_existing_data", [True, False])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_major_compaction_consider_only_existing_data(manager: ScyllaClusterManager, consider_only_existing_data):
     """
     Test compactions drop tombstones when consider_only_existing_data is enabled.
@@ -140,7 +140,7 @@ async def test_major_compaction_flush_all_tables(manager: ScyllaClusterManager, 
         await check_all_table_flush_in_major_compaction(compaction_flush_all_tables_before_major_seconds == 2)
 
 # Testcase for https://github.com/scylladb/scylladb/issues/20197
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_shutdown_drain_during_compaction(manager: ScyllaClusterManager):
     """
     Test drain/shutdown during compaction doesn't throw any unexpected errors
@@ -194,7 +194,7 @@ async def test_shutdown_drain_during_compaction(manager: ScyllaClusterManager):
         await manager.server_start(server.server_id)
         await reconnect_driver(manager)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_alter_compaction_strategy_during_compaction(manager: ScyllaClusterManager):
     """
     Test ALTERing compaction strategy during compaction doesn't crash the server
@@ -237,7 +237,7 @@ async def test_alter_compaction_strategy_during_compaction(manager: ScyllaCluste
         await compaction_task
 
 # Testcase for https://github.com/scylladb/scylladb/issues/24501
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disable_autocompaction_during_major_compaction(manager: ScyllaClusterManager):
     """
     Test disable autocompaction during a major compaction doesn't stop the major compaction.
@@ -286,7 +286,7 @@ async def test_disable_autocompaction_during_major_compaction(manager: ScyllaClu
 
 
 @pytest.mark.parametrize("stop_type", ["COMPACTION", "MAJOR"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_stop_compaction_stops_major_compaction(manager: ScyllaClusterManager, stop_type):
     """
     Test that `nodetool stop COMPACTION` (and `nodetool stop MAJOR`) stops an ongoing
@@ -347,7 +347,7 @@ async def test_stop_compaction_stops_major_compaction(manager: ScyllaClusterMana
         await compaction_task
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_stop_regular_compaction_does_not_stop_major_compaction(manager: ScyllaClusterManager):
     """
     Test that `nodetool stop REGULAR` leaves an ongoing major compaction alone.

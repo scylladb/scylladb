@@ -125,7 +125,7 @@ async def test_fence_writes(request, manager: ScyllaClusterManager, tablets_enab
     random_tables.drop_all()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_fence_hints(request, manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster with three nodes")
     s0 = await manager.server_add(
@@ -215,7 +215,7 @@ async def test_fence_hints(request, manager: ScyllaClusterManager):
     random_tables.drop_all()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_fence_lwt_during_bootstap(manager: ScyllaClusterManager):
     """
     Scenario:

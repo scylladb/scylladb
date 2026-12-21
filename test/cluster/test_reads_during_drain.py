@@ -18,7 +18,7 @@ from test.pylib.util import scale_timeout_by_mode, wait_for
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_reads_during_drain(manager: ScyllaClusterManager, build_mode: str) -> None:
     """
     Reads coordinated by other nodes and already sent to a node must succeed

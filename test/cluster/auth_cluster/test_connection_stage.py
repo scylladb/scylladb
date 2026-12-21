@@ -69,7 +69,7 @@ def make_server_config(auth_type: str) -> dict:
     "password",
     "cert_bypass",
 ])
-@pytest.mark.skip_mode("release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_connection_stage_ready_after_auth(manager: ScyllaClusterManager, auth_type: str) -> None:
     """After a successful authentication via any code path in process_startup,
     the connection must be reported as READY in system.clients."""
