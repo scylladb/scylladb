@@ -98,7 +98,7 @@ PREFERRED_RACK_KEYSPACE_OPTS = ("WITH replication = {'class': 'NetworkTopologySt
 
 
 # The leaders of the children stay on the node which leads their parent.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_sc_split_children_stay_with_parent_leader(manager: ScyllaClusterManager):
     servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
     host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
@@ -146,7 +146,7 @@ async def test_sc_split_children_stay_with_parent_leader(manager: ScyllaClusterM
 # leader of the parent is the preferred leader of its children. While the node in the preferred
 # rack is down, the children are therefore led by the node which leads the parent, and the
 # leadership of all three groups returns to the preferred rack once the node is back.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_sc_split_children_follow_parent_to_preferred_rack(manager: ScyllaClusterManager):
     servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
     host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])

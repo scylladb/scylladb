@@ -21,7 +21,7 @@ from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
 # 3. Restart the first node with the feature, as if it is upgraded.
 # 4. Wait until the cluster enables the feature, then check that GRANT works on the second node.
 # 5. Check that the first node lists the grant.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_object_storage_permissions_rolling_upgrade(manager: ScyllaClusterManager) -> None:
     old_config = auth_config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'OBJECT_STORAGE_PERMISSIONS'}]}
     servers = [await manager.server_add(config=old_config), await manager.server_add(config=auth_config)]

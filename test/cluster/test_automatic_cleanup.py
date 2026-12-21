@@ -73,7 +73,7 @@ async def test_no_cleanup_when_unnecessary(manager: ScyllaClusterManager):
 
 
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='dev is enough')
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cleanup_waits_for_stale_writes(manager: ScyllaClusterManager):
     """Scenario:
        * Start two nodes, a vnodes-based table with an rf=2

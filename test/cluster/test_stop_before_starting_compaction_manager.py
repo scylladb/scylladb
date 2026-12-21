@@ -8,7 +8,7 @@ import pytest
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_stop_before_starting_compaction_manager(manager: ScyllaClusterManager) -> None:
     """Test that Scylla doesn't crash when stopped during boot after constructing compaction manager (and thus
     registering its task_manager module), but before enabling it (calling compaction_manager::enable()).

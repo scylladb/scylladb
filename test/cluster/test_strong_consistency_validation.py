@@ -17,7 +17,7 @@ SC_KS_OPTS = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replicat
               "AND tablets = {'initial': 1} AND consistency = 'global'")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_counter_table_creation_during_upgrade(manager: ScyllaClusterManager):
     """
     The strongly consistent check runs before the counters-with-tablets

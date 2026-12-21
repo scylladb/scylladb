@@ -105,7 +105,7 @@ def settle(requests):
     return failed, any(not r.done() for r in requests)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_remote_write_during_shard_commit(manager):
     """A write coordinated by a node which has committed a CREATE TABLE reaches a shard of
        another node which has not. Without waiting for the commit it fails with
@@ -130,7 +130,7 @@ async def test_remote_write_during_shard_commit(manager):
     assert sorted((r.pk, r.v) for r in rows) == [(pk, pk) for pk in KEYS]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_remote_write_with_added_column_during_shard_commit(manager):
     """A write carrying a column added by ALTER TABLE reaches a shard of another node which
        has not committed the ALTER. Without waiting for the commit that shard applies the mutation
@@ -158,7 +158,7 @@ async def test_remote_write_with_added_column_during_shard_commit(manager):
     assert sorted((r.pk, r.w) for r in rows) == [(pk, pk) for pk in KEYS]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_remote_read_during_shard_commit(manager):
     """The same for a read: it is forwarded to a shard of a node which has not committed the
        CREATE TABLE yet, and must wait for the commit rather than fail in storage_proxy's read

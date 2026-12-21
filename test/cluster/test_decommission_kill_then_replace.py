@@ -22,7 +22,7 @@ from test.pylib.util import wait_for_first_completed
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_kill_then_replace(manager: ScyllaClusterManager) -> None:
     """
     Boots a 3-node cluster, pauses the topology coordinator before processing backlog,

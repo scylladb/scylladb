@@ -44,6 +44,27 @@ def _is_valid_skip_bug_link(link: str) -> bool:
     return bool(_GITHUB_ISSUE_LINK_RE.fullmatch(link) or _JIRA_LINK_RE.fullmatch(link))
 
 
+def error_injection_enabled(build_mode: str | None) -> bool:
+    """Return whether builds of *build_mode* compile error injection in.
+
+    True for None, an unknown build mode.
+    """
+    return build_mode != "release"
+
+
+def _build_mode(item: pytest.Item) -> str | None:
+    """Return the build mode test.py's runner assigned to *item*, or None outside test.py."""
+    # runner.py imports most of test/pylib, so load it only when a marker needs it.
+    from test.pylib.runner import BUILD_MODE
+    return item.stash.get(BUILD_MODE, None)
+
+
+def _no_arguments(mark, context: str) -> None:
+    """Reject arguments to a marker whose skip reason is fixed."""
+    if mark.args or mark.kwargs:
+        raise pytest.UsageError(f"{context}: takes no arguments.")
+
+
 # ScyllaDB-specific skip categories.
 # Each member name (lowercased) is the pytest marker, e.g.
 # ``SKIP_BUG`` → ``@pytest.mark.skip_bug``, tag ``"bug"``.
@@ -51,6 +72,7 @@ class SkipType(StrEnum):
     SKIP_BUG = "bug"
     SKIP_ENV = "env"
     SKIP_STORAGE = "storage"
+    REQUIRES_ERROR_INJECTION = "error_injection"
 
     @staticmethod
     def _validate_skip_bug_args(link: str, reason: str, context: str) -> str:
@@ -103,6 +125,16 @@ class SkipType(StrEnum):
         """
         callspec = getattr(item, "callspec", None)
         return callspec is not None and callspec.params.get(STORAGE_FIXTURE) in mark.args
+
+    @staticmethod
+    def get_reason_requires_error_injection(mark, context):
+        _no_arguments(mark, context)
+        return "error injections are not supported in release mode"
+
+    @staticmethod
+    def applies_requires_error_injection(mark, item) -> bool:
+        """Cover the items whose build mode compiles error injection out."""
+        return not error_injection_enabled(_build_mode(item))
 
     @property
     def marker_name(self) -> str:

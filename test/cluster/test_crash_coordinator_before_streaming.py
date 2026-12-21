@@ -42,7 +42,7 @@ async def _start_cluster_and_kill_coordinator(manager: ScyllaClusterManager, fai
     return config, cmdline, nodes, coordinator_host
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_kill_coordinator_during_decommission(manager: ScyllaClusterManager, failure_detector_timeout: int, scale_timeout: callable) -> None:
     """ Kill coordinator with error injection while decommission is running. Topology operation is
     expected to fail and cluster is rolled back to previous state. """
@@ -58,7 +58,7 @@ async def test_kill_coordinator_during_decommission(manager: ScyllaClusterManage
     await check_token_ring_and_group0_consistency(manager)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_kill_coordinator_during_removenode(manager: ScyllaClusterManager, failure_detector_timeout: int, scale_timeout: callable) -> None:
     """ Kill coordinator with error injection while removenode is running. Topology operation is
     expected to fail and cluster is rolled back to previous state. """
@@ -89,7 +89,7 @@ async def test_kill_coordinator_during_removenode(manager: ScyllaClusterManager,
     await check_token_ring_and_group0_consistency(manager)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_kill_coordinator_during_bootstrap(manager: ScyllaClusterManager, failure_detector_timeout: int, scale_timeout: callable) -> None:
     """ Kill coordinator with error injection while bootstrap is running. Topology operation is
     expected to fail and cluster is rolled back to previous state. """
@@ -105,7 +105,7 @@ async def test_kill_coordinator_during_bootstrap(manager: ScyllaClusterManager, 
     await check_token_ring_and_group0_consistency(manager)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_kill_coordinator_during_replace(manager: ScyllaClusterManager, failure_detector_timeout: int, scale_timeout: callable) -> None:
     """ Kill coordinator with error injection while replace is running. Topology operation is
     expected to fail and cluster is rolled back to previous state. """

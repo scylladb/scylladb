@@ -12,7 +12,7 @@ from test.cluster.util import get_coordinator_host
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_gossiper_race_on_decommission(manager: ScyllaClusterManager):
     """
     Test for gossiper race scenario (https://github.com/scylladb/scylladb/issues/25621):
@@ -104,7 +104,7 @@ async def test_gossiper_race_on_decommission(manager: ScyllaClusterManager):
     assert coordinator.server_id in [s.server_id for s in running_servers]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_gossiper_no_resurrection_on_decommission(manager: ScyllaClusterManager):
     """
     A state carrying HOST_ID that was queued before the node was removed must

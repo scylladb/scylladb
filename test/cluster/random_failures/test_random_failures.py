@@ -87,7 +87,7 @@ async def four_nodes_cluster(manager: ScyllaClusterManager) -> None:
 
 
 @pytest.mark.usefixtures("four_nodes_cluster")
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_random_failures(manager: ScyllaClusterManager,
                                random_tables: RandomTables,
                                error_injection: str,

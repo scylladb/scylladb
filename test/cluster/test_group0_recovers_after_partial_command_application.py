@@ -15,7 +15,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_group0_recovers_after_partial_command_application(manager: ScyllaClusterManager):
     """
     Reproducer for scylladb/scylladb#26945.

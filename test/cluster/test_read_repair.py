@@ -533,7 +533,7 @@ async def test_read_repair_does_not_send_shadowed_data_past_replica_partition(ma
         assert any(ck == 0 and (metadata.get("marker") or {}).get("timestamp") == 10 for ck, metadata in node2_rows), "node2 did not receive the returned row"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_repair_with_trace_logging(request, manager):
     logger.info("Creating a new cluster")
     cmdline = ["--hinted-handoff-enabled", "0", "--logger-log-level", "mutation_data=trace:debug_error_injection=trace"]
@@ -636,7 +636,7 @@ async def write_dropped_by(manager: ScyllaClusterManager, cql: Session, nodes: S
         await manager.api.disable_injection(node.ip_addr, "database_apply")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("reversed_query", [True, False], ids=["reversed", "forward"])
 @pytest.mark.parametrize("paged", [False, True], ids=["unpaged", "paged"])
 @pytest.mark.parametrize("per_partition_limit", [False, True], ids=["limit", "per_partition_limit"])
@@ -715,7 +715,7 @@ async def test_read_repair_replica_missing_first_row(manager: ScyllaClusterManag
         assert missing_ck in (await replica_clustering_rows(cql, host1, ks))[0]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("reversed_query", [True, False], ids=["reversed", "forward"])
 async def test_read_repair_replica_missing_first_tombstones(manager: ScyllaClusterManager, reversed_query: bool):
     """Paged read repair, when one replica misses the deletes of the first rows in query order
@@ -861,7 +861,7 @@ per_partition_limit_scenarios = {
 }
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("scenario", per_partition_limit_scenarios.keys())
 async def test_read_repair_per_partition_limit(manager: ScyllaClusterManager, scenario: str):
     """Read repair of an unpaged read with both PER PARTITION LIMIT and LIMIT

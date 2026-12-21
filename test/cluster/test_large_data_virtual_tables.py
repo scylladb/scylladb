@@ -33,7 +33,7 @@ async def wait_for_legacy_tables_dropped(manager: ScyllaClusterManager, server: 
     await wait_for(dropped, time.time() + 60)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_join_does_not_wait_for_legacy_tables_drop(manager: ScyllaClusterManager):
     """
     Reproduces SCYLLADB-4940. A joining node replaces the legacy system.large_*
@@ -65,7 +65,7 @@ async def test_join_does_not_wait_for_legacy_tables_drop(manager: ScyllaClusterM
     await wait_for_legacy_tables_dropped(manager, server)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_group0_does_not_wait_for_legacy_tables_drop(manager: ScyllaClusterManager):
     """
     Reproduces SCYLLADB-4940. When LARGE_DATA_VIRTUAL_TABLES gets enabled in a
