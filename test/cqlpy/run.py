@@ -78,6 +78,16 @@ def run_with_generated_dir(run_cmd_generator, run_dir_generator):
         # delivered just to the parent, not to the child. Instead, the parent
         # will eventually deliver a SIGKILL as part of cleanup_all().
         os.setsid()
+        # The child got the blocked signals of the parent (see above), and
+        # execve keeps them blocked. Unblock them, else the SIGTERM of
+        # die_with_parent() stays pending in a program that does not unblock
+        # it itself, such as /bin/sh. With the default action, a signal that
+        # is already pending ends the child here. For SIGINT, the handler of
+        # Python would instead raise KeyboardInterrupt, and the child would
+        # continue as a second copy of this script.
+        for sig in [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         os.execve(cmd[0], cmd, dict(os.environ, **env))
         # execve will not return. If it cannot run the program, it will raise
         # an exception.
