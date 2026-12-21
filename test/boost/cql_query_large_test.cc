@@ -79,7 +79,10 @@ SEASTAR_THREAD_TEST_CASE(test_large_data) {
     cfg->compaction_large_partition_warning_threshold_mb(1);
     do_with_cql_env_thread([](cql_test_env& e) {
         e.execute_cql("create table tbl (a int, b text, primary key (a))").get();
-        sstring blob(1024*1024, 'x');
+        // A cell is large when its size exceeds the threshold. The value itself
+        // exceeds 1 MiB, because some sstable formats count only the value as
+        // the size of a cell.
+        sstring blob(1024*1024 + 100, 'x');
         e.execute_cql("insert into tbl (a, b) values (42, 'foo');").get();
         e.execute_cql("insert into tbl (a, b) values (44, '" + blob + "');").get();
         flush(e);
