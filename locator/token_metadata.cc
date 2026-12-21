@@ -742,12 +742,20 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
 
     // merge tokens from token_to_endpoint and bootstrap_tokens,
     // preserving tokens of leaving endpoints
-    auto all_tokens = sorted_tokens();
-    all_tokens.reserve(sorted_tokens().size() + get_bootstrap_tokens().size());
+    //
+    // _sorted_tokens is kept sorted, so it is enough to sort the bootstrap tokens
+    // and merge the two, which is linear in the number of tokens,
+    // rather than to sort all the tokens.
+    // A token that is both a normal token and a bootstrap token is taken once.
+    utils::chunked_vector<token> bootstrap_tokens;
+    bootstrap_tokens.reserve(get_bootstrap_tokens().size());
     for (const auto& p: get_bootstrap_tokens()) {
-        all_tokens.push_back(p.first);
+        bootstrap_tokens.push_back(p.first);
+        co_await coroutine::maybe_yield();
     }
-    std::sort(all_tokens.begin(), all_tokens.end());
+    co_await utils::sort_gently(bootstrap_tokens);
+
+    auto all_tokens = co_await utils::set_union_gently(sorted_tokens(), bootstrap_tokens);
 
     auto prev_value = std::move(_topology_change_info);
     _topology_change_info.emplace(make_lw_shared<token_metadata>(std::move(target_token_metadata)),
