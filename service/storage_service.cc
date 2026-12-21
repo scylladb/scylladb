@@ -5597,13 +5597,13 @@ future<> storage_service::clone_tablets_in_intranode_migration() {
     auto tm = get_token_metadata_ptr();
     const auto my_id = tm->get_my_id();
     for (const auto& [table, tmap] : tm->tablets().all_tables_ungrouped()) {
-        for (const auto& [tid, trinfo] : tmap->transitions()) {
+        for (const auto& [tid, trinfo] : tmap.transitions()) {
             if (trinfo.transition != locator::tablet_transition_kind::intranode_migration
                     || !intranode_migration_needs_clone_on_startup(trinfo.stage)
                     || !trinfo.pending_replica || trinfo.pending_replica->host != my_id) {
                 continue;
             }
-            auto leaving = locator::get_leaving_replica(tmap->get_tablet_info(tid), trinfo);
+            auto leaving = locator::get_leaving_replica(tmap.get_tablet_info(tid), trinfo);
             if (!leaving) {
                 on_internal_error(slogger, format("Tablet {} in intra-node migration has no leaving replica", locator::global_tablet_id{table, tid}));
             }

@@ -1011,7 +1011,12 @@ public:
 
     // get all tables with their tablet maps, including both base and children tables.
     // for a child table we get the tablet map of the base table.
-    const table_to_tablet_map& all_tables_ungrouped() const { return _tablets; }
+    // Yields std::pair<table_id, const tablet_map&>.
+    auto all_tables_ungrouped() const {
+        return _tablets | std::views::transform([] (const auto& e) {
+            return std::pair<table_id, const tablet_map&>(e.first, *e.second);
+        });
+    }
 
     // get all tables by co-location groups. the key is the base table and the value
     // is the set of all co-located tables in the group (including the base table).

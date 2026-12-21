@@ -1658,12 +1658,12 @@ SEASTAR_TEST_CASE(test_topology_change_without_tablet_mutations_keeps_tablet_met
         };
         // The first command stops the balancer from replacing tablet maps under the test.
         disable_balancing();
-        auto map_before = e.local_token_metadata_ptr()->tablets().all_tables_ungrouped().at(table).get();
+        auto map_before = &e.local_token_metadata_ptr()->tablets().get_tablet_map(table);
         disable_balancing();
 
         auto tm = e.local_token_metadata_ptr();
         BOOST_REQUIRE_EQUAL(tm->tablets(), read_tablet_metadata(e.local_qp()).get());
-        BOOST_REQUIRE(tm->tablets().all_tables_ungrouped().at(table).get() == map_before);
+        BOOST_REQUIRE(&tm->tablets().get_tablet_map(table) == map_before);
     }, tablet_cql_test_config());
 }
 
@@ -2473,7 +2473,7 @@ static
 size_t get_tablet_count(const tablet_metadata& tm) {
     size_t count = 0;
     for (const auto& [table, tmap] : tm.all_tables_ungrouped()) {
-        count += std::accumulate(tmap->tablets().begin(), tmap->tablets().end(), size_t(0),
+        count += std::accumulate(tmap.tablets().begin(), tmap.tablets().end(), size_t(0),
              [] (size_t accumulator, const locator::tablet_info& info) {
                  return accumulator + info.replicas.size();
              });
@@ -2519,10 +2519,10 @@ void do_rebalance_tablets(cql_test_env& e,
             locator::tablet_metadata_change_hint hint;
             auto& tm = *stm.get();
             for (const auto& [table, tmap]: tm.tablets().all_tables_ungrouped()) {
-                if (std::holds_alternative<resize_decision::split>(tmap->resize_decision().way)) {
-                    if (load_stats->stats.tables[table].split_ready_seq_number != tmap->resize_decision().sequence_number) {
-                        testlog.debug("set_split_ready_seq_number({}, {})", table, tmap->resize_decision().sequence_number);
-                        load_stats->set_split_ready_seq_number(table, tmap->resize_decision().sequence_number);
+                if (std::holds_alternative<resize_decision::split>(tmap.resize_decision().way)) {
+                    if (load_stats->stats.tables[table].split_ready_seq_number != tmap.resize_decision().sequence_number) {
+                        testlog.debug("set_split_ready_seq_number({}, {})", table, tmap.resize_decision().sequence_number);
+                        load_stats->set_split_ready_seq_number(table, tmap.resize_decision().sequence_number);
                         reload = true;
                         if (use_resize_hint) {
                             hint.tables[table] = {table, {}, true};
@@ -3659,8 +3659,7 @@ SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_on_draining_node) {
 // Run in seastar thread.
 void check_no_rack_overload(const token_metadata& tm) {
     auto& topo = tm.get_topology();
-    for (const auto& [table, tmap_p] : tm.tablets().all_tables_ungrouped()) {
-        const tablet_map& tmap = *tmap_p;
+    for (const auto& [table, tmap] : tm.tablets().all_tables_ungrouped()) {
         tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& tinfo) {
             std::unordered_map<sstring, std::unordered_set<sstring>> racks_by_dc;
             auto replicas = tinfo.replicas;
@@ -5407,7 +5406,7 @@ SEASTAR_THREAD_TEST_CASE(test_skiplist_is_ignored_when_draining) {
 static
 void check_tablet_invariants(const tablet_metadata& tmeta) {
     for (const auto& [table, tmap] : tmeta.all_tables_ungrouped()) {
-        tmap->for_each_tablet([&](auto tid, const tablet_info& tinfo) -> future<> {
+        tmap.for_each_tablet([&](auto tid, const tablet_info& tinfo) -> future<> {
             std::unordered_set<host_id> hosts;
             // Uniqueness of hosts
             for (const auto& replica: tinfo.replicas) {

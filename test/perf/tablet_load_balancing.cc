@@ -87,7 +87,7 @@ static
 size_t get_tablet_count(const tablet_metadata& tm) {
     size_t count = 0;
     for (const auto& [table, tmap] : tm.all_tables_ungrouped()) {
-        count += std::accumulate(tmap->tablets().begin(), tmap->tablets().end(), size_t(0),
+        count += std::accumulate(tmap.tablets().begin(), tmap.tablets().end(), size_t(0),
                                  [] (size_t accumulator, const locator::tablet_info& info) {
                                      return accumulator + info.replicas.size();
                                  });
@@ -306,10 +306,10 @@ public:
 void generate_tablet_sizes(double tablet_size_deviation_factor, locator::load_stats& stats, locator::shared_token_metadata& stm) {
     tablet_size_generator tsg(tablet_size_deviation_factor);
     for (auto&& [table, tmap] : stm.get()->tablets().all_tables_ungrouped()) {
-        tmap->for_each_tablet([&] (tablet_id tid, const tablet_info& ti) -> future<> {
+        tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& ti) -> future<> {
             for (const auto& replica : ti.replicas) {
                 const uint64_t tablet_size = tsg.generate();
-                locator::range_based_tablet_id rb_tid {table, tmap->get_token_range(tid)};
+                locator::range_based_tablet_id rb_tid {table, tmap.get_token_range(tid)};
                 stats.tablet_stats[replica.host].tablet_sizes[rb_tid.table][rb_tid.range] = tablet_size;
                 testlog.trace("Generated tablet size {} for {}:{}", tablet_size, table, tid);
             }
