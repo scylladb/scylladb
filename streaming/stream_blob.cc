@@ -622,12 +622,19 @@ tablet_stream_files(netw::messaging_service& ms, std::list<stream_blob_info> sou
     // guard, which is never aborted.
     auto guard = service::topology_guard(topo_guard);
 
+    size_t sstables_sent = 0;
     for (auto&& source_info : sources) {
         guard.check();
         // Keep stream_blob_info alive only at duration of streaming. Allowing the file descriptor
         // of the sstable component to be released right after it has been streamed.
         auto info = std::exchange(source_info, {});
         auto& filename = info.filename;
+        if (auto after = utils::get_local_injector().inject_parameter<size_t>("tablet_stream_files_wait_after_sstables", "count");
+                after && *after == sstables_sent) {
+            blogger.info("tablet_stream_files_wait_after_sstables: waiting before {}", filename);
+            co_await utils::get_local_injector().inject("tablet_stream_files_wait_after_sstables", utils::wait_for_message(std::chrono::minutes(5)));
+        }
+        sstables_sent += info.fops == file_ops::load_sstables;
         std::optional<input_stream<char>> fstream;
         bool fstream_closed = false;
         try {
