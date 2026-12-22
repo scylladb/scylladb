@@ -1300,7 +1300,7 @@ reader_concurrency_semaphore::inactive_read_handle reader_concurrency_semaphore:
         _blessed_permit = nullptr;
         maybe_wake_execution_loop();
     }
-    if (!should_evict_inactive_read()) {
+    if (!should_evict_inactive_read(*permit)) {
       try {
         permit->aux_data().ir.emplace(std::move(reader), range);
         permit->unlink();
@@ -1500,8 +1500,13 @@ void reader_concurrency_semaphore::maybe_start_eviction_loop() {
 }
 
 future<> reader_concurrency_semaphore::eviction_loop() noexcept {
-    const auto has_work = [this] {
-        return !_inactive_reads_to_evict.empty() || (!_inactive_reads.empty() && should_evict_inactive_read());
+    const auto find_evictable = [this] {
+        return std::ranges::find_if(_inactive_reads, [this] (const reader_permit::impl& permit) {
+            return should_evict_inactive_read(permit);
+        });
+    };
+    const auto has_work = [this, &find_evictable] {
+        return !_inactive_reads_to_evict.empty() || find_evictable() != _inactive_reads.end();
     };
     while (true) {
         try {
@@ -1515,7 +1520,7 @@ future<> reader_concurrency_semaphore::eviction_loop() noexcept {
             // evicted anyway and closing them might free up enough resources
             // to spare evicting more inactive reads.
             auto reader = _inactive_reads_to_evict.empty()
-                    ? detach_inactive_reader(_inactive_reads.front(), evict_reason::permit)
+                    ? detach_inactive_reader(*find_evictable(), evict_reason::permit)
                     : detach_scheduled_inactive_reader(_inactive_reads_to_evict.front());
             co_await close_evicted_reader(std::move(reader), _name);
             co_await coroutine::maybe_yield();
@@ -1591,7 +1596,7 @@ future<> reader_concurrency_semaphore::enqueue_waiter(reader_permit::impl& permi
 }
 
 void reader_concurrency_semaphore::evict_readers_in_background() noexcept {
-    // The eviction loop evicts inactive reads while should_evict_inactive_read() is true.
+    // The eviction loop evicts inactive reads while should_evict_inactive_read() is true for any of them.
     _eviction_cv.signal();
 }
 
@@ -1640,15 +1645,23 @@ reader_concurrency_semaphore::can_admit_read(const reader_permit::impl& permit) 
     return {can_admit::yes, reason::all_ok};
 }
 
-bool reader_concurrency_semaphore::should_evict_inactive_read() const noexcept {
-    if (_resources.memory < 0 || _resources.count < 0) {
+bool reader_concurrency_semaphore::should_evict_inactive_read(const reader_permit::impl& permit) const noexcept {
+    if (_resources.memory < 0 && permit.resources().memory) {
         return true;
     }
-    if (_wait_list.empty()) {
-        return false;
+    if (_resources.count < 0 && permit.resources().count) {
+        return true;
     }
-    const auto r = can_admit_read(_wait_list.front()).why;
-    return r == reason::memory_resources || r == reason::count_resources;
+    if (!_wait_list.empty()) {
+        const auto r = can_admit_read(_wait_list.front()).why;
+        if (r == reason::memory_resources && permit.resources().memory) {
+            return true;
+        }
+        if (r == reason::count_resources && permit.resources().count) {
+            return true;
+        }
+    }
+    return false;
 }
 
 future<> reader_concurrency_semaphore::do_wait_admission(reader_permit::impl& permit) {
