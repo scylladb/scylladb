@@ -7,6 +7,8 @@
 import itertools
 import re
 import struct
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Tuple
 
@@ -15,12 +17,12 @@ from test.pylib.util import gather_safely, unique_name, wait_for, wait_for_cql_a
 from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, reconnect_driver, trigger_stepdown
 from test.pylib.internal_types import HostID, ServerInfo, ServerUpState
 from cassandra import InvalidRequest, ReadFailure, ReadTimeout, Unavailable, WriteTimeout, WriteFailure
-from cassandra.cluster import ConsistencyLevel, NoHostAvailable
+from cassandra.cluster import ConsistencyLevel, NoHostAvailable, Session
 from cassandra.connection import UnixSocketEndPoint
 from cassandra.murmur3 import murmur3
 from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy, WriteType
 from cassandra.query import BatchStatement, SimpleStatement, BoundStatement
-from test.pylib.tablets import get_all_tablet_replicas, get_tablet_info, get_tablet_replica, get_tablet_replicas
+from test.pylib.tablets import TabletReplicas, get_all_tablet_replicas, get_tablet_info, get_tablet_replica, get_tablet_replicas
 from test.pylib.driver_utils import safe_shutting_down
 from test.pylib.rest_client import inject_error, inject_error_one_shot, read_barrier, HTTPError, ScyllaMetrics, ScyllaMetricsLine
 from test.pylib.skip_types import skip_env
@@ -228,6 +230,26 @@ async def get_table_raft_group_id(manager: ScyllaClusterManager, ks: str, table:
     table_id = await manager.get_table_id(ks, table)
     rows = await manager.get_cql().run_async(f"SELECT raft_group_id FROM system.tablets where table_id = {table_id}")
     return str(rows[0].raft_group_id)
+
+def shard_of_key(tablets: list[TabletReplicas], pk: int) -> int:
+    """The shard of the tablet that holds the int partition key `pk`, in a table with one replica per tablet."""
+    token = murmur3(struct.pack('>i', pk))
+    tablet = next(t for t in tablets if t.last_token >= token)
+    [(_, shard)] = tablet.replicas
+    return shard
+
+@contextmanager
+def session_pinned_to_shard(manager: ScyllaClusterManager, server: ServerInfo) -> Iterator[tuple[Session, int]]:
+    """A session whose requests all reach the same shard of `server`. Yields the session and that shard."""
+    # Without shard awareness the session sends every request over its single connection to the node.
+    cluster = manager.con_gen([server.ip_addr], manager.port, manager.use_ssl, manager.auth_provider,
+                              WhiteListRoundRobinPolicy([server.ip_addr]))
+    cluster.shard_aware_options.disable = True
+    with safe_shutting_down(cluster):
+        session = cluster.connect()
+        [pool] = session.get_pools()
+        [connection] = pool.get_connections()
+        yield session, connection.features.shard_id
 
 async def expect_retry_before_timeout(manager: ScyllaClusterManager, server: ServerInfo, query: str,
                                       error: type[Exception], retries_metric: str, reason: str, scale_timeout,
@@ -1212,24 +1234,13 @@ async def test_shard_bounced_request_keeps_its_deadline(manager: ScyllaClusterMa
     logger.info(f"The tablets are on shards {shards}")
     assert len(shards) > 1
 
-    def shard_of(pk):
-        token = murmur3(struct.pack('>i', pk))
-        return next(t.replicas[0][1] for t in tablets if t.last_token >= token)
-
-    # Without shard awareness the session sends every request over its single connection to the node, so they all reach that connection's shard.
-    pinned_cluster = manager.con_gen([server.ip_addr], manager.port, manager.use_ssl, manager.auth_provider)
-    pinned_cluster.shard_aware_options.disable = True
-    with safe_shutting_down(pinned_cluster):
-        pinned_cql = pinned_cluster.connect()
-        [pool] = pinned_cql.get_pools()
-        [connection] = pool.get_connections()
-        connection_shard = connection.features.shard_id
-        pk = next(pk for pk in itertools.count() if shard_of(pk) != connection_shard)
+    with session_pinned_to_shard(manager, server) as (pinned_cql, connection_shard):
+        pk = next(pk for pk in itertools.count() if shard_of_key(tablets, pk) != connection_shard)
         logger.info(f"Read pk={pk} once, so that the {kind} below doesn't wait for the first leader of its tablet")
         await cql.run_async(f"SELECT v FROM {table} WHERE pk = {pk}")
         timeout_ms = scale_timeout(1000)
         await manager.api.enable_injection(server.ip_addr, injection, one_shot=False)
-        logger.info(f"Send the {kind} of pk={pk} to shard {connection_shard}, which bounces it to shard {shard_of(pk)}")
+        logger.info(f"Send the {kind} of pk={pk} to shard {connection_shard}, which bounces it to shard {shard_of_key(tablets, pk)}")
         request = pinned_cql.run_async(SimpleStatement(
             query.format(table=table, pk=pk, timeout_ms=timeout_ms),
             consistency_level=consistency_level, retry_policy=FallthroughRetryPolicy()))
