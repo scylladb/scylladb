@@ -6218,6 +6218,25 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         co_await _lifecycle_notifier.unregister_subscriber(_vb_coordinator.get());
     }
 
+    // Runs the coordinator of the Alternator exports to S3 while the export service of this node runs.
+    future<> run_alternator_export_coordinator() {
+        auto& exports = _topo_sm.alternator_exports;
+        auto abort = _as.subscribe([&exports] () noexcept {
+            exports.event.broadcast();
+        });
+        while (true) {
+            co_await exports.event.when([&] { return _as.abort_requested() || exports.coordinator; });
+            if (_as.abort_requested()) {
+                co_return;
+            }
+            try {
+                co_await exports.coordinator(_raft, _term, _as);
+            } catch (...) {
+                on_fatal_internal_error(rtlogger, format("unhandled exception in the coordinator of the Alternator exports: {:t}", std::current_exception()));
+            }
+        }
+    }
+
     future<> mark_view_build_statuses_on_node_join(utils::chunked_vector<canonical_mutation>& out, const group0_guard& guard, raft::server_id node_id) {
         co_await _vb_coordinator->mark_view_build_statuses_on_node_join(out, guard, locator::host_id{node_id.uuid()});
     }
@@ -6805,6 +6824,7 @@ future<> topology_coordinator::run() {
     auto gossiper_orphan_remover = gossiper_orphan_remover_fiber();
     auto group0_voter_refresher = group0_voter_refresher_fiber();
     auto vb_coordinator_fiber = run_view_building_coordinator();
+    auto alternator_export_coordinator_fiber = run_alternator_export_coordinator();
 
     std::optional<future<>> event_wait;
 
@@ -6867,6 +6887,7 @@ future<> topology_coordinator::run() {
     co_await std::move(gossiper_orphan_remover);
     co_await std::move(group0_voter_refresher);
     co_await std::move(vb_coordinator_fiber);
+    co_await std::move(alternator_export_coordinator_fiber);
     co_await _vb_coordinator->stop();
 }
 
