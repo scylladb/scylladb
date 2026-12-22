@@ -119,6 +119,8 @@ enum class repair_state : uint16_t {
     get_full_row_hashes_with_rpc_stream_finished,
     get_full_row_hashes_started,
     get_full_row_hashes_finished,
+    get_row_hash_sketch_extension_started,
+    get_row_hash_sketch_extension_finished,
     get_row_diff_started,
     get_row_diff_finished,
     put_row_diff_with_rpc_stream_started,
@@ -250,6 +252,8 @@ struct row_level_repair_metrics {
                             sm::description("Total number of times a follower differing from the master sent no sketch because it would cost more than its row hash list.")),
             sm::make_counter("sketch_in_sync_nr", sketch.in_sync_nr,
                             sm::description("Total number of times a follower matched the master's combined hash and sent no sketch.")),
+            sm::make_counter("sketch_extended_nr", sketch.extended_nr,
+                            sm::description("Total number of row hash sketch extensions received on this shard, each growing a sketch that did not decode to a size estimated from it.")),
         });
     }
 };
@@ -2508,8 +2512,34 @@ public:
         co_return resp;
     }
 
+    // RPC API: grows the follower's sketch of base_cells cells, which the master
+    // holds, to stride times as many, sized for the difference estimated from
+    // it. nullopt if the follower declines.
+    future<std::optional<repair_hash_sketch_extension>>
+    get_row_hash_sketch_extension(locator::host_id remote_node, shard_id dst_cpu_id, uint32_t base_cells, uint32_t stride) {
+        auto ext = co_await ser::repair_rpc_verbs::send_repair_get_row_hash_sketch_extension(&_messaging, remote_node, _repair_meta_id, dst_cpu_id, base_cells, stride);
+        stats().rpc_call_nr++;
+        if (ext) {
+            _metrics.rx_sketch_cells_nr += ext->partial.cells();
+        }
+        co_return ext;
+    }
+
+    // RPC handler
+    future<std::optional<repair_hash_sketch_extension>>
+    get_row_hash_sketch_extension_handler(uint32_t base_cells, uint32_t stride) {
+        auto gate_held = _gate.hold();
+        if (stride < 2 || stride > repair_hash_sketch_extension::max_stride || base_cells < 2 * repair_hash_sketch::hash_count || base_cells % repair_hash_sketch::hash_count
+                || !sketch_is_worth(uint64_t(base_cells) * (stride - 1))) {
+            co_return std::nullopt;
+        }
+        auto sketch = co_await working_row_sketch(size_t(base_cells) * stride);
+        co_return co_await sketch.strip(base_cells);
+    }
+
     // A sketch is sent only when it is smaller than the row hash list it replaces.
-    bool sketch_is_worth(uint32_t cells) const {
+    // The callers bound `cells`, so bytes() does not overflow.
+    bool sketch_is_worth(uint64_t cells) const {
         return cells && repair_hash_sketch::bytes(cells) < _working_row_buf.size() * sizeof(uint64_t);
     }
 
@@ -3702,6 +3732,18 @@ future<> repair_service::init_ms_handlers() {
             });
         });
     });
+    ser::repair_rpc_verbs::register_repair_get_row_hash_sketch_extension(&ms, [this] (const rpc::client_info& cinfo, uint32_t repair_meta_id,
+            shard_id dst_cpu_id, uint32_t base_cells, uint32_t stride) {
+        auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
+        auto shard = get_dst_shard_id(src_cpu_id, dst_cpu_id);
+        auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+        return container().invoke_on(shard, [from, repair_meta_id, base_cells, stride] (repair_service& local_repair) {
+            auto rm = local_repair.get_repair_meta(from, repair_meta_id);
+            return rm->get_row_hash_sketch_extension_handler(base_cells, stride).then([rm] (std::optional<repair_hash_sketch_extension> ext) {
+                return ext;
+            });
+        });
+    });
     ser::repair_rpc_verbs::register_repair_get_sync_boundary(&ms, [this] (const rpc::client_info& cinfo, uint32_t repair_meta_id,
             std::optional<repair_sync_boundary> skipped_sync_boundary, rpc::optional<shard_id> dst_cpu_id_opt) {
         auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
@@ -4200,6 +4242,20 @@ private:
                 ns.state = repair_state::get_full_row_hashes_finished;
             }
             co_return hashes;
+        }
+
+        future<std::optional<repair_hash_sketch_extension>> get_sketch_extension(unsigned node_idx, uint32_t base_cells, uint32_t stride) override {
+            auto& ns = _master.all_nodes()[node_idx + 1];
+            ns.state = repair_state::get_row_hash_sketch_extension_started;
+            try {
+                auto ext = co_await _master.get_row_hash_sketch_extension(ns.node, ns.shard, base_cells, stride);
+                ns.state = repair_state::get_row_hash_sketch_extension_finished;
+                co_return ext;
+            } catch (...) {
+                rlogger.warn("repair[{}]: get_row_hash_sketch_extension: got error from node={}, keyspace={}, table={}, range={}, error={}",
+                        _repair._rstate.global_repair_id.uuid(), ns.node, _repair._rstate.get_keyspace(), _repair._cf_name, _repair._range, std::current_exception());
+                throw;
+            }
         }
 
         void check_abort() override {

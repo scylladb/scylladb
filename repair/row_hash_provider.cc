@@ -8,6 +8,8 @@
 
 #include "repair/row_hash_provider.hh"
 
+#include <algorithm>
+#include <cmath>
 #include <ranges>
 
 #include <seastar/core/coroutine.hh>
@@ -98,6 +100,11 @@ copy_hash_set(const repair_hash_set& x) {
     co_return copy;
 }
 
+uint32_t repair_sketch_extension_stride(size_t failed_cells, size_t estimated_diff) {
+    double stride = std::ceil(1.7 * estimated_diff / failed_cells);
+    return uint32_t(std::clamp<double>(stride, 2, repair_hash_sketch_extension::max_stride));
+}
+
 row_hash_provider::row_hash_provider(row_hash_peers& peers, const host_id_vector_replica_set& followers, std::optional<sketch_params> params)
     : _peers(peers)
     , _followers(followers)
@@ -130,6 +137,12 @@ future<> row_hash_provider::recover() {
     }
     auto& counters = _sketch_params->counters;
     _master_rows = co_await _peers.get_own_row_hashes();
+    struct undecoded_sketch {
+        unsigned node_idx;
+        size_t estimated_diff;
+        std::optional<decoded_row_hashes> decoded;
+    };
+    std::vector<undecoded_sketch> to_extend;
     for (unsigned node_idx = 0; node_idx < _followers.size(); ++node_idx) {
         _peers.check_abort();
         if (!_states[node_idx].sketch) {
@@ -141,7 +154,22 @@ future<> row_hash_provider::recover() {
             ++counters.fallback_nr;
             continue;
         }
-        settle(node_idx, co_await decode(node_idx));
+        auto result = co_await decode(node_idx);
+        // A sketch that does not peel still measures the difference. Extending it
+        // for that beats the full list unless the difference is most of the rows;
+        // the follower applies the same size check and may decline.
+        if (!result.decoded && extension_is_worth(_states[node_idx].sketch->cells(), result.estimated_diff)) {
+            to_extend.push_back(undecoded_sketch{node_idx, result.estimated_diff});
+            continue;
+        }
+        settle(node_idx, std::move(result.decoded));
+    }
+    // All together, so that a round pays for one more round trip only.
+    co_await coroutine::parallel_for_each(to_extend, [this] (undecoded_sketch& u) -> future<> {
+        u.decoded = co_await extend_and_decode(u.node_idx, u.estimated_diff);
+    });
+    for (auto& u : to_extend) {
+        settle(u.node_idx, std::move(u.decoded));
     }
 }
 
@@ -173,12 +201,47 @@ uint32_t row_hash_provider::first_sketch_cells(unsigned node_idx) const {
     return _sketch_params->history.cells(_sketch_params->table, _followers[node_idx], _sketch_params->master).value_or(repair_sketch_min_cells);
 }
 
-future<std::optional<decoded_row_hashes>> row_hash_provider::decode(unsigned node_idx) {
+future<row_hash_provider::decode_result> row_hash_provider::decode(unsigned node_idx) {
     const auto& sketch = *_states[node_idx].sketch;
     size_t estimated_diff = 0;
     auto decoded = co_await decode_peer_row_hashes(_master_rows, sketch, _combined_hashes[node_idx + 1], &estimated_diff);
     rlogger.debug("Row hash sketch from {}: cells={} decoded={} estimated_diff={}", _followers[node_idx], sketch.cells(), bool(decoded), estimated_diff);
-    co_return decoded;
+    co_return decode_result{std::move(decoded), estimated_diff};
+}
+
+bool row_hash_provider::extension_is_worth(size_t cells, size_t estimated_diff) const {
+    if (!estimated_diff) {
+        return false;
+    }
+    auto stride = repair_sketch_extension_stride(cells, estimated_diff);
+    return repair_hash_sketch::bytes(cells * (stride - 1)) < _master_rows.size() * sizeof(uint64_t);
+}
+
+future<std::optional<decoded_row_hashes>> row_hash_provider::extend_and_decode(unsigned node_idx, size_t estimated_diff) {
+    auto sketch = *_states[node_idx].sketch;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        _peers.check_abort();
+        if (attempt && !extension_is_worth(sketch.cells(), estimated_diff)) {
+            break;
+        }
+        auto stride = repair_sketch_extension_stride(sketch.cells(), estimated_diff);
+        auto ext = co_await _peers.get_sketch_extension(node_idx, sketch.cells(), stride);
+        if (!ext) {
+            break;
+        }
+        auto grown = co_await repair_hash_sketch::extended(sketch, *ext);
+        if (!grown) {
+            break;
+        }
+        ++_sketch_params->counters.extended_nr;
+        sketch = std::move(*grown);
+        auto decoded = co_await decode_peer_row_hashes(_master_rows, sketch, _combined_hashes[node_idx + 1], &estimated_diff);
+        rlogger.debug("Extended row hash sketch from {}: cells={} decoded={} estimated_diff={}", _followers[node_idx], sketch.cells(), bool(decoded), estimated_diff);
+        if (decoded) {
+            co_return decoded;
+        }
+    }
+    co_return std::nullopt;
 }
 
 void row_hash_provider::settle(unsigned node_idx, std::optional<decoded_row_hashes> decoded) {

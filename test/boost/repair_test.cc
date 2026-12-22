@@ -25,6 +25,8 @@
 #include <set>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+#include <seastar/core/sleep.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/util/short_streams.hh>
 #include "test/lib/sstable_utils.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
@@ -491,6 +493,39 @@ SEASTAR_TEST_CASE(test_row_hash_sketch_rejects_malformed) {
     co_return;
 }
 
+// A sketch folds into a smaller one of the same hashes, and is rebuilt exactly
+// from that smaller one plus an extension; a mismatched extension is rejected.
+SEASTAR_TEST_CASE(test_row_hash_sketch_extends) {
+    std::mt19937_64 rng(4);
+    for (size_t stride : {2, 3, 7}) {
+        auto small = repair_hash_sketch::with_cells(256);
+        auto big = repair_hash_sketch::with_cells(256 * stride);
+        for (int i = 0; i < 20000; ++i) {
+            auto h = rng();
+            small.add(h);
+            big.add(h);
+        }
+        auto folded = big.fold(256);
+        BOOST_REQUIRE(folded.counts == small.counts && folded.key_sums == small.key_sums && folded.check_sums == small.check_sums);
+        auto ext = co_await big.strip(256);
+        BOOST_REQUIRE_EQUAL(ext.stride, stride);
+        BOOST_REQUIRE_EQUAL(ext.partial.cells(), 256 * (stride - 1));
+        auto grown = co_await repair_hash_sketch::extended(small, ext);
+        BOOST_REQUIRE(grown);
+        BOOST_REQUIRE(grown->counts == big.counts && grown->key_sums == big.key_sums && grown->check_sums == big.check_sums);
+        BOOST_REQUIRE(!co_await repair_hash_sketch::extended(repair_hash_sketch::with_cells(512), ext));
+        ext.stride = 1;
+        BOOST_REQUIRE(!co_await repair_hash_sketch::extended(small, ext));
+    }
+    // The stride limit, with partials of the matching size.
+    const auto max_stride = repair_hash_sketch_extension::max_stride;
+    BOOST_REQUIRE_EQUAL(repair_sketch_extension_stride(256, std::numeric_limits<uint32_t>::max()), max_stride);
+    auto base = repair_hash_sketch::with_cells(8);
+    BOOST_REQUIRE(co_await repair_hash_sketch::extended(base, {max_stride, repair_hash_sketch::with_cells(8 * size_t(max_stride - 1))}));
+    BOOST_REQUIRE(!co_await repair_hash_sketch::extended(base, {max_stride + 1, repair_hash_sketch::with_cells(8 * size_t(max_stride))}));
+    co_return;
+}
+
 // Rebuilding a peer's set from its sketch: exact across a range of differences,
 // and rejected on a wrong combined hash.
 SEASTAR_TEST_CASE(test_decode_peer_row_hashes) {
@@ -591,12 +626,20 @@ public:
     // Followers that send no sketch, or one with a missing cell.
     std::set<unsigned> declining;
     std::set<unsigned> malformed;
+    // Followers that refuse to extend their sketch, or send wrong hashes in it.
+    std::set<unsigned> refusing;
+    std::set<unsigned> corrupting;
+    std::vector<int> extensions;
+    // Follower whose extension fails, before the others' are ready.
+    std::optional<unsigned> failing;
+    int extensions_in_flight = 0;
     // check_abort() throws once this many calls have passed.
     int checks_before_abort = std::numeric_limits<int>::max();
 
     explicit fake_row_hash_peers(size_t nr_followers)
         : followers(nr_followers)
         , lists(nr_followers)
+        , extensions(nr_followers)
     {
         for (size_t i = 0; i < nr_followers; ++i) {
             ids.push_back(locator::host_id::create_random_id());
@@ -638,6 +681,27 @@ public:
             }
         }
         co_return resp;
+    }
+
+    future<std::optional<repair_hash_sketch_extension>> get_sketch_extension(unsigned node_idx, uint32_t base_cells, uint32_t stride) override {
+        ++extensions_in_flight;
+        auto done = defer([this] () noexcept { --extensions_in_flight; });
+        ++extensions[node_idx];
+        co_await yield();
+        if (failing == node_idx) {
+            throw std::runtime_error("extension failed");
+        }
+        if (failing) {
+            co_await sleep(std::chrono::milliseconds(10));
+        }
+        if (refusing.contains(node_idx)) {
+            co_return std::nullopt;
+        }
+        auto ext = co_await sketch_of(followers[node_idx], size_t(base_cells) * stride).strip(base_cells);
+        if (corrupting.contains(node_idx)) {
+            ext.partial.key_sums[0] ^= 1;
+        }
+        co_return ext;
     }
 
     void check_abort() override {
@@ -756,6 +820,53 @@ SEASTAR_TEST_CASE(test_row_hash_provider_abort) {
     co_await provider.ask();
     BOOST_REQUIRE_THROW(co_await provider.recover(), abort_requested_exception);
     BOOST_REQUIRE_EQUAL(env.counters.decoded_nr, 1);
+}
+
+// Differences too large for the first sketch: one follower's extended sketch
+// decodes, one refuses to extend, and one's does not decode after two extensions.
+SEASTAR_TEST_CASE(test_row_hash_provider_extension) {
+    std::mt19937_64 rng(8);
+    row_hash_provider_env env(3);
+    add_random_hashes(env.peers.master, 5000, rng);
+    for (auto& rows : env.peers.followers) {
+        rows = env.peers.master;
+        add_random_hashes(rows, 500, rng);
+    }
+    env.peers.refusing = {1};
+    env.peers.corrupting = {2};
+    co_await env.run({1, 2});
+    BOOST_REQUIRE_EQUAL(env.peers.extensions[1], 1);
+    BOOST_REQUIRE_EQUAL(env.peers.extensions[2], 2);
+    BOOST_REQUIRE_EQUAL(env.counters.extended_nr, env.peers.extensions[0] + env.peers.extensions[2]);
+    BOOST_REQUIRE_EQUAL(env.counters.decoded_nr, 1);
+    BOOST_REQUIRE_EQUAL(env.counters.fallback_nr, 2);
+}
+
+// Neither an abort nor a failed extension leaves the other extensions running.
+SEASTAR_TEST_CASE(test_row_hash_provider_extension_errors) {
+    std::mt19937_64 rng(9);
+    row_hash_provider_env env(3);
+    add_random_hashes(env.peers.master, 5000, rng);
+    for (auto& rows : env.peers.followers) {
+        rows = env.peers.master;
+        add_random_hashes(rows, 500, rng);
+    }
+    {
+        // Past the check of each follower's first sketch and the first extension's.
+        env.peers.checks_before_abort = 4;
+        auto provider = env.make_provider();
+        co_await provider.ask();
+        BOOST_REQUIRE_THROW(co_await provider.recover(), abort_requested_exception);
+        BOOST_REQUIRE_EQUAL(env.peers.extensions_in_flight, 0);
+        BOOST_REQUIRE((env.peers.extensions == std::vector<int>{1, 0, 0}));
+    }
+    env.peers.checks_before_abort = std::numeric_limits<int>::max();
+    env.peers.failing = 0;
+    auto provider = env.make_provider();
+    co_await provider.ask();
+    BOOST_REQUIRE_THROW(co_await provider.recover(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(env.peers.extensions_in_flight, 0);
+    BOOST_REQUIRE((env.peers.extensions == std::vector<int>{2, 1, 1}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

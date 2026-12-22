@@ -32,6 +32,12 @@ struct decoded_row_hashes {
 seastar::future<std::optional<decoded_row_hashes>> decode_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch peer_sketch,
         repair_hash peer_combined_hash, size_t* estimated_diff = nullptr);
 
+// Stride of the extension of a sketch that did not decode, as a multiple of
+// its cells: 1.7 cells per differing hash of its estimate, which covers the
+// estimate's 1% lower quantile of 0.8 at 256 cells for the 1.3 to 1.4 cells
+// per hash the decode needs; from 2 to repair_hash_sketch_extension::max_stride.
+uint32_t repair_sketch_extension_stride(size_t failed_cells, size_t estimated_diff);
+
 // What row_hash_provider needs from the repair it works for. Followers are
 // numbered from 0.
 class row_hash_peers {
@@ -46,6 +52,9 @@ public:
     virtual seastar::future<repair_hash> get_combined_hash(unsigned node_idx) = 0;
     // The same, plus a sketch of the rows unless the follower leaves it out.
     virtual seastar::future<repair_sketch_response> get_combined_hash_and_sketch(unsigned node_idx, repair_sketch_request request) = 0;
+    // The cells that grow the follower's sketch of base_cells cells to `stride`
+    // times as many; nullopt if the follower declines.
+    virtual seastar::future<std::optional<repair_hash_sketch_extension>> get_sketch_extension(unsigned node_idx, uint32_t base_cells, uint32_t stride) = 0;
     // The full list of a follower's row hashes.
     virtual seastar::future<repair_hash_set> get_full_row_hashes(unsigned node_idx) = 0;
     // Throws if the repair is aborted.
@@ -57,6 +66,7 @@ struct repair_sketch_counters {
     uint64_t fallback_nr = 0;
     uint64_t declined_nr = 0;
     uint64_t in_sync_nr = 0;
+    uint64_t extended_nr = 0;
 };
 
 // Finds out, for the master, which rows each follower has in one round of
@@ -79,6 +89,11 @@ private:
         std::optional<repair_hash_sketch> sketch;
         // The follower's rows according to its sketch, until they are handed out.
         std::optional<repair_hash_set> recovered;
+    };
+
+    struct decode_result {
+        std::optional<decoded_row_hashes> decoded;
+        size_t estimated_diff; // with the reference, whether it decoded or not
     };
 
     row_hash_peers& _peers;
@@ -118,7 +133,15 @@ private:
     // the master's rows.
     uint32_t first_sketch_cells(unsigned node_idx) const;
     // Decodes the follower's sketch against the master's rows.
-    seastar::future<std::optional<decoded_row_hashes>> decode(unsigned node_idx);
+    seastar::future<decode_result> decode(unsigned node_idx);
+    // Whether extending a sketch of `cells` cells for an estimated difference
+    // costs less than the follower's full list, which has about as many rows as
+    // the master's.
+    bool extension_is_worth(size_t cells, size_t estimated_diff) const;
+    // Asks the follower to grow its sketch, which did not decode, to a size for
+    // the difference estimated from it, and decodes the result. If that does not
+    // decode either, extends it once more from its own estimate.
+    seastar::future<std::optional<decoded_row_hashes>> extend_and_decode(unsigned node_idx, size_t estimated_diff);
     // Keeps the rows the follower's sketch gave, nullopt if it did not decode.
     void settle(unsigned node_idx, std::optional<decoded_row_hashes> decoded);
     // Records the follower's difference with the master's rows.
