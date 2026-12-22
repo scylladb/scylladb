@@ -57,8 +57,9 @@ future<> collect_snapshot_residue(replica::database& db, const std::unordered_se
 future<tasks::task_id> 
 start_global_backup(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::set<std::pair<sstring, sstring>> named_tables, std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files);
 
+// Uploads SSTables of this node. An abort of `as` stops the uploads. Must run on shard 0.
 future<>
-backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move);
+backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, abort_source& as);
 
 // Clears a cluster snapshot. It deletes the snapshot directories of the tag, the
 // references of its object-storage tables and its catalog rows. A backup of it stays.

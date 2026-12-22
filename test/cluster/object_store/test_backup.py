@@ -2975,7 +2975,8 @@ async def run_failed_cluster_backup_and_retry(object_storage, fault: str, error:
                                               servers: list[ServerInfo]):
     """
     Helper. The fault fails the backup on the second node, which is not the coordinator. The fault is
-    the name of an error injection, or 'sstable_files_missing'.
+    the name of an error injection, 'sstable_files_missing', or 'abort'. With 'abort', the test aborts
+    the backup while the node waits in an error injection before its uploads.
     """
     s, failing = servers
     prefix = unique_name('rumpelstiltskin_')
@@ -2992,19 +2993,30 @@ async def run_failed_cluster_backup_and_retry(object_storage, fault: str, error:
             if f.startswith(tocs[0].removesuffix('TOC.txt')):
                 os.rename(os.path.join(snapshot_dir, f), os.path.join(hidden_dir, f))
     else:
-        await manager.api.enable_injection(failing.ip_addr, fault, one_shot=False)
+        injection = 'backup_task_pre_upload' if fault == 'abort' else fault
+        await manager.api.enable_injection(failing.ip_addr, injection, one_shot=False)
     tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, [cluster_backup_location(s, object_storage, prefix)],
                                                                  tables=[cf], move_files=True)
+    if fault == 'abort':
+        log = await manager.server_open_log(failing.server_id)
+        await manager.api.wait_for_injection_enter(failing.ip_addr, injection)
+        await manager.api.abort_task(s.ip_addr, tid)
+        # The injection ignores the abort. So the S3 requests that follow it must get the abort.
+        await log.wait_for('Stopping the uploads of the backup', timeout=60)
+        await manager.api.message_injection(failing.ip_addr, injection)
     status = await manager.api.wait_task(s.ip_addr, tid)
     if fault == 'sstable_files_missing':
         for f in os.listdir(hidden_dir):
             os.rename(os.path.join(hidden_dir, f), os.path.join(snapshot_dir, f))
         os.rmdir(hidden_dir)
     else:
-        await manager.api.disable_injection(failing.ip_addr, fault)
+        await manager.api.disable_injection(failing.ip_addr, injection)
     assert status is not None and status['state'] == 'failed' and error in status['error'], f"Expected the cluster backup to fail with '{error}': {status}"
     # The node keeps the files of the SSTables that it did not mark, so the second backup can upload and mark them.
     assert sorted(os.listdir(snapshot_dir)) == files
+    if fault == 'abort':
+        uploaded = {os.path.basename(k) for k in object_storage_keys(object_storage) if k.startswith(prefix)}
+        assert not uploaded & set(files), "The node uploaded files after the abort"
 
     await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers, move_files=True)
     # With move_files, each node deletes the files of an SSTable after its upload mark.
@@ -3021,6 +3033,8 @@ async def run_failed_cluster_backup_and_retry(object_storage, fault: str, error:
     ("cluster_backup_sstables_not_found", "requested SSTables"),
     # The snapshot of the node has no files of one requested SSTable.
     ("sstable_files_missing", "has no files in"),
+    # An abort of the backup stops the uploads of a node that already got its request.
+    ("abort", "abort requested"),
 ])
 async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager, object_storage, fault, error):
     """
@@ -3030,6 +3044,40 @@ async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager,
     """
     await do_test_snapshot_on_all_nodes(manager, partial(run_failed_cluster_backup_and_retry, object_storage, fault, error), object_storage,
                                         topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cluster_backup_abort_keeps_other_backup(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that an abort of a cluster backup stops only the uploads of this backup. Another backup of
+    the same snapshot, of another table, runs at the same time and completes.
+    """
+    servers, _ = await create_cluster(topo(rf=2, nodes=2, racks=2, dcs=1), manager, logger, object_storage)
+    s, node = servers
+    cql = manager.get_cql()
+    snapshot_name = unique_name('snap_')
+    location = cluster_backup_location(s, object_storage, unique_name('two_'))
+    injection = 'backup_task_pre_upload'
+
+    async with new_test_keyspace(manager, "WITH REPLICATION = { 'replication_factor' : 2 } AND tablets = {'initial': 2 }") as ks:
+        await create_tables_with_data(cql, [ks], ['t1', 't2'])
+        await manager.api.take_cluster_snapshot_of_tables(s.ip_addr, snapshot_name, [{'keyspace': ks}])
+        log = await manager.server_open_log(node.server_id)
+        await manager.api.enable_injection(node.ip_addr, injection, one_shot=False)
+        tids = []
+        for cf in ['t1', 't2']:
+            tids.append(await manager.api.backup_cluster_snapshot_of_tables(s.ip_addr, snapshot_name, [location], [{'keyspace': ks, 'table': cf}]))
+            await log.wait_for(f'Got backup request for snapshot .*, table {await manager.get_table_id(ks, cf)}', timeout=60)
+
+        await manager.api.abort_task(s.ip_addr, tids[0])
+        # The injection holds the uploads of both backups until the node got the stop. Then both continue.
+        await log.wait_for('Stopping the uploads of the backup', timeout=60)
+        await manager.api.disable_injection(node.ip_addr, injection)
+        aborted = await manager.api.wait_task(s.ip_addr, tids[0])
+        assert aborted['state'] == 'failed' and 'abort requested' in aborted['error'], aborted
+        other = await manager.api.wait_task(s.ip_addr, tids[1])
+        assert other['state'] == 'done', other
 
 
 async def run_cluster_backup_with_stale_catalog_replica(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,

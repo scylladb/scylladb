@@ -27,6 +27,9 @@ namespace db {
 
 using is_downloaded = bool_class<class is_downloaded_tag>;
 
+// The id of one run of a cluster backup.
+using backup_run_id = utils::tagged_uuid<struct backup_run_id_tag>;
+
 enum class snapshot_state : uint8_t {
     unknown,
     local,
