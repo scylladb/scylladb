@@ -325,7 +325,7 @@ void utils::config_file::read_from_yaml(const char* yaml, error_handler h) {
         default:
             break;
         }
-        if (node.second.IsNull()) {
+        if (node.second.IsNull() && !cfg.rejects_null()) {
             continue;
         }
         // Still, a syntax error is an error warning, not a fail
