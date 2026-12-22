@@ -197,17 +197,17 @@ struct chunk_header_full_part : fixed_layout {
 //
 // The record frame header, little-endian:
 //
-//   0          2         4                     8
-//   +----------+---------+---------------------+
-//   | key_size |  flags  |     value_size      |
-//   +----------+---------+---------------------+
+//   0         2          4                     8
+//   +---------+----------+---------------------+
+//   |  flags  | key_size |     value_size      |
+//   +---------+----------+---------------------+
 struct record_frame_header : fixed_layout {
-    // key_size is the size of the partition key in the record_header that follows. 16 bits are
-    // enough for max_key_size.
-    uint16_t key_size;
     // flags gives properties of the record. No flag is defined yet. required_flags gives the bits
     // that a reader must know.
     uint16_t flags;
+    // key_size is the size of the partition key in the record_header that follows. 16 bits are
+    // enough for max_key_size.
+    uint16_t key_size;
     uint32_t value_size; // size of the record value that follows the record_header
 
     bool operator==(const record_frame_header& other) const noexcept = default;
@@ -460,8 +460,8 @@ template <typename Output>
 void write_record_frame(Output& out, const record_header& header, const record_value& value) {
     const size_t header_size = record_header_size(header);
     ser::serializer<record_frame_header>::write(out, record_frame_header {
-        .key_size = static_cast<uint16_t>(record_key_size(header_size)),
         .flags = 0,
+        .key_size = static_cast<uint16_t>(record_key_size(header_size)),
         .value_size = static_cast<uint32_t>(value.size()),
     });
     write_record_header(out, header);

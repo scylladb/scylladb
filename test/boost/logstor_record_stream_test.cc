@@ -186,8 +186,7 @@ void reseal_body_crc(temporary_buffer<char>& chunk) {
 // `chunk`, and computes the body CRC again, so that the CRCs of the chunk match, as in a chunk of a
 // writer with a bug. The value_size is larger than the chunk, so the record frame does not fit in it.
 void break_record_frame(temporary_buffer<char>& chunk, size_t offset) {
-    // value_size is the third field of the frame header, after key_size and flags.
-    seastar::simple_memory_output_stream out(chunk.get_write() + offset + 2 * sizeof(uint16_t), sizeof(uint32_t));
+    seastar::simple_memory_output_stream out(chunk.get_write() + offset + offsetof(ondisk::record_frame_header, value_size), sizeof(uint32_t));
     ser::serialize(out, std::numeric_limits<uint32_t>::max());
     reseal_body_crc(chunk);
 }

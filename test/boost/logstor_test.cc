@@ -289,10 +289,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
         "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f");
 
     check_ondisk_layout("record_frame_header", ondisk::record_frame_header {
-        .key_size = 0x0a0b,
         .flags = 0x0c0d,
+        .key_size = 0x0a0b,
         .value_size = 0xcafebabe,
-    }, "0b0a" "0d0c" "bebafeca");
+    }, "0d0c" "0b0a" "bebafeca");
 
     check_ondisk_layout("schema_table_entry_fixed", ondisk::schema_table_entry_fixed {
         .table = table,
@@ -431,8 +431,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_frame_round_trip) {
         auto flagged = frame;
         seastar::simple_memory_output_stream flags_out(flagged.data(), ondisk::record_frame_header_size);
         ser::serializer<ondisk::record_frame_header>::write(flags_out, ondisk::record_frame_header {
-            .key_size = uint16_t(record.header.key.key().representation().size()),
             .flags = 0x8001,
+            .key_size = uint16_t(record.header.key.key().representation().size()),
             .value_size = uint32_t(value_size),
         });
         BOOST_REQUIRE(copy_frame(flagged) == flagged);
@@ -520,14 +520,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_parse_record_frame) {
 
     // A frame with an unknown flag throws, so that a scan does not stop there as at the end of the
     // frames.
-    BOOST_REQUIRE_THROW(parses_with_header(frame, {.key_size = key_size, .flags = uint16_t(~ondisk::known_record_flags), .value_size = value_size}),
+    BOOST_REQUIRE_THROW(parses_with_header(frame, {.flags = uint16_t(~ondisk::known_record_flags), .key_size = key_size, .value_size = value_size}),
             std::runtime_error);
     // Bytes that are not a valid frame do not cause the unknown-flag error, whatever their flags
     // field holds.
-    BOOST_REQUIRE(!parses_with_header(frame, {.key_size = key_size, .flags = uint16_t(~ondisk::known_record_flags), .value_size = uint32_t(frame.size())}));
+    BOOST_REQUIRE(!parses_with_header(frame, {.flags = uint16_t(~ondisk::known_record_flags), .key_size = key_size, .value_size = uint32_t(frame.size())}));
     // A frame with an unknown flag that is not required parses, because a later release can set
     // such a flag.
-    BOOST_REQUIRE(parses_with_header(frame, {.key_size = key_size, .flags = uint16_t(~ondisk::required_flags), .value_size = value_size}));
+    BOOST_REQUIRE(parses_with_header(frame, {.flags = uint16_t(~ondisk::required_flags), .key_size = key_size, .value_size = value_size}));
 }
 
 // Checks that read_record_header() returns the record header that write_record_header() wrote,
@@ -1371,9 +1371,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_frame_that_
         });
     };
 
-    // key_size is the first field of the frame header, and value_size is the third.
-    require_scan_fails(records[0].location, 0, uint16_t(ondisk::max_key_size));
-    require_scan_fails(records[1].location, 2 * sizeof(uint16_t), uint32_t(chunk.size()));
+    require_scan_fails(records[0].location, offsetof(ondisk::record_frame_header, key_size), uint16_t(ondisk::max_key_size));
+    require_scan_fails(records[1].location, offsetof(ondisk::record_frame_header, value_size), uint32_t(chunk.size()));
 }
 
 // A record frame with an unknown flag in a chunk whose CRCs match is from another release, so the
@@ -1387,8 +1386,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_with_an_unk
     wb.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(32))));
 
     auto serialized = copy_chunk(wb.seal(segment_sequence{29}));
-    // The first record_frame_header follows the chunk header; flags is its second field.
-    seastar::simple_memory_output_stream out(serialized.get_write() + ondisk::chunk_header_size(segment_kind::mixed) + sizeof(uint16_t), sizeof(uint16_t));
+    // The first record_frame_header follows the chunk header.
+    seastar::simple_memory_output_stream out(serialized.get_write() + ondisk::chunk_header_size(segment_kind::mixed)
+            + offsetof(ondisk::record_frame_header, flags), sizeof(uint16_t));
     ser::serialize(out, uint16_t(~ondisk::known_record_flags));
     reseal_chunk_crcs(serialized);
 
