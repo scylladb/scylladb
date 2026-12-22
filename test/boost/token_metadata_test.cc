@@ -475,3 +475,27 @@ SEASTAR_THREAD_TEST_CASE(test_clone_keeps_pending_replicas) {
         }
     }
 }
+
+// Reproduces SCYLLADB-7701. A vnode erm disposes of its maps gently on destruction
+// only if it sees its registration with the factory.
+SEASTAR_THREAD_TEST_CASE(test_vnode_erm_created_by_factory_is_registered) {
+    const auto e1_id = gen_id(1);
+
+    semaphore sem(1);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, create_token_metadata_config(e1_id));
+    auto stop_stm = deferred_stop(stm);
+    sharded<effective_replication_map_factory> ermf;
+    ermf.start().get();
+    auto stop_ermf = deferred_stop(ermf);
+
+    auto tm = stm.make_token_metadata_ptr();
+    tm->update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+    tm->update_normal_tokens({dht::token::from_int64(10)}, e1_id).get();
+    auto rs = seastar::make_shared<simple_strategy>(
+            replication_strategy_params({{"replication_factor", "1"}}, std::nullopt, std::nullopt), &tm->get_topology());
+
+    auto erm = ermf.local().create_static_effective_replication_map(std::move(rs), tm).get();
+    auto* vnode_erm = erm->maybe_as_vnode_effective_replication_map();
+    BOOST_REQUIRE(vnode_erm);
+    BOOST_REQUIRE(vnode_erm->is_registered());
+}
