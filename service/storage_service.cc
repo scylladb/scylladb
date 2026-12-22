@@ -810,16 +810,16 @@ future<> storage_service::topology_transition(state_change_hint hint) {
     co_await topology_state_load(std::move(hint)); // reload new state
     if (!tablets_changed) {
         // A tablets change reloads the view building state, which recomputes this.
-        co_await update_built_views(co_await _sys_ks.local().get_view_build_status_map());
+        co_await update_built_views(co_await _sys_ks.local().get_view_build_status_map(), _db.local().get_views());
     }
 
     _topology_state_machine.event.broadcast();
 }
 
-future<> storage_service::update_built_views(const db::system_keyspace::view_build_status_map& statuses) {
+future<> storage_service::update_built_views(const db::system_keyspace::view_build_status_map& statuses, const std::vector<view_ptr>& views) {
     const auto& topology = get_token_metadata().get_topology();
     std::unordered_set<table_id> built_views;
-    for (const view_ptr& view : _db.local().get_views()) {
+    for (const view_ptr& view : views) {
         auto view_statuses = statuses.find({view->ks_name(), view->cf_name()});
         bool built = view_statuses != statuses.end();
         // A joining node counts from the start. The tablets coordinator gives it
@@ -857,7 +857,8 @@ future<> storage_service::view_building_state_load() {
     auto processing_base_table = co_await _sys_ks.local().get_view_building_processing_base_id();
 
     std::map<table_id, std::vector<table_id>> views_per_base;
-    auto views = _db.local().get_views()
+    const auto all_views = _db.local().get_views();
+    auto views = all_views
         | std::views::filter([&] (const view_ptr& v) { return filter_vnode_keyspace(v->ks_name()); })
         | std::views::transform([] (const view_ptr& v) { return std::make_pair(v->view_info()->base_id(), v->id()); });
     for (const auto& [base_id, view_id]: views) {
@@ -865,7 +866,7 @@ future<> storage_service::view_building_state_load() {
     }
 
     auto statuses = co_await _sys_ks.local().get_view_build_status_map();
-    co_await update_built_views(statuses);
+    co_await update_built_views(statuses, all_views);
     auto status_map = statuses
         | std::views::filter([&] (const auto& e) { return filter_vnode_keyspace(e.first.first); })
         | std::views::transform([this] (const auto& e) {        // convert (ks_name, view_name) to table_id
