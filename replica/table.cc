@@ -891,31 +891,11 @@ public:
     tablet_storage_group_manager(table& t, const locator::effective_replication_map& erm)
         : _t(t)
         , _my_host_id(erm.get_token_metadata().get_my_id())
-        , _tablet_map(&erm.get_token_metadata().tablets().get_tablet_map(schema()->id()))
+        , _tablet_map(nullptr)
         , _merge_completion_fiber(make_ready_future<>())
         , _merge_fiber_barrier(format("[table {}.{}] merge_fiber_barrier", _t.schema()->ks_name(), _t.schema()->cf_name()))
     {
-        storage_group_map ret;
-
-        auto& tmap = tablet_map();
-        auto local_replica = locator::tablet_replica{_my_host_id, this_shard_id()};
-
-        for (auto tid : tmap.tablet_ids()) {
-            if (!tmap.has_replica(tid, local_replica)) {
-                continue;
-            }
-
-            // if the tablet was cleaned up already on this replica, don't allocate a storage group for it.
-            auto trinfo = tmap.get_tablet_transition_info(tid);
-            if (trinfo && locator::is_post_cleanup(local_replica, tmap.get_tablet_info(tid), *trinfo)) {
-                continue;
-            }
-
-            auto range = tmap.get_token_range(tid);
-            tlogger.debug("Tablet with id {} and range {} present for {}.{}", tid, range, schema()->ks_name(), schema()->cf_name());
-            ret[tid.value()] = allocate_storage_group(tmap, tid, std::move(range));
-        }
-        _storage_groups = std::move(ret);
+        update_effective_replication_map(nullptr, erm, [] {});
     }
 
     void start() override {
@@ -3345,6 +3325,26 @@ void tablet_storage_group_manager::update_effective_replication_map(
 {
     auto* new_tablet_map = &erm.get_token_metadata().tablets().get_tablet_map(schema()->id());
     auto* old_tablet_map = std::exchange(_tablet_map, new_tablet_map);
+
+    // Without a previous map, as from the constructor, allocate the storage groups of all tablets
+    // with storage on this replica. From here on that is the same as an update which changes nothing.
+    if (!old_tablet_map) {
+        auto local_replica = locator::tablet_replica{_my_host_id, this_shard_id()};
+        for (auto tid : new_tablet_map->tablet_ids()) {
+            if (!new_tablet_map->has_replica(tid, local_replica)) {
+                continue;
+            }
+            // if the tablet was cleaned up already on this replica, don't allocate a storage group for it.
+            auto trinfo = new_tablet_map->get_tablet_transition_info(tid);
+            if (trinfo && locator::is_post_cleanup(local_replica, new_tablet_map->get_tablet_info(tid), *trinfo)) {
+                continue;
+            }
+            auto range = new_tablet_map->get_token_range(tid);
+            tlogger.debug("Tablet with id {} and range {} present for {}.{}", tid, range, schema()->ks_name(), schema()->cf_name());
+            _storage_groups[tid.value()] = allocate_storage_group(*new_tablet_map, tid, std::move(range));
+        }
+        old_tablet_map = new_tablet_map;
+    }
 
     size_t old_tablet_count = old_tablet_map->tablet_count();
     size_t new_tablet_count = new_tablet_map->tablet_count();
