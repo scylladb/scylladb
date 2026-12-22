@@ -21,6 +21,7 @@ target_sources(replica
     logstor/compaction_rate_controller.cc
     logstor/segment_manager.cc
     logstor/logstor.cc
+    logstor/write_admission.cc
     logstor/readers.cc
     logstor/write_buffer.cc
     logstor/record_value.cc
