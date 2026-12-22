@@ -16,12 +16,15 @@
 #include <optional>
 #include <vector>
 
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/util/bool_class.hh>
 #include <seastar/core/future.hh>
 #include "replica/database_fwd.hh"
 #include "tasks/task_manager.hh"
 #include "sstables/types.hh"
+#include "db/snapshot_types.hh"
+#include "utils/scoped_item_list.hh"
 #include <seastar/core/gate.hh>
 #include <seastar/core/rwlock.hh>
 #include <seastar/core/condition-variable.hh>
@@ -192,6 +195,14 @@ private:
     std::vector<expiration_info> _expiration_queue;
     future<> _delete_expired_snapshots = make_ready_future<>();
 
+    // The running calls of backup_sstables(), on shard 0.
+    struct sstables_backup {
+        // Null if a coordinator of an older version sent the request.
+        backup_run_id run_id;
+        abort_source as;
+    };
+    utils::scoped_item_list<sstables_backup> _sstables_backups;
+
     future<> check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter = {});
 
     // Resolve a user-provided table name that may be a logical index name
@@ -221,7 +232,9 @@ private:
             const snapshot_options& opts, reject_committed_snapshot reject_committed);
 
     future<> delete_expired_snapshots();
-    future<> backup_sstables(table_id, std::string, snapshot_dc_location, dht::token, dht::token, utils::chunked_vector<sstables::sstable_id>, bool);
+    future<> backup_sstables(table_id, std::string, snapshot_dc_location, dht::token, dht::token, utils::chunked_vector<sstables::sstable_id>, bool, backup_run_id);
+    // Aborts each backup_sstables() of the backup `run_id`. Does not wait for its end.
+    future<> stop_sstables_backups(backup_run_id run_id);
 };
 
 }
