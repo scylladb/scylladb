@@ -57,13 +57,13 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         _delete_expired_snapshots = delete_expired_snapshots();
     }
     ser::snapshot_backup_rpc_verbs::register_backup_snapshot_sstables(&_ms, [this] (table_id table_id, sstring tag, sstring endpoint, sstring bucket, sstring prefix,
-            dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move) {
+            dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, rpc::optional<backup_run_id> run_id) {
         auto location = snapshot_dc_location{
             .endpoint = std::move(endpoint),
             .bucket = std::move(bucket),
             .prefix = std::move(prefix),
         };
-        return backup_sstables(table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move);
+        return backup_sstables(table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move, run_id.value_or(backup_run_id()));
     });
     ser::snapshot_backup_rpc_verbs::register_clear_snapshot_directory(&_ms, [this] (sstring tag) {
         // An empty tag would match every snapshot on the node.
@@ -72,11 +72,15 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         }
         return clear_snapshot(std::move(tag), {}, "");
     });
+    ser::snapshot_backup_rpc_verbs::register_stop_snapshot_backup(&_ms, [this] (backup_run_id run_id) {
+        return stop_sstables_backups(run_id);
+    });
 }
 
 future<> snapshot_ctl::stop() {
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
+    co_await ser::snapshot_backup_rpc_verbs::unregister_stop_snapshot_backup(&_ms);
     co_await disable_all_operations();
     co_await _task_manager_module->stop();
 }
@@ -482,16 +486,31 @@ future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstr
 }
 
 future<>
-snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move) {
+snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, backup_run_id run_id) {
     // Backups are created and run on shard 0
     if (this_shard_id() != 0) {
         co_return co_await container().invoke_on(0, [&](auto& local) {
-            return local.backup_sstables(table_id, tag, location, first_token, last_token, sstable_ids, use_move);
+            return local.backup_sstables(table_id, tag, location, first_token, last_token, sstable_ids, use_move, run_id);
         });
     }
 
+    // The stop of the backup follows this request on the same connection. So add the backup to the
+    // list before the first suspension on shard 0: then the stop finds it.
+    auto backup = _sstables_backups.emplace(run_id);
     co_await coroutine::switch_to(_config.backup_sched_group);
-    co_await snapshot::backup_sstables(*this, table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move);
+    co_await snapshot::backup_sstables(*this, table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move, backup.get().as);
+}
+
+future<> snapshot_ctl::stop_sstables_backups(backup_run_id run_id) {
+    return container().invoke_on(0, [run_id] (snapshot_ctl& snap) {
+        return snap._sstables_backups.for_each_gently([run_id] (sstables_backup& backup) {
+            // The coordinator can send one stop for each table of the backup.
+            if (backup.run_id == run_id && !backup.as.abort_requested()) {
+                snap_log.info("Stopping the uploads of the backup {}", run_id);
+                backup.as.request_abort();
+            }
+        });
+    });
 }
 
 future<int64_t> snapshot_ctl::true_snapshots_size(sstring ks, sstring cf) {

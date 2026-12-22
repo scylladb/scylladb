@@ -15,6 +15,7 @@ Cluster backup is incremental: SSTables that are already present in the backup l
 for example SSTables uploaded by a previous backup, of the same snapshot or of another one.
 
 A backup that failed part-way can therefore be run again, and continues where it stopped.
+The same applies to a backup that you abort with :doc:`nodetool tasks abort </operating-scylla/nodetool-commands/tasks/abort>`: the nodes stop their uploads.
 To complete the original backup, run the command again with ``--snapshot`` set to the snapshot name that nodetool printed when the backup started.
 If ``--snapshot`` is omitted, the command is a new backup rather than a retry: it always takes a new snapshot first, named after the current time,
 and uploads only the SSTables that are not present in the backup location yet.
