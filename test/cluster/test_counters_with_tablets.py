@@ -5,7 +5,8 @@
 #
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import new_test_keyspace, FeatureConfig
+from test.cluster.util import new_test_keyspace, create_new_test_keyspace, get_topology_coordinator, FeatureConfig
+from test.pylib.util import wait_for_cql_and_get_hosts
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.rest_client import read_barrier
 
@@ -13,6 +14,8 @@ import asyncio
 import json
 import logging
 import pytest
+import time
+from cassandra.query import SimpleStatement, ConsistencyLevel
 
 
 logger = logging.getLogger(__name__)
@@ -219,3 +222,64 @@ async def test_counter_ids_multi_rack(manager: ScyllaClusterManager, storage_con
 
         logger.info(f"Unique counter IDs found: {counter_ids}")
         assert len(counter_ids) == 3, f"Expected exactly 3 counter IDs (one per rack), but found {len(counter_ids)}: {counter_ids}"
+
+
+async def test_counter_ids_after_restart(manager: ScyllaClusterManager):
+    """
+    Restart two replicas of a counter tablet without a topology change, then let
+    the replicas of two racks each lead an update which the other doesn't see.
+    Each rack must write its own counter shard, also before the next topology
+    change, or the two shards merge as one and an increment is lost.
+
+    A counter cell holds one shard per counter id: {id, value, clock}. The leader
+    of an update reads its own shard, and replicates it with value + 1 and clock + 1.
+    A merge of two shards with the same id keeps the one with the higher clock.
+    With the same counter id on a and b (say, a null one):
+
+      step                                  a           b           c
+      b down, +1 led by a                   {id,1,1}    -           {id,1,1}
+      b up, a down, +1 led by b             -           {id,1,1}    {id,1,1} (one of two)
+      read at CL=ALL                        sum = 1 instead of 2
+
+    Stopping a and b in turn only makes the lost update deterministic: two
+    concurrent updates led by a and b can read the same shard and lose one too.
+    """
+    cfg = {'hinted_handoff_enabled': False}
+    servers = await manager.servers_add(3, config=cfg, cmdline=['--smp', '1'], property_file=[
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc1', 'rack': 'rack2'},
+        {'dc': 'dc1', 'rack': 'rack3'}
+    ])
+    cql = manager.get_cql()
+    await manager.disable_tablet_balancing()
+    ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1}")
+    await cql.run_async(f"CREATE TABLE {ks}.counters (pk int PRIMARY KEY, c counter)")
+
+    # Keep the topology coordinator up: a new one commits a topology change, after which
+    # every node sets up its storage groups again.
+    coord = await get_topology_coordinator(manager)
+    host_ids = [await manager.get_host_id(s.server_id) for s in servers]
+    a, b = [s for s, h in zip(servers, host_ids) if h != coord]
+    for s in (a, b):
+        await manager.server_restart(s.server_id)
+
+    async def update_through(server):
+        cql = manager.get_cql()
+        hosts = await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
+        await cql.run_async(SimpleStatement(f"UPDATE {ks}.counters SET c = c + 1 WHERE pk = 1", consistency_level=ConsistencyLevel.ONE), host=hosts[0])
+
+    # a leads an update which b doesn't get.
+    await manager.server_stop_gracefully(b.server_id)
+    await update_through(a)
+
+    # b leads an update without a's shard. Two nodes stay up, so the coordinator keeps
+    # group 0 leadership.
+    await manager.server_start(b.server_id)
+    await manager.server_stop_gracefully(a.server_id)
+    await update_through(b)
+
+    await manager.server_start(a.server_id)
+    cql, _ = await manager.get_ready_cql(servers)
+    assert await get_topology_coordinator(manager) == coord
+    rows = await cql.run_async(SimpleStatement(f"SELECT c FROM {ks}.counters WHERE pk = 1", consistency_level=ConsistencyLevel.ALL))
+    assert rows[0].c == 2, f"lost a counter update: expected 2, got {rows[0].c}"
