@@ -11,6 +11,7 @@
 #include <exception>
 #include <expected>
 #include <limits>
+#include <string_view>
 #include "mutation/timestamp.hh"
 #include "utils/updateable_value.hh"
 #include "replica/logstor/logstor_fwd.hh"
@@ -18,6 +19,63 @@
 namespace replica::logstor {
 
 struct primary_index_key;
+
+// Holds one critical level of a shard, which gives a limit as a fraction of a capacity, and the
+// state of the warning that the shard logs when it rejects writes for the level. The owner of the
+// level compares a usage of its own with the limit.
+class utilization_level {
+public:
+    // `name` names the level in the log lines, as in "the critical disk utilization level".
+    // `capacity` is the size that the level is a fraction of.
+    // A `level` that is not in (0, 1] at start leaves `default_level` in effect, as a live update
+    // to such a level leaves the level before it in effect.
+    utilization_level(std::string_view name, uint64_t capacity, double default_level, utils::updateable_value<double> level);
+
+    utilization_level(const utilization_level&) = delete;
+    utilization_level& operator=(const utilization_level&) = delete;
+
+    bool above(uint64_t used) const noexcept {
+        return used > _limit;
+    }
+
+    // Returns true when the shard logged the warning of the level, and did not log after it that
+    // it accepts writes again. The decision on a write comes from above(), not from this state.
+    bool warned() const noexcept {
+        return _warned;
+    }
+
+    // Sets the warning state, and returns true when the state was not set. The caller then logs
+    // the warning.
+    bool set_warned() noexcept;
+
+    // Clears the warning state and returns true, when the state is set and `used` is under the
+    // limit by 1% of the capacity, or by a tenth of the limit when that is less. The caller then
+    // logs that the shard accepts writes again.
+    bool clear_warned(uint64_t used) noexcept;
+
+    uint64_t capacity() const noexcept {
+        return _capacity;
+    }
+    uint64_t limit() const noexcept {
+        return _limit;
+    }
+
+private:
+    const std::string_view _name;
+    const uint64_t _capacity;
+    uint64_t _limit{std::numeric_limits<uint64_t>::max()};
+    // The level that `_limit` comes from.
+    double _level_in_effect;
+    // Set from set_warned() to the clear_warned() that returns true, so that a shard at the limit
+    // logs one warning, not one for each write.
+    bool _warned{false};
+    utils::updateable_value<double> _level;
+    utils::observer<double> _level_observer;
+
+    // Sets the limit to `level` of the capacity, and returns true.
+    // Logs a warning, changes nothing and returns false when `level` is not in (0, 1].
+    bool set_level(double level) noexcept;
+};
 
 // Keeps the padded live record bytes of a shard under the space level, the fraction of the usable
 // capacity that logstor_critical_disk_utilization_level gives. It admits or rejects each write
@@ -65,30 +123,16 @@ public:
 
 private:
     const segment_manager& _segment_manager;
-    // The padded live record bytes that the space level allows. A write that adds to the live
-    // records fails when its frame would take the live records and the pending frames above this
-    // limit.
-    uint64_t _limit{std::numeric_limits<uint64_t>::max()};
+    // The space level, a fraction of the usable capacity. A write that adds to the live records
+    // fails when its frame would take the live records and the pending frames above its limit.
+    utilization_level _disk_space;
     // The padded frame sizes of the writes that passed the check and are not in the index yet, the
     // writes over the limit that add nothing to the live records included. The padded live record
     // bytes do not count these frames, so without them many writes in flight could pass the check
     // together and take the live records above the limit.
     uint64_t _pending_bytes{0};
-    // Set when the shard rejects a write for space, and cleared when the live records are under the
-    // limit by 1% of the usable capacity, or by a tenth of the limit when that is less, so that a
-    // shard at the limit logs one warning, not one for each write.
-    bool _over_level{false};
     uint64_t _writes_rejected{0};
     uint64_t _writes_admitted_over_level{0};
-    // The level that `_limit` comes from. It stays at the default level when the configured level
-    // is not in (0, 1] at start.
-    double _level_in_effect{default_critical_disk_utilization_level};
-    utils::updateable_value<double> _level;
-    utils::observer<double> _level_observer;
-
-    // Sets the limit to `level` of the usable capacity, and returns true.
-    // Logs a warning, changes nothing and returns false when `level` is not in (0, 1].
-    bool set_level(double level) noexcept;
 
     // Returns true when the index insert of a write to `key` at `ts`, whose padded frame size is
     // `padded_size`, would add to the padded live record bytes: the write of a key that `index`
@@ -100,12 +144,6 @@ private:
     // Counts a write that the space level rejects, and logs a warning when the shard starts to
     // reject writes.
     void note_rejected() noexcept;
-
-    // Logs that the shard accepts writes again when the live records are under the limit by 1% of
-    // the usable capacity, or by a tenth of the limit when that is less, so that a shard at the
-    // limit does not log for each write.
-    // The caller must call it only when the shard rejected a write for space before.
-    void check_under_level() noexcept;
 };
 
 } // namespace replica::logstor
