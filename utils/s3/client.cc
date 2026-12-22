@@ -1485,10 +1485,11 @@ static void maybe_inject_upload_part_failure(uint64_t part_number) {
 }
 
 future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
-    auto mpu = co_await claim_unit(_client->_mpus_sem, _as);
-
+    // The slot is taken first, so that finalize_upload() sees a part that any failure below lost.
     unsigned part_number = _part_etags.size();
     _part_etags.emplace_back();
+    auto mpu = co_await claim_unit(_client->_mpus_sem, _as);
+
     s3l.trace("PUT part {} {} bytes in {} buffers (upload id {})", part_number, bufs.size(), bufs.buffers().size(), _upload_id);
     auto req = http::request::make("PUT", _client->_host, _object_name);
     auto size = bufs.size();
