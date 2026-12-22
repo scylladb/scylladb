@@ -2237,3 +2237,76 @@ async def test_shard_over_memory_level_rejects_new_keys(manager: ScyllaClusterMa
         # The truncate measures the logstor memory, so the first write after it passes.
         await cql.run_async(f"TRUNCATE {ks}.test")
         assert await write_new_key()
+
+
+# A level this low is under the live records and under the logstor memory of a node that has a
+# logstor table with keys.
+lowest_level = "0.000000001"
+
+
+async def test_restarted_node_has_its_stored_space_level_at_recovery(manager: ScyllaClusterManager):
+    """
+    Check a node that restarts with a space level in cluster config that is under the live records
+    on its disk: the node has the stored level when logstor recovery ends. So the node logs the
+    warning of recovery, and it rejects a new key at its first write with no second warning.
+    With the default level, the records of this test are far under the limit.
+    """
+    server = await manager.server_add(cmdline=['--smp=1'])
+    cql = manager.get_cql()
+    host_id = await manager.get_host_id(server.server_id)
+    log = await manager.server_open_log(server.server_id)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, 0)") for pk in range(100)])
+        await cql.run_async(f"ALTER NODE {host_id} WITH logstor_critical_disk_utilization_level = {lowest_level}")
+
+        await manager.server_stop_gracefully(server.server_id)
+        # The node already logged its warnings for the level before it stopped, so the test reads
+        # only the log of the new start.
+        mark = await log.mark()
+        await manager.server_start(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        await log.wait_for("Live records take .* after recovery", from_mark=mark, timeout=60)
+
+        with pytest.raises(WriteFailure, match=f"{host_id} \\(CRITICAL_DISK_UTILIZATION\\)") as failure:
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (1000, 0)")
+        assert "logstor store at" in str(failure.value), str(failure.value)
+        # An overwrite with a record of the same size adds no live records, so it passes.
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (0, 1)")
+        # The warning of recovery is the one warning of the shard for its rejections.
+        assert not await log.grep("Rejecting writes, because", from_mark=mark)
+
+
+async def test_restarted_node_has_its_memory_usage_before_logstor_starts(manager: ScyllaClusterManager):
+    """
+    Check a node that restarts with a memory level in cluster config that is under its logstor
+    memory: the node has the stored level before logstor recovery, and it gives the write admission
+    its logstor memory when recovery ends, not only at the first periodic measurement. So the node
+    logs the warning before logstor starts, which is before the node can receive a write.
+    """
+    server = await manager.server_add(cmdline=['--smp=1'])
+    cql = manager.get_cql()
+    host_id = await manager.get_host_id(server.server_id)
+    log = await manager.server_open_log(server.server_id)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, 0)") for pk in range(100)])
+        await cql.run_async(f"ALTER NODE {host_id} WITH logstor_critical_memory_utilization_level = {lowest_level}")
+
+        await manager.server_stop_gracefully(server.server_id)
+        # The node already logged its warnings for the level before it stopped, so the test reads
+        # only the log of the new start.
+        mark = await log.mark()
+        await manager.server_start(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        warned, _ = await log.wait_for("Rejecting writes of new keys", from_mark=mark, timeout=60)
+        started, _ = await log.wait_for("Starting logstor", from_mark=mark, timeout=60)
+        assert warned < started, "the node logged the warning of the memory level only after logstor started"
+
+        with pytest.raises(WriteFailure, match=f"{host_id} \\(CRITICAL_DISK_UTILIZATION\\)") as failure:
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (1000, 0)")
+        assert "logstor memory at" in str(failure.value), str(failure.value)
+        # An overwrite adds no key to the index, so it passes.
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (0, 1)")
