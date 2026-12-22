@@ -4,6 +4,7 @@ target_sources(repair
     repair.cc
     row_level.cc
     hash_sketch.cc
+    row_hash_provider.cc
     incremental.cc)
 target_include_directories(repair
   PUBLIC

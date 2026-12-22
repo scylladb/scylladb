@@ -46,6 +46,7 @@
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/gossiper.hh"
 #include "repair/row_level.hh"
+#include "repair/row_hash_provider.hh"
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
 #include "service/migration_manager.hh"
@@ -4042,19 +4043,13 @@ private:
         return op_status::next_step;
     }
 
-    // Step B: Get missing rows from peer nodes so that local node contains all the rows
-    op_status get_missing_rows_from_follower_nodes(repair_meta& master) {
-        _rstate.check_in_abort_or_shutdown();
-        // `combined_hashes` contains the combined hashes for the
-        // `_working_row_buf`. Like `_row_buf`, `_working_row_buf` contains
-        // rows which are within the (_last_sync_boundary, _current_sync_boundary]
-        // By calling `get_combined_row_hash(_common_sync_boundary)`,
-        // all the nodes move the `_current_sync_boundary` to `_common_sync_boundary`,
-        // Rows within the (_last_sync_boundary, _current_sync_boundary] are
-        // moved from the `_row_buf` to `_working_row_buf`.
-        std::vector<repair_hash> combined_hashes;
-        combined_hashes.resize(master.all_nodes().size());
-        parallel_for_each(std::views::iota(size_t(0), master.all_nodes().size()), coroutine::lambda([&] (size_t idx) -> future<> {
+    // Runs the RPCs of a round's row_hash_provider, keeping the node states.
+    class round_peers final : public row_hash_peers {
+        row_level_repair& _repair;
+        repair_meta& _master;
+
+        // `idx` is an index into all_nodes(), where the master comes first.
+        future<repair_hash> ask_combined_hash(size_t idx) {
             // Request combined hashes from all nodes between (_last_sync_boundary, _current_sync_boundary]
             // Each node will
             // - Set `_current_sync_boundary` to `_common_sync_boundary`
@@ -4066,21 +4061,66 @@ private:
             // peers are identical, we think rows in the `_working_row_buff`
             // are identical, there is no need to transfer each and every
             // row hashes to the repair master.
-            auto& ns = master.all_nodes()[idx];
+            auto& ns = _master.all_nodes()[idx];
             ns.state = repair_state::get_combined_row_hash_started;
             try {
-                get_combined_row_hash_response resp = co_await master.get_combined_row_hash(_common_sync_boundary, ns.node, ns.shard);
-                master.all_nodes()[idx].state = repair_state::get_combined_row_hash_finished;
-                rlogger.debug("Calling master.get_combined_row_hash for node {}, got combined_hash={}", master.all_nodes()[idx].node, resp);
-                combined_hashes[idx]= std::move(resp);
+                get_combined_row_hash_response resp = co_await _master.get_combined_row_hash(_repair._common_sync_boundary, ns.node, ns.shard);
+                ns.state = repair_state::get_combined_row_hash_finished;
+                rlogger.debug("Calling master.get_combined_row_hash for node {}, got combined_hash={}", ns.node, resp);
+                co_return resp;
             } catch (...) {
-                auto ep = std::current_exception();
-                auto& node = master.all_nodes()[idx].node;
                 rlogger.warn("repair[{}]: get_combined_row_hash: got error from node={}, keyspace={}, table={}, range={}, error={}",
-                        _rstate.global_repair_id.uuid(), node, _rstate.get_keyspace(), _cf_name, _range, ep);
-                std::rethrow_exception(ep);
+                        _repair._rstate.global_repair_id.uuid(), ns.node, _repair._rstate.get_keyspace(), _repair._cf_name, _repair._range, std::current_exception());
+                throw;
             }
-        })).get();
+        }
+
+    public:
+        round_peers(row_level_repair& repair, repair_meta& master)
+            : _repair(repair)
+            , _master(master)
+        {}
+
+        future<repair_hash> get_own_combined_hash() override {
+            return ask_combined_hash(0);
+        }
+
+        future<repair_hash> get_combined_hash(unsigned node_idx) override {
+            return ask_combined_hash(node_idx + 1);
+        }
+
+        future<repair_hash_set> get_full_row_hashes(unsigned node_idx) override {
+            // Ask the peer to send the full list hashes in the working row buf.
+            auto& ns = _master.all_nodes()[node_idx + 1];
+            const auto& node = _repair._all_live_peer_nodes[node_idx];
+            repair_hash_set hashes;
+            if (_master.use_rpc_stream()) {
+                ns.state = repair_state::get_full_row_hashes_with_rpc_stream_started;
+                hashes = co_await _master.get_full_row_hashes_with_rpc_stream(node, node_idx, ns.shard);
+                ns.state = repair_state::get_full_row_hashes_with_rpc_stream_finished;
+            } else {
+                ns.state = repair_state::get_full_row_hashes_started;
+                hashes = co_await _master.get_full_row_hashes(node, ns.shard);
+                ns.state = repair_state::get_full_row_hashes_finished;
+            }
+            co_return hashes;
+        }
+    };
+
+    // Step B: Get missing rows from peer nodes so that local node contains all the rows
+    op_status get_missing_rows_from_follower_nodes(repair_meta& master) {
+        _rstate.check_in_abort_or_shutdown();
+        // `combined_hashes` contains the combined hashes for the
+        // `_working_row_buf`. Like `_row_buf`, `_working_row_buf` contains
+        // rows which are within the (_last_sync_boundary, _current_sync_boundary]
+        // By calling `get_combined_row_hash(_common_sync_boundary)`,
+        // all the nodes move the `_current_sync_boundary` to `_common_sync_boundary`,
+        // Rows within the (_last_sync_boundary, _current_sync_boundary] are
+        // moved from the `_row_buf` to `_working_row_buf`.
+        round_peers peers(*this, master);
+        row_hash_provider provider(peers, _all_live_peer_nodes);
+        provider.ask().get();
+        const auto& combined_hashes = provider.combined_hashes();
 
         // If all the peers has the same combined_hashes. This means they contain
         // the identical rows. So there is no need to sync for this sync boundary.
@@ -4139,16 +4179,7 @@ private:
 
             rlogger.debug("Before master.get_full_row_hashes for node {}, hash_sets={}",
                 node, master.peer_row_hash_sets(node_idx).size());
-            // Ask the peer to send the full list hashes in the working row buf.
-            if (master.use_rpc_stream()) {
-                ns.state = repair_state::get_full_row_hashes_with_rpc_stream_started;
-                master.peer_row_hash_sets(node_idx) = master.get_full_row_hashes_with_rpc_stream(node, node_idx, dst_cpu_id).get();
-                ns.state = repair_state::get_full_row_hashes_with_rpc_stream_finished;
-            } else {
-                ns.state = repair_state::get_full_row_hashes_started;
-                master.peer_row_hash_sets(node_idx) = master.get_full_row_hashes(node, dst_cpu_id).get();
-                ns.state = repair_state::get_full_row_hashes_finished;
-            }
+            provider.get_row_hashes(node_idx, master.peer_row_hash_sets(node_idx)).get();
             rlogger.debug("After master.get_full_row_hashes for node {}, hash_sets={}",
                 node, master.peer_row_hash_sets(node_idx).size());
 

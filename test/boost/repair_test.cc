@@ -11,6 +11,7 @@
 #include "repair/hash.hh"
 #include "repair/hash_sketch.hh"
 #include "repair/row.hh"
+#include "repair/row_hash_provider.hh"
 #include "repair/writer.hh"
 #include "repair/reader.hh"
 #include "repair/row_level.hh"
@@ -488,6 +489,74 @@ SEASTAR_TEST_CASE(test_row_hash_sketch_rejects_malformed) {
     }
     BOOST_REQUIRE(!co_await repair_hash_sketch::decode(std::move(bad)));
     co_return;
+}
+
+// Followers of a round whose rows are given as sets of hashes.
+class fake_row_hash_peers : public row_hash_peers {
+public:
+    repair_hash_set master;
+    std::vector<repair_hash_set> followers;
+    host_id_vector_replica_set ids;
+    // Full lists sent, per follower.
+    std::vector<int> lists;
+
+    explicit fake_row_hash_peers(size_t nr_followers)
+        : followers(nr_followers)
+        , lists(nr_followers)
+    {
+        for (size_t i = 0; i < nr_followers; ++i) {
+            ids.push_back(locator::host_id::create_random_id());
+        }
+    }
+
+    static repair_hash combine(const repair_hash_set& rows) {
+        repair_hash combined;
+        for (auto& h : rows) {
+            combined.add(h);
+        }
+        return combined;
+    }
+
+    future<repair_hash> get_own_combined_hash() override {
+        co_return combine(master);
+    }
+
+    future<repair_hash> get_combined_hash(unsigned node_idx) override {
+        co_await yield();
+        co_return combine(followers[node_idx]);
+    }
+
+    future<repair_hash_set> get_full_row_hashes(unsigned node_idx) override {
+        co_await yield();
+        ++lists[node_idx];
+        co_return followers[node_idx];
+    }
+};
+
+static void add_random_hashes(repair_hash_set& rows, size_t n, std::mt19937_64& rng) {
+    for (size_t i = 0; i < n; ++i) {
+        rows.emplace(rng());
+    }
+}
+
+// Without sketches the provider hands out every follower's combined hash and
+// full list.
+SEASTAR_TEST_CASE(test_row_hash_provider_full_lists) {
+    std::mt19937_64 rng(5);
+    fake_row_hash_peers peers(2);
+    add_random_hashes(peers.master, 100, rng);
+    peers.followers = {peers.master, peers.master};
+    add_random_hashes(peers.followers[1], 10, rng);
+    row_hash_provider provider(peers, peers.ids);
+    co_await provider.ask();
+    auto combined = std::vector<repair_hash>{peers.combine(peers.master), peers.combine(peers.followers[0]), peers.combine(peers.followers[1])};
+    BOOST_REQUIRE(provider.combined_hashes() == combined);
+    for (unsigned i = 0; i < 2; ++i) {
+        repair_hash_set rows;
+        co_await provider.get_row_hashes(i, rows);
+        BOOST_REQUIRE(rows == peers.followers[i]);
+        BOOST_REQUIRE_EQUAL(peers.lists[i], 1);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
