@@ -19,7 +19,8 @@
 #include "sstables/storage.hh"
 #include "dht/auto_refreshing_sharder.hh"
 
-future<std::vector<std::vector<minimal_sst_info>>> download_sstables(replica::table& table, const std::vector<sstables::shared_sstable>& sstables, std::string_view backup_id, logging::logger& logger) {
+future<std::vector<std::vector<minimal_sst_info>>> download_sstables(replica::table& table, const std::vector<sstables::shared_sstable>& sstables, std::string_view backup_id, logging::logger& logger,
+        bool reset_repaired_at) {
     std::vector<std::vector<minimal_sst_info>> downloaded(this_smp_shard_count());
     auto& sst_manager = table.get_sstables_manager();
     // One storage serves all the sstables, because clone_from() gets everything about
@@ -33,6 +34,7 @@ future<std::vector<std::vector<minimal_sst_info>>> download_sstables(replica::ta
         .backup_id = backup_id,
         .schema = table.schema(),
         .table_storage_handle = table.get_table_storage(),
+        .reset_repaired_at = reset_repaired_at,
     };
     // For now, tablet-aware restore doesn't need to mutate sstable level to 0
     // since we support only restoring to empty tables and so we can keep the sstable levels on backup.

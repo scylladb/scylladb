@@ -475,6 +475,9 @@ Dumps the content of the statistics component. It contains various metadata abou
 data component. In the SStable 3 format, this component is critical for parsing
 the data component.
 
+For an SStable on object storage, ``repaired_at`` can be stale: the ``repaired-at``
+attribute of the node's reference object overrides it.
+
 The content is dumped in JSON, using the following schema:
 
 .. code-block:: none
