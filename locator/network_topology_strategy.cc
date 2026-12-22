@@ -429,18 +429,20 @@ tablet_replica_set network_topology_strategy::add_tablets_in_racks(schema_ptr s,
 
     for (auto&& rack: racks_to_add) {
         host_id min_node;
-        double min_load = std::numeric_limits<double>::max();
+        std::pair<bool, double> min_key; // (excluded, load)
 
         for (auto&& node: dc_nodes.at(rack)) {
             if (!node.get().is_normal()) {
                 continue;
             }
             // Assume that if there was a diff to add a rack, we don't already have a replica
-            // in the target rack so all nodes in the rack are eligible.
+            // in the target rack so all nodes in the rack are eligible. Prioritize non-excluded
+            // nodes. Excluded ones remain a last resort, so that users can still create tables in
+            // a keyspace that lists a lost rack.
             // FIXME: pick based on storage utilization: https://github.com/scylladb/scylladb/issues/26366
-            auto node_load = load.get_real_avg_shard_load(node.get().host_id());
-            if (node_load < min_load) {
-                min_load = node_load;
+            auto key = std::pair(node.get().is_excluded(), load.get_real_avg_shard_load(node.get().host_id()));
+            if (!min_node || key < min_key) {
+                min_key = key;
                 min_node = node.get().host_id();
             }
         }
@@ -454,7 +456,7 @@ tablet_replica_set network_topology_strategy::add_tablets_in_racks(schema_ptr s,
         new_replicas.push_back(new_replica);
 
         tablet_logger.trace("add_tablet_in_rack {}.{} tablet_id={} dc={} rack={} load={} new_replica={}",
-                            s->ks_name(), s->cf_name(), tb.id, dc, rack, min_load, new_replica);
+                            s->ks_name(), s->cf_name(), tb.id, dc, rack, min_key.second, new_replica);
     }
     return new_replicas;
 }
