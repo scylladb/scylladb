@@ -23,6 +23,7 @@
 #include <fmt/ranges.h>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
+#include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/log.hh"
 #include "test/lib/simple_schema.hh"
@@ -58,6 +59,10 @@
 #include "service/migration_manager.hh"
 #include "service/strong_consistency/coordinator.hh"
 #include "service/strong_consistency/groups_manager.hh"
+#include "service/strong_consistency/state_machine.hh"
+#include "serializer_impl.hh"
+#include "idl/strong_consistency/state_machine.dist.hh"
+#include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "gms/gossiper.hh"
 
 #include <boost/regex.hpp>
@@ -10900,6 +10905,73 @@ SEASTAR_THREAD_TEST_CASE(test_stepdown_leaders_during_raft_group_restart) {
         write_on_home();
     }, std::move(cfg)).get();
 #endif
+}
+
+// A split renumbers the tablets, while a raft group which is already running lives on. A truncate
+// which the group applies after that must drop the data of the tablet the group serves now, and
+// not of the one whose id the group started with.
+SEASTAR_THREAD_TEST_CASE(test_truncate_by_raft_group_after_split) {
+    auto cfg = strongly_consistent_tablet_cql_test_config();
+    cfg.strongly_consistent_tables = true;
+    cfg.initial_tablets = 1;
+
+    do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("create table ks.cf (pk int primary key, v int)").get();
+        // The first tablet goes to shard 0, so everything below can run here.
+        BOOST_REQUIRE_EQUAL(shard_of(e, tablet_id(0)), this_shard_id());
+
+        auto& cf = e.local_db().find_column_family("ks", "cf");
+        const auto table = cf.schema()->id();
+        const auto& old_tmap = e.local_db().get_token_metadata().tablets().get_tablet_map(table);
+        const auto tinfo = old_tmap.get_tablet_info(tablet_id(0));
+        const auto gid = old_tmap.get_tablet_raft_info(tablet_id(0)).group_id;
+
+        // Split by hand, since the load balancer does not split strongly consistent tables. A real
+        // split gives both halves new groups, which start while the table still has one tablet.
+        // Here the right half keeps the group of the old tablet: it also starts with tablet 0 and
+        // ends up serving tablet 1.
+        cf.split_all_storage_groups(tasks::make_empty_task_info()).get();
+        abort_source as;
+        {
+            auto guard = e.get_raft_group0_client().start_operation(as).get();
+            mutate_tablets(e, guard, [&] (tablet_metadata& tmeta) {
+                tablet_map tmap(2, true /* with_raft_info */);
+                tmap.set_tablet(tablet_id(0), tinfo);
+                tmap.set_tablet(tablet_id(1), tinfo);
+                tmap.set_tablet_raft_info(tablet_id(0), tablet_raft_info{raft::group_id(utils::UUID_gen::get_time_UUID())});
+                tmap.set_tablet_raft_info(tablet_id(1), tablet_raft_info{gid});
+                tmeta.set_tablet_map(table, std::move(tmap));
+                return make_ready_future<>();
+            });
+            e.get_storage_service().local().update_tablet_metadata({}).get();
+        }
+
+        // The token of 1 is in the left half of the ring, the token of 3 is in the right one.
+        for (int pk : {1, 3}) {
+            e.execute_cql(format("insert into ks.cf (pk, v) values ({}, 0)", pk),
+                    std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>{})).get();
+        }
+
+        {
+            const auto& [coordinator, holder] = e.local_qp().acquire_strongly_consistent_coordinator();
+            auto srv = coordinator.get().get_groups_manager().acquire_server(table, gid, as).get();
+            raft::command cmd;
+            ser::serialize(cmd, strong_consistency::raft_command{.change = strong_consistency::truncate_command{
+                .truncated_at = api::new_timestamp(),
+                .request_id = utils::UUID_gen::get_time_UUID(),
+            }});
+            srv.server().add_entry(std::move(cmd), raft::wait_type::applied, &as).get();
+        }
+
+        // At QUORUM, because the write of 1 may be committed but not applied yet, and a read at
+        // ONE would not wait for that.
+        const auto select = [&] (int pk) {
+            return e.execute_cql(format("select v from ks.cf where pk = {}", pk),
+                    std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>{})).get();
+        };
+        assert_that(select(1)).is_rows().with_size(1);
+        assert_that(select(3)).is_rows().is_empty();
+    }, std::move(cfg)).get();
 }
 
 // Verifies that load_stats::operator+= correctly invalidates
