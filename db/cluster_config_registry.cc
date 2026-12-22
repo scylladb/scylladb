@@ -250,6 +250,13 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    // Read by the repair master only: a follower answers a sketch request whatever the value.
+    option{
+        .name = option_name::enable_repair_row_hash_sketch,
+        .description = "Let row-level repair exchange sketches of row hashes instead of full row hash lists. Set false to fall back to full lists",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = true,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

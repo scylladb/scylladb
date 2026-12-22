@@ -213,6 +213,8 @@ struct row_level_repair_metrics {
     uint64_t inc_sst_skipped_bytes{0};
     uint64_t inc_sst_read_bytes{0};
     uint64_t tablet_time_ms{0};
+    uint64_t rx_sketch_cells_nr{0};
+    repair_sketch_counters sketch;
     row_level_repair_metrics() {
         namespace sm = seastar::metrics;
         _metrics.add_group("repair", {
@@ -238,6 +240,16 @@ struct row_level_repair_metrics {
                             sm::description("Total number of bytes read from sstables for incremental repair on this shard.")),
             sm::make_counter("tablet_time_ms", tablet_time_ms,
                             sm::description("Time spent on tablet repair on this shard in milliseconds.")),
+            sm::make_counter("rx_sketch_cells_nr", rx_sketch_cells_nr,
+                            sm::description("Total number of row hash sketch cells received on this shard.")),
+            sm::make_counter("sketch_decoded_nr", sketch.decoded_nr,
+                            sm::description("Total number of row hash sketches decoded on this shard, each replacing a full row hash list.")),
+            sm::make_counter("sketch_fallback_nr", sketch.fallback_nr,
+                            sm::description("Total number of row hash sketches that did not decode on this shard, each followed by a full row hash list.")),
+            sm::make_counter("sketch_declined_nr", sketch.declined_nr,
+                            sm::description("Total number of times a follower differing from the master sent no sketch because it would cost more than its row hash list.")),
+            sm::make_counter("sketch_in_sync_nr", sketch.in_sync_nr,
+                            sm::description("Total number of times a follower matched the master's combined hash and sent no sketch.")),
         });
     }
 };
@@ -2468,6 +2480,48 @@ public:
         co_return resp;
     }
 
+    // RPC API
+    future<repair_sketch_response>
+    get_combined_row_hash_and_sketch(std::optional<repair_sync_boundary> common_sync_boundary, locator::host_id remote_node, shard_id dst_cpu_id, repair_sketch_request request) {
+        auto resp = co_await ser::repair_rpc_verbs::send_repair_get_combined_row_hash_and_sketch(&_messaging, remote_node,
+                _repair_meta_id, common_sync_boundary, dst_cpu_id, request);
+        stats().rpc_call_nr++;
+        stats().rx_hashes_nr++;
+        _metrics.rx_hashes_nr++;
+        if (resp.sketch) {
+            _metrics.rx_sketch_cells_nr += resp.sketch->cells();
+        }
+        co_return resp;
+    }
+
+    // RPC handler
+    future<repair_sketch_response>
+    get_combined_row_hash_and_sketch_handler(std::optional<repair_sync_boundary> common_sync_boundary, repair_sketch_request request) {
+        auto gate_held = _gate.hold();
+        repair_sketch_response resp{co_await get_combined_row_hash_handler(std::move(common_sync_boundary))};
+        // A request sized from a history that is too large for these rows still gets
+        // the smallest sketch: it decodes a small difference and measures a large one.
+        const auto cells = sketch_is_worth(request.cells) ? request.cells : repair_sketch_min_cells;
+        if (resp.hash != request.master_hash && sketch_is_worth(cells)) {
+            resp.sketch = co_await working_row_sketch(cells);
+        }
+        co_return resp;
+    }
+
+    // A sketch is sent only when it is smaller than the row hash list it replaces.
+    bool sketch_is_worth(uint32_t cells) const {
+        return cells && repair_hash_sketch::bytes(cells) < _working_row_buf.size() * sizeof(uint64_t);
+    }
+
+    future<repair_hash_sketch> working_row_sketch(size_t cells) {
+        auto sketch = repair_hash_sketch::with_cells(cells);
+        for (auto& r : _working_row_buf) {
+            sketch.add(r.hash().hash);
+            co_await coroutine::maybe_yield();
+        }
+        co_return sketch;
+    }
+
     // RPC handler
     future<get_combined_row_hash_response>
     get_combined_row_hash_handler(std::optional<repair_sync_boundary> common_sync_boundary) {
@@ -3408,6 +3462,18 @@ bool repair_service::discard_unreplayed_hints_enabled() const {
     return _cluster_config.local().resolve_boolean_config(*option, {});
 }
 
+bool repair_service::row_hash_sketch_enabled() const {
+    if (!_db.local().features().repair_row_hash_sketch) {
+        return false;
+    }
+    const auto name = db::cluster_config_registry::option_name::enable_repair_row_hash_sketch;
+    const auto* option = db::cluster_config_registry::find(name);
+    if (!option) {
+        on_internal_error(rlogger, format("{} is not a registered cluster config option", name));
+    }
+    return _cluster_config.local().resolve_boolean_config(*option, {});
+}
+
 future<repair_flush_hints_batchlog_response> repair_service::repair_flush_hints_batchlog_handler(gms::inet_address from, repair_flush_hints_batchlog_request req) {
     if (this_shard_id() != 0) {
         co_return co_await container().invoke_on(0, [&] (auto& rs) {
@@ -3615,6 +3681,22 @@ future<> repair_service::init_ms_handlers() {
             _metrics.tx_hashes_nr++;
             rm->set_repair_state_for_local_node(repair_state::get_combined_row_hash_started);
             return rm->get_combined_row_hash_handler(std::move(common_sync_boundary)).then([rm] (get_combined_row_hash_response resp) {
+                rm->set_repair_state_for_local_node(repair_state::get_combined_row_hash_finished);
+                return resp;
+            });
+        });
+    });
+    ser::repair_rpc_verbs::register_repair_get_combined_row_hash_and_sketch(&ms, [this] (const rpc::client_info& cinfo, uint32_t repair_meta_id,
+            std::optional<repair_sync_boundary> common_sync_boundary, shard_id dst_cpu_id, repair_sketch_request request) {
+        auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
+        auto shard = get_dst_shard_id(src_cpu_id, dst_cpu_id);
+        auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+        return container().invoke_on(shard, [from, repair_meta_id, request,
+                common_sync_boundary = std::move(common_sync_boundary)] (repair_service& local_repair) mutable {
+            auto rm = local_repair.get_repair_meta(from, repair_meta_id);
+            _metrics.tx_hashes_nr++;
+            rm->set_repair_state_for_local_node(repair_state::get_combined_row_hash_started);
+            return rm->get_combined_row_hash_and_sketch_handler(std::move(common_sync_boundary), request).then([rm] (repair_sketch_response resp) {
                 rm->set_repair_state_for_local_node(repair_state::get_combined_row_hash_finished);
                 return resp;
             });
@@ -4049,7 +4131,8 @@ private:
         repair_meta& _master;
 
         // `idx` is an index into all_nodes(), where the master comes first.
-        future<repair_hash> ask_combined_hash(size_t idx) {
+        // With a request the follower's sketch comes along.
+        future<repair_sketch_response> ask_combined_hash(size_t idx, std::optional<repair_sketch_request> request = std::nullopt) {
             // Request combined hashes from all nodes between (_last_sync_boundary, _current_sync_boundary]
             // Each node will
             // - Set `_current_sync_boundary` to `_common_sync_boundary`
@@ -4064,9 +4147,14 @@ private:
             auto& ns = _master.all_nodes()[idx];
             ns.state = repair_state::get_combined_row_hash_started;
             try {
-                get_combined_row_hash_response resp = co_await _master.get_combined_row_hash(_repair._common_sync_boundary, ns.node, ns.shard);
+                repair_sketch_response resp;
+                if (request) {
+                    resp = co_await _master.get_combined_row_hash_and_sketch(_repair._common_sync_boundary, ns.node, ns.shard, *request);
+                } else {
+                    resp.hash = co_await _master.get_combined_row_hash(_repair._common_sync_boundary, ns.node, ns.shard);
+                }
                 ns.state = repair_state::get_combined_row_hash_finished;
-                rlogger.debug("Calling master.get_combined_row_hash for node {}, got combined_hash={}", ns.node, resp);
+                rlogger.debug("Calling master.get_combined_row_hash for node {}, got combined_hash={}", ns.node, resp.hash);
                 co_return resp;
             } catch (...) {
                 rlogger.warn("repair[{}]: get_combined_row_hash: got error from node={}, keyspace={}, table={}, range={}, error={}",
@@ -4082,11 +4170,19 @@ private:
         {}
 
         future<repair_hash> get_own_combined_hash() override {
-            return ask_combined_hash(0);
+            co_return (co_await ask_combined_hash(0)).hash;
         }
 
         future<repair_hash> get_combined_hash(unsigned node_idx) override {
-            return ask_combined_hash(node_idx + 1);
+            co_return (co_await ask_combined_hash(node_idx + 1)).hash;
+        }
+
+        future<repair_sketch_response> get_combined_hash_and_sketch(unsigned node_idx, repair_sketch_request request) override {
+            return ask_combined_hash(node_idx + 1, request);
+        }
+
+        future<repair_hash_set> get_own_row_hashes() override {
+            return _master.working_row_hashes();
         }
 
         future<repair_hash_set> get_full_row_hashes(unsigned node_idx) override {
@@ -4105,6 +4201,10 @@ private:
             }
             co_return hashes;
         }
+
+        void check_abort() override {
+            _repair._rstate.check_in_abort_or_shutdown();
+        }
     };
 
     // Step B: Get missing rows from peer nodes so that local node contains all the rows
@@ -4118,7 +4218,11 @@ private:
         // Rows within the (_last_sync_boundary, _current_sync_boundary] are
         // moved from the `_row_buf` to `_working_row_buf`.
         round_peers peers(*this, master);
-        row_hash_provider provider(peers, _all_live_peer_nodes);
+        std::optional<row_hash_provider::sketch_params> sketch_params;
+        if (_rstate.rs.row_hash_sketch_enabled()) {
+            sketch_params.emplace(_table_id, master.myhostid(), _rstate.rs.sketch_history(), _metrics.sketch);
+        }
+        row_hash_provider provider(peers, _all_live_peer_nodes, std::move(sketch_params));
         provider.ask().get();
         const auto& combined_hashes = provider.combined_hashes();
 
@@ -4134,6 +4238,9 @@ private:
         }
 
         master.reset_peer_row_hash_sets();
+        // Before any row is pulled below: the sketches are decoded against the master's
+        // rows as they were when the combined hashes were taken.
+        provider.recover().get();
         // Note: We can not work on _all_live_peer_nodes in parallel,
         // because syncing with _all_live_peer_nodes in serial avoids
         // getting the same rows from more than one peers.
@@ -4174,6 +4281,7 @@ private:
                     master.get_row_diff_and_update_peer_row_hash_sets(node, node_idx, dst_cpu_id);
                     ns.state = repair_state::get_row_diff_and_update_peer_row_hash_sets_finished;
                 }
+                provider.pulled_all_rows(node_idx, master.peer_row_hash_sets(node_idx).size());
                 continue;
             }
 

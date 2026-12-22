@@ -491,7 +491,96 @@ SEASTAR_TEST_CASE(test_row_hash_sketch_rejects_malformed) {
     co_return;
 }
 
-// Followers of a round whose rows are given as sets of hashes.
+// Rebuilding a peer's set from its sketch: exact across a range of differences,
+// and rejected on a wrong combined hash.
+SEASTAR_TEST_CASE(test_decode_peer_row_hashes) {
+    std::mt19937_64 rng(3);
+    for (size_t d : {0, 1, 10, 100, 1000}) {
+        for (int trial = 0; trial < 5; ++trial) {
+            std::vector<repair_hash> rows;
+            for (int i = 0; i < 5000; ++i) {
+                rows.emplace_back(rng());
+            }
+            repair_hash_set reference(rows.begin(), rows.end());
+            repair_hash_set peer = reference;
+            for (size_t i = 0; i < d; ++i) {
+                if (i % 2) {
+                    peer.emplace(rng());
+                } else {
+                    peer.erase(rows[rng() % rows.size()]);
+                }
+            }
+            auto sketch = repair_hash_sketch::with_cells(std::max<size_t>(256, 2 * d));
+            repair_hash combined;
+            for (auto& h : peer) {
+                sketch.add(h.hash);
+                combined.add(h);
+            }
+            auto wrong = combined;
+            wrong.add(repair_hash(1));
+            BOOST_REQUIRE(!co_await decode_peer_row_hashes(reference, sketch, wrong));
+            size_t est = 0;
+            auto decoded = co_await decode_peer_row_hashes(reference, std::move(sketch), combined, &est);
+            BOOST_REQUIRE(decoded);
+            BOOST_REQUIRE(decoded->hashes == peer);
+            size_t expected = 0;
+            for (auto& h : reference) {
+                expected += !peer.contains(h);
+            }
+            for (auto& h : peer) {
+                expected += !reference.contains(h);
+            }
+            BOOST_REQUIRE_EQUAL(decoded->diff_size, expected);
+            if (d >= 100) {
+                BOOST_REQUIRE_GT(est, expected * 7 / 10);
+                BOOST_REQUIRE_LT(est, expected * 13 / 10);
+            }
+        }
+    }
+    // Malformed, and a difference far larger than the sketch.
+    repair_hash_set reference;
+    auto bad = repair_hash_sketch::with_cells(256);
+    bad.key_sums.pop_back();
+    BOOST_REQUIRE(!co_await decode_peer_row_hashes(reference, std::move(bad), repair_hash()));
+    auto small = repair_hash_sketch::with_cells(256);
+    repair_hash combined;
+    for (int i = 0; i < 2000; ++i) {
+        repair_hash h(rng());
+        small.add(h.hash);
+        combined.add(h);
+    }
+    size_t est = 0;
+    BOOST_REQUIRE(!co_await decode_peer_row_hashes(reference, std::move(small), combined, &est));
+    BOOST_REQUIRE_GT(est, 1400u);
+    BOOST_REQUIRE_LT(est, 2600u);
+}
+
+// The size a history asks for is 1.5 cells per hash of its largest difference,
+// in whole multiples of the smallest sketch, so that it folds to that one.
+SEASTAR_TEST_CASE(test_row_hash_sketch_history_cells) {
+    repair_sketch_history::pair_history h;
+    BOOST_REQUIRE(!h.known());
+    h.record(0);
+    BOOST_REQUIRE(h.known());
+    BOOST_REQUIRE_EQUAL(h.cells(), 256);
+    h.record(500);
+    BOOST_REQUIRE_EQUAL(h.cells(), 768);
+    h.record(10);
+    BOOST_REQUIRE_EQUAL(h.cells(), 768);
+    h.record(512);
+    BOOST_REQUIRE_EQUAL(h.cells(), 768);
+    h.record(513);
+    BOOST_REQUIRE_EQUAL(h.cells(), 1024);
+    // The largest difference leaves after four more rounds.
+    for (int i = 0; i < 4; ++i) {
+        h.record(1);
+    }
+    BOOST_REQUIRE_EQUAL(h.cells(), 256);
+    co_return;
+}
+
+// Followers of a round whose rows are given as sets of hashes. They answer sketch
+// requests as repair_meta does, except where a test asks for something else.
 class fake_row_hash_peers : public row_hash_peers {
 public:
     repair_hash_set master;
@@ -499,6 +588,11 @@ public:
     host_id_vector_replica_set ids;
     // Full lists sent, per follower.
     std::vector<int> lists;
+    // Followers that send no sketch, or one with a missing cell.
+    std::set<unsigned> declining;
+    std::set<unsigned> malformed;
+    // check_abort() throws once this many calls have passed.
+    int checks_before_abort = std::numeric_limits<int>::max();
 
     explicit fake_row_hash_peers(size_t nr_followers)
         : followers(nr_followers)
@@ -517,8 +611,39 @@ public:
         return combined;
     }
 
+    static repair_hash_sketch sketch_of(const repair_hash_set& rows, size_t cells) {
+        auto sketch = repair_hash_sketch::with_cells(cells);
+        for (auto& h : rows) {
+            sketch.add(h.hash);
+        }
+        return sketch;
+    }
+
     future<repair_hash> get_own_combined_hash() override {
         co_return combine(master);
+    }
+
+    future<repair_hash_set> get_own_row_hashes() override {
+        co_return master;
+    }
+
+    future<repair_sketch_response> get_combined_hash_and_sketch(unsigned node_idx, repair_sketch_request request) override {
+        co_await yield();
+        BOOST_REQUIRE(request.master_hash == combine(master));
+        repair_sketch_response resp{combine(followers[node_idx])};
+        if (resp.hash != request.master_hash && !declining.contains(node_idx)) {
+            resp.sketch = sketch_of(followers[node_idx], request.cells);
+            if (malformed.contains(node_idx)) {
+                resp.sketch->key_sums.pop_back();
+            }
+        }
+        co_return resp;
+    }
+
+    void check_abort() override {
+        if (checks_before_abort-- <= 0) {
+            throw abort_requested_exception();
+        }
     }
 
     future<repair_hash> get_combined_hash(unsigned node_idx) override {
@@ -530,6 +655,38 @@ public:
         co_await yield();
         ++lists[node_idx];
         co_return followers[node_idx];
+    }
+};
+
+// The rows of a round's followers and what is kept across rounds.
+struct row_hash_provider_env {
+    fake_row_hash_peers peers;
+    table_id table = table_id(utils::make_random_uuid());
+    locator::host_id master_id = locator::host_id::create_random_id();
+    repair_sketch_history history;
+    repair_sketch_counters counters;
+
+    explicit row_hash_provider_env(size_t nr_followers)
+        : peers(nr_followers)
+    {}
+
+    row_hash_provider make_provider() {
+        return row_hash_provider(peers, peers.ids, row_hash_provider::sketch_params{table, master_id, history, counters});
+    }
+
+    // Runs a round, which must find every follower's rows and stream a list from
+    // the followers in `lists` only.
+    future<> run(std::set<unsigned> lists) {
+        std::ranges::fill(peers.lists, 0);
+        auto provider = make_provider();
+        co_await provider.ask();
+        co_await provider.recover();
+        std::vector<repair_hash_set> rows(peers.followers.size());
+        for (unsigned i = 0; i < rows.size(); ++i) {
+            co_await provider.get_row_hashes(i, rows[i]);
+            BOOST_REQUIRE(rows[i] == peers.followers[i]);
+            BOOST_REQUIRE_EQUAL(peers.lists[i], lists.contains(i));
+        }
     }
 };
 
@@ -557,6 +714,48 @@ SEASTAR_TEST_CASE(test_row_hash_provider_full_lists) {
         BOOST_REQUIRE(rows == peers.followers[i]);
         BOOST_REQUIRE_EQUAL(peers.lists[i], 1);
     }
+}
+
+// Followers that decode, match the master, decline and send a malformed sketch:
+// only the last two stream their list.
+SEASTAR_TEST_CASE(test_row_hash_provider_sketches) {
+    std::mt19937_64 rng(6);
+    row_hash_provider_env env(4);
+    add_random_hashes(env.peers.master, 5000, rng);
+    for (unsigned i = 0; i < 4; ++i) {
+        env.peers.followers[i] = env.peers.master;
+        if (i != 1) {
+            add_random_hashes(env.peers.followers[i], 20, rng);
+            env.peers.followers[i].erase(env.peers.followers[i].begin());
+        }
+    }
+    env.peers.declining = {2};
+    env.peers.malformed = {3};
+    co_await env.run({2, 3});
+    BOOST_REQUIRE_EQUAL(env.counters.decoded_nr, 1);
+    BOOST_REQUIRE_EQUAL(env.counters.in_sync_nr, 1);
+    BOOST_REQUIRE_EQUAL(env.counters.declined_nr, 1);
+    BOOST_REQUIRE_EQUAL(env.counters.fallback_nr, 1);
+    // The differences were recorded whichever way they were measured, and none
+    // for the follower that matched.
+    for (unsigned i = 0; i < 4; ++i) {
+        BOOST_REQUIRE_EQUAL(env.history.cells(env.table, env.peers.ids[i], env.master_id).has_value(), i != 1);
+    }
+}
+
+// An abort during recovery stops it.
+SEASTAR_TEST_CASE(test_row_hash_provider_abort) {
+    std::mt19937_64 rng(7);
+    row_hash_provider_env env(2);
+    add_random_hashes(env.peers.master, 5000, rng);
+    env.peers.followers = {env.peers.master, env.peers.master};
+    add_random_hashes(env.peers.followers[0], 20, rng);
+    add_random_hashes(env.peers.followers[1], 20, rng);
+    env.peers.checks_before_abort = 1;
+    auto provider = env.make_provider();
+    co_await provider.ask();
+    BOOST_REQUIRE_THROW(co_await provider.recover(), abort_requested_exception);
+    BOOST_REQUIRE_EQUAL(env.counters.decoded_nr, 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

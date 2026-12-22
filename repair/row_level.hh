@@ -13,6 +13,7 @@
 #include "gms/inet_address.hh"
 #include "node_ops/node_ops_ctl.hh"
 #include "repair/repair.hh"
+#include "repair/sketch_history.hh"
 #include "repair/task_manager_module.hh"
 #include "service/tablet_operation.hh"
 #include "service/topology_guard.hh"
@@ -114,6 +115,14 @@ struct repair_task_progress {
 
 class repair_service : public seastar::peering_sharded_service<repair_service> {
 public:
+    // Sizes the sketches of the next rounds. Kept for the process lifetime.
+    repair_sketch_history& sketch_history() {
+        return _sketch_history;
+    }
+    // Whether a master may ask for sketches: every node supports the verbs and the
+    // enable_repair_row_hash_sketch cluster config option is on.
+    bool row_hash_sketch_enabled() const;
+
     struct config {
         utils::updateable_value<bool> enable_small_table_optimization_for_rbno = utils::updateable_value<bool>(true);
         utils::updateable_value<uint64_t> small_table_optimization_for_rbno_max_table_size = utils::updateable_value<uint64_t>(1073741824);
@@ -125,6 +134,7 @@ public:
     };
 
 private:
+    repair_sketch_history _sketch_history;
     sharded<service::topology_state_machine>& _tsm;
     sharded<gms::gossiper>& _gossiper;
     netw::messaging_service& _messaging;

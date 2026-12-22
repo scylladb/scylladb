@@ -226,8 +226,9 @@ enum class messaging_verb : int32_t {
     SYNC_RAFT_GROUP_CONFIG = 95,
     TRUNCATE_STRONGLY_CONSISTENT_TABLET = 96,
     CLEAR_SNAPSHOT_DIRECTORY = 97,
+    REPAIR_GET_COMBINED_ROW_HASH_AND_SKETCH = 98,
 
-    LAST = 98,
+    LAST = 99,
 };
 
 } // namespace netw
