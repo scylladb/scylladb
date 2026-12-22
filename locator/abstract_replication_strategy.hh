@@ -393,6 +393,11 @@ private:
 
     friend class abstract_replication_strategy;
     friend class effective_replication_map_factory;
+protected:
+    // The factory this map is registered with. Valid only when is_registered().
+    effective_replication_map_factory& get_factory() const noexcept {
+        return *_factory;
+    }
 public:
     explicit static_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr, size_t replication_factor) noexcept
         : effective_replication_map(std::move(rs), std::move(tmptr), replication_factor)
@@ -476,8 +481,6 @@ private:
     ring_mapping _pending_endpoints;
     ring_mapping _read_endpoints;
     std::unordered_set<locator::host_id> _dirty_endpoints;
-    std::optional<factory_key> _factory_key = std::nullopt;
-    effective_replication_map_factory* _factory = nullptr;
 
     friend class abstract_replication_strategy;
     friend class effective_replication_map_factory;
@@ -544,26 +547,6 @@ private:
     future<dht::token_range_vector> do_get_ranges(noncopyable_function<stop_iteration(bool& add_range, const host_id& natural_endpoint)> consider_range_for_endpoint) const;
     host_id_vector_replica_set do_get_replicas(const token& tok, bool is_vnode) const;
     stop_iteration for_each_natural_endpoint_until(const token& vnode_tok, const noncopyable_function<stop_iteration(const host_id&)>& func) const;
-
-public:
-    static factory_key make_factory_key(const replication_strategy_ptr& rs, const token_metadata_ptr& tmptr);
-
-    const factory_key& get_factory_key() const noexcept {
-        return *_factory_key;
-    }
-
-    void set_factory(effective_replication_map_factory& factory, factory_key key) noexcept {
-        _factory = &factory;
-        _factory_key.emplace(std::move(key));
-    }
-
-    bool is_registered() const noexcept {
-        return _factory != nullptr;
-    }
-
-    void unregister() noexcept {
-        _factory = nullptr;
-    }
 };
 
 inline mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr, replication_map replication_map, ring_mapping pending_endpoints,
