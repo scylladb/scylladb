@@ -25,7 +25,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.cluster.util import wait_for_cql_and_get_hosts, get_replication, new_test_keyspace, new_test_table, reconnect_driver, get_topology_coordinator
 from test.pylib.object_storage import keyspace_options
-from test.pylib.rest_client import read_barrier, HTTPError
+from test.pylib.rest_client import inject_error, read_barrier, HTTPError
 from test.pylib.util import unique_name, wait_all, wait_for_view
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_count
 from test.pylib.repair import load_tablet_repair_time
@@ -3237,6 +3237,81 @@ async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager,
                                         topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
 
 
+async def run_cluster_backup_abort_and_retry(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
+                                             servers: list[ServerInfo]):
+    """
+    Helper. Aborts a backup while the second node, which is not the coordinator, waits before its
+    uploads. Then runs two backups of the same snapshot at the same time, and aborts one of them.
+    """
+    s, node = servers
+    prefix = unique_name('abort_')
+    injection = 'backup_task_pre_upload'
+    [snapshot_dir] = await local_snapshot_dirs(manager, [node], ks, snapshot_name)
+    files = set(os.listdir(snapshot_dir))
+    log = await manager.server_open_log(node.server_id)
+
+    async def start_backup(move_files: bool) -> str:
+        """Starts a backup, and returns when the node waits before the uploads."""
+        tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, [cluster_backup_location(s, object_storage, prefix)],
+                                                                     tables=[cf], move_files=move_files)
+        await manager.api.wait_for_injection_enter(node.ip_addr, injection)
+        return tid
+
+    async def abort_backup(tid: str):
+        """Aborts the backup. The injection ignores the abort, so the uploads that follow it must get the abort."""
+        mark = await log.mark()
+        await manager.api.abort_task(s.ip_addr, tid)
+        await log.wait_for('Stopping the uploads of the backup', from_mark=mark, timeout=60)
+
+    async def check_aborted(tid: str):
+        status = await manager.api.wait_task(s.ip_addr, tid)
+        assert status['state'] == 'failed', status
+        assert 'abort requested' in status['error'], status
+
+    # An SSTable gets its reference before its uploads.
+    generations = {f.split('-')[1] for f in files if f.endswith('TOC.txt')}
+    async def all_references():
+        refs = {k for k in bucket_objects(object_storage, f'{prefix}/') if '/refs/backups/' in k}
+        return refs if generations <= {os.path.basename(k) for k in refs} else None
+
+    async with inject_error(manager.api, node.ip_addr, injection):
+        tid = await start_backup(move_files=True)
+        refs = await wait_for(all_references, time.time() + 60, period=0.1)
+        await abort_backup(tid)
+    await check_aborted(tid)
+    # The node keeps the files of the SSTables that it did not upload.
+    assert set(os.listdir(snapshot_dir)) == files
+    backup = bucket_objects(object_storage, f'{prefix}/').keys()
+    assert not {os.path.basename(k) for k in backup} & files, "The node uploaded files after the abort"
+    assert refs <= backup, f"The abort deleted backup references: {sorted(refs - backup)}"
+
+    # Without move_files, so that no backup deletes files which the other backup still needs.
+    async with asyncio.TaskGroup() as tasks:
+        async with inject_error(manager.api, node.ip_addr, injection):
+            tid = await start_backup(move_files=False)
+            mark = await log.mark()
+            other = tasks.create_task(run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers))
+            await log.wait_for('Got backup request for snapshot', from_mark=mark, timeout=60)
+            await abort_backup(tid)
+        await check_aborted(tid)
+    # The other backup completes, and each of its SSTables has its backup reference.
+    expected_refs = backup_references(other.result(), prefix, snapshot_name)
+    missing = expected_refs - bucket_objects(object_storage, f'{prefix}/').keys()
+    assert not missing, f"The other backup has no reference: {sorted(missing)}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cluster_backup_abort(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that an abort of a cluster backup stops the uploads of a node that already got its upload
+    request. Then another backup of the same snapshot completes, also if a backup that runs at the
+    same time is aborted (SCYLLADB-7836).
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_abort_and_retry, object_storage), object_storage,
+                                        topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
+
+
 async def run_cluster_backup_with_stale_catalog_replica(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
                                                         servers: list[ServerInfo]):
     """
@@ -3899,10 +3974,8 @@ async def test_cluster_backup_holds_its_own_references(manager: ScyllaClusterMan
         await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
         manifest = await run_cluster_backup(object_storage, prefix, manager, tag, ks, cf, servers)
 
-        # 'me-{generation}-big-TOC.txt' gives the generation
         backup = bucket_objects(object_storage, f'{prefix}/')
-        expected_refs = {f"{prefix}/sstables/{sst['id']}/refs/backups/{tag}/{sst['toc_name'].split('-')[1]}" for sst in manifest['sstables']}
-        assert expected_refs
+        expected_refs = backup_references(manifest, prefix, tag)
         refs = {k for k in backup if '/refs/' in k}
         assert refs == expected_refs, f'Unexpected references of the backup: {sorted(refs ^ expected_refs)}'
 
@@ -3917,6 +3990,14 @@ async def test_cluster_backup_holds_its_own_references(manager: ScyllaClusterMan
             status = await manager.api.wait_task(server.ip_addr, tid)
             assert status is not None and status['state'] == 'done', f'Restore of the backup failed: {status}'
             await check_mutation_replicas(cql, manager, servers, keys, topology, logger, dst_ks, cf)
+
+
+def backup_references(manifest, prefix, tag):
+    '''The keys of the backup references of all SSTables in the manifest of the backup `tag`.'''
+    # 'me-{generation}-big-TOC.txt' gives the generation
+    refs = {f"{prefix}/sstables/{sst['id']}/refs/backups/{tag}/{sst['toc_name'].split('-')[1]}" for sst in manifest['sstables']}
+    assert refs, f'The manifest has no SSTable: {manifest}'
+    return refs
 
 
 def bucket_objects(object_storage, prefix=''):
