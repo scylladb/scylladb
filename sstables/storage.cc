@@ -997,11 +997,12 @@ static future<> collect_lister_entries(abstract_lister& lister, Container& entri
     }
 }
 
-future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid) {
+future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid,
+        seastar::abort_source* as) {
     object_storage_reference_names refs;
     try {
         auto refs_prefix = fmt::format("{}/{}/refs/", prefix, sid);
-        auto lister = client.make_object_lister(std::move(bucket), refs_prefix, [] (const std::filesystem::path&, const directory_entry&) { return true; });
+        auto lister = client.make_object_lister(std::move(bucket), refs_prefix, [] (const std::filesystem::path&, const directory_entry&) { return true; }, as);
         co_await with_closeable(std::move(lister), [&refs] (abstract_lister& lister) {
             return collect_lister_entries(lister, refs);
         });
@@ -1060,11 +1061,6 @@ sstring object_storage_snapshot_ref_name(std::string_view tag, generation_type g
 
 sstring object_storage_backup_ref_name(std::string_view backup_id, generation_type gen) {
     return fmt::format("refs/backups/{}/{}", backup_id, gen);
-}
-
-future<> delete_object_storage_snapshot_ref(object_storage_client& client, object_name ref_name) {
-    co_await client.delete_object(ref_name);
-    sstlog.debug("Deleted snapshot reference {}", ref_name.str());
 }
 
 future<> release_object_storage_snapshot_refs_by_listing(object_storage_client& client,
@@ -1133,21 +1129,36 @@ future<> delete_object_storage_components(object_storage_client& client, sstring
             all_possible_components(version), as, log_errors);
 }
 
-future<> release_object_storage_snapshot_ref(object_storage_client& client,
-        const data_dictionary::storage_options::object_storage& os,
-        std::string_view tag, const entry_descriptor& desc) {
+// Deletes the reference `ref_name` of an sstable, relative to "{prefix}/{sid}/", and the component
+// objects when no reference remains.
+static future<> release_object_storage_ref(object_storage_client& client, const data_dictionary::storage_options::object_storage& os,
+        sstring ref_name, const entry_descriptor& desc, seastar::abort_source* as) {
     if (!desc.sid) {
-        on_internal_error(sstlog, fmt::format("Cannot release snapshot reference of generation={}: no sstable_id", desc.generation));
+        on_internal_error(sstlog, fmt::format("Cannot release reference {} of generation={}: no sstable_id", ref_name, desc.generation));
     }
     auto sid = *desc.sid;
     auto prefix = object_storage_prefix(os);
-    co_await delete_object_storage_snapshot_ref(client,
-            object_name(sstring(os.bucket), prefix, sid, object_storage_snapshot_ref_name(tag, desc.generation)));
+    auto ref = object_name(sstring(os.bucket), prefix, sid, std::move(ref_name));
+    const auto ref_str = ref.str();
+    co_await client.delete_object(std::move(ref), as);
+    sstlog.debug("Deleted reference {}", ref_str);
 
-    auto refs = co_await list_object_storage_references(client, sstring(os.bucket), prefix, sid);
+    auto refs = co_await list_object_storage_references(client, sstring(os.bucket), prefix, sid, as);
     if (refs.empty()) {
-        co_await delete_object_storage_components(client, sstring(os.bucket), sstring(prefix), sid, desc.version);
+        co_await delete_object_storage_components(client, sstring(os.bucket), sstring(prefix), sid, desc.version, as);
     }
+}
+
+future<> release_object_storage_snapshot_ref(object_storage_client& client,
+        const data_dictionary::storage_options::object_storage& os,
+        std::string_view tag, const entry_descriptor& desc, seastar::abort_source* as) {
+    return release_object_storage_ref(client, os, object_storage_snapshot_ref_name(tag, desc.generation), desc, as);
+}
+
+future<> release_object_storage_backup_ref(object_storage_client& client,
+        const data_dictionary::storage_options::object_storage& os,
+        std::string_view backup_id, const entry_descriptor& desc, seastar::abort_source* as) {
+    return release_object_storage_ref(client, os, object_storage_backup_ref_name(backup_id, desc.generation), desc, as);
 }
 
 void object_storage_base::open(sstable& sst) {
@@ -1175,7 +1186,10 @@ future<file> object_storage_base::open_component(const sstable& sst, component_t
     if (type == component_type::TemporaryTOC) {
         type = component_type::TOC;
     }
-    return maybe_wrap_file(sst, type, flags, make_readable_file(make_object_name(sst, type)));
+    // Tests stop the open here, as a stalled endpoint stops a read. Only the abort source of the storage ends the stop.
+    co_await utils::get_local_injector().inject("object_storage_open_component_pause",
+            utils::wait_for_message(std::chrono::minutes(5), abort_source()));
+    co_return co_await maybe_wrap_file(sst, type, flags, make_readable_file(make_object_name(sst, type)));
 }
 
 static future<data_sink> maybe_wrap_sink(const sstable& sst, component_type type, data_sink sink) {

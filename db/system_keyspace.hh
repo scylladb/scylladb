@@ -219,6 +219,8 @@ public:
     static constexpr auto DICTS = "dicts";
     static constexpr auto VIEW_BUILDING_TASKS = "view_building_tasks";
     static constexpr auto CLIENT_ROUTES = "client_routes";
+    static constexpr auto ALTERNATOR_EXPORTS = "alternator_exports";
+    static constexpr auto ALTERNATOR_EXPORT_CLIENT_TOKENS = "alternator_export_client_tokens";
     static constexpr auto VERSIONS = "versions";
     static constexpr auto ONE_ROW = "one_row";
     static constexpr auto BATCHES = "batches";
@@ -276,6 +278,8 @@ public:
     static schema_ptr dicts();
     static schema_ptr view_building_tasks();
     static schema_ptr client_routes();
+    static schema_ptr alternator_exports();
+    static schema_ptr alternator_export_client_tokens();
     static schema_ptr views_builds_in_progress();
     static schema_ptr scylla_views_builds_in_progress();
 
@@ -439,6 +443,10 @@ public:
         bool snapshot_skip_flush;
         // The attempt whose RPCs the coordinator sent last; see db/snapshot_types.hh.
         std::optional<utils::UUID> snapshot_attempt;
+        // The datacenter of the snapshot, see db::snapshot_options::dc.
+        std::optional<sstring> snapshot_dc;
+        // See db::snapshot_options::check_disk_space.
+        bool snapshot_check_disk_space = false;
         std::optional<sstring> finalize_migration_ks_name;
         std::optional<sstring> prepare_migration_ks_name;
         // The tables which had no tablet map when the request was made, each with the

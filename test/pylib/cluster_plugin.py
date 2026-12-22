@@ -8,6 +8,7 @@
 
 import asyncio
 import logging
+import os
 import pathlib
 import shutil
 import signal
@@ -18,6 +19,7 @@ import _pytest.nodes
 import pytest
 
 from test.pylib.runner import BUILD_MODE, TEST_SUITE, get_params_stash
+from test.pylib.s3mock_server import S3MockServer, create_conf
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.testpy_logs import save_failed_phase_logs
 
@@ -60,6 +62,13 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
 
     @asynccontextmanager
     async def cluster_for_test(node: _pytest.nodes.Node, test_name: str) -> AsyncGenerator[ScyllaCluster]:
+        config_options = dict(suite_config.cfg.get("extra_scylla_config_options", {}))
+        # If the suite asks for it, add the S3 server of test.py (see start_3rd_party_services()).
+        # The address is known only when the run starts, so test_config.yaml cannot contain it.
+        if suite_config.cfg.get("object_storage_endpoint_from_env"):
+            config_options["object_storage_endpoints"] = create_conf(
+                f"http://{os.environ[S3MockServer.ENV_ADDRESS]}:{os.environ[S3MockServer.ENV_PORT]}",
+                S3MockServer.DEFAULT_REGION)
         node.stash[CLUSTER_KEY] = cluster = ScyllaCluster(
             test_name=test_name,
             logger=testpy_logger,
@@ -67,7 +76,7 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
             mode=build_mode,
             cmdline_options=suite_config.cfg.get("extra_scylla_cmdline_options", []),
             cmdline_options_override=options.extra_scylla_cmdline_options.split(),
-            config_options=suite_config.cfg.get("extra_scylla_config_options", {}),
+            config_options=config_options,
             append_env=base_env,
             scylla_exe=scylla_binary,
         )

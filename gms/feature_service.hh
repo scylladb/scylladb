@@ -220,6 +220,16 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // A snapshot_tables topology request of one datacenter (db::snapshot_options::dc) has a
+    // column in system.topology_requests that older nodes do not know.
+    gms::feature snapshot_of_one_dc { *this, "SNAPSHOT_OF_ONE_DC"sv };
+    // The export of an Alternator table to S3: its group0 tables and its verbs, which older nodes
+    // do not know.
+    gms::feature alternator_export { *this, "ALTERNATOR_EXPORT"sv };
+    // The check of the free disk space before a cluster snapshot
+    // (db::snapshot_options::check_disk_space) has a column in system.topology_requests and a
+    // verb that older nodes do not know.
+    gms::feature snapshot_disk_space_check { *this, "SNAPSHOT_DISK_SPACE_CHECK"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

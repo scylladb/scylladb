@@ -27,6 +27,9 @@ namespace db {
 
 using is_downloaded = bool_class<class is_downloaded_tag>;
 
+// The id of one run of a cluster backup.
+using backup_run_id = utils::tagged_uuid<struct backup_run_id_tag>;
+
 enum class snapshot_state : uint8_t {
     unknown,
     local,
@@ -105,6 +108,10 @@ constexpr char snapshot_attempt_separator = '/';
 inline std::string_view snapshot_user_tag(std::string_view name) {
     return name.substr(0, name.find(snapshot_attempt_separator));
 }
+
+// The error of a cluster snapshot with db::snapshot_options::check_disk_space, if a node does
+// not have the free disk space for its part of the snapshot, starts with this text.
+inline constexpr std::string_view snapshot_disk_space_error = "Insufficient disk space";
 
 inline bool is_valid_user_snapshot_tag(std::string_view tag) {
     return !tag.empty() && tag.find(snapshot_attempt_separator) == std::string_view::npos;

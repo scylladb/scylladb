@@ -78,6 +78,14 @@ def run_with_generated_dir(run_cmd_generator, run_dir_generator):
         # delivered just to the parent, not to the child. Instead, the parent
         # will eventually deliver a SIGKILL as part of cleanup_all().
         os.setsid()
+        # The child got the blocked signals of the parent (see above), and
+        # execve keeps them blocked. Unblock them, else the SIGTERM of
+        # die_with_parent() stays pending in a program that does not unblock
+        # it itself, such as /bin/sh. With the default action, a SIGTERM
+        # that is already pending ends the child here.
+        for sig in [signal.SIGTERM, signal.SIGHUP]:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         os.execve(cmd[0], cmd, dict(os.environ, **env))
         # execve will not return. If it cannot run the program, it will raise
         # an exception.
@@ -490,14 +498,14 @@ def check_ssl_cql(ip):
     ssl_context.verify_mode = ssl.CERT_NONE
     check_cql(ip, ssl_context)
 
-# Test that the Scylla REST API is serving.
+# Test that an HTTP server (by default the Scylla REST API) is serving.
 # Can be used as a checker function with wait_for_services() below.
-def check_rest_api(ip, port=10000):
+def check_rest_api(ip, port=10000, timeout=None):
     try:
-        requests.get(f"http://{ip}:{port}/")
+        requests.get(f"http://{ip}:{port}/", timeout=timeout)
         # getting "/" returns error status 404 but we don't care
         # as long as the server returns it
-    except requests.exceptions.ConnectionError:
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
         raise NotYetUp
     # Any other exception may indicate a problem, and is passed to the caller.
 

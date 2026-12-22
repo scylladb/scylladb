@@ -141,6 +141,8 @@ namespace {
                 system_keyspace::VIEW_BUILDING_TASKS,
                 system_keyspace::CLIENT_ROUTES,
                 system_keyspace::REPAIR_TASKS,
+                system_keyspace::ALTERNATOR_EXPORTS,
+                system_keyspace::ALTERNATOR_EXPORT_CLIENT_TOKENS,
             };
             if (builder.ks_name() == system_keyspace::NAME && tables.contains(builder.cf_name())) {
                 builder.set_is_group0_table();
@@ -346,6 +348,8 @@ schema_ptr system_keyspace::topology_requests() {
             .with_column("snapshot_expiry", timestamp_type)
             .with_column("snapshot_skip_flush", boolean_type)
             .with_column("snapshot_attempt", uuid_type)
+            .with_column("snapshot_dc", utf8_type)
+            .with_column("snapshot_check_disk_space", boolean_type)
             .with_column("finalize_migration_ks_name", utf8_type)
             .with_column("prepare_migration_ks_name", utf8_type)
             .with_column("prepare_migration_tables", map_type_impl::get_instance(uuid_type, long_type, false))
@@ -470,6 +474,55 @@ schema_ptr system_keyspace::repair_history() {
             .with_column("keyspace_name", utf8_type, column_kind::static_column)
             .with_column("table_name", utf8_type, column_kind::static_column)
             .set_comment("Record repair history")
+            .with_hash_version()
+            .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::alternator_exports() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, ALTERNATOR_EXPORTS);
+        // The columns are described by alternator::export_entry. The ExportArn holds the key. Thus
+        // DescribeExport reads one row, and ListExports of a table reads one partition.
+        return schema_builder(this_smp_shard_count(), NAME, ALTERNATOR_EXPORTS, std::optional(id))
+            .with_column("table_name", utf8_type, column_kind::partition_key)
+            .with_column("export_id", timeuuid_type, column_kind::clustering_key)
+            .with_column("client_token", utf8_type)
+            .with_column("request", utf8_type)
+            .with_column("table_id", uuid_type)
+            .with_column("dc", utf8_type)
+            .with_column("export_status", utf8_type)
+            .with_column("phase", utf8_type)
+            .with_column("backup_bucket", utf8_type)
+            .with_column("backup_prefix", utf8_type)
+            .with_column("backup_endpoint", utf8_type)
+            .with_column("tablet_count", int32_type)
+            .with_column("export_time", timestamp_type)
+            .with_column("accepted_at", timestamp_type)
+            .with_column("completed_at", timestamp_type)
+            .with_column("export_manifest", utf8_type)
+            .with_column("item_count", long_type)
+            .with_column("billed_size_bytes", long_type)
+            .with_column("failure_code", utf8_type)
+            .with_column("failure_message", utf8_type)
+            .set_comment("Alternator exports to S3")
+            .with_hash_version()
+            .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::alternator_export_client_tokens() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, ALTERNATOR_EXPORT_CLIENT_TOKENS);
+        return schema_builder(this_smp_shard_count(), NAME, ALTERNATOR_EXPORT_CLIENT_TOKENS, std::optional(id))
+            .with_column("client_token", utf8_type, column_kind::partition_key)
+            .with_column("export_id", timeuuid_type)
+            .with_column("request", utf8_type)
+            .set_comment("ClientTokens of Alternator exports to S3")
+            // A ClientToken refers to its export for 8 hours after the request, as in DynamoDB.
+            .set_default_time_to_live(std::chrono::hours(8))
             .with_hash_version()
             .build();
     }();
@@ -2359,7 +2412,8 @@ std::vector<schema_ptr> system_keyspace::all_tables(const db::config& cfg) {
                     cdc_local(),
                     raft(), raft_snapshots(), raft_snapshot_config(), group0_history(), discovery(),
                     topology(), cdc_generations_v3(), topology_requests(), service_levels_v2(), view_build_status_v2(),
-                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history()
+                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history(),
+                    alternator_exports(), alternator_export_client_tokens()
     });
 
     r.insert(r.end(), {tablets()});
@@ -3820,6 +3874,10 @@ system_keyspace::topology_requests_entry system_keyspace::topology_request_row_t
         if (row.has("snapshot_attempt")) {
             entry.snapshot_attempt = row.get_as<utils::UUID>("snapshot_attempt");
         }
+        if (row.has("snapshot_dc")) {
+            entry.snapshot_dc = row.get_as<sstring>("snapshot_dc");
+        }
+        entry.snapshot_check_disk_space = row.has("snapshot_check_disk_space") && row.get_as<bool>("snapshot_check_disk_space");
     }
     if (row.has("finalize_migration_ks_name")) {
         entry.finalize_migration_ks_name = row.get_as<sstring>("finalize_migration_ks_name");

@@ -11,7 +11,9 @@
 
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
 
 #include "tasks/task_manager.hh"
@@ -49,16 +51,35 @@ future<> check_snapshot_has_tables(db::snapshot_table_helper&, std::string_view 
 // tables dropped since. A reference may be a compacted-away sstable's last
 // claim, so it is released, not deleted, and its components go with it. Local
 // tables have no references, their residue is the rows alone. The schema rows
-// and the attempt row of `name` are left to the caller.
+// and the attempt row of `name` are left to the caller. An abort of `as` stops the release of a reference.
 future<> collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
-        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth);
+        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth, abort_source* as = nullptr);
 
 // named_tables are the tables the request named explicitly, which the snapshot must hold.
 future<tasks::task_id> 
 start_global_backup(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::set<std::pair<sstring, sstring>> named_tables, std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files);
 
+// Deletes the catalog rows of the cluster snapshot `tag`, as the cluster clear snapshot does, but in the
+// calling fiber, without a task of the task manager. Releases the references of a table on object
+// storage that the rows name. Unlike the cluster clear snapshot, it does not clear the snapshot
+// directories of the nodes, and it deletes the rows of the tablets only in `datacenters`. Does nothing
+// if the catalog has no snapshot `tag`. Must run on shard 0.
 future<>
-backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move);
+clear_cluster_snapshot_catalog(db::snapshot_ctl&, std::string tag, std::unordered_set<sstring> datacenters, abort_source& as);
+
+// Backs up the committed cluster snapshot `snapshot_name` of `ks_tables` to `locations`, as
+// start_global_backup() does, but in the calling fiber, without a task of the task manager.
+// Unlike start_global_backup(), it takes no snapshot: it throws if the catalog has no snapshot
+// `snapshot_name`.
+// An abort of `as` also stops the uploads of the nodes. Must run on shard 0.
+// If `move_files` is true, each node deletes each file of its snapshot after its upload.
+future<>
+backup_cluster_snapshot(db::snapshot_ctl&, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables,
+        std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files, abort_source& as);
+
+// Uploads SSTables of this node. An abort of `as` stops the uploads. Must run on shard 0.
+future<>
+backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, abort_source& as);
 
 // Clears a cluster snapshot. It deletes the snapshot directories of the tag, the
 // references of its object-storage tables and its catalog rows. A backup of it stays.
