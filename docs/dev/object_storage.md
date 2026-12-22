@@ -766,6 +766,12 @@ Each node uploads its snapshotted components into the refs-based layout under th
 and creates a backup reference `bucket/bk/sstables/3gqe…tor/refs/backups/<tag>/<gen>` before uploading, so the uploaded sstable is pinned exactly like a native object-storage one. As uploads complete, the node's `snapshot_sstables` rows flip to state=remote_and_local (or remote, when the local snapshot files are removed after upload).
 Finally one manifest per destination is written at `bucket/bk/snapshots/ks/t/tagalong/manifest.json` and `snapshot_remote_locations` flips to the final state.
 The backup ref is the uploaded SSTable's only claim; if multiple backups reference the SSTable, it is destroyed on object storage when the last ref goes.
+A failed or aborted backup keeps its refs, because another backup of the same tag can use the same refs.
+After an abort, the coordinator stops the uploads on each node, and the backup ends after they end. An upload can still continue in these cases:
+- The connection between the coordinator and the node breaks.
+- S3 completes a call that was in progress at the time of the abort.
+- The node or the coordinator runs an older version.
+
 This mechanism doesn't touch `system.sstables` registry, that is only used for remote object storage tables. 
 On local disk nothing new appears; with --move-files the snapshot directory contents are removed.
 
