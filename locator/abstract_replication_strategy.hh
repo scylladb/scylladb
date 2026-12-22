@@ -19,6 +19,7 @@
 #include "utils/sequenced_set.hh"
 #include "utils/simple_hashers.hh"
 #include "locator/tablet_types.hh"
+#include "locator/tablets.hh"
 #include "data_dictionary/consistency_config_options.hh"
 #include "locator/replication_strategy_type.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
@@ -54,7 +55,54 @@ struct replication_strategy_params {
         std::optional<data_dictionary::consistency_config_option> c) noexcept : options(o), initial_tablets(it), consistency(c) {}
 };
 
-using replication_map = std::unordered_map<token, host_id_vector_replica_set>;
+// Replica sets of the vnodes of a token ring.
+//
+// Vnode i owns the token range (t[i-1], t[i]], and vnode 0 also owns the
+// wrap-around range (t[n-1], max]. A single vnode owns the whole ring.
+class vnode_replica_map {
+    // Maps a token to the index of the vnode which owns it. Entry n, if present,
+    // covers the wrap-around range and stands for vnode 0.
+    tablet_id_map _index;
+    size_t _vnode_count = 0;
+    // Replicas of vnode i are _replicas[_offsets[i], _offsets[i + 1]).
+    utils::chunked_vector<uint32_t> _offsets;
+    utils::chunked_vector<host_id> _replicas;
+
+    vnode_replica_map(tablet_id_map index, size_t vnode_count, utils::chunked_vector<uint32_t> offsets,
+            utils::chunked_vector<host_id> replicas) noexcept;
+public:
+    // Prepares the map for vnode_count calls to push_back(), the last one with
+    // last_vnode_token.
+    vnode_replica_map(size_t vnode_count, token last_vnode_token);
+
+    // Adds the next vnode, ending at last_token. Tokens must increase.
+    void push_back(token last_token, const host_id_vector_replica_set& replicas);
+
+    // Makes the map cover the whole ring. Call after the last push_back().
+    void finish();
+
+    size_t vnode_count() const noexcept { return _vnode_count; }
+
+    // Returns the index of the vnode which owns t.
+    size_t vnode_of(const token& t) const;
+
+    host_id_vector_replica_set get_replicas(size_t vnode) const;
+
+    template <typename Func>
+    requires std::is_invocable_r_v<stop_iteration, Func, const host_id&>
+    stop_iteration for_each_replica_until(size_t vnode, Func&& func) const {
+        const auto end = _offsets[vnode + 1];
+        for (auto i = _offsets[vnode]; i < end; ++i) {
+            if (func(_replicas[i]) == stop_iteration::yes) {
+                return stop_iteration::yes;
+            }
+        }
+        return stop_iteration::no;
+    }
+
+    future<vnode_replica_map> clone_gently() const;
+    future<> clear_gently() noexcept;
+};
 
 using host_id_set = utils::basic_sequenced_set<locator::host_id, host_id_vector_replica_set>;
 
@@ -472,7 +520,7 @@ future<global_static_effective_replication_map> make_global_static_effective_rep
 // Used for token-based replication strategies.
 class vnode_effective_replication_map : public static_effective_replication_map {
 private:
-    replication_map _replication_map;
+    vnode_replica_map _replication_map;
     ring_mapping _pending_endpoints;
     ring_mapping _read_endpoints;
     std::unordered_set<locator::host_id> _dirty_endpoints;
@@ -493,7 +541,7 @@ public: // effective_replication_map
     const dht::sharder& get_sharder(const schema& s) const override;
     future<dht::token_range_vector> get_ranges(host_id ep) const override;
 public:
-    explicit vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr, replication_map replication_map,
+    explicit vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr, vnode_replica_map replication_map,
             ring_mapping pending_endpoints, ring_mapping read_endpoints, std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor) noexcept
         : static_effective_replication_map(std::move(rs), std::move(tmptr), replication_factor)
         , _replication_map(std::move(replication_map))
@@ -542,7 +590,8 @@ public:
 
 private:
     future<dht::token_range_vector> do_get_ranges(noncopyable_function<stop_iteration(bool& add_range, const host_id& natural_endpoint)> consider_range_for_endpoint) const;
-    host_id_vector_replica_set do_get_replicas(const token& tok, bool is_vnode) const;
+    size_t vnode_of(const token& tok) const;
+    host_id_vector_replica_set do_get_replicas(const token& tok) const;
     stop_iteration for_each_natural_endpoint_until(const token& vnode_tok, const noncopyable_function<stop_iteration(const host_id&)>& func) const;
 
 public:
@@ -566,7 +615,7 @@ public:
     }
 };
 
-inline mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr, replication_map replication_map, ring_mapping pending_endpoints,
+inline mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr, vnode_replica_map replication_map, ring_mapping pending_endpoints,
     ring_mapping read_endpoints, std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor) {
     return seastar::make_shared<vnode_effective_replication_map>(
             std::move(rs), std::move(tmptr), std::move(replication_map),

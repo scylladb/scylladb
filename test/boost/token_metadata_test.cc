@@ -475,3 +475,97 @@ SEASTAR_THREAD_TEST_CASE(test_clone_keeps_pending_replicas) {
         }
     }
 }
+
+SEASTAR_THREAD_TEST_CASE(test_vnode_replica_map) {
+    auto t = [] (int64_t v) { return dht::token::from_int64(v); };
+    auto replicas = [] (std::initializer_list<int> ids) {
+        host_id_vector_replica_set ret;
+        for (auto id : ids) {
+            ret.push_back(gen_id(id));
+        }
+        return ret;
+    };
+
+    vnode_replica_map m(3, t(100));
+    m.push_back(t(-100), replicas({1, 2}));
+    m.push_back(t(0), replicas({2}));
+    m.push_back(t(100), replicas({3, 1, 2}));
+    m.finish();
+    BOOST_REQUIRE_EQUAL(m.vnode_count(), 3);
+
+    // Vnode i owns (t[i-1], t[i]], and vnode 0 also owns the wrap-around range.
+    for (auto [token, vnode] : std::initializer_list<std::pair<dht::token, size_t>>{
+            {dht::minimum_token(), 0}, {dht::first_token(), 0}, {t(-101), 0}, {t(-100), 0},
+            {t(-99), 1}, {t(0), 1},
+            {t(1), 2}, {t(100), 2},
+            {t(101), 0}, {dht::last_token(), 0}, {dht::maximum_token(), 0}}) {
+        BOOST_REQUIRE_EQUAL(m.vnode_of(token), vnode);
+    }
+    BOOST_REQUIRE_EQUAL(m.get_replicas(0), replicas({1, 2}));
+    BOOST_REQUIRE_EQUAL(m.get_replicas(1), replicas({2}));
+    BOOST_REQUIRE_EQUAL(m.get_replicas(2), replicas({3, 1, 2}));
+
+    host_id_vector_replica_set seen;
+    m.for_each_replica_until(2, [&] (const host_id& h) {
+        seen.push_back(h);
+        return stop_iteration(seen.size() == 2);
+    });
+    BOOST_REQUIRE_EQUAL(seen, replicas({3, 1}));
+
+    auto clone = m.clone_gently().get();
+    BOOST_REQUIRE_EQUAL(clone.vnode_count(), 3);
+    BOOST_REQUIRE_EQUAL(clone.vnode_of(t(101)), 0);
+    BOOST_REQUIRE_EQUAL(clone.get_replicas(2), replicas({3, 1, 2}));
+
+    // A single vnode ending at the last token owns the whole ring.
+    vnode_replica_map whole(1, dht::last_token());
+    whole.push_back(dht::last_token(), replicas({4}));
+    whole.finish();
+    for (auto token : {dht::minimum_token(), t(0), dht::last_token(), dht::maximum_token()}) {
+        BOOST_REQUIRE_EQUAL(whole.vnode_of(token), 0);
+    }
+    BOOST_REQUIRE_EQUAL(whole.get_replicas(0), replicas({4}));
+    BOOST_REQUIRE_EQUAL(whole.clone_gently().get().vnode_of(t(0)), 0);
+
+    // A ring ending at the last token has no wrap-around entry.
+    vnode_replica_map no_wrap(2, dht::last_token());
+    no_wrap.push_back(t(-100), replicas({1}));
+    no_wrap.push_back(dht::last_token(), replicas({2}));
+    no_wrap.finish();
+    auto no_wrap_clone = no_wrap.clone_gently().get();
+    for (auto [token, vnode] : std::initializer_list<std::pair<dht::token, size_t>>{
+            {dht::minimum_token(), 0}, {t(-100), 0}, {t(-99), 1}, {t(-50), 1}, {t(100), 1},
+            {dht::last_token(), 1}, {dht::maximum_token(), 0}}) {
+        BOOST_REQUIRE_EQUAL(no_wrap.vnode_of(token), vnode);
+        BOOST_REQUIRE_EQUAL(no_wrap_clone.vnode_of(token), vnode);
+    }
+
+    // The only token of a node in maintenance mode isn't a key token.
+    vnode_replica_map maintenance(1, dht::token{});
+    maintenance.push_back(dht::token{}, replicas({1}));
+    maintenance.finish();
+    BOOST_REQUIRE_EQUAL(maintenance.vnode_count(), 1);
+    for (auto token : {dht::minimum_token(), t(-100), t(0), t(100), dht::last_token(), dht::maximum_token()}) {
+        BOOST_REQUIRE_EQUAL(maintenance.vnode_of(token), 0);
+    }
+
+    // An initial_token of INT64_MIN parses to the minimum token, whose vnode owns
+    // only the wrap-around range.
+    BOOST_REQUIRE(dht::token::from_sstring(fmt::to_string(std::numeric_limits<int64_t>::min())).is_minimum());
+    vnode_replica_map with_min(3, t(100));
+    with_min.push_back(dht::minimum_token(), replicas({1}));
+    with_min.push_back(t(-100), replicas({2}));
+    with_min.push_back(t(100), replicas({3}));
+    with_min.finish();
+    auto with_min_clone = with_min.clone_gently().get();
+    for (auto [token, vnode] : std::initializer_list<std::pair<dht::token, size_t>>{
+            {dht::minimum_token(), 0}, {dht::first_token(), 1}, {t(-200), 1}, {t(-100), 1}, {t(0), 2},
+            {t(100), 2}, {t(200), 0}, {dht::last_token(), 0}, {dht::maximum_token(), 0}}) {
+        BOOST_REQUIRE_EQUAL(with_min.vnode_of(token), vnode);
+        BOOST_REQUIRE_EQUAL(with_min_clone.vnode_of(token), vnode);
+    }
+
+    vnode_replica_map empty(0, dht::last_token());
+    empty.finish();
+    BOOST_REQUIRE_EQUAL(empty.clone_gently().get().vnode_count(), 0);
+}
