@@ -724,6 +724,69 @@ static void put_three_parts(data_sink& sink) {
 }
 #endif
 
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// Refuses to start the multipart upload of object until you destroy the returned object.
+static auto fail_start_of_upload(const sstring& object) {
+    utils::get_local_injector().enable("s3_start_upload_fail", false, {{"value", object}});
+    return defer([]() noexcept {
+        utils::get_local_injector().disable("s3_start_upload_fail");
+    });
+}
+
+// The upload of name + failing_suffix fails to start once: in the put() of a part if fails_in_put,
+// else in the flush. The sink keeps its data, so the object made after that must hold all of it.
+static void do_test_upload_sink_keeps_data_when_start_fails(sstring object, bool jumbo, sstring failing_suffix, bool fails_in_put) {
+    s3_test_fixture guard(make_s3_client);
+    auto cln = guard.client();
+    const auto name = guard.object_path(object);
+    const size_t part_size = s3::minimum_part_size + 1_MiB;
+    const auto data = tests::random::get_bytes(fails_in_put ? 2 * part_size : 1_MiB);
+    const auto first_size = fails_in_put ? part_size : data.size();
+
+    // One part per piece, so that the part makes the jumbo sink hand the piece over.
+    auto sink = jumbo ? cln->make_upload_jumbo_sink(name, s3::object_metadata{}, 1) : cln->make_upload_sink(name);
+    auto close = seastar::deferred_close(sink);
+    auto put = [&](size_t offset, size_t size) {
+        return sink.put(temporary_buffer<char>(reinterpret_cast<const char*>(data.data()) + offset, size));
+    };
+    {
+        auto refuse_start = fail_start_of_upload(name + failing_suffix);
+        if (fails_in_put) {
+            BOOST_REQUIRE_THROW(put(0, first_size).get(), std::runtime_error);
+        } else {
+            put(0, first_size).get();
+            BOOST_REQUIRE_THROW(sink.flush().get(), std::runtime_error);
+        }
+    }
+    if (first_size < data.size()) {
+        put(first_size, data.size() - first_size).get();
+    }
+    sink.flush().get();
+    close.close_now();
+
+    auto uploaded = cln->get_object_contiguous(name).get();
+    BOOST_REQUIRE_EQUAL(uploaded.size(), data.size());
+    BOOST_REQUIRE(std::memcmp(uploaded.get(), data.data(), data.size()) == 0);
+}
+#endif
+
+SEASTAR_THREAD_TEST_CASE(test_client_upload_sink_keeps_data_when_start_fails_s3) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail the start of an upload");
+#else
+    do_test_upload_sink_keeps_data_when_start_fails("testsinkstartfailureobject", false, "", true);
+#endif
+}
+
+// A jumbo sink writes into a piece, which is a sink of the kind above.
+SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_piece_keeps_data_when_start_fails_s3) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail the start of an upload");
+#else
+    do_test_upload_sink_keeps_data_when_start_fails("testjumbopiecestartfailureobject", true, "_0", true);
+#endif
+}
+
 // A single piece copied in 4 ranges, where the copy of the second range fails. Its part
 // then has no ETag, so the flush fails with that failure nested in its error and no
 // object is produced. The piece object is still removed.

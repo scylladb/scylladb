@@ -1236,6 +1236,8 @@ protected:
     future<> start_upload();
     // Completes the upload. If that fails, aborts the upload and reports the failure.
     future<> finalize_upload();
+    // Needs the upload started: the sink starts it while it still holds the buffers,
+    // so that a failure to start leaves the sink with what was put into it.
     future<> upload_part(memory_data_sink_buffers bufs);
     future<> upload_part(std::unique_ptr<upload_sink> source, uint64_t max_copy_part_size);
     // Copies source_object (only source_range of it, if given) into part
@@ -1450,6 +1452,10 @@ future<> dump_multipart_upload_parts(output_stream<char> out, const utils::chunk
 }
 
 future<> client::multipart_upload::start_upload() {
+    // The uploads of a jumbo sink and of its pieces start independently, so the injection names one.
+    if (utils::get_local_injector().inject_parameter("s3_start_upload_fail") == _object_name) {
+        throw std::runtime_error(seastar::format("injected failure to start the upload of {}", _object_name));
+    }
     s3l.trace("POST uploads {} (tag {})", _object_name, seastar::value_of([this] { return _tag ? _tag->key + "=" + _tag->value : "none"; }));
     auto rep = http::request::make("POST", _client->_host, _object_name);
     rep.set_query_param("uploads", "");
@@ -1479,10 +1485,6 @@ static void maybe_inject_upload_part_failure(uint64_t part_number) {
 }
 
 future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
-    if (!upload_started()) {
-        co_await start_upload();
-    }
-
     auto mpu = co_await claim_unit(_client->_mpus_sem, _as);
 
     unsigned part_number = _part_etags.size();
@@ -1729,6 +1731,9 @@ class client::upload_sink final : public client::upload_sink_base {
     uint64_t _size_flushed = 0;
     future<> maybe_flush() {
         if (_bufs.size() >= minimum_part_size) {
+            if (!upload_started()) {
+                co_await start_upload();
+            }
             _size_flushed += _bufs.size();
             co_await upload_part(std::move(_bufs));
         }
