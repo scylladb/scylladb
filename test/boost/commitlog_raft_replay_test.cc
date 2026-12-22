@@ -1644,10 +1644,10 @@ void seed_hosted_group(cql_test_env& env, table_id table, raft::group_id gid,
 // shard hosts. The group must be in tablet metadata before the buffer is asked about
 // any group: the buffer builds its map of hosted groups once.
 void replay_batch(service::strong_consistency::raft_replay_consumer& buffer, raft::group_id gid,
-        raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries) {
+        raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries, db::segment_id_type segment = 0) {
     const auto* hosted = buffer.find_hosted_group(gid);
     BOOST_REQUIRE(hosted);
-    buffer.add_batch(raft_commitlog_batch{gid, commit_idx, entries}, *hosted).get();
+    buffer.add_batch(raft_commitlog_batch{gid, commit_idx, entries}, *hosted, segment).get();
 }
 
 service::strong_consistency::recovered_raft_logs finalize(service::strong_consistency::raft_replay_consumer& buffer) {
@@ -2143,7 +2143,7 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
         const auto* hosted = owned_buffer.find_hosted_group(gid);
         BOOST_REQUIRE(hosted);
         BOOST_CHECK(hosted->tablet == (locator::global_tablet_id{table, locator::tablet_id(0)}));
-        owned_buffer.add_batch(raft_commitlog_batch{gid, raft::index_t(0), batch}, *hosted).get();
+        owned_buffer.add_batch(raft_commitlog_batch{gid, raft::index_t(0), batch}, *hosted, 0).get();
         auto owned_logs = finalize(owned_buffer);
 
         // Nothing is committed - the row's index and the batch's header are both 0 - so
@@ -2878,7 +2878,7 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
         const auto replay = [&] {
             auto buffer = make_replay_buffer(env);
             for (const auto& batch : segments()) {
-                buffer.add_batch(raft_commitlog_batch{gid, batch.commit_idx, batch.entries}, hosted).get();
+                buffer.add_batch(raft_commitlog_batch{gid, batch.commit_idx, batch.entries}, hosted, 0).get();
             }
             auto logs = finalize(buffer);
             auto data = take_log(logs, gid);

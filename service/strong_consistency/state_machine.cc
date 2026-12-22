@@ -65,6 +65,10 @@ class state_machine : public raft_state_machine {
 
     abort_source _as;
 
+    // The schema_changed in effect: the last one applied or, until one is, the last one
+    // the group's row lists.
+    std::optional<schema_changed> _announced;
+
 public:
     state_machine(locator::global_tablet_id tablet,
         raft::group_id gid,
@@ -122,6 +126,9 @@ public:
             co_await utils::get_local_injector().inject("strong_consistency_state_machine_wait_before_apply", utils::wait_for_message(20min));
             logger.trace("Tablet {}, raft group {}, applies {} entries, indexes {} to {}.",
                 _tablet, _group_id, command.size(), command.front()->idx, command.back()->idx);
+            if (!_announced) {
+                _announced = _persistence.persisted_schema_changed();
+            }
             // One store for the whole batch, so that commands written with the same
             // schema version resolve their schema only once.
             schema_store schemas(_db, _sys_ks, [this]() -> future<> {
@@ -157,6 +164,17 @@ public:
                     // system.raft_groups memtable with this reference.
                     co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record,
                             _persistence.pin_raft_groups_for_apply(command[i]->idx));
+                    _persistence.note_applied(command[i]->idx);
+                    continue;
+                }
+                if (auto* changed = std::get_if<schema_changed>(&cmd.change)) {
+                    // A new term announces the version in effect again, which changes nothing.
+                    if (!_announced || _announced->version != changed->version) {
+                        logger.debug("apply(): group {} switches to schema version {}", _group_id, changed->version);
+                        // Before note_applied(), whose release may persist the announcement.
+                        _persistence.note_schema_changed(command[i]->idx, *changed);
+                        _announced = std::move(*changed);
+                    }
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
@@ -262,7 +280,8 @@ public:
         return make_ready_future<>();
     }
 
-    // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
+    // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers,
+    // schema_changes) stored in system.raft_groups
     future<> transfer_snapshot(raft::server_id from_id, raft::snapshot_descriptor snp) override {
         throw std::runtime_error("transfer_snapshot() not implemented");
     }

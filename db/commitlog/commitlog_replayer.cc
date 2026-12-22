@@ -292,7 +292,7 @@ future<> db::commitlog_replayer::impl::process(
                             rp, group_id, hosted->tablet);
                     co_return;
                 }
-                co_await consumer.add_batch(std::move(batch), *hosted);
+                co_await consumer.add_batch(std::move(batch), *hosted, rp.id);
             } catch (...) {
                 std::throw_with_nested(raft_replay_error(fmt::format(
                         "failed to replay raft batch for group {} at {}", group_id, rp)));

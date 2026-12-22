@@ -338,8 +338,8 @@ private:
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
     // to the group's row in system.raft_groups, a truncate to the tablet. A
-    // configuration is remembered for the row that finalize() writes. False, with
-    // nothing applied, if the entry cannot be applied yet.
+    // configuration and a schema_changed are remembered for the row that finalize()
+    // writes. False, with nothing applied, if the entry cannot be applied yet.
     future<bool> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
     // Apply and drop the buffered entries at or below `up_to`, until one cannot be
@@ -356,16 +356,16 @@ public:
     // dropped, and the segments stay on disk until their other users let them go.
     const hosted_group* find_hosted_group(raft::group_id group_id) const;
 
-    // Called once per raft batch of a hosted group during replay, in write order.
-    // The caller has checked that the batch is not covered by a commitlog cleanup
-    // record of the group's tablet, that is, that it does not belong to an earlier
-    // stay of the tablet on this shard.
+    // Called once per raft batch of a hosted group during replay, in write order,
+    // with the segment the batch was read from. The caller has checked that the
+    // batch is not covered by a commitlog cleanup record of the group's tablet, that
+    // is, that it does not belong to an earlier stay of the tablet on this shard.
     //
     // An internal error if part of the group's log is missing: the batch starts
     // beyond the end of the previous one. A committed entry that does not follow
     // what was applied is left for finalize() to judge: a later batch may bring
     // the entries in between.
-    future<> add_batch(::raft_commitlog_batch batch, const hosted_group& hosted);
+    future<> add_batch(::raft_commitlog_batch batch, const hosted_group& hosted, db::segment_id_type segment);
 
     // Called after commitlog replay completes, but before the old segments are
     // deleted and the memtables flushed. Writes each group's row if replay moved

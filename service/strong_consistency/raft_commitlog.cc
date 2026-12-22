@@ -332,6 +332,11 @@ struct raft_replay_consumer::group_state {
     // The last truncate the group applied: the row's record, advanced by the
     // truncates applied in this pass.
     truncate_record truncate;
+    // The row's schema_changes list, plus the schema_changed entries applied above
+    // the row's index in this pass.
+    std::vector<schema_changed_record> schema_changes;
+    // The segment of the latest batch. No entry read is in a later one.
+    db::segment_id_type segment{0};
 
     uint64_t applied = 0;
     uint64_t replaced = 0;
@@ -345,6 +350,7 @@ raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
     , config(row.config)
     , config_idx(row.idx)
     , truncate(row.truncate)
+    , schema_changes(row.schema_changes)
 {}
 
 raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_processor& qp,
@@ -394,6 +400,14 @@ future<bool> raft_replay_consumer::apply_committed(raft::group_id group_id, grou
         replay_logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
         auto m = make_resize_marker_mutation(group_id, this_shard_id(), *marker);
         co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+    } else if (auto* changed = std::get_if<schema_changed>(&cmd.change)) {
+        // The row already lists the versions announced at or below its index.
+        if (entry->idx > group.row_idx) {
+            replay_logger.debug("group {}: replaying the announcement of schema version {} at {}",
+                    group_id, changed->version, entry->idx);
+            // finalize() sets the segment.
+            apply_schema_changed(group.schema_changes, {.change = std::move(*changed)});
+        }
     } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
         // Only an entry above the row's index can wait for the state machine: raft
         // starts its log after the row's index.
@@ -432,7 +446,8 @@ future<> raft_replay_consumer::apply_buffered(raft::group_id group_id, group_sta
     }
 }
 
-future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hosted_group& hosted) {
+future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hosted_group& hosted,
+        db::segment_id_type segment) {
     const auto group_id = batch.group_id;
     const auto commit_idx = batch.commit_idx;
     auto& entries = batch.entries;
@@ -463,6 +478,7 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         group_it = _groups.try_emplace(group_id, hosted, *row).first;
     }
     auto& group = group_it->second;
+    group.segment = segment;
     _total_entries += entries.size();
 
     const raft::index_t first = entries.front()->idx;
@@ -556,8 +572,12 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
         const raft::index_t floor = accounted;
 
         if (floor > group.row_idx) {
+            // A write of a listed version, or a copy of one, may be in any segment read.
+            for (auto& listed : group.schema_changes) {
+                listed.segment = std::max(listed.segment, group.segment);
+            }
             co_await raft_groups_storage::store_descriptor(
-                    _qp, group_id, this_shard_id(), floor, group.applied_term, group.config);
+                    _qp, group_id, this_shard_id(), floor, group.applied_term, group.config, group.schema_changes);
         }
 
         replay_logger.info("group {}: floor={}, row={}, applied={}, replaced={}, in_log={}",
