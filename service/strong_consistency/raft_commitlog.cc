@@ -214,6 +214,13 @@ void raft_commitlog::pop_released() {
     _segment_queue.pop_front();
 }
 
+db::segment_id_type raft_commitlog::newest_segment() const {
+    if (_segment_queue.empty()) {
+        on_internal_error(logger, fmt::format("group_id={}: no record to take the newest segment from", _group_id));
+    }
+    return _segment_queue.back().segment();
+}
+
 void raft_commitlog::release_all() {
     // Destroying the handles decrements the segments' use counts, and the emptied
     // queue leaves the destructor nothing to detach.

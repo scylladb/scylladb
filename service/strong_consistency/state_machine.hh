@@ -17,6 +17,7 @@
 #include "locator/tablets.hh"
 #include "db/commitlog/replay_position.hh"
 #include "mutation/mutation.hh"
+#include "schema/schema.hh"
 #include "utils/loading_cache.hh"
 #include "utils/estimated_histogram.hh"
 #include "utils/UUID.hh"
@@ -77,10 +78,22 @@ struct truncate_command {
     utils::UUID request_id;
 };
 
+// Announces the schema version that the writes after it in the log, up to the next
+// schema_changed, are built with. A replica whose table is at another version upgrades
+// those writes with `mapping`.
+struct schema_changed {
+    table_schema_version version;
+    column_mapping mapping;
+    // The leader's group0 schema version when it announced, no older than the schema
+    // change that made `version`. Unlike table schema versions, group0 schema versions are
+    // ordered.
+    table_schema_version group0_schema_version;
+};
+
 struct raft_command {
     // Note: needs to be default-constructible to use with ser::deserialize, which is why the
     // marker, and not the write, comes first.
-    std::variant<resize_marker, write_mutation, truncate_command> change;
+    std::variant<resize_marker, write_mutation, truncate_command, schema_changed> change;
 };
 
 // Builds the mutation which records `marker` in the system.raft_groups row of the group `gid`

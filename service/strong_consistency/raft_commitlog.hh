@@ -265,6 +265,14 @@ public:
     segment_record* front_releasable(raft::index_t commit_idx, raft::index_t apply_idx);
     void pop_released();
 
+    // The segment of the newest record. No entry this group has stored is in a later
+    // one. An internal error if there is no record.
+    db::segment_id_type newest_segment() const;
+    // The oldest segment whose file a crash would replay.
+    db::segment_id_type oldest_segment() const {
+        return _commit_log.min_position().id;
+    }
+
     // Give up every reference this group holds, for good: for a group destroyed
     // deliberately, whose log nothing will ever replay. Call only after the raft
     // server has been aborted.
