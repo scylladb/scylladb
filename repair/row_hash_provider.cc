@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <ranges>
 
 #include <seastar/core/coroutine.hh>
@@ -28,10 +29,8 @@ decode_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch peer
         co_return std::nullopt;
     }
     auto local_sketch = repair_hash_sketch::with_cells(peer_sketch.cells());
-    repair_hash combined;
     for (auto& h : reference) {
         local_sketch.add(h.hash);
-        combined.add(h);
         co_await coroutine::maybe_yield();
     }
     peer_sketch.subtract(local_sketch);
@@ -43,8 +42,18 @@ decode_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch peer
     if (!diff) {
         co_return std::nullopt;
     }
+    co_return co_await rebuild_peer_row_hashes(reference, std::move(*diff), peer_combined_hash);
+}
+
+future<std::optional<decoded_row_hashes>>
+rebuild_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch::difference diff, repair_hash peer_combined_hash) {
+    repair_hash combined;
+    for (auto& h : reference) {
+        combined.add(h);
+        co_await coroutine::maybe_yield();
+    }
     repair_hash_set removed;
-    for (auto h : diff->removed) {
+    for (auto h : diff.removed) {
         if (!reference.contains(repair_hash(h)) || !removed.emplace(h).second) {
             co_return std::nullopt;
         }
@@ -52,7 +61,7 @@ decode_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch peer
         co_await coroutine::maybe_yield();
     }
     repair_hash_set peer;
-    for (auto h : diff->added) {
+    for (auto h : diff.added) {
         if (reference.contains(repair_hash(h)) || !peer.emplace(h).second) {
             co_return std::nullopt;
         }
@@ -68,7 +77,7 @@ decode_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch peer
         }
         co_await coroutine::maybe_yield();
     }
-    co_return decoded_row_hashes{std::move(peer), diff->added.size() + diff->removed.size()};
+    co_return decoded_row_hashes{std::move(peer), diff.added.size() + diff.removed.size()};
 }
 
 // Size of the symmetric difference of two sorted sets.
@@ -139,37 +148,58 @@ future<> row_hash_provider::recover() {
     _master_rows = co_await _peers.get_own_row_hashes();
     struct undecoded_sketch {
         unsigned node_idx;
+        reference ref;
         size_t estimated_diff;
         std::optional<decoded_row_hashes> decoded;
     };
     std::vector<undecoded_sketch> to_extend;
+    std::vector<peeled_pair> pairs;
     for (unsigned node_idx = 0; node_idx < _followers.size(); ++node_idx) {
         _peers.check_abort();
-        if (!_states[node_idx].sketch) {
+        const auto& sketch = _states[node_idx].sketch;
+        if (!sketch) {
             // The follower matched the master's rows, or declined.
             ++(_combined_hashes[node_idx + 1] == _combined_hashes[0] ? counters.in_sync_nr : counters.declined_nr);
             continue;
         }
-        if (utils::get_local_injector().enter("repair_row_hash_sketch_decode_fail")) {
+        if (!sketch->well_formed() || utils::get_local_injector().enter("repair_row_hash_sketch_decode_fail")) {
             ++counters.fallback_nr;
             continue;
         }
         auto result = co_await decode(node_idx);
+        if (result.decoded) {
+            counters.reference_hit_nr += result.ref != master_ref();
+            co_await settle(node_idx, result.ref, std::move(result.decoded));
+            continue;
+        }
+        if (auto pair = co_await peel_against_follower(node_idx)) {
+            pairs.push_back(std::move(*pair));
+            continue;
+        }
         // A sketch that does not peel still measures the difference. Extending it
         // for that beats the full list unless the difference is most of the rows;
         // the follower applies the same size check and may decline.
-        if (!result.decoded && extension_is_worth(_states[node_idx].sketch->cells(), result.estimated_diff)) {
-            to_extend.push_back(undecoded_sketch{node_idx, result.estimated_diff});
-            continue;
+        if (extension_is_worth(sketch->cells(), result.estimated_diff)) {
+            to_extend.push_back(undecoded_sketch{node_idx, result.ref, result.estimated_diff});
+        } else {
+            co_await settle(node_idx, result.ref, std::nullopt);
         }
-        settle(node_idx, std::move(result.decoded));
     }
     // All together, so that a round pays for one more round trip only.
     co_await coroutine::parallel_for_each(to_extend, [this] (undecoded_sketch& u) -> future<> {
-        u.decoded = co_await extend_and_decode(u.node_idx, u.estimated_diff);
+        u.decoded = co_await extend_and_decode(u.node_idx, u.ref, u.estimated_diff);
     });
     for (auto& u : to_extend) {
-        settle(u.node_idx, std::move(u.decoded));
+        co_await settle(u.node_idx, u.ref, std::move(u.decoded));
+    }
+    // Earlier followers come first, so a pair's reference is settled by now.
+    for (auto& pair : pairs) {
+        _peers.check_abort();
+        const auto node_idx = pair.node_idx;
+        const auto ref = pair.ref;
+        auto decoded = co_await apply_peeled_pair(std::move(pair));
+        counters.reference_hit_nr += bool(decoded);
+        co_await settle(node_idx, ref, std::move(decoded));
     }
 }
 
@@ -178,6 +208,7 @@ future<> row_hash_provider::get_row_hashes(unsigned node_idx, repair_hash_set& r
     if (state.recovered) {
         rows = std::move(*state.recovered);
         state.recovered.reset();
+        state.rows = &rows;
         co_return;
     }
     if (_sketch_params && _combined_hashes[node_idx + 1] == _combined_hashes[0]) {
@@ -187,26 +218,77 @@ future<> row_hash_provider::get_row_hashes(unsigned node_idx, repair_hash_set& r
     }
     rows = co_await _peers.get_full_row_hashes(node_idx);
     if (_sketch_params) {
-        record_difference(node_idx, co_await get_set_diff_size(rows, _master_rows));
+        co_await record_differences(node_idx, rows, std::nullopt);
     }
 }
 
 void row_hash_provider::pulled_all_rows(unsigned node_idx, size_t nr_rows) {
     if (_sketch_params) {
-        record_difference(node_idx, nr_rows);
+        record_difference(node_idx, master_ref(), nr_rows);
     }
 }
 
+std::optional<uint32_t> row_hash_provider::history_cells(unsigned node_idx, reference ref) const {
+    return _sketch_params->history.cells(_sketch_params->table, _followers[node_idx], reference_host(ref));
+}
+
 uint32_t row_hash_provider::first_sketch_cells(unsigned node_idx) const {
-    return _sketch_params->history.cells(_sketch_params->table, _followers[node_idx], _sketch_params->master).value_or(repair_sketch_min_cells);
+    auto cells = history_cells(node_idx, master_ref());
+    for (reference r = 0; r < node_idx; ++r) {
+        if (auto c = history_cells(node_idx, r)) {
+            cells = std::min(cells.value_or(*c), *c);
+        }
+    }
+    return cells.value_or(repair_sketch_min_cells);
 }
 
 future<row_hash_provider::decode_result> row_hash_provider::decode(unsigned node_idx) {
     const auto& sketch = *_states[node_idx].sketch;
-    size_t estimated_diff = 0;
-    auto decoded = co_await decode_peer_row_hashes(_master_rows, sketch, _combined_hashes[node_idx + 1], &estimated_diff);
-    rlogger.debug("Row hash sketch from {}: cells={} decoded={} estimated_diff={}", _followers[node_idx], sketch.cells(), bool(decoded), estimated_diff);
-    co_return decode_result{std::move(decoded), estimated_diff};
+    // The master's rows break ties.
+    std::vector<reference> refs{master_ref()};
+    for (reference r = 0; r < node_idx; ++r) {
+        if (_states[r].rows) {
+            refs.push_back(r);
+        }
+    }
+    std::ranges::stable_sort(refs, {}, [&] (reference ref) {
+        return history_cells(node_idx, ref).value_or(std::numeric_limits<uint32_t>::max());
+    });
+    decode_result best{std::nullopt, master_ref(), 0};
+    for (auto ref : refs) {
+        size_t estimated_diff = 0;
+        auto decoded = co_await decode_peer_row_hashes(reference_rows(ref), sketch, _combined_hashes[node_idx + 1], &estimated_diff);
+        if (decoded) {
+            best = decode_result{std::move(decoded), ref, estimated_diff};
+            break;
+        }
+        if (!best.estimated_diff || estimated_diff < best.estimated_diff) {
+            best = decode_result{std::nullopt, ref, estimated_diff};
+        }
+    }
+    rlogger.debug("Row hash sketch from {}: cells={} decoded={} references={} estimated_diff={}",
+            _followers[node_idx], sketch.cells(), bool(best.decoded), refs.size(), best.estimated_diff);
+    co_return best;
+}
+
+future<std::optional<row_hash_provider::peeled_pair>> row_hash_provider::peel_against_follower(unsigned node_idx) {
+    const auto& sketch = *_states[node_idx].sketch;
+    for (reference r = 0; r < node_idx; ++r) {
+        const auto& other = _states[r].sketch;
+        if (_states[r].rows || !other || !other->well_formed()) {
+            continue;
+        }
+        const auto small = std::min(sketch.cells(), other->cells());
+        if (std::max(sketch.cells(), other->cells()) % small) {
+            continue;
+        }
+        auto pair = sketch.cells() == small ? sketch : sketch.fold(small);
+        pair.subtract(other->cells() == small ? *other : other->fold(small));
+        if (auto diff = co_await repair_hash_sketch::decode(std::move(pair))) {
+            co_return peeled_pair{node_idx, r, std::move(*diff)};
+        }
+    }
+    co_return std::nullopt;
 }
 
 bool row_hash_provider::extension_is_worth(size_t cells, size_t estimated_diff) const {
@@ -217,7 +299,7 @@ bool row_hash_provider::extension_is_worth(size_t cells, size_t estimated_diff) 
     return repair_hash_sketch::bytes(cells * (stride - 1)) < _master_rows.size() * sizeof(uint64_t);
 }
 
-future<std::optional<decoded_row_hashes>> row_hash_provider::extend_and_decode(unsigned node_idx, size_t estimated_diff) {
+future<std::optional<decoded_row_hashes>> row_hash_provider::extend_and_decode(unsigned node_idx, reference ref, size_t estimated_diff) {
     auto sketch = *_states[node_idx].sketch;
     for (int attempt = 0; attempt < 2; ++attempt) {
         _peers.check_abort();
@@ -235,7 +317,7 @@ future<std::optional<decoded_row_hashes>> row_hash_provider::extend_and_decode(u
         }
         ++_sketch_params->counters.extended_nr;
         sketch = std::move(*grown);
-        auto decoded = co_await decode_peer_row_hashes(_master_rows, sketch, _combined_hashes[node_idx + 1], &estimated_diff);
+        auto decoded = co_await decode_peer_row_hashes(reference_rows(ref), sketch, _combined_hashes[node_idx + 1], &estimated_diff);
         rlogger.debug("Extended row hash sketch from {}: cells={} decoded={} estimated_diff={}", _followers[node_idx], sketch.cells(), bool(decoded), estimated_diff);
         if (decoded) {
             co_return decoded;
@@ -244,16 +326,40 @@ future<std::optional<decoded_row_hashes>> row_hash_provider::extend_and_decode(u
     co_return std::nullopt;
 }
 
-void row_hash_provider::settle(unsigned node_idx, std::optional<decoded_row_hashes> decoded) {
-    if (!decoded) {
-        ++_sketch_params->counters.fallback_nr;
-        return;
+future<std::optional<decoded_row_hashes>> row_hash_provider::apply_peeled_pair(peeled_pair pair) {
+    std::optional<decoded_row_hashes> decoded;
+    if (_states[pair.ref].rows) {
+        decoded = co_await rebuild_peer_row_hashes(reference_rows(pair.ref), std::move(pair.diff), _combined_hashes[pair.node_idx + 1]);
     }
-    ++_sketch_params->counters.decoded_nr;
-    _states[node_idx].recovered = std::move(decoded->hashes);
-    record_difference(node_idx, decoded->diff_size);
+    rlogger.debug("Row hash sketch from {} peeled against {}: decoded={}", _followers[pair.node_idx], _followers[pair.ref], bool(decoded));
+    co_return decoded;
 }
 
-void row_hash_provider::record_difference(unsigned node_idx, size_t diff) {
-    _sketch_params->history.record(_sketch_params->table, _followers[node_idx], _sketch_params->master, diff);
+future<> row_hash_provider::settle(unsigned node_idx, reference ref, std::optional<decoded_row_hashes> decoded) {
+    if (!decoded) {
+        ++_sketch_params->counters.fallback_nr;
+        co_return;
+    }
+    ++_sketch_params->counters.decoded_nr;
+    auto& state = _states[node_idx];
+    state.recovered = std::move(decoded->hashes);
+    state.rows = &*state.recovered;
+    co_await record_differences(node_idx, *state.rows, measured_diff{ref, decoded->diff_size});
+}
+
+future<> row_hash_provider::record_differences(unsigned node_idx, const repair_hash_set& rows, std::optional<measured_diff> measured) {
+    std::vector<reference> refs{master_ref()};
+    for (reference r = 0; r < node_idx; ++r) {
+        if (_states[r].rows) {
+            refs.push_back(r);
+        }
+    }
+    for (auto ref : refs) {
+        const bool known = measured && measured->ref == ref;
+        record_difference(node_idx, ref, known ? measured->size : co_await get_set_diff_size(rows, reference_rows(ref)));
+    }
+}
+
+void row_hash_provider::record_difference(unsigned node_idx, reference ref, size_t diff) {
+    _sketch_params->history.record(_sketch_params->table, _followers[node_idx], reference_host(ref), diff);
 }

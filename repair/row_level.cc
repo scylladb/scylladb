@@ -254,6 +254,8 @@ struct row_level_repair_metrics {
                             sm::description("Total number of times a follower matched the master's combined hash and sent no sketch.")),
             sm::make_counter("sketch_extended_nr", sketch.extended_nr,
                             sm::description("Total number of row hash sketch extensions received on this shard, each growing a sketch that did not decode to a size estimated from it.")),
+            sm::make_counter("sketch_reference_hit_nr", sketch.reference_hit_nr,
+                            sm::description("Total number of row hash sketches decoded on this shard against another follower's rows rather than the master's.")),
         });
     }
 };

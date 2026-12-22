@@ -32,6 +32,12 @@ struct decoded_row_hashes {
 seastar::future<std::optional<decoded_row_hashes>> decode_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch peer_sketch,
         repair_hash peer_combined_hash, size_t* estimated_diff = nullptr);
 
+// Rebuilds a peer's row hashes from a reference set and the peeled difference of
+// the peer's sketch minus a sketch of the reference set, with the same checks as
+// decode_peer_row_hashes.
+seastar::future<std::optional<decoded_row_hashes>> rebuild_peer_row_hashes(const repair_hash_set& reference, repair_hash_sketch::difference diff,
+        repair_hash peer_combined_hash);
+
 // Stride of the extension of a sketch that did not decode, as a multiple of
 // its cells: 1.7 cells per differing hash of its estimate, which covers the
 // estimate's 1% lower quantile of 0.8 at 256 cells for the 1.3 to 1.4 cells
@@ -67,6 +73,7 @@ struct repair_sketch_counters {
     uint64_t declined_nr = 0;
     uint64_t in_sync_nr = 0;
     uint64_t extended_nr = 0;
+    uint64_t reference_hit_nr = 0;
 };
 
 // Finds out, for the master, which rows each follower has in one round of
@@ -89,11 +96,33 @@ private:
         std::optional<repair_hash_sketch> sketch;
         // The follower's rows according to its sketch, until they are handed out.
         std::optional<repair_hash_set> recovered;
+        // The same rows, also after they were handed out: `recovered`, then the
+        // caller's set. nullptr if the sketch gave none.
+        const repair_hash_set* rows = nullptr;
     };
+
+    // Sketches are decoded against a reference: the rows of an earlier follower,
+    // given by its index, or the master's rows.
+    using reference = unsigned;
 
     struct decode_result {
         std::optional<decoded_row_hashes> decoded;
-        size_t estimated_diff; // with the reference, whether it decoded or not
+        reference ref;         // the one it decoded against, else the closest one
+        size_t estimated_diff; // with the closest reference, if it did not decode
+    };
+
+    // A follower's sketch minus that of an earlier follower that is not recovered
+    // yet, peeled.
+    struct peeled_pair {
+        unsigned node_idx;
+        reference ref;
+        repair_hash_sketch::difference diff;
+    };
+
+    // A difference already measured against one reference.
+    struct measured_diff {
+        reference ref;
+        size_t size;
     };
 
     row_hash_peers& _peers;
@@ -121,7 +150,9 @@ public:
     // master's working rows change. Does nothing without sketches.
     seastar::future<> recover();
 
-    // Sets `rows` to the hashes of the follower's working rows.
+    // Sets `rows` to the hashes of the follower's working rows. Calls for later
+    // followers read `rows` again, so it must stay as it is until the last call
+    // and calls must not overlap.
     seastar::future<> get_row_hashes(unsigned node_idx, repair_hash_set& rows);
 
     // To be called instead of get_row_hashes() when the master had no rows and
@@ -129,11 +160,32 @@ public:
     void pulled_all_rows(unsigned node_idx, size_t nr_rows);
 
 private:
-    // Cells to ask the follower for, from the history of its differences with
-    // the master's rows.
+    reference master_ref() const {
+        return _followers.size();
+    }
+    const repair_hash_set& reference_rows(reference ref) const {
+        return ref == master_ref() ? _master_rows : *_states[ref].rows;
+    }
+    locator::host_id reference_host(reference ref) const {
+        return ref == master_ref() ? _sketch_params->master : _followers[ref];
+    }
+
+    // Cells the history of the follower's differences with a reference calls for,
+    // nullopt if there is none.
+    std::optional<uint32_t> history_cells(unsigned node_idx, reference ref) const;
+    // Cells to ask the follower for: the smallest its known histories call for,
+    // against the master's rows or against an earlier follower's, which will be
+    // recovered by the time this one is decoded.
     uint32_t first_sketch_cells(unsigned node_idx) const;
-    // Decodes the follower's sketch against the master's rows.
+    // Decodes the follower's sketch against the known references, the closest by
+    // history first: when the master is the stale replica the followers agree with
+    // each other.
     seastar::future<decode_result> decode(unsigned node_idx);
+    // Peels the follower's sketch against that of an earlier follower that is not
+    // recovered yet: their difference is small when they agree. Sketches of
+    // different sizes are compared at the smaller one's, when it divides the
+    // larger. nullopt if none peels.
+    seastar::future<std::optional<peeled_pair>> peel_against_follower(unsigned node_idx);
     // Whether extending a sketch of `cells` cells for an estimated difference
     // costs less than the follower's full list, which has about as many rows as
     // the master's.
@@ -141,9 +193,15 @@ private:
     // Asks the follower to grow its sketch, which did not decode, to a size for
     // the difference estimated from it, and decodes the result. If that does not
     // decode either, extends it once more from its own estimate.
-    seastar::future<std::optional<decoded_row_hashes>> extend_and_decode(unsigned node_idx, size_t estimated_diff);
-    // Keeps the rows the follower's sketch gave, nullopt if it did not decode.
-    void settle(unsigned node_idx, std::optional<decoded_row_hashes> decoded);
-    // Records the follower's difference with the master's rows.
-    void record_difference(unsigned node_idx, size_t diff);
+    seastar::future<std::optional<decoded_row_hashes>> extend_and_decode(unsigned node_idx, reference ref, size_t estimated_diff);
+    // Rebuilds the rows of a pair's follower, nullopt if its reference was not
+    // recovered.
+    seastar::future<std::optional<decoded_row_hashes>> apply_peeled_pair(peeled_pair pair);
+    // Keeps the rows the follower's sketch gave against `ref`, nullopt if it did
+    // not decode.
+    seastar::future<> settle(unsigned node_idx, reference ref, std::optional<decoded_row_hashes> decoded);
+    // Records the follower's differences with the master's rows and with those
+    // recovered for earlier followers. `measured` saves one comparison.
+    seastar::future<> record_differences(unsigned node_idx, const repair_hash_set& rows, std::optional<measured_diff> measured);
+    void record_difference(unsigned node_idx, reference ref, size_t diff);
 };

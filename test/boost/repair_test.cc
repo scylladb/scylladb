@@ -869,4 +869,57 @@ SEASTAR_TEST_CASE(test_row_hash_provider_extension_errors) {
     BOOST_REQUIRE((env.peers.extensions == std::vector<int>{2, 1, 1}));
 }
 
+// The master is stale and the followers agree: the second follower's sketch is
+// peeled against the first's, and applied once the first is recovered. If it is
+// not, both stream their list. A warm round decodes both from their sketches.
+SEASTAR_TEST_CASE(test_row_hash_provider_pair) {
+    std::mt19937_64 rng(10);
+    row_hash_provider_env env(2);
+    add_random_hashes(env.peers.master, 5000, rng);
+    env.peers.followers[0] = env.peers.master;
+    add_random_hashes(env.peers.followers[0], 500, rng);
+    env.peers.followers[1] = env.peers.followers[0];
+    add_random_hashes(env.peers.followers[1], 5, rng);
+
+    env.peers.refusing = {0};
+    co_await env.run({0, 1});
+    BOOST_REQUIRE((env.peers.extensions == std::vector<int>{1, 0}));
+    BOOST_REQUIRE_EQUAL(env.counters.fallback_nr, 2);
+    BOOST_REQUIRE_EQUAL(env.counters.reference_hit_nr, 0);
+
+    env.peers.refusing = {};
+    env.history = {};
+    env.counters = {};
+    co_await env.run({});
+    BOOST_REQUIRE_EQUAL(env.peers.extensions[1], 0);
+    BOOST_REQUIRE_EQUAL(env.counters.decoded_nr, 2);
+    BOOST_REQUIRE_EQUAL(env.counters.reference_hit_nr, 1);
+    BOOST_REQUIRE_EQUAL(*env.history.cells(env.table, env.peers.ids[0], env.master_id), 768);
+    BOOST_REQUIRE_EQUAL(*env.history.cells(env.table, env.peers.ids[1], env.master_id), 768);
+    BOOST_REQUIRE_EQUAL(*env.history.cells(env.table, env.peers.ids[1], env.peers.ids[0]), 256);
+
+    env.peers.extensions = {0, 0};
+    env.counters = {};
+    co_await env.run({});
+    BOOST_REQUIRE((env.peers.extensions == std::vector<int>{0, 0}));
+    BOOST_REQUIRE_EQUAL(env.counters.decoded_nr, 2);
+    BOOST_REQUIRE_EQUAL(env.counters.reference_hit_nr, 1);
+}
+
+// The rows recovered for one follower measure a later one that streams its list,
+// after they were handed out.
+SEASTAR_TEST_CASE(test_row_hash_provider_history_after_list) {
+    std::mt19937_64 rng(11);
+    row_hash_provider_env env(2);
+    add_random_hashes(env.peers.master, 5000, rng);
+    env.peers.followers[0] = env.peers.master;
+    add_random_hashes(env.peers.followers[0], 20, rng);
+    env.peers.followers[1] = env.peers.followers[0];
+    add_random_hashes(env.peers.followers[1], 600, rng);
+    env.peers.declining = {1};
+    co_await env.run({1});
+    BOOST_REQUIRE_EQUAL(*env.history.cells(env.table, env.peers.ids[1], env.peers.ids[0]), 1024);
+    BOOST_REQUIRE_EQUAL(*env.history.cells(env.table, env.peers.ids[1], env.master_id), 1024);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
