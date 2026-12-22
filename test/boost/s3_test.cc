@@ -787,6 +787,25 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_piece_keeps_data_when_sta
 #endif
 }
 
+// The jumbo sink's own upload fails to start when a full piece is handed over in put().
+SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_keeps_piece_when_start_fails_in_put_s3) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail the start of an upload");
+#else
+    do_test_upload_sink_keeps_data_when_start_fails("testjumbostartfailureinputobject", true, "", true);
+#endif
+}
+
+// The same when a small object's only piece is handed over in flush(), as a failed
+// output_stream::flush() followed by close() does.
+SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_keeps_piece_when_start_fails_in_flush_s3) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail the start of an upload");
+#else
+    do_test_upload_sink_keeps_data_when_start_fails("testjumbostartfailureinflushobject", true, "", false);
+#endif
+}
+
 // A single piece copied in 4 ranges, where the copy of the second range fails. Its part
 // then has no ETag, so the flush fails with that failure nested in its error and no
 // object is produced. The piece object is still removed.
@@ -1957,12 +1976,8 @@ SEASTAR_THREAD_TEST_CASE(test_client_list_objects_round_trips_s3) {
     client_list_objects_round_trips(make_s3_client);
 }
 
-// The jumbo sink starts its own multipart upload only when it hands the first
-// piece over. If the abort comes before that, the start fails, and the piece,
-// which already has a multipart upload of its own, must still be closed: close()
-// is what drains the piece's part uploads in flight and aborts its upload.
-// Dropping the piece without it left the upload in the bucket, or, with a part
-// upload still holding the piece's gate, failed the gate's assertion.
+// The jumbo sink cannot start its own upload once aborted, and keeps the piece, which has an upload
+// of its own. Closing the sink must close the piece: dropping it leaks that upload or fails its gate.
 SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_abort_before_first_piece_s3) {
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
@@ -1982,18 +1997,18 @@ SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_abort_before_first_piece_s3) {
     const auto deletes_before = s3_delete_requests();
     as.request_abort_ex(upload_cancelled_marker{});
 
-    // The flush hands the piece over, and the jumbo sink cannot start its own
-    // upload with the aborted abort source.
+    // The flush is about to hand the piece over, but the jumbo sink cannot start
+    // its own upload with the aborted abort source.
     BOOST_REQUIRE_EXCEPTION(out.flush().get(), std::exception, [](const std::exception& ex) {
         return std::string_view(ex.what()).find("upload_cancelled_marker") != std::string_view::npos;
     });
-    // The only DELETE is the abort of the piece's multipart upload: the jumbo
-    // sink has no upload to abort, and no piece object was created to remove.
-    BOOST_REQUIRE_EQUAL(s3_delete_requests() - deletes_before, 1);
-
     // Closing flushes the sink once more, and that flush fails with the
     // aborted abort source too.
     out.close().handle_exception([] (std::exception_ptr) {}).get();
+
+    // The only DELETE is the abort of the piece's multipart upload: the jumbo
+    // sink has no upload to abort, and no piece object was created to remove.
+    BOOST_REQUIRE_EQUAL(s3_delete_requests() - deletes_before, 1);
 }
 
 // An exception leaving the reply handler makes seastar's http client drop the

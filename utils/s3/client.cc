@@ -1207,8 +1207,8 @@ protected:
     bool _object_produced = false;
     // Engaged if the caller asked for the entity tag of the object produced. The
     // first upload_sink_base::flush() resolves this promise either way: with the tag
-    // once the object is produced, or with the flush's exception if the upload failed
-    // and no object was produced at all. If the sink is closed with the promise still
+    // once the object is produced, or with the flush's exception, even if a later
+    // flush then produces the object. If the sink is closed with the promise still
     // engaged, i.e. without such a flush ever happening, upload_sink_base::close()
     // breaks it, because nothing produces the object past that point. The tag is the
     // ETag that S3 returned in the reply to the request that created the object (the
@@ -1236,10 +1236,10 @@ protected:
     future<> start_upload();
     // Completes the upload. If that fails, aborts the upload and reports the failure.
     future<> finalize_upload();
-    // Needs the upload started: the sink starts it while it still holds the buffers,
+    // Both need the upload started: the sink starts it while it still holds the data,
     // so that a failure to start leaves the sink with what was put into it.
     future<> upload_part(memory_data_sink_buffers bufs);
-    future<> upload_part(std::unique_ptr<upload_sink> source, uint64_t max_copy_part_size);
+    void upload_part(std::unique_ptr<upload_sink> source, uint64_t max_copy_part_size);
     // Copies source_object (only source_range of it, if given) into part
     // part_number (0-based) of this upload with UploadPartCopy, and stores the
     // part's ETag. A failed copy is logged and kept, and leaves the ETag empty,
@@ -1690,10 +1690,8 @@ future<> client::upload_sink_base::flush() {
     if (!_etag) {
         return do_flush();
     }
-    // The first flush produces the object, or fails trying, so it is the one that
-    // resolves the etag future, either way. Failing it with the flush's exception
-    // tells the caller why there is no tag better than the broken_promise it would
-    // otherwise get when the sink is destroyed.
+    // The first flush resolves the etag future either way, so that the caller learns why there is
+    // no tag. A later flush may still produce the object, and its tag is then not reported.
     return do_flush().then_wrapped([this] (future<> f) {
         auto etag = std::exchange(_etag, std::nullopt);
         if (f.failed()) {
@@ -1784,22 +1782,7 @@ public:
     }
 };
 
-future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piece_ptr, uint64_t max_copy_part_size) {
-    if (!upload_started()) {
-        std::exception_ptr ex;
-        try {
-            co_await start_upload();
-        } catch (...) {
-            ex = std::current_exception();
-        }
-        if (ex) {
-            // The piece may have started its own multipart upload, and only
-            // close() aborts it, so close the piece before it is dropped.
-            co_await piece_ptr->close();
-            co_await coroutine::return_exception_ptr(std::move(ex));
-        }
-    }
-
+void client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piece_ptr, uint64_t max_copy_part_size) {
     auto& piece = *piece_ptr;
     // One UploadPartCopy copies at most max_copy_part_size, so a larger piece is
     // copied in ranges, each into a part of its own. The ranges are of equal size,
@@ -1855,9 +1838,12 @@ class client::upload_jumbo_sink final : public upload_sink_base {
 
     future<> maybe_flush() {
         if (_current->parts_count() >= _maximum_parts_in_piece) {
+            if (!upload_started()) {
+                co_await start_upload();
+            }
             auto next_name = format("{}_{}", _object_name, parts_count() + 1);
             auto next = std::make_unique<upload_sink>(_client, next_name, object_metadata{}, piece_tag, _as);
-            co_await upload_part(std::exchange(_current, std::move(next)), _max_copy_part_size);
+            upload_part(std::exchange(_current, std::move(next)), _max_copy_part_size);
             s3l.trace("Initiated piece {} (upload_id {})", next_name, _upload_id);
         }
     }
@@ -1881,6 +1867,9 @@ public:
 
     virtual future<> do_flush() override {
         if (_current) {
+            if (!_current->empty() && !upload_started()) {
+                co_await start_upload();
+            }
             auto piece = std::exchange(_current, nullptr);
             if (piece->empty()) {
                 // Nothing was written into the piece, so upload_sink::flush()
@@ -1888,7 +1877,7 @@ public:
                 // fail with NoSuchKey, leaving the ETag list short. Drop it.
                 co_await piece->close();
             } else {
-                co_await upload_part(std::move(piece), _max_copy_part_size);
+                upload_part(std::move(piece), _max_copy_part_size);
             }
         }
         if (upload_started()) {
