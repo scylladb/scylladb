@@ -49,6 +49,7 @@ therefore no clustering key, so each group is one ordinary row.
 | `snapshot_idx`, `snapshot_term`, `snapshot_config` | the snapshot descriptor: where the group's log starts on this shard | by CQL when the group is bootstrapped and at the end of commitlog replay; by a mutation applied to the memtable only at every release |
 | `start_resize`, `end_resize` | the resize markers a parent group has applied (see Tablet split). `start_resize` is a flag, `end_resize` holds the timestamp its marker entry carries | by a mutation applied to the memtable only, when the marker entry is applied |
 | `truncated_at`, `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied |
+| `schema_changes` | the schema versions announced at or below `snapshot_idx` (see Schema versions in the log) | with the snapshot descriptor |
 
 - **A set `snapshot_idx` marks that this shard has bootstrapped the group.** A group
   without it is bootstrapped when it starts.
@@ -338,7 +339,7 @@ state_machine::apply(), for the entry at index N:
   internal error for an index outside the front record.
 - **An exception in `apply()` loses nothing.** The clone goes away with the failed
   apply. The record keeps its own reference, so the entry stays on disk.
-- **A batch that will never be applied** because its table or keyspace is gone is
+- **A batch that will never be applied** because its table is gone is
   reported as applied (`note_batch_discarded()`), so that it does not block the queue.
 
 ### Errors in a group's fibers
@@ -400,6 +401,7 @@ write_snapshot_descriptor(r) noexcept:
     _snapshot_config = r.last_conf(), or unchanged if r holds no configuration
     m = {snapshot_idx = r.max_index, snapshot_term = r.max_term(),
          snapshot_config = _snapshot_config}        // at the shard's local timestamp
+    add schema_changes to m if it changed, see Schema versions in the log
     apply m to the system.raft_groups memtable, with r.ref moved in
 ```
 
@@ -930,15 +932,16 @@ The checks and rules, one by one:
   replay reads the same segments, followed by the new row and the rewritten batch. That
   batch only replaces the buffered entries with identical ones.
 - **Replay stops applying a group at an entry it cannot apply yet** (SCYLLADB-5027).
-  Usually it is a write in a schema version this node does not have: group0 and the
-  tablet's group are independent, so a replica can commit writes in a version that
-  group0 has not brought to it yet. Only a group0 barrier fetches the version, and group0
-  does not run during replay. From that entry on nothing of the group is applied, since
-  a later entry, such as a truncate, may depend on it. `finalize()` lowers `S` to what is
+  Usually it is a write whose schema version is announced at a group0 schema version this
+  node has not reached (see Schema versions in the log): group0 and the tablet's group
+  are independent, so a replica can commit writes in a version that group0 has not
+  brought to it yet. Only a group0 barrier brings the version, and group0 does not run
+  during replay. From that entry on nothing of the group is applied, since a later
+  entry, such as a truncate, may depend on it. `finalize()` lowers `S` to what is
   accounted for, so the entry and the rest go back to Raft, and the state machine applies
   them after startup behind a barrier. This is possible only above the row's index, where
   Raft's log starts. At or below it the state machine applied the write before the crash,
-  so the version is known, and an unknown one is an internal error. An entry that does
+  so the node had reached the version, and replay applies the write. An entry that does
   not follow what was applied stops the applying too: after a crash during the deletion
   of the old segments, the tail rewritten by such a replay brings the entries in between
   later, and `finalize()` refuses the boot if nothing does. The rewritten tail is one
@@ -959,7 +962,8 @@ skipped or retried.
   for that refusal. It is the way out while the commitlog still reports an intact
   segment as damaged (SCYLLADB-4853). A node started that way runs a log that may be
   short of entries the quorum committed. The end of a segment where writing stopped at
-  the crash is not damage and is not reported.
+  the crash is not damage and is not reported. The option also skips a write that no
+  `schema_changed` announced, see Schema versions in the log.
 - **A hole in a group's log refuses the boot,** see the hole check above.
 - **A Raft batch that fails to decode or to apply fails the replay.** A mutation entry
   that fails is counted and skipped. Skipping a Raft batch would take its state
@@ -1182,10 +1186,80 @@ per-table version.
 Applying a table's raft log entries to the replica on a node is counted under the
 `scylla_strong_consistency_state_machine_` prefix: `apply_latency` is the time to apply one
 write, including resolving the schema it was written with, and `schema_barrier_waits` counts
-the times that resolution waited for a group 0 read barrier because the node did not know
-the schema yet. Every replica applies every entry, so `apply_latency` counts each write on
+the times that resolution waited for a group 0 read barrier, see Schema versions in the log. Every replica applies every entry, so `apply_latency` counts each write on
 every replica, except the committed entries a node applies from its commitlog when it
 starts.
+
+# Schema versions in the log
+
+A replica may apply a write after its table has moved to a newer schema than the one the
+coordinator built the write with, so it has to upgrade the write. The column mapping for the
+upgrade comes from the group's own log, not from `system.scylla_table_schema_history`, whose
+rows expire (SCYLLADB-6021).
+
+In each term, before the first write of a schema version, the leader appends a `schema_changed`
+entry with the version, its column mapping and the leader's group0 schema version. The log
+reads `[schema_changed[v1], write, write, schema_changed[v2], write, ...]`, and a write is
+applied under the closest `schema_changed` before it. `state_machine::apply()` checks that the
+write's `frozen_mutation` carries the announced version. A new term starts with no announced
+version, so the leader announces again before the term's first write, even a version that is
+already in effect.
+
+The leader appends a write only after the `schema_changed` of its version is committed, and
+appends no write while one is on its way. The two are separate entries, and the
+`schema_changed` can fail to reach the log while the term goes on, e.g. when a leadership
+transfer starts while it is being added and is then cancelled. A write sent right behind it
+would then have no `schema_changed` of its version before it, and no replica could apply it.
+So the first write of a version in a term waits for one more commit.
+
+A column mapping that does not fit in `raft_max_command_size` (100 KiB) cannot be announced,
+and writes to such a table fail with an invalid request error.
+
+A replica applies a write with its table's schema. If the table is at another version than the
+announced one, the replica upgrades the write with the announced mapping. That upgrade is right
+only from a version older than the table's, since a newer one may have a column the table does
+not have yet, and converting its writes would lose their cells. Table schema versions are
+timeuuids from the clock of the node that ran the `ALTER TABLE`, so they do not tell which is
+older, but the group0 schema version (`group0_schema_version` in `system.scylla_local`) does. It
+is the group0 state id of the last schema change, persisted in the same commitlog batch as the
+schema. The leader reads it after it got the schema the write is built with, so the announced
+group0 schema version is no older than the change that made the version.
+
+The state machine applies a write only after the node's group0 schema version has reached the
+announced one, and runs a group0 barrier if it has not (SCYLLADB-2479). A schema change writes
+the schema tables, and the group0 schema version after them, before it changes the table in
+memory. So the table must also be at the announced version, or be the one the schema tables
+hold (`system_schema.scylla_tables`), else the barrier is taken too. A write of an older
+version then needs no barrier on a node that has the table's current schema. All this is
+checked once per `schema_changed`.
+
+Commitlog replay cannot run the barrier, so it compares the announced group0 schema version with
+the one on disk. If the node has reached it, the version is no newer than the table's, and replay
+upgrades the writes by the mapping. If not, replay stops applying the group at that write, see
+Crash recovery. A write at or below the row's `snapshot_idx` skips the
+comparison: the state machine applied it before the crash, after the node had durably reached
+a group0 schema version that had the write's version.
+
+The group's row in `system.raft_groups` lists the versions announced at or below `snapshot_idx`
+in `schema_changes`, ordered by their last announcement, so the one in effect is last. Entries
+above `snapshot_idx` are applied again after a restart, starting from the last version of the
+list, so a release adds the `schema_changed` entries of its record only together with the new
+`snapshot_idx`. A snapshot transfer, once implemented, has to carry the list under the same rule.
+
+Replay also applies the committed writes at or below `snapshot_idx` that segments still hold,
+and the segment with their `schema_changed` may be gone. So the list keeps every version that
+may have a write in a segment file, and replay looks each write up by its version. Writes of
+the old and the new version interleave while requests started before an `ALTER TABLE` are in
+flight on the leader, so a version announced again moves to the end of the list. Each entry
+records the group's newest segment at the version's last announcement, and the writes of the
+version listed before it are in that segment or older ones. A release drops an entry once the
+files up to the next entry's segment are gone (`commitlog::min_position()`). The version in
+effect is never dropped. Replay adds the `schema_changed` entries it applies above `snapshot_idx`,
+and records the last segment it read with every entry it persists, since any segment it read may
+hold a copy of a write. A write whose version is not listed is damage. Replay refuses the boot
+on it, and the state machine fails on one that reaches it. With
+`strongly_consistent_tables_start_on_damaged_commitlog` both skip it instead, and the replica
+loses the write.
 
 # Tablet split
 
