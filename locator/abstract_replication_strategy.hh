@@ -54,7 +54,7 @@ struct replication_strategy_params {
         std::optional<data_dictionary::consistency_config_option> c) noexcept : options(o), initial_tablets(it), consistency(c) {}
 };
 
-using replication_map = std::unordered_map<token, host_id_vector_replica_set>;
+class vnode_replica_map;
 
 using host_id_set = utils::basic_sequenced_set<locator::host_id, host_id_vector_replica_set>;
 
@@ -472,7 +472,7 @@ future<global_static_effective_replication_map> make_global_static_effective_rep
 // Used for token-based replication strategies.
 class vnode_effective_replication_map : public static_effective_replication_map {
 private:
-    lw_shared_ptr<const replication_map> _replication_map;
+    lw_shared_ptr<const vnode_replica_map> _replication_map;
     ring_mapping _pending_endpoints;
     ring_mapping _read_endpoints;
     std::unordered_set<locator::host_id> _dirty_endpoints;
@@ -493,7 +493,7 @@ public: // effective_replication_map
     const dht::sharder& get_sharder(const schema& s) const override;
     future<dht::token_range_vector> get_ranges(host_id ep) const override;
 public:
-    explicit vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr, lw_shared_ptr<const replication_map> replication_map,
+    explicit vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr, lw_shared_ptr<const vnode_replica_map> replication_map,
             ring_mapping pending_endpoints, ring_mapping read_endpoints, std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor) noexcept;
     vnode_effective_replication_map() = delete;
     vnode_effective_replication_map(vnode_effective_replication_map&&) noexcept;
@@ -536,7 +536,8 @@ public:
 
 private:
     future<dht::token_range_vector> do_get_ranges(noncopyable_function<stop_iteration(bool& add_range, const host_id& natural_endpoint)> consider_range_for_endpoint) const;
-    host_id_vector_replica_set do_get_replicas(const token& tok, bool is_vnode) const;
+    size_t vnode_of(const token& tok) const;
+    host_id_vector_replica_set do_get_replicas(const token& tok) const;
     stop_iteration for_each_natural_endpoint_until(const token& vnode_tok, const noncopyable_function<stop_iteration(const host_id&)>& func) const;
 
 public:
@@ -560,7 +561,7 @@ public:
     }
 };
 
-mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr, lw_shared_ptr<const replication_map> replication_map,
+mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr, lw_shared_ptr<const vnode_replica_map> replication_map,
     ring_mapping pending_endpoints, ring_mapping read_endpoints, std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor);
 
 // Holds the full replication_map resulting from applying the

@@ -7,6 +7,7 @@
  */
 
 #include "locator/abstract_replication_strategy.hh"
+#include "locator/vnode_replica_map.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/local_strategy.hh"
 #include "locator/simple_strategy.hh"
@@ -60,6 +61,88 @@ auto& ring_mapping::operator*() const {
 }
 
 logging::logger rslogger("replication_strategy");
+
+// The index takes key tokens only. A ring may hold the minimum token: a node in maintenance
+// mode owns just dht::token{}, and an initial_token of INT64_MIN parses to minimum_token().
+// Its vnode owns only the wrap-around range, so it maps to the key token below all keys,
+// which owns none.
+static dht::token to_key_token(const dht::token& t) {
+    return t.is_minimum() ? dht::token::bias(0) : t;
+}
+
+future<vnode_replica_map> vnode_replica_map::build(const utils::chunked_vector<dht::token>& vnode_tokens) {
+    // The wrap-around entry, unless the last vnode covers it. An empty ring has just that entry.
+    const bool wrap = vnode_tokens.empty() || vnode_tokens.back() != dht::last_token();
+    tablet_id_map index(vnode_tokens.size() + wrap);
+    for (size_t i = 0; i < vnode_tokens.size(); ++i) {
+        index.push_back(to_key_token(vnode_tokens[i]), tablet_id(i));
+        co_await coroutine::maybe_yield();
+    }
+    if (wrap) {
+        index.push_back(dht::last_token(), tablet_id(vnode_tokens.size()));
+    }
+    co_return vnode_replica_map(std::move(index), vnode_tokens.size());
+}
+
+vnode_replica_map::vnode_replica_map(tablet_id_map index, size_t vnode_count)
+    : _index(std::move(index))
+    , _vnode_count(vnode_count)
+{
+    _offsets.reserve(_vnode_count + 1);
+    _offsets.push_back(0);
+}
+
+vnode_replica_map::vnode_replica_map(tablet_id_map index, size_t vnode_count, utils::chunked_vector<uint32_t> offsets,
+        utils::chunked_vector<host_id> replicas) noexcept
+    : _index(std::move(index))
+    , _vnode_count(vnode_count)
+    , _offsets(std::move(offsets))
+    , _replicas(std::move(replicas))
+{
+}
+
+void vnode_replica_map::push_back(const host_id_vector_replica_set& replicas) {
+    for (const auto& r : replicas) {
+        _replicas.push_back(r);
+    }
+    _offsets.push_back(_replicas.size());
+}
+
+void vnode_replica_map::finish() const {
+    if (_offsets.size() != _vnode_count + 1) {
+        on_internal_error(rslogger, format("vnode_replica_map: {} replica sets for {} vnodes", _offsets.size() - 1, _vnode_count));
+    }
+}
+
+size_t vnode_replica_map::vnode_of(const token& t) const {
+    // The maximum token follows every vnode, also one ending at the last token,
+    // so it wraps around to the first.
+    if (t.is_maximum()) {
+        return 0;
+    }
+    auto id = size_t(_index.get_tablet_id(t));
+    return id == _vnode_count ? 0 : id;
+}
+
+host_id_vector_replica_set vnode_replica_map::get_replicas(size_t vnode) const {
+    const auto begin = _offsets[vnode];
+    const auto end = _offsets[vnode + 1];
+    host_id_vector_replica_set ret;
+    ret.reserve(end - begin);
+    for (auto i = begin; i < end; ++i) {
+        ret.push_back(_replicas[i]);
+    }
+    return ret;
+}
+
+future<vnode_replica_map> vnode_replica_map::clone_gently() const {
+    co_return vnode_replica_map(co_await _index.clone_gently(), _vnode_count, _offsets, _replicas);
+}
+
+future<> vnode_replica_map::clear_gently() noexcept {
+    // _offsets and _replicas are a few large chunks of trivially destructible elements, which the destructor frees cheaply.
+    return _index.clear_gently();
+}
 
 abstract_replication_strategy::abstract_replication_strategy(
     replication_strategy_params params,
@@ -397,7 +480,7 @@ vnode_effective_replication_map::get_range_host_ids() const {
     for (auto& t : tm.sorted_tokens()) {
         dht::token_range_vector ranges = tm.get_primary_ranges_for(t);
         for (auto& r : ranges) {
-            ret.emplace(r, do_get_replicas(t, true));
+            ret.emplace(r, do_get_replicas(t));
         }
         co_await coroutine::maybe_yield();
     }
@@ -437,15 +520,17 @@ abstract_replication_strategy::get_pending_address_ranges(const token_metadata_p
 
 static const auto default_replication_map_key = dht::token::from_int64(0);
 
+// Vnode tokens of a strategy which doesn't depend on the token: a single vnode owns the whole ring.
+static thread_local const utils::chunked_vector<dht::token> single_vnode_tokens{dht::last_token()};
+
 future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr) {
-    replication_map replication_map;
+    const auto depend_on_token = rs->natural_endpoints_depend_on_token();
+    const auto& sorted_tokens = tmptr->sorted_tokens();
+    auto replication_map = co_await vnode_replica_map::build(depend_on_token ? sorted_tokens : single_vnode_tokens);
     ring_mapping pending_endpoints;
     ring_mapping read_endpoints;
     std::unordered_set<locator::host_id> dirty_endpoints;
 
-    const auto depend_on_token = rs->natural_endpoints_depend_on_token();
-    const auto& sorted_tokens = tmptr->sorted_tokens();
-    replication_map.reserve(depend_on_token ? sorted_tokens.size() : 1);
     if (const auto& topology_changes = tmptr->get_topology_change_info(); topology_changes) {
         const auto& all_tokens = topology_changes->all_tokens;
         const auto& current_tokens = tmptr->get_token_to_endpoint();
@@ -504,37 +589,33 @@ future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_r
             }
 
             if (!depend_on_token) {
-                replication_map.emplace(default_replication_map_key, std::move(current_endpoints).extract_vector());
+                replication_map.push_back(current_endpoints.get_vector());
                 break;
             } else if (current_tokens.contains(token)) {
-                replication_map.emplace(token, std::move(current_endpoints).extract_vector());
+                replication_map.push_back(current_endpoints.get_vector());
             }
         }
     } else if (depend_on_token) {
         for (const auto &t : sorted_tokens) {
             auto eps = co_await rs->calculate_natural_endpoints(t, *tmptr);
-            replication_map.emplace(t, std::move(eps).extract_vector());
+            replication_map.push_back(eps.get_vector());
         }
     } else {
         auto eps = co_await rs->calculate_natural_endpoints(default_replication_map_key, *tmptr);
-        replication_map.emplace(default_replication_map_key, std::move(eps).extract_vector());
+        replication_map.push_back(eps.get_vector());
     }
+    replication_map.finish();
 
     auto rf = rs->get_replication_factor(*tmptr);
-    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), make_lw_shared<locator::replication_map>(std::move(replication_map)),
+    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), make_lw_shared<vnode_replica_map>(std::move(replication_map)),
         std::move(pending_endpoints), std::move(read_endpoints), std::move(dirty_endpoints), rf);
 }
 
 future<mutable_static_effective_replication_map_ptr> vnode_effective_replication_map::clone_gently(replication_strategy_ptr rs, token_metadata_ptr tmptr) const {
-    replication_map replication_map;
+    auto replication_map = make_lw_shared<vnode_replica_map>(co_await _replication_map->clone_gently());
     ring_mapping pending_endpoints;
     ring_mapping read_endpoints;
     std::unordered_set<locator::host_id> dirty_endpoints;
-
-    for (auto& i : *_replication_map) {
-        replication_map.emplace(i.first, i.second);
-        co_await coroutine::maybe_yield();
-    }
 
     for (const auto& i : *_pending_endpoints) {
         *pending_endpoints += i;
@@ -549,26 +630,23 @@ future<mutable_static_effective_replication_map_ptr> vnode_effective_replication
     // no need to yield while copying since this is bound by nodes, not vnodes
     dirty_endpoints = _dirty_endpoints;
 
-    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), make_lw_shared<locator::replication_map>(std::move(replication_map)),
+    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), std::move(replication_map),
         std::move(pending_endpoints), std::move(read_endpoints), std::move(dirty_endpoints), _replication_factor);
 }
 
-host_id_vector_replica_set vnode_effective_replication_map::do_get_replicas(const token& tok,
-    bool is_vnode) const
-{
-    const token& key_token = _rs->natural_endpoints_depend_on_token()
-        ? (is_vnode ? tok : _tmptr->first_token(tok))
-        : default_replication_map_key;
-    const auto it = _replication_map->find(key_token);
-    if (it == _replication_map->end()) {
-        on_internal_error(rslogger, format("Token {} not found in replication map: natural_endpoints_depend_on_token={} token={} vnode_token={}",
-                key_token, _rs->natural_endpoints_depend_on_token(), tok, _tmptr->first_token(tok)));
+size_t vnode_effective_replication_map::vnode_of(const token& tok) const {
+    if (_replication_map->vnode_count() == 0) {
+        on_internal_error(rslogger, format("Token {} not found in replication map: the ring is empty", tok));
     }
-    return it->second;
+    return _replication_map->vnode_of(tok);
+}
+
+host_id_vector_replica_set vnode_effective_replication_map::do_get_replicas(const token& tok) const {
+    return _replication_map->get_replicas(vnode_of(tok));
 }
 
 host_id_vector_replica_set vnode_effective_replication_map::get_replicas(const token& tok, bool is_vnode) const {
-    return do_get_replicas(tok, is_vnode);
+    return do_get_replicas(tok);
 }
 
 host_id_vector_replica_set vnode_effective_replication_map::get_natural_replicas(const token& search_token, bool is_vnode) const {
@@ -576,12 +654,7 @@ host_id_vector_replica_set vnode_effective_replication_map::get_natural_replicas
 }
 
 stop_iteration vnode_effective_replication_map::for_each_natural_endpoint_until(const token& vnode_tok, const noncopyable_function<stop_iteration(const host_id&)>& func) const {
-    for (const auto& ep : do_get_replicas(vnode_tok, true)) {
-        if (func(ep) == stop_iteration::yes) {
-            return stop_iteration::yes;
-        }
-    }
-    return stop_iteration::no;
+    return _replication_map->for_each_replica_until(vnode_of(vnode_tok), func);
 }
 
 static_effective_replication_map::~static_effective_replication_map() {
@@ -591,7 +664,7 @@ static_effective_replication_map::~static_effective_replication_map() {
 }
 
 vnode_effective_replication_map::vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr,
-        lw_shared_ptr<const replication_map> replication_map, ring_mapping pending_endpoints, ring_mapping read_endpoints,
+        lw_shared_ptr<const vnode_replica_map> replication_map, ring_mapping pending_endpoints, ring_mapping read_endpoints,
         std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor) noexcept
     : static_effective_replication_map(std::move(rs), std::move(tmptr), replication_factor)
     , _replication_map(std::move(replication_map))
@@ -603,7 +676,7 @@ vnode_effective_replication_map::vnode_effective_replication_map(replication_str
 vnode_effective_replication_map::vnode_effective_replication_map(vnode_effective_replication_map&&) noexcept = default;
 
 mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr,
-        lw_shared_ptr<const replication_map> replication_map, ring_mapping pending_endpoints, ring_mapping read_endpoints,
+        lw_shared_ptr<const vnode_replica_map> replication_map, ring_mapping pending_endpoints, ring_mapping read_endpoints,
         std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor) {
     return seastar::make_shared<vnode_effective_replication_map>(
             std::move(rs), std::move(tmptr), std::move(replication_map),
