@@ -16,6 +16,7 @@
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "db/config.hh"
+#include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "db/timeout_clock.hh"
 #include "mutation/frozen_mutation.hh"
@@ -358,7 +359,7 @@ raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_pr
     : _db(db)
     , _qp(qp)
     , _hosted_groups(build_hosted_groups_map(db))
-    , _schemas(db, sys_ks)
+    , _sys_ks(sys_ks)
 {}
 
 raft_replay_consumer::~raft_replay_consumer() = default;
@@ -409,16 +410,39 @@ future<bool> raft_replay_consumer::apply_committed(raft::group_id group_id, grou
             apply_schema_changed(group.schema_changes, {.change = std::move(*changed)});
         }
     } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
-        // Only an entry above the row's index can wait for the state machine: raft
-        // starts its log after the row's index.
-        auto schema = entry->idx > group.row_idx
-                ? co_await _schemas.try_resolve_and_upgrade(write->mutation)
-                : co_await _schemas.resolve_and_upgrade(write->mutation);
-        if (!schema) {
-            replay_logger.info("group {}: entry {} writes table {} in schema version {}, which this node does not have yet",
-                    group_id, entry->idx, write->mutation.column_family_id(), write->mutation.schema_version());
-            co_return false;
+        // The write is looked up by its version, not applied under the last schema_changed:
+        // the writes at or below the row's index come without the entries before them.
+        const auto version = write->mutation.schema_version();
+        const auto announced = std::ranges::find(group.schema_changes, version,
+                [] (const schema_changed_record& r) { return r.change.version; });
+        if (announced == group.schema_changes.end()) {
+            // The state machine skips such a write under the override too.
+            if (_db.get_config().strongly_consistent_tables_start_on_damaged_commitlog()) {
+                replay_logger.warn("group {}: skipping the write at index {}, of schema version {} which no "
+                        "schema_changed before it announced, because "
+                        "strongly_consistent_tables_start_on_damaged_commitlog is set",
+                        group_id, entry->idx, version);
+                co_return true;
+            }
+            on_internal_error(replay_logger, fmt::format("group {}: the write at index {} has schema version {}, "
+                    "which no schema_changed before it announced. Setting "
+                    "strongly_consistent_tables_start_on_damaged_commitlog starts the node without the write",
+                    group_id, entry->idx, version));
         }
+        // Only an entry above the row's index can wait for the state machine: raft
+        // starts its log after the row's index. The state machine applied the entries
+        // at or below it, so the node had reached their group0 schema version.
+        if (entry->idx > group.row_idx) {
+            if (!_group0_schema_version) {
+                _group0_schema_version = co_await db::schema_tables::get_group0_schema_version(_sys_ks);
+            }
+            if (!group0_schema_version_reached(*_group0_schema_version, announced->change)) {
+                replay_logger.info("group {}: entry {} writes in schema version {}, announced at group0 schema version {}, "
+                        "which this node has not reached", group_id, entry->idx, version, announced->change.group0_schema_version);
+                co_return false;
+            }
+        }
+        auto schema = upgrade_to_table_schema(_db, announced->change, write->mutation);
         co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
     } else {

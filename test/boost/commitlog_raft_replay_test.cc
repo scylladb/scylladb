@@ -1616,6 +1616,23 @@ raft::log_entry_ptr make_mutation_entry(const schema_ptr& schema, raft::term_t t
             .term = term, .idx = idx, .data = std::move(cmd)});
 }
 
+// The oldest group0 schema version, reached by any node that has one.
+const table_schema_version reached_group0_version{utils::UUID_gen::min_time_UUID()};
+
+// The schema_changed the leader appends ahead of the first write of `schema`'s version.
+service::strong_consistency::schema_changed make_schema_changed(const schema_ptr& schema,
+        table_schema_version group0_version = reached_group0_version) {
+    return {.version = schema->version(), .mapping = schema->get_column_mapping(), .group0_schema_version = group0_version};
+}
+
+raft::log_entry_ptr make_schema_changed_entry(const schema_ptr& schema, raft::term_t term, raft::index_t idx,
+        table_schema_version group0_version = reached_group0_version) {
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{.change = make_schema_changed(schema, group0_version)});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{
+            .term = term, .idx = idx, .data = std::move(cmd)});
+}
+
 // A COMMAND entry carrying a truncate of the group's tablet, issued by the topology
 // request `request_id`, encoded as the coordinator does.
 raft::log_entry_ptr make_truncate_entry(raft::term_t term, raft::index_t idx, utils::UUID request_id,
@@ -1632,10 +1649,12 @@ raft::log_entry_ptr make_truncate_entry(raft::term_t term, raft::index_t idx, ut
 // replay requires of a hosted group, and a single-tablet map for `table` whose only
 // replica is this shard, which is what makes the shard host the group. A table has one
 // map, so a second call for the same table ends the hosting of the first call's group.
+// `schema_changes` is the row's list of announced schema versions.
 void seed_hosted_group(cql_test_env& env, table_id table, raft::group_id gid,
-        raft::index_t row_idx, raft::term_t row_term, const raft::configuration& row_config = raft::configuration{}) {
+        raft::index_t row_idx, raft::term_t row_term, const raft::configuration& row_config = raft::configuration{},
+        const std::vector<service::strong_consistency::schema_changed_record>& schema_changes = {}) {
     service::strong_consistency::raft_groups_storage::store_descriptor(
-            env.local_qp(), gid, this_shard_id(), row_idx, row_term, row_config).get();
+            env.local_qp(), gid, this_shard_id(), row_idx, row_term, row_config, schema_changes).get();
     set_sc_tablet_metadata(env, table, gid, locator::tablet_replica_set{
             {env.local_db().get_token_metadata().get_my_id(), this_shard_id()}}).get();
 }
@@ -1725,6 +1744,14 @@ struct replayed_writes_fixture {
                 locator::tablet_replica{.host = token_metadata->get_my_id(), .shard = this_shard_id()}));
         data_tablet = locator::global_tablet_id{.table = schema->id(), .tablet = tablet};
         data_tablet_last_token = tablets.get_last_token(tablet);
+    }
+
+    // Hosts the group `gid` on `g`. Its row lists `d`'s schema version, as after a release
+    // of its schema_changed, and then `others`.
+    void seed_group(raft::group_id gid, raft::index_t row_idx, raft::term_t row_term,
+            std::vector<service::strong_consistency::schema_changed_record> others = {}) const {
+        others.insert(others.begin(), {.change = make_schema_changed(schema)});
+        seed_hosted_group(env, group_table, gid, row_idx, row_term, raft::configuration{}, others);
     }
 
     // The entry at `idx`, writing v = `v` at pk = `pk`.
@@ -2284,7 +2311,7 @@ SEASTAR_TEST_CASE(test_second_replay_does_not_apply_the_replaced_copies) {
         replayed_writes_fixture fx(env);
         const auto gid = make_group_id();
         // The row is the one bootstrap() writes before the group's first batch.
-        seed_hosted_group(env, fx.group_table, gid, raft::index_t(0), raft::term_t(0));
+        fx.seed_group(gid, raft::index_t(0), raft::term_t(0));
 
         const auto term1 = raft::term_t{1};
         const auto term2 = raft::term_t{2};
@@ -2522,7 +2549,7 @@ SEASTAR_TEST_CASE(test_replay_does_not_start_its_commit_index_at_the_row_index) 
     return do_with_cql_env_thread([] (cql_test_env& env) {
         replayed_writes_fixture fx(env);
         const auto gid = make_group_id();
-        seed_hosted_group(env, fx.group_table, gid, raft::index_t(6), raft::term_t(2));
+        fx.seed_group(gid, raft::index_t(6), raft::term_t(2));
 
         constexpr api::timestamp_type ts_stale = 2000;
         constexpr api::timestamp_type ts_current = 1000;
@@ -2572,7 +2599,7 @@ SEASTAR_TEST_CASE(test_replay_applies_again_the_entries_at_or_below_the_row_inde
         // The header of a later batch commits 1..3: they are applied when it is read.
         {
             const auto gid = make_group_id();
-            seed_hosted_group(env, fx.group_table, gid, raft::index_t(3), term);
+            fx.seed_group(gid, raft::index_t(3), term);
             auto buffer = make_replay_buffer(env);
             replay_batch(buffer, gid, raft::index_t(0), std::vector<raft::log_entry_ptr>{
                     fx.write(term, raft::index_t(1), 1, 1, ts),
@@ -2593,7 +2620,7 @@ SEASTAR_TEST_CASE(test_replay_applies_again_the_entries_at_or_below_the_row_inde
         // end of the pass. These write pk 11..13, next to the rows of the block above.
         {
             const auto gid = make_group_id();
-            seed_hosted_group(env, fx.group_table, gid, raft::index_t(3), term);
+            fx.seed_group(gid, raft::index_t(3), term);
             auto buffer = make_replay_buffer(env);
             replay_batch(buffer, gid, raft::index_t(0), std::vector<raft::log_entry_ptr>{
                     fx.write(term, raft::index_t(1), 11, 11, ts),
@@ -2849,7 +2876,7 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
         const auto gid = make_group_id();
         service::strong_consistency::raft_groups_storage::store_descriptor(
                 env.local_qp(), gid, this_shard_id(), raft::index_t(4), raft::term_t(1),
-                raft::configuration{}).get();
+                raft::configuration{}, {{.change = make_schema_changed(fx.schema)}}).get();
         // The group serves the tablet of `d`, so that its truncate drops the rows the test
         // reads. The tablet is handed to add_batch() directly: find_hosted_group() would
         // need `d`'s tablet map replaced by one with raft info, and the fixture keeps
@@ -2942,10 +2969,10 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
 
         auto entry = make_lw_shared<raft::log_entry>(raft::log_entry{
             .term = raft::term_t(1),
-            .idx = raft::index_t(1),
+            .idx = raft::index_t(2),
             .data = std::move(cmd)
         });
-        raft::log_entry_ptr_list entries{entry};
+        raft::log_entry_ptr_list entries{make_schema_changed_entry(schema, raft::term_t(1), raft::index_t(1)), entry};
 
         // do_with_cql_env's own commitlog already registered the "commitlog" metrics.
         commitlog::config cl_cfg;
@@ -2959,7 +2986,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                         service::strong_consistency::recovered_raft_log{});
                 auto stop_storage = defer([&] noexcept { storage.abort().get(); });
 
-                storage.store_log_entries(std::vector<raft::log_entry_ptr>{entry}).get();
+                storage.store_log_entries(entries).get();
                 const auto segments_before = log.get_active_segment_names();
                 BOOST_REQUIRE(!segments_before.empty());
 
@@ -3108,8 +3135,8 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
         co_await env.db().invoke_on(replicas.front().shard, [&env, table] (replica::database& db) {
             return seastar::async([&env, &db, table] {
                 const auto schema = db.find_schema(table);
-                // 3 raft log entries, each writing its own partition.
-                raft::log_entry_ptr_list entries;
+                // 3 raft log entries, each writing its own partition, under one schema_changed.
+                raft::log_entry_ptr_list entries{make_schema_changed_entry(schema, raft::term_t(1), raft::index_t(1))};
                 for (int pk = 1; pk <= 3; ++pk) {
                     mutation m(schema, partition_key::from_singular(*schema, pk));
                     m.set_cell(clustering_key::make_empty(), "c", data_value(pk), api::new_timestamp());
@@ -3118,7 +3145,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                             .change = service::strong_consistency::write_mutation{.mutation = freeze(m)}});
                     entries.push_back(make_lw_shared<raft::log_entry>(raft::log_entry{
                         .term = raft::term_t(1),
-                        .idx = raft::index_t(pk),
+                        .idx = raft::index_t(pk + 1),
                         .data = std::move(cmd)
                     }));
                 }
@@ -3205,16 +3232,23 @@ SEASTAR_TEST_CASE(test_flush_request_for_dropped_table_keeps_live_handles) {
 namespace {
 
 // Writes to `d` at the index `idx`, with pk = v = `idx`, in two schema versions: the
-// table's and one this node never learned, as a replica holds when group0 has not
-// brought it the version yet.
+// table's and one this node never learned, announced at a group0 schema version the
+// node has not reached, as a replica holds when group0 has not brought it the version yet.
 struct unknown_version_writes {
     const replayed_writes_fixture& fx;
     schema_ptr unknown;
 
     explicit unknown_version_writes(const replayed_writes_fixture& fx_)
         : fx(fx_)
-        , unknown(schema_builder(fx.schema).with_column("w", int32_type).build())
+        , unknown(schema_builder(fx.schema).set_comment("another version").build())
     {}
+
+    // Hosts the group `gid`, whose row lists both versions.
+    void seed_group(raft::group_id gid, raft::index_t row_idx, raft::term_t row_term) const {
+        const table_schema_version ahead{utils::UUID_gen::get_time_UUID(
+                std::chrono::system_clock::now() + std::chrono::hours(1))};
+        fx.seed_group(gid, row_idx, row_term, {{.change = make_schema_changed(unknown, ahead)}});
+    }
 
     raft::log_entry_ptr known(int idx) const {
         return fx.write(raft::term_t{1}, raft::index_t(idx), idx, idx, 1000);
@@ -3227,17 +3261,18 @@ struct unknown_version_writes {
 
 } // anonymous namespace
 
-// Test: replay stops applying a group at a committed write in a schema version this node
-// does not have (SCYLLADB-5027). The write and everything after it, known writes included,
-// go back to raft, and the row stops right below them. At or below the row's index raft
-// never hands an entry over again, so there the unknown version is an internal error.
+// Test: replay stops applying a group at a committed write whose schema version is
+// announced at a group0 schema version this node has not reached (SCYLLADB-5027). The
+// write and everything after it, known writes included, go back to raft, and the row
+// stops right below them. At or below the row's index raft never hands an entry over
+// again, and the state machine applied the write before the crash, so replay applies it.
 SEASTAR_TEST_CASE(test_replay_leaves_a_write_of_an_unknown_schema_version_to_the_state_machine) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         replayed_writes_fixture fx(env);
         const unknown_version_writes w(fx);
 
         const auto gid = make_group_id();
-        seed_hosted_group(env, fx.group_table, gid, raft::index_t(0), raft::term_t(0));
+        w.seed_group(gid, raft::index_t(0), raft::term_t(0));
         const auto log = replay_pass(env, gid, {
             {raft::index_t(0), {w.known(1), w.known(2)}},
             {raft::index_t(2), {w.in_unknown_version(3), w.known(4)}},
@@ -3251,12 +3286,9 @@ SEASTAR_TEST_CASE(test_replay_leaves_a_write_of_an_unknown_schema_version_to_the
         BOOST_REQUIRE_EQUAL(persisted->term, raft::term_t(1));
 
         const auto floored = make_group_id();
-        seed_hosted_group(env, fx.group_table, floored, raft::index_t(3), raft::term_t(1));
-        seastar::testing::scoped_no_abort_on_internal_error no_abort;
-        BOOST_REQUIRE_EXCEPTION(replay_pass(env, floored, {{raft::index_t(2), {w.in_unknown_version(3)}}}),
-                std::runtime_error, [] (const std::runtime_error& e) {
-                    return sstring(e.what()).find("couldn't find schema") != sstring::npos;
-                });
+        w.seed_group(floored, raft::index_t(3), raft::term_t(1));
+        replay_pass(env, floored, {{raft::index_t(2), {w.in_unknown_version(3)}}});
+        fx.require_rows({{1, 1}, {2, 2}, {3, 3}});
     }, sc_replay_config());
 }
 
@@ -3270,7 +3302,7 @@ SEASTAR_TEST_CASE(test_second_replay_reads_the_tail_of_a_replay_that_stopped_app
         replayed_writes_fixture fx(env);
         const unknown_version_writes w(fx);
         const auto gid = make_group_id();
-        seed_hosted_group(env, fx.group_table, gid, raft::index_t(0), raft::term_t(0));
+        w.seed_group(gid, raft::index_t(0), raft::term_t(0));
 
         const auto oldest = replayed_batch{raft::index_t(0), {w.known(1), w.known(2), w.in_unknown_version(3)}};
         const std::vector<replayed_batch> rest = {

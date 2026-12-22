@@ -817,14 +817,10 @@ async def test_old_schema_when_apply_write(manager: ScyllaClusterManager):
         assert leader_host_id != host_ids[2]
         leader_host = host_by_host_id(leader_host_id)
 
-        table_schema_version = (await cql.run_async(f"SELECT version FROM system_schema.scylla_tables WHERE keyspace_name = '{ks}' AND table_name = 'test'"))[0].version
-
         await manager.api.enable_injection(servers[2].ip_addr, "strong_consistency_state_machine_wait_before_apply", one_shot=False)
         await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (10, 20)", host=leader_host)
 
         await cql.run_async(f"ALTER TABLE {ks}.test ADD new_col int;", host=leader_host)
-        # Following injection simulates that old schema version was already removed from the memory
-        await manager.api.enable_injection(servers[2].ip_addr, "schema_registry_ignore_version", one_shot=False, parameters={'value': table_schema_version})
         await manager.api.message_injection(servers[2].ip_addr, "strong_consistency_state_machine_wait_before_apply")
         await manager.api.disable_injection(servers[2].ip_addr, "strong_consistency_state_machine_wait_before_apply")
 
@@ -1999,7 +1995,8 @@ async def test_state_machine_apply_retries_a_failed_group0_barrier(manager: Scyl
             await log.wait_for(rf"apply\(\): the group0 barrier for tablet \S+, group_id={group_id} failed, retrying",
                                from_mark=mark, timeout=60)
             await manager.api.disable_injection(target_server.ip_addr, "sleep_in_read_barrier")
-            await log.wait_for(r"has schema version \S+ after the group0 read barrier", from_mark=mark, timeout=60)
+            # Returns once the target has applied the write, which needs the group0 barrier.
+            await read_barrier(manager.api, target_server.ip_addr, group_id=group_id, timeout=60)
         finally:
             await gather_safely(
                 manager.api.disable_injection(target_server.ip_addr, "sc_state_machine_return_empty_schema"),

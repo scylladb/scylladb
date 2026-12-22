@@ -932,12 +932,12 @@ async def test_restart_with_committed_entries_in_an_unknown_schema_version(manag
         rows = 5
         for pk in range(rows):
             await cql.run_async(f"INSERT INTO {ks}.test (pk, c, v) VALUES ({pk}, {pk * 10}, {pk})", host=hosts[0])
-        await log.wait_for("has no local schema version .* running a group0 read barrier", from_mark=mark, timeout=60)
+        await log.wait_for(r"apply\(\): waiting for the group0 barrier for tablet", from_mark=mark, timeout=60)
 
         mark = await log.mark()
         await manager.server_stop_gracefully(follower.server_id)
         await manager.server_start(follower.server_id)
-        await log.wait_for("writes table .* in schema version .*, which this node does not have yet",
+        await log.wait_for("writes in schema version .*, which this node has not reached",
                            from_mark=mark, timeout=60)
         cql, hosts = await manager.get_ready_cql(servers)
         for pk in range(rows):

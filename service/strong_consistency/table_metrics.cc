@@ -169,7 +169,7 @@ void table_metrics::register_apply_metrics(const raft_metrics_options& options) 
             sm::description("Time it took to apply a write from the raft log of the table to the replica on this node, including resolving the schema the write was made with"), labels)
             .aggregate({sm::shard_label}).set_skip_when_empty(),
         sm::make_counter("schema_barrier_waits", s.schema_barrier_waits,
-            sm::description("Number of times applying the raft log entries of the table on this node waited for a group 0 read barrier, because they were written with a schema this node did not know yet"), labels)
+            sm::description("Number of times applying the raft log entries of the table on this node waited for a group 0 read barrier, because the node had not caught up with the schema changes made before the entries were written"), labels)
             .aggregate(options.aggregate_labels).set_skip_when_empty(),
     });
 }

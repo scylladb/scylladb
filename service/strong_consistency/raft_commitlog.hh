@@ -306,10 +306,11 @@ public:
 // into account again at the end.
 //
 // Replay stops applying a group at the first committed entry it cannot apply yet:
-// a write in a schema version this node does not have, which only a group0 barrier
-// could fetch, or an entry that does not follow what was applied. From there on
-// nothing of the group is applied. Raft gets that entry and the rest of the log
-// back, and the state machine applies them after startup.
+// a write whose schema version is announced at a group0 schema version this node
+// has not reached, which takes a group0 barrier, or an entry that does not follow
+// what was applied. From there on nothing of the group is applied. Raft gets that
+// entry and the rest of the log back, and the state machine applies them after
+// startup.
 class raft_replay_consumer {
 public:
     // A raft group this shard hosts, and where its tablet is.
@@ -332,9 +333,10 @@ private:
     const std::unordered_map<raft::group_id, hosted_group> _hosted_groups;
     std::unordered_map<raft::group_id, group_state> _groups;
     uint64_t _total_entries = 0;
-    // One schema store for the whole replay, so each schema version resolves once
-    // across all groups.
-    schema_store _schemas;
+    db::system_keyspace& _sys_ks;
+    // This node's group0 schema version, read at the first write that needs it. Replay
+    // changes no schema.
+    std::optional<table_schema_version> _group0_schema_version;
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
     // to the group's row in system.raft_groups, a truncate to the tablet. A
