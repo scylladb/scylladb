@@ -513,27 +513,37 @@ table_group_set tablet_metadata::get_table_group(table_id id) const {
     return table_group_set{id};
 }
 
+void tablet_metadata::check_shard() const {
+    if (this_shard_id() != _shard) {
+        on_internal_error(tablet_logger, format("tablet_metadata of shard {} used on shard {}", _shard, this_shard_id()));
+    }
+}
+
 future<> tablet_metadata::mutate_tablet_map_async(table_id id, noncopyable_function<future<>(tablet_map&)> func) {
+    check_shard();
     auto it = _tablets.find(id);
     if (it == _tablets.end()) {
         throw no_such_tablet_map(id);
     }
     auto tablet_map_copy = make_lw_shared<tablet_map>(co_await it->second->clone_gently());
     co_await func(*tablet_map_copy);
-    auto new_map_ptr = lw_shared_ptr<const tablet_map>(std::move(tablet_map_copy));
+    auto new_map_ptr = tablet_map_ptr(std::move(tablet_map_copy));
     // share the tablet map with all co-located tables
     for (auto colocated_id : _table_groups.at(id)) {
         if (colocated_id != id) {
-            _tablets[colocated_id] = make_foreign(new_map_ptr);
+            _tablets[colocated_id] = new_map_ptr;
         }
     }
-    it->second = make_foreign(std::move(new_map_ptr));
+    it->second = std::move(new_map_ptr);
 }
 
 future<tablet_metadata> tablet_metadata::copy() const {
+    check_shard();
     tablet_metadata copy;
+    copy._tablets.reserve(_tablets.size());
     for (const auto& e : _tablets) {
-        copy._tablets.emplace(e.first, co_await e.second.copy());
+        copy._tablets.emplace(e.first, e.second);
+        co_await coroutine::maybe_yield();
     }
 
     copy._table_groups = _table_groups;
@@ -546,6 +556,7 @@ future<tablet_metadata> tablet_metadata::copy() const {
 }
 
 void tablet_metadata::set_tablet_map(table_id id, tablet_map map) {
+    check_shard();
     auto map_ptr = make_lw_shared<const tablet_map>(std::move(map));
     if (auto it = _table_groups.find(id); it == _table_groups.end()) {
         _table_groups[id] = {id};
@@ -564,7 +575,8 @@ void tablet_metadata::set_tablet_map(table_id id, tablet_map map) {
     }
 }
 
-future<> tablet_metadata::set_colocated_table(table_id id, table_id base_id) {
+void tablet_metadata::set_colocated_table(table_id id, table_id base_id) {
+    check_shard();
     if (auto it = _table_groups.find(id); it != _table_groups.end()) {
         // Allow changing a base table to be a co-located table of another base table, if it doesn't have any other co-located tables.
         // This shouldn't be used normally except for unit tests.
@@ -586,7 +598,7 @@ future<> tablet_metadata::set_colocated_table(table_id id, table_id base_id) {
         if (!_tablets.contains(base_id)) {
             on_internal_error(tablet_logger, format("Base table {} of co-located table {} does not have a tablet map", base_id, id));
         }
-        auto map_ptr = co_await _tablets.at(base_id).copy();
+        auto map_ptr = _tablets.at(base_id);
         _tablets[id] = std::move(map_ptr);
     } else if (it->second != base_id) {
         on_internal_error(tablet_logger, format("Cannot set base table {} for table {} because it already has base table {}", base_id, id, it->second));
@@ -594,6 +606,7 @@ future<> tablet_metadata::set_colocated_table(table_id id, table_id base_id) {
 }
 
 void tablet_metadata::drop_tablet_map(table_id id) {
+    check_shard();
     if (auto it = _base_table.find(id); it != _base_table.end()) {
         // it's a co-located table. We need to remove it from the base table's colocated tables list.
         auto base_id = it->second;
@@ -614,24 +627,8 @@ void tablet_metadata::drop_tablet_map(table_id id) {
 
 future<> tablet_metadata::clear_gently() {
     tablet_logger.debug("tablet_metadata::clear_gently {}", fmt::ptr(this));
-    // First, Sort the tablet maps per shard to avoid destruction of all foreign tablet map ptrs
-    // on this shard. We don't use sharded<> here since it will require a similar 
-    // submit_to to each shard owner per tablet-map.
-    std::vector<std::vector<tablet_map_ptr>> tablet_maps_per_shard;
-    tablet_maps_per_shard.resize(this_smp_shard_count());
-    for (auto& [_, map_ptr] : _tablets) {
-        tablet_maps_per_shard[map_ptr.get_owner_shard()].emplace_back(std::move(map_ptr));
-    }
-    _tablets.clear();
-
-    // Now destroy the foreign tablet map pointers on each shard.
-    co_await smp::invoke_on_all([&] -> future<> {
-        for (auto& map_ptr : tablet_maps_per_shard[this_shard_id()]) {
-            auto map = map_ptr.release();
-            co_await utils::clear_gently(map);
-        }
-    });
-
+    check_shard();
+    co_await utils::clear_gently(_tablets);
     co_await utils::clear_gently(_table_groups);
     co_await utils::clear_gently(_base_table);
 
@@ -1756,7 +1753,7 @@ bool tablet_metadata::has_replica_on(host_id host) const {
 future<bool> check_tablet_replica_shards(const tablet_metadata& tm, host_id this_host) {
     bool valid = true;
     for (const auto& [table, tmap] : tm.all_tables_ungrouped()) {
-        co_await tmap->for_each_tablet([this_host, &valid] (locator::tablet_id tid, const tablet_info& tinfo) -> future<> {
+        co_await tmap.for_each_tablet([this_host, &valid] (locator::tablet_id tid, const tablet_info& tinfo) -> future<> {
             for (const auto& replica : tinfo.replicas) {
                 if (replica.host == this_host) {
                     valid &= replica.shard < this_smp_shard_count();
@@ -1771,7 +1768,7 @@ future<bool> check_tablet_replica_shards(const tablet_metadata& tm, host_id this
     co_return valid;
 }
 
-class tablet_effective_replication_map : public effective_replication_map {
+class tablet_effective_replication_map final : public effective_replication_map {
     table_id _table;
     tablet_sharder _sharder;
     mutable const tablet_map* _tmap = nullptr;
@@ -1783,13 +1780,6 @@ private:
             result.emplace_back(replica.host);
         }
         return result;
-    }
-
-    const tablet_map& get_tablet_map() const {
-        if (!_tmap) {
-            _tmap = &_tmptr->tablets().get_tablet_map(_table);
-        }
-        return *_tmap;
     }
 
     const tablet_replica_set& get_replicas_for_write(dht::token search_token) const {
@@ -2005,6 +1995,13 @@ public:
         return _sharder;
     }
 
+    const tablet_map& get_tablet_map() const override {
+        if (!_tmap) {
+            _tmap = &_tmptr->tablets().get_tablet_map(_table);
+        }
+        return *_tmap;
+    }
+
     virtual dht::shard_replica_set shards_ready_for_reads(const schema& s, const token& token) const override {
         return _sharder.shards_ready_for_reads(token);
     }
@@ -2051,8 +2048,8 @@ effective_replication_map_ptr tablet_aware_replication_strategy::do_make_replica
 
 void tablet_metadata_guard::check() noexcept {
     auto erm = _table->get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_tablet.table);
-    auto& old_tmap = _erm->get_token_metadata().tablets().get_tablet_map(_tablet.table);
+    auto& tmap = erm->get_tablet_map();
+    auto& old_tmap = _erm->get_tablet_map();
     auto* trinfo = tmap.get_tablet_transition_info(_tablet.tablet);
     tablet_logger.debug("tablet_metadata_guard::check: table {}.{}, tablet {}, "
         "old erm version {}, new erm version {}, old tablet map {}, new tablet map {}",
@@ -2110,7 +2107,7 @@ token_metadata_guard::token_metadata_guard(replica::table& table, dht::token tok
             return std::move(erm);
         }
         const auto table_id = table.schema()->id();
-        const auto& tablet_map = erm->get_token_metadata().tablets().get_tablet_map(table_id);
+        const auto& tablet_map = erm->get_tablet_map();
         return make_lw_shared<tablet_metadata_guard>(table, global_tablet_id {
             .table = table_id,
             .tablet = tablet_map.get_tablet_id(token)

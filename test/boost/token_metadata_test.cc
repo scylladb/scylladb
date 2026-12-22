@@ -17,7 +17,11 @@
 #include "test/lib/test_utils.hh"
 #include "locator/token_metadata.hh"
 #include "locator/simple_strategy.hh"
+#include "locator/abstract_replication_strategy.hh"
+#include <seastar/core/sharded.hh>
 #include "locator/everywhere_replication_strategy.hh"
+#include "locator/network_topology_strategy.hh"
+#include "locator/local_strategy.hh"
 #include <fmt/std.h>
 #include "service/topology_state_machine.hh"
 
@@ -303,6 +307,34 @@ SEASTAR_THREAD_TEST_CASE(test_replace_node_with_same_endpoint) {
     BOOST_REQUIRE_EQUAL(token_metadata->get_endpoint(t1), e1_id1);
 }
 
+// A node given a subset of its tokens loses the others, also from the sorted tokens.
+SEASTAR_THREAD_TEST_CASE(test_update_normal_tokens_drops_tokens) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto t1 = dht::token::from_int64(10);
+    const auto t2 = dht::token::from_int64(20);
+    const auto t3 = dht::token::from_int64(30);
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto tmptr = stm.make_token_metadata_ptr();
+    auto& tm = *tmptr;
+
+    tm.update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+    tm.update_topology(e2_id, get_dc_rack(e2_id), node::state::normal);
+    tm.update_normal_tokens({t1, t2}, e1_id).get();
+    tm.update_normal_tokens({t3}, e2_id).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t3}));
+
+    tm.update_normal_tokens({t1}, e1_id).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t3}));
+    BOOST_REQUIRE(!tm.get_endpoint(t2));
+    BOOST_REQUIRE(tm.get_tokens(e1_id) == std::vector{t1});
+    BOOST_REQUIRE(tm.first_token(t2) == t3);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_stale_version_notification) {
     const auto e1_id = gen_id(1);
 
@@ -422,7 +454,7 @@ SEASTAR_THREAD_TEST_CASE(test_datacenter_token_owners_track_mutations) {
     BOOST_REQUIRE(clone.get_datacenter_racks_token_owners() == tm.get_datacenter_racks_token_owners());
 
     // Removing a token owner.
-    tm.remove_endpoint(e3_id);
+    tm.remove_endpoint(e3_id).get();
     BOOST_REQUIRE(tm.get_datacenter_token_owners() == (dc_owners_map{{"dc2", {e1_id, e2_id}}}));
     BOOST_REQUIRE(tm.get_datacenter_racks_token_owners() == (dc_racks_owners_map{
             {"dc2", {{"rack1", {e1_id}}, {"rack2", {e2_id}}}}}));
@@ -474,4 +506,173 @@ SEASTAR_THREAD_TEST_CASE(test_clone_keeps_pending_replicas) {
             BOOST_REQUIRE_EQUAL(reading, erm->get_replicas_for_reading(token));
         }
     }
+}
+
+// The factory clones the replicas of the map offered for reuse, if it has the same
+// replication strategy, and they are the ones that would be calculated.
+SEASTAR_THREAD_TEST_CASE(test_vnode_replicas_reused_for_the_same_strategy) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto e3_id = gen_id(3);
+    const auto e4_id = gen_id(4);
+    const auto e5_id = gen_id(5);
+    const std::unordered_map<host_id, endpoint_dc_rack> location = {
+        {e1_id, {"dc1", "r1"}}, {e2_id, {"dc1", "r2"}}, {e3_id, {"dc1", "r1"}}, {e4_id, {"dc2", "r1"}}, {e5_id, {"dc1", "r2"}},
+    };
+
+    semaphore sem(1);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); },
+            token_metadata::config{topology::config{.this_host_id = e1_id, .local_dc_rack = location.at(e1_id)}});
+    auto stop_stm = deferred_stop(stm);
+    sharded<effective_replication_map_factory> ermf;
+    ermf.start().get();
+    auto stop_ermf = deferred_stop(ermf);
+    auto& factory = ermf.local();
+
+    // The same ring, with e5 bootstrapping, under a new ring version on each call.
+    auto make_tm = [&] {
+        auto tm = stm.make_token_metadata_ptr();
+        tm->invalidate_cached_rings();
+        for (auto [id, token] : {std::pair(e1_id, 1), std::pair(e2_id, 10), std::pair(e3_id, 100), std::pair(e4_id, 1000)}) {
+            tm->update_topology(id, location.at(id), node::state::normal);
+            tm->update_normal_tokens({dht::token::from_int64(token)}, id).get();
+        }
+        tm->update_topology(e5_id, location.at(e5_id), node::state::bootstrapping);
+        tm->add_bootstrap_token(dht::token::from_int64(500), e5_id);
+        tm->set_read_new(token_metadata::read_new_t::yes);
+        dc_rack_fn get_dc_rack_fn = [&] (host_id id) -> std::optional<endpoint_dc_rack> { return location.at(id); };
+        tm->update_topology_change_info(get_dc_rack_fn).get();
+        return tm;
+    };
+
+    const auto tm = make_tm();
+    auto make_rs = [&]<typename Strategy>(std::type_identity<Strategy>, replication_strategy_config_options opts) -> replication_strategy_ptr {
+        return seastar::make_shared<Strategy>(replication_strategy_params(opts, std::nullopt, std::nullopt), &tm->get_topology());
+    };
+    const auto simple = make_rs(std::type_identity<simple_strategy>(), {{"replication_factor", "2"}});
+    const auto nts = make_rs(std::type_identity<network_topology_strategy>(), {{"dc1", "2"}, {"dc2", "1"}});
+    const auto everywhere = make_rs(std::type_identity<everywhere_replication_strategy>(), {});
+
+    auto reuses = [&] (replication_strategy_ptr old_rs, replication_strategy_ptr new_rs) {
+        auto old_erm = factory.create_static_effective_replication_map(old_rs, make_tm()).get();
+        auto new_tm = make_tm();
+        auto before = factory.get_stats().vnode_maps_reused;
+        auto new_erm = factory.create_static_effective_replication_map(new_rs, new_tm, old_erm).get();
+        BOOST_REQUIRE_EQUAL(&new_erm->get_token_metadata(), new_tm.get());
+        if (auto* vnode_erm = new_erm->maybe_as_vnode_effective_replication_map()) {
+            auto calculated = calculate_vnode_effective_replication_map(new_rs, new_tm).get();
+            BOOST_REQUIRE(vnode_erm->get_dirty_endpoints() == calculated->maybe_as_vnode_effective_replication_map()->get_dirty_endpoints());
+            BOOST_REQUIRE_EQUAL(new_erm->get_replication_factor(), calculated->get_replication_factor());
+            // One token in each range of the current and of the target ring.
+            for (int64_t t : {1, 10, 100, 500, 1000, 1001}) {
+                auto token = dht::token::from_int64(t);
+                BOOST_REQUIRE_EQUAL(new_erm->get_natural_replicas(token), calculated->get_natural_replicas(token));
+                BOOST_REQUIRE_EQUAL(new_erm->get_pending_replicas(token), calculated->get_pending_replicas(token));
+                BOOST_REQUIRE_EQUAL(new_erm->get_replicas_for_reading(token), calculated->get_replicas_for_reading(token));
+            }
+        }
+        return factory.get_stats().vnode_maps_reused > before;
+    };
+
+    for (const auto& rs : {simple, nts, everywhere}) {
+        BOOST_REQUIRE(reuses(rs, rs));
+    }
+    BOOST_REQUIRE(!reuses(simple, make_rs(std::type_identity<simple_strategy>(), {{"replication_factor", "3"}})));
+    BOOST_REQUIRE(!reuses(simple, everywhere));
+    BOOST_REQUIRE(!reuses(simple, make_rs(std::type_identity<local_strategy>(), {})));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_update_normal_tokens_of_many_nodes) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto e3_id = gen_id(3);
+    const auto e4_id = gen_id(4);
+    const auto t1 = dht::token::from_int64(10);
+    const auto t2 = dht::token::from_int64(20);
+    const auto t3 = dht::token::from_int64(30);
+    const auto t4 = dht::token::from_int64(40);
+    const auto t5 = dht::token::from_int64(50);
+    const auto t6 = dht::token::from_int64(60);
+    const endpoint_dc_rack dc_rack{"dc1", "rack1"};
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto tmptr = stm.make_token_metadata_ptr();
+    auto& tm = *tmptr;
+    for (auto id : {e1_id, e2_id, e3_id, e4_id}) {
+        tm.update_topology(id, dc_rack, node::state::normal);
+    }
+
+    using tokens_map = std::unordered_map<host_id, std::unordered_set<token>>;
+    tm.update_normal_tokens(tokens_map{{e1_id, {t1, t3}}, {e2_id, {t2}}, {e3_id, {t4, t5}}}).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t3, t4, t5}));
+    BOOST_REQUIRE_EQUAL(tm.count_normal_token_owners(), 3);
+
+    // e1 loses t3, e2 takes t4 over from e3, which is not updated, and e4 is new.
+    tm.update_normal_tokens(tokens_map{{e1_id, {t1}}, {e2_id, {t2, t4}}, {e4_id, {t6}}}).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t4, t5, t6}));
+    BOOST_REQUIRE(tm.get_tokens(e1_id) == std::vector{t1});
+    BOOST_REQUIRE(tm.get_tokens(e2_id) == (std::vector{t2, t4}));
+    BOOST_REQUIRE(tm.get_tokens(e3_id) == std::vector{t5});
+    BOOST_REQUIRE(tm.get_tokens(e4_id) == std::vector{t6});
+    BOOST_REQUIRE_EQUAL(tm.count_normal_token_owners(), 4);
+
+    // e3 loses its last token, so it no longer owns any.
+    tm.update_normal_tokens(tokens_map{{e1_id, {t1, t5}}}).get();
+    BOOST_REQUIRE(!tm.is_normal_token_owner(e3_id));
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t4, t5, t6}));
+}
+
+// Clones share the token ring, but changing or clearing one leaves the others alone.
+SEASTAR_THREAD_TEST_CASE(test_clones_do_not_see_token_changes) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto t1 = dht::token::from_int64(10);
+    const auto t2 = dht::token::from_int64(20);
+    const auto t3 = dht::token::from_int64(30);
+    const endpoint_dc_rack dc_rack{"dc1", "rack1"};
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto tmptr = stm.make_token_metadata_ptr();
+    auto& tm = *tmptr;
+    tm.update_topology(e1_id, dc_rack, node::state::normal);
+    tm.update_topology(e2_id, dc_rack, node::state::normal);
+    tm.update_normal_tokens({t1, t2}, e1_id).get();
+
+    auto require_unchanged = [&] (const token_metadata& tm) {
+        BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2}));
+        BOOST_REQUIRE(tm.get_endpoint(t2) == e1_id);
+        BOOST_REQUIRE(!tm.get_endpoint(t3));
+        BOOST_REQUIRE(tm.is_normal_token_owner(e1_id));
+        BOOST_REQUIRE(!tm.is_normal_token_owner(e2_id));
+    };
+
+    auto clone = tm.clone_async().get();
+    auto clone2 = tm.clone_async().get();
+    require_unchanged(clone);
+
+    // Change a clone.
+    clone.update_normal_tokens({t2, t3}, e2_id).get();
+    BOOST_REQUIRE(std::ranges::equal(clone.sorted_tokens(), std::vector{t1, t2, t3}));
+    BOOST_REQUIRE(clone.get_endpoint(t2) == e2_id);
+    require_unchanged(tm);
+    require_unchanged(clone2);
+
+    // Clear a clone which still shares the ring.
+    auto clone3 = tm.clone_async().get();
+    clone3.clear_gently().get();
+    require_unchanged(tm);
+
+    // Change the original.
+    tm.remove_endpoint(e1_id).get();
+    BOOST_REQUIRE(tm.sorted_tokens().empty());
+    require_unchanged(clone2);
+
+    clone.clear_gently().get();
+    clone2.clear_gently().get();
 }

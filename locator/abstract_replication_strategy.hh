@@ -341,6 +341,9 @@ public:
         return {shard_for_reads(s, token)};
     }
 
+    // Returns the tablet map of the table this map is for. Valid only for a tablet-based map.
+    virtual const tablet_map& get_tablet_map() const;
+
     virtual bool is_leaving(locator::host_id host, const dht::token& token) const = 0;
 };
 
@@ -660,9 +663,16 @@ struct hash<locator::static_effective_replication_map::factory_key> {
 namespace locator {
 
 class effective_replication_map_factory : public peering_sharded_service<effective_replication_map_factory> {
+public:
+    struct stats {
+        uint64_t vnode_maps_calculated = 0;
+        uint64_t vnode_maps_reused = 0;
+    };
+private:
     std::unordered_map<static_effective_replication_map::factory_key, static_effective_replication_map*> _effective_replication_maps;
     future<> _background_work = make_ready_future<>();
     bool _stopped = false;
+    stats _stats;
 
 public:
     // looks up the static_effective_replication_map on the local shard.
@@ -671,7 +681,16 @@ public:
     // static_effective_replication_map for the local shard.
     //
     // Therefore create should be called first on shard 0, then on all other shards.
-    future<static_erm_ptr> create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr);
+    //
+    // On shard 0, `reuse_from` may name a map of an earlier token_metadata version.
+    // Its replicas are cloned instead of calculated if it has the same replication
+    // strategy. The caller must know that the vnode ring of `tmptr` is the same.
+    future<static_erm_ptr> create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr,
+            static_erm_ptr reuse_from = {});
+
+    const stats& get_stats() const noexcept {
+        return _stats;
+    }
 
     future<> stop() noexcept;
 

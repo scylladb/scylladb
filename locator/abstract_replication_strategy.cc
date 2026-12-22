@@ -165,6 +165,10 @@ std::unique_ptr<token_range_splitter> vnode_effective_replication_map::make_spli
     return locator::make_splitter(_tmptr);
 }
 
+const tablet_map& effective_replication_map::get_tablet_map() const {
+    on_internal_error(rslogger, "get_tablet_map() called on an effective_replication_map which isn't tablet-based");
+}
+
 const dht::sharder& vnode_effective_replication_map::get_sharder(const schema& s) const {
     return s.get_sharder();
 }
@@ -447,7 +451,7 @@ future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_r
     const auto& sorted_tokens = tmptr->sorted_tokens();
     replication_map.reserve(depend_on_token ? sorted_tokens.size() : 1);
     if (const auto& topology_changes = tmptr->get_topology_change_info(); topology_changes) {
-        const auto& all_tokens = topology_changes->all_tokens;
+        const auto& all_tokens = *topology_changes->all_tokens;
         const auto& current_tokens = tmptr->get_token_to_endpoint();
         for (size_t i = 0, size = all_tokens.size(); i < size; ++i) {
             co_await coroutine::maybe_yield();
@@ -616,7 +620,8 @@ static_effective_replication_map::factory_key static_effective_replication_map::
     return factory_key(rs->get_type(), rs->get_config_options(), tmptr->get_ring_version());
 }
 
-future<static_effective_replication_map_ptr> effective_replication_map_factory::create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr) {
+future<static_effective_replication_map_ptr> effective_replication_map_factory::create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr,
+        static_effective_replication_map_ptr reuse_from) {
     // lookup key on local shard
     auto key = static_effective_replication_map::make_factory_key(rs, tmptr);
     auto erm = find_effective_replication_map(key);
@@ -626,6 +631,17 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
     }
 
     mutable_static_effective_replication_map_ptr new_erm;
+
+    const vnode_effective_replication_map* reuse_vnode = reuse_from ? reuse_from->maybe_as_vnode_effective_replication_map() : nullptr;
+    if (reuse_vnode && this_shard_id() == 0 && !rs->is_local()
+            && reuse_vnode->get_replication_strategy().get_type() == rs->get_type()
+            && reuse_vnode->get_replication_strategy().get_config_options() == rs->get_config_options()) {
+        rslogger.debug("create_static_effective_replication_map: reusing the replicas of ring version {} for {}",
+                reuse_vnode->get_token_metadata_ptr()->get_ring_version(), key);
+        new_erm = co_await reuse_vnode->clone_gently(rs, tmptr);
+        ++_stats.vnode_maps_reused;
+        co_return insert_effective_replication_map(std::move(new_erm), std::move(key));
+    }
 
     if (rs->is_local()) {
         // Local replication strategy does not benefit from cloning across shards
@@ -644,6 +660,7 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
             new_erm = co_await ref_erm->clone_gently(std::move(rs), std::move(tmptr));
         } else {
             new_erm = co_await calculate_vnode_effective_replication_map(std::move(rs), std::move(tmptr));
+            ++_stats.vnode_maps_calculated;
         }
     }
     co_return insert_effective_replication_map(std::move(new_erm), std::move(key));

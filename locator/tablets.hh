@@ -958,24 +958,23 @@ private:
 
 /// Holds information about all tablets in the cluster.
 ///
+/// Mutators may be used only before the instance is published in a token_metadata.
 /// When this instance is obtained via token_metadata_ptr, it is immutable
 /// (represents a snapshot) and references obtained through this are guaranteed
 /// to remain valid as long as the containing token_metadata_ptr is held.
 ///
-/// Copy constructor can be invoked across shards.
+/// Copy and mutate an instance only on the shard which created it. Other shards share
+/// a published instance through token_metadata.
 class tablet_metadata {
 public:
-    // We want both immutability and cheap updates, so we should use
-    // hierarchical data structure with shared pointers and copy-on-write.
-    //
-    // Also, currently the copy constructor is invoked across shards, which precludes
-    // using shared pointers. We should change that and use a foreign_ptr<> to
-    // hold immutable tablet_metadata which lives on shard 0 only.
-    // See storage_service::replicate_to_all_cores().
-    using tablet_map_ptr = foreign_ptr<lw_shared_ptr<const tablet_map>>;
-    using table_to_tablet_map = std::unordered_map<table_id, tablet_map_ptr>;
     using table_group_map = std::unordered_map<table_id, table_group_set>;
 private:
+    // We want both immutability and cheap updates, so we should use
+    // hierarchical data structure with shared pointers and copy-on-write.
+    // Tablet maps are shared by the tablet_metadata instances of the shard which built them.
+    using tablet_map_ptr = lw_shared_ptr<const tablet_map>;
+    using table_to_tablet_map = std::unordered_map<table_id, tablet_map_ptr>;
+
     table_to_tablet_map _tablets;
 
     // This map contains all tables by co-location groups. The key is the base table and the value
@@ -991,6 +990,11 @@ private:
 
     // When false, tablet load balancer makes no tablet split or merge decisions.
     bool _resize_enabled = true;
+
+    // The shard which created this instance, the only one which may copy or mutate it.
+    unsigned _shard = this_shard_id();
+
+    void check_shard() const;
 public:
     bool balancing_enabled() const { return _balancing_enabled; }
     bool resize_enabled() const { return _resize_enabled; }
@@ -1015,7 +1019,12 @@ public:
 
     // get all tables with their tablet maps, including both base and children tables.
     // for a child table we get the tablet map of the base table.
-    const table_to_tablet_map& all_tables_ungrouped() const { return _tablets; }
+    // Yields std::pair<table_id, const tablet_map&>.
+    auto all_tables_ungrouped() const {
+        return _tablets | std::views::transform([] (const auto& e) {
+            return std::pair<table_id, const tablet_map&>(e.first, *e.second);
+        });
+    }
 
     // get all tables by co-location groups. the key is the base table and the value
     // is the set of all co-located tables in the group (including the base table).
@@ -1045,7 +1054,7 @@ public:
     void set_balancing_enabled(bool value) { _balancing_enabled = value; }
     void set_resize_enabled(bool value) { _resize_enabled = value; }
     void set_tablet_map(table_id, tablet_map);
-    future<> set_colocated_table(table_id id, table_id base_id);
+    void set_colocated_table(table_id id, table_id base_id);
     void drop_tablet_map(table_id);
 
     // Allow mutating a tablet_map

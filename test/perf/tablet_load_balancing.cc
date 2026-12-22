@@ -87,7 +87,7 @@ static
 size_t get_tablet_count(const tablet_metadata& tm) {
     size_t count = 0;
     for (const auto& [table, tmap] : tm.all_tables_ungrouped()) {
-        count += std::accumulate(tmap->tablets().begin(), tmap->tablets().end(), size_t(0),
+        count += std::accumulate(tmap.tablets().begin(), tmap.tablets().end(), size_t(0),
                                  [] (size_t accumulator, const locator::tablet_info& info) {
                                      return accumulator + info.replicas.size();
                                  });
@@ -97,45 +97,49 @@ size_t get_tablet_count(const tablet_metadata& tm) {
 
 static
 future<> apply_resize_plan(token_metadata& tm, const migration_plan& plan) {
-    for (auto [table_id, resize_decision] : plan.resize_plan().resize) {
-        co_await tm.tablets().mutate_tablet_map_async(table_id, [&resize_decision] (tablet_map& tmap) {
-            resize_decision.sequence_number = tmap.resize_decision().sequence_number + 1;
-            tmap.set_resize_decision(resize_decision);
-            return make_ready_future();
-        });
-    }
-    for (auto table_id : plan.resize_plan().finalize_resize) {
-        auto& old_tmap = tm.tablets().get_tablet_map(table_id);
-        testlog.info("Setting new tablet map of size {}", old_tmap.tablet_count() * 2);
-        tablet_map tmap(old_tmap.tablet_count() * 2);
-        tm.tablets().set_tablet_map(table_id, std::move(tmap));
-    }
+    co_await tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+        for (auto [table_id, resize_decision] : plan.resize_plan().resize) {
+            co_await tablets.mutate_tablet_map_async(table_id, [&resize_decision] (tablet_map& tmap) {
+                resize_decision.sequence_number = tmap.resize_decision().sequence_number + 1;
+                tmap.set_resize_decision(resize_decision);
+                return make_ready_future();
+            });
+        }
+        for (auto table_id : plan.resize_plan().finalize_resize) {
+            auto& old_tmap = tablets.get_tablet_map(table_id);
+            testlog.info("Setting new tablet map of size {}", old_tmap.tablet_count() * 2);
+            tablet_map tmap(old_tmap.tablet_count() * 2);
+            tablets.set_tablet_map(table_id, std::move(tmap));
+        }
+    });
 }
 
 // Reflects the plan in a given token metadata as if the migrations were fully executed.
 static
 future<> apply_plan(token_metadata& tm, const migration_plan& plan, locator::load_stats& load_stats) {
-    for (auto&& mig : plan.migrations()) {
-        co_await tm.tablets().mutate_tablet_map_async(mig.tablet.table, [&mig] (tablet_map& tmap) {
-            auto tinfo = tmap.get_tablet_info(mig.tablet.tablet);
-            tinfo.replicas = replace_replica(tinfo.replicas, mig.src, mig.dst);
-            tmap.set_tablet(mig.tablet.tablet, tinfo);
-            return make_ready_future();
-        });
-        // Move tablet size in load_stats to account for the migration
-        if (mig.src && mig.dst && mig.src->host != mig.dst->host) {
-            auto& tmap = tm.tablets().get_tablet_map(mig.tablet.table);
-            const dht::token_range trange = tmap.get_token_range(mig.tablet.tablet);
-            lw_shared_ptr<locator::load_stats> new_stats = load_stats.migrate_tablet_size(mig.src->host, mig.dst->host, mig.tablet, trange,
-                    tm.tablets().get_table_group(mig.tablet.table));
+    co_await tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+        for (auto&& mig : plan.migrations()) {
+            co_await tablets.mutate_tablet_map_async(mig.tablet.table, [&mig] (tablet_map& tmap) {
+                auto tinfo = tmap.get_tablet_info(mig.tablet.tablet);
+                tinfo.replicas = replace_replica(tinfo.replicas, mig.src, mig.dst);
+                tmap.set_tablet(mig.tablet.tablet, tinfo);
+                return make_ready_future();
+            });
+            // Move tablet size in load_stats to account for the migration
+            if (mig.src && mig.dst && mig.src->host != mig.dst->host) {
+                auto& tmap = tablets.get_tablet_map(mig.tablet.table);
+                const dht::token_range trange = tmap.get_token_range(mig.tablet.tablet);
+                lw_shared_ptr<locator::load_stats> new_stats = load_stats.migrate_tablet_size(mig.src->host, mig.dst->host, mig.tablet, trange,
+                        tablets.get_table_group(mig.tablet.table));
 
-            if (new_stats) {
-                load_stats = std::move(*new_stats);
-            } else {
-                throw std::runtime_error(format("Unable to migrate tablet size in load_stats for migration: {}", mig));
+                if (new_stats) {
+                    load_stats = std::move(*new_stats);
+                } else {
+                    throw std::runtime_error(format("Unable to migrate tablet size in load_stats for migration: {}", mig));
+                }
             }
         }
-    }
+    });
     co_await apply_resize_plan(tm, plan);
 }
 
@@ -302,10 +306,10 @@ public:
 void generate_tablet_sizes(double tablet_size_deviation_factor, locator::load_stats& stats, locator::shared_token_metadata& stm) {
     tablet_size_generator tsg(tablet_size_deviation_factor);
     for (auto&& [table, tmap] : stm.get()->tablets().all_tables_ungrouped()) {
-        tmap->for_each_tablet([&] (tablet_id tid, const tablet_info& ti) -> future<> {
+        tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& ti) -> future<> {
             for (const auto& replica : ti.replicas) {
                 const uint64_t tablet_size = tsg.generate();
-                locator::range_based_tablet_id rb_tid {table, tmap->get_token_range(tid)};
+                locator::range_based_tablet_id rb_tid {table, tmap.get_token_range(tid)};
                 stats.tablet_stats[replica.host].tablet_sizes[rb_tid.table][rb_tid.range] = tablet_size;
                 testlog.trace("Generated tablet size {} for {}:{}", tablet_size, table, tid);
             }

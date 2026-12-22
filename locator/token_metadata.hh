@@ -197,7 +197,8 @@ public:
     ~token_metadata();
     const utils::chunked_vector<token>& sorted_tokens() const;
     const tablet_metadata& tablets() const;
-    tablet_metadata& tablets();
+    // Modifies tablets() with func. Use only before this token_metadata is published.
+    future<> mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func);
     void set_tablets(tablet_metadata);
     // Update token->endpoint mappings for a given \c endpoint.
     // \c tokens are all the tokens that are now owned by \c endpoint.
@@ -205,6 +206,8 @@ public:
     // Note: the function is not exception safe!
     // It must be called only on a temporary copy of the token_metadata
     future<> update_normal_tokens(std::unordered_set<token> tokens, host_id endpoint);
+    // Like update_normal_tokens() for each endpoint in tokens, but changes the token ring once.
+    future<> update_normal_tokens(std::unordered_map<host_id, std::unordered_set<token>> tokens);
     const token& first_token(const token& start) const;
     size_t first_token_index(const token& start) const;
     std::optional<host_id> get_endpoint(const token& token) const;
@@ -262,7 +265,7 @@ public:
     void add_leaving_endpoint(host_id endpoint);
     void del_leaving_endpoint(host_id endpoint);
 
-    void remove_endpoint(host_id endpoint);
+    future<> remove_endpoint(host_id endpoint);
 
     // Checks if the node is part of the token ring. If yes, the node is one of
     // the nodes that owns the tokens and inside the set _normal_token_owners.
@@ -287,6 +290,30 @@ public:
      */
     future<token_metadata> clone_async() const noexcept;
 
+    // References to the members which clones share (the token ring, the tablet metadata
+    // and their counterparts in the topology change info), for making one clone.
+    class shared_members {
+    public:
+        struct impl;
+        shared_members() noexcept;
+        explicit shared_members(std::unique_ptr<impl>) noexcept;
+        shared_members(shared_members&&) noexcept;
+        shared_members& operator=(shared_members&&) noexcept;
+        ~shared_members();
+    private:
+        std::unique_ptr<impl> _impl;
+        friend class token_metadata_impl;
+    };
+
+    // Returns the shared members for a clone on each other shard, indexed by shard id.
+    // Takes no cross-shard calls on the shard which owns them (the one which made this
+    // token_metadata), so a clone on another shard made from its entry takes none either.
+    future<std::vector<shared_members>> share_for_other_shards() const;
+
+    // Like clone_async(), but takes the shared members from `shared` (see
+    // share_for_other_shards()) instead of copying them. Leaves `shared` empty.
+    future<token_metadata> clone_async(shared_members& shared) const noexcept;
+
     /**
      * Create a copy of TokenMetadata with only tokenToEndpointMap. That is, pending ranges,
      * bootstrap tokens and leaving endpoints are not included in the copy.
@@ -307,6 +334,7 @@ public:
     /**
      * Gently clear the token_metadata members.
      * Yield if needed to prevent reactor stalls.
+     * A cleared token_metadata can only be destroyed or assigned to.
      */
     future<> clear_gently() noexcept;
 
@@ -374,6 +402,7 @@ public:
 
     friend class token_metadata_impl;
     friend class shared_token_metadata;
+    friend struct topology_change_info;
 private:
     void set_version_tracker(version_tracker_t tracker);
 
@@ -385,15 +414,25 @@ private:
 
 struct topology_change_info {
     lw_shared_ptr<token_metadata> target_token_metadata;
-    utils::chunked_vector<dht::token> all_tokens;
+    // Immutable, so it can be shared across shards.
+    foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens;
     token_metadata::read_new_t read_new;
 
     topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
         utils::chunked_vector<dht::token> all_tokens_,
         token_metadata::read_new_t read_new_);
-    // Deep-copies the info, so the copy may live on any shard.
+    topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
+        foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens_,
+        token_metadata::read_new_t read_new_);
+    // The copy may live on any shard.
     future<topology_change_info> clone_async() const;
     future<> clear_gently();
+private:
+    // Copies the references to the members which clones share into `shared`.
+    future<> share(token_metadata::shared_members::impl& shared) const;
+    // Takes the shared members from `shared`, leaving them empty.
+    future<topology_change_info> clone_async(token_metadata::shared_members::impl& shared) const;
+    friend class token_metadata_impl;
 };
 
 using token_metadata_lock = semaphore_units<>;

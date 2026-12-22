@@ -64,12 +64,12 @@ static future<std::unordered_set<locator::host_id>> hosts_with_tablet_replicas(c
         }
     };
     for (auto&& [id, map] : tablets.all_tables_ungrouped()) {
-        for (auto&& tablet : map->tablet_ids()) {
-            auto& tinfo = map->get_tablet_info(tablet);
+        for (auto&& tablet : map.tablet_ids()) {
+            auto& tinfo = map.get_tablet_info(tablet);
             for (auto&& r : tinfo.replicas) {
                 note(r.host);
             }
-            auto* trinfo = map->get_tablet_transition_info(tablet);
+            auto* trinfo = map.get_tablet_transition_info(tablet);
             if (trinfo && trinfo->pending_replica) {
                 note(trinfo->pending_replica->host);
             }

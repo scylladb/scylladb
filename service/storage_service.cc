@@ -486,6 +486,14 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
 
     std::vector<future<>> sys_ks_futures;
 
+    // The nodes' ring changes, applied together after all nodes are processed,
+    // so that the token ring is changed once.
+    std::unordered_map<locator::host_id, std::unordered_set<dht::token>> normal_tokens;
+    std::unordered_map<locator::host_id, std::unordered_set<dht::token>> bootstrap_tokens;
+    std::vector<locator::host_id> leaving_endpoints;
+    // Formatted only if updating the topology change info fails.
+    std::vector<std::function<sstring()>> topology_change_reasons;
+
     auto process_left_node = [&] (raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip, bool notify) -> future<> {
         if (ip) {
             sys_ks_futures.push_back(_sys_ks.local().remove_endpoint(*ip));
@@ -511,7 +519,7 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             co_await _gossiper.add_local_application_state(std::pair(gms::application_state::STATUS, gms::versioned_value::normal(rs.ring.value().tokens)));
         }
         update_topology(host_id, rs);
-        co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
+        normal_tokens[host_id] = rs.ring.value().tokens;
     };
 
     auto process_transition_node = [&](raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip, const replica_state& rs) -> future<> {
@@ -530,10 +538,10 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                     // so we can perform writes to regular 'distributed' tables during the bootstrap procedure
                     // (such as the CDC generation write).
                     // It doesn't break anything to set the tokens to normal early in this single-node case.
-                    co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
+                    normal_tokens[host_id] = rs.ring.value().tokens;
                 } else {
-                    tmptr->add_bootstrap_tokens(rs.ring.value().tokens, host_id);
-                    co_await update_topology_change_info(tmptr, ::format("bootstrapping node {}/{}", id, ip));
+                    bootstrap_tokens[host_id] = rs.ring.value().tokens;
+                    topology_change_reasons.push_back([id, ip] { return ::format("bootstrapping node {}/{}", id, ip); });
                 }
             }
             break;
@@ -554,9 +562,9 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                 break;
             }
             update_topology(host_id, rs);
-            co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
-            tmptr->add_leaving_endpoint(host_id);
-            co_await update_topology_change_info(tmptr, ::format("{} {}/{}", rs.state, id, ip));
+            normal_tokens[host_id] = rs.ring.value().tokens;
+            leaving_endpoints.push_back(host_id);
+            topology_change_reasons.push_back([state = rs.state, id, ip] { return ::format("{} {}/{}", state, id, ip); });
             break;
         case node_state::replacing: {
             if (!_topology_state_machine._topology.req_param.contains(id)) {
@@ -569,7 +577,9 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             tmptr->add_replacing_endpoint(replaced_host_id, host_id);
             if (rs.ring.has_value()) {
                 update_topology(host_id, rs);
-                co_await update_topology_change_info(tmptr, ::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip));
+                topology_change_reasons.push_back([replaced_id, existing_ip, id, ip] {
+                    return ::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip);
+                });
             }
         }
             break;
@@ -607,6 +617,20 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
         if (ip) {
             sys_ks_futures.push_back(raft_topology_update_ip(host_id, *ip, id_to_ip_map, nullptr));
         }
+    }
+    // Normal tokens go first: they drop their nodes from the bootstrap tokens and
+    // the leaving endpoints, and bootstrap tokens are checked against them.
+    co_await tmptr->update_normal_tokens(std::move(normal_tokens));
+    for (auto& [host_id, tokens] : bootstrap_tokens) {
+        tmptr->add_bootstrap_tokens(std::move(tokens), host_id);
+    }
+    for (auto host_id : leaving_endpoints) {
+        tmptr->add_leaving_endpoint(host_id);
+    }
+    if (!topology_change_reasons.empty()) {
+        co_await update_topology_change_info(tmptr, [&] {
+            return ::format("{}", fmt::join(topology_change_reasons | std::views::transform([] (auto& f) { return f(); }), ", "));
+        });
     }
     for (auto id : t.excluded_tablet_nodes) {
         tmptr->set_node_flag(locator::host_id(id.uuid()), locator::node::flag::excluded, true);
@@ -762,7 +786,10 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
 
         rtlogger.debug("topology_state_load: replicating token metadata to all cores");
-        co_await replicate_to_all_cores(std::move(tmptr));
+        // A non-full reload builds tmptr from the same in-memory topology, but for the versions,
+        // as the current token_metadata. The vnode ring is the same, so the replicas of the
+        // current vnode maps are reused.
+        co_await replicate_to_all_cores(std::move(tmptr), vnode_ring_unchanged(reload_kind != scope::full));
         rtlogger.debug("topology_state_load: notifying nodes after token metadata replication");
         co_await notify_nodes_after_sync(std::move(nodes_to_notify));
         rtlogger.debug("topology_state_load: token metadata replication to all cores finished");
@@ -1897,7 +1924,7 @@ storage_service::get_range_to_address_map(sstring keyspace, std::optional<table_
 
     const auto& tm = *erm->get_token_metadata_ptr();
     if (erm->get_replication_strategy().uses_tablets()) {
-        const auto& tablets = tm.tablets().get_tablet_map(*table_id);
+        const auto& tablets = erm->get_tablet_map();
         tokens = co_await tablets.get_sorted_tokens();
     } else {
         tokens = tm.sorted_tokens();
@@ -2261,7 +2288,7 @@ future<> storage_service::join_cluster(sharded<service::storage_proxy>& proxy,
             std::move(loaded_endpoints), start_hm, new_generation);
 }
 
-future<token_metadata_change> storage_service::prepare_token_metadata_change(mutable_token_metadata_ptr tmptr, const schema_getter& schema_getter) {
+future<token_metadata_change> storage_service::prepare_token_metadata_change(mutable_token_metadata_ptr tmptr, const schema_getter& schema_getter, vnode_ring_unchanged ring_unchanged) {
     SCYLLA_ASSERT(this_shard_id() == 0);
     std::exception_ptr ex;
     token_metadata_change change;
@@ -2289,8 +2316,10 @@ future<token_metadata_change> storage_service::prepare_token_metadata_change(mut
         change.pending_token_metadata_ptr[base_shard] = tmptr;
         auto& sharded_token_metadata = _shared_token_metadata.container();
         // clone a local copy of updated token_metadata on all other shards
+        auto shared = co_await tmptr->share_for_other_shards();
         co_await smp::invoke_on_others(base_shard, [&, tmptr] () -> future<> {
-            change.pending_token_metadata_ptr[this_shard_id()] = sharded_token_metadata.local().make_token_metadata_ptr(co_await tmptr->clone_async());
+            change.pending_token_metadata_ptr[this_shard_id()] = sharded_token_metadata.local().make_token_metadata_ptr(
+                    co_await tmptr->clone_async(shared[this_shard_id()]));
         });
 
         // Precalculate new effective_replication_map for all keyspaces
@@ -2304,7 +2333,11 @@ future<token_metadata_change> storage_service::prepare_token_metadata_change(mut
             if (rs->is_per_table()) {
                 continue;
             }
-            auto erm = co_await get_erm_factory().create_static_effective_replication_map(rs, tmptr);
+            locator::static_effective_replication_map_ptr reuse_from;
+            if (ring_unchanged && _db.local().has_keyspace(ks_name)) {
+                reuse_from = _db.local().find_keyspace(ks_name).get_static_effective_replication_map();
+            }
+            auto erm = co_await get_erm_factory().create_static_effective_replication_map(rs, tmptr, std::move(reuse_from));
             change.pending_effective_replication_maps[base_shard].emplace(ks_name, std::move(erm));
         }
         co_await container().invoke_on_others([&] (storage_service& ss) -> future<> {
@@ -2452,7 +2485,7 @@ void storage_service::commit_token_metadata_change(token_metadata_change& change
     });
 }
 
-future<> storage_service::replicate_to_all_cores(mutable_token_metadata_ptr tmptr) noexcept {
+future<> storage_service::replicate_to_all_cores(mutable_token_metadata_ptr tmptr, vnode_ring_unchanged ring_unchanged) noexcept {
     SCYLLA_ASSERT(this_shard_id() == 0);
     slogger.debug("Replicating token_metadata to all cores");
 
@@ -2478,7 +2511,7 @@ future<> storage_service::replicate_to_all_cores(mutable_token_metadata_ptr tmpt
     };
 
     db_schema_getter getter{_db};
-    auto change = co_await prepare_token_metadata_change(tmptr, getter);
+    auto change = co_await prepare_token_metadata_change(tmptr, getter, ring_unchanged);
     co_await container().invoke_on_all([&change] (storage_service& ss) {
         ss.commit_token_metadata_change(change);
     });
@@ -3774,7 +3807,7 @@ storage_service::get_changed_ranges_for_leaving(const locator::vnode_effective_r
     // endpoint might or might not be 'leaving'. If it was not leaving (that is, removenode
     // command was used), it is still present in temp and must be removed.
     if (temp.is_normal_token_owner(endpoint)) {
-        temp.remove_endpoint(endpoint);
+        co_await temp.remove_endpoint(endpoint);
     }
 
     std::unordered_multimap<dht::token_range, locator::host_id> changed_ranges;
@@ -4012,7 +4045,7 @@ storage_service::describe_ring_for_table(table_id tid) const {
         co_return ranges;
     }
     auto erm = t.get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(tid);
+    auto& tmap = erm->get_tablet_map();
     const auto& topology = erm->get_topology();
     utils::chunked_vector<dht::token_range_endpoints> ranges;
     ranges.reserve(tmap.tablet_count());
@@ -4102,7 +4135,7 @@ future<> storage_service::mutate_token_metadata(std::function<future<> (mutable_
     co_await replicate_to_all_cores(std::move(tmptr));
 }
 
-future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr tmptr, sstring reason) {
+future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr tmptr, std::function<sstring()> reason) {
     SCYLLA_ASSERT(this_shard_id() == 0);
 
     try {
@@ -4120,14 +4153,14 @@ future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr
         co_await tmptr->update_topology_change_info(get_dc_rack_by_host_id);
     } catch (...) {
         auto ep = std::current_exception();
-        slogger.error("Failed to update topology change info for {}: {}", reason, ep);
+        slogger.error("Failed to update topology change info for {}: {}", reason(), ep);
         std::rethrow_exception(std::move(ep));
     }
 }
 
 future<> storage_service::update_topology_change_info(sstring reason, acquire_merge_lock acquire_merge_lock) {
     return mutate_token_metadata([this, reason = std::move(reason)] (mutable_token_metadata_ptr tmptr) mutable {
-        return update_topology_change_info(std::move(tmptr), std::move(reason));
+        return update_topology_change_info(std::move(tmptr), [reason = std::move(reason)] { return reason; });
     }, acquire_merge_lock);
 }
 
@@ -4147,13 +4180,20 @@ future<> storage_service::keyspace_changed(const sstring& ks_name) {
 
 future<locator::mutable_token_metadata_ptr> storage_service::prepare_tablet_metadata(const locator::tablet_metadata_change_hint& hint, mutable_token_metadata_ptr pending_token_metadata) {
     SCYLLA_ASSERT(this_shard_id() == 0);
+    auto set_flags = [this] (locator::tablet_metadata& tablets) {
+        tablets.set_balancing_enabled(_topology_state_machine._topology.tablet_balancing_enabled);
+        tablets.set_resize_enabled(_topology_state_machine._topology.tablet_resize_enabled);
+    };
     if (hint) {
-        co_await replica::update_tablet_metadata(_db.local(), _qp, pending_token_metadata->tablets(), hint);
+        co_await pending_token_metadata->mutate_tablets([&] (locator::tablet_metadata& tablets) -> future<> {
+            co_await replica::update_tablet_metadata(_db.local(), _qp, tablets, hint);
+            set_flags(tablets);
+        });
     } else {
-        pending_token_metadata->set_tablets(co_await replica::read_tablet_metadata(_qp));
+        auto tablets = co_await replica::read_tablet_metadata(_qp);
+        set_flags(tablets);
+        pending_token_metadata->set_tablets(std::move(tablets));
     }
-    pending_token_metadata->tablets().set_balancing_enabled(_topology_state_machine._topology.tablet_balancing_enabled);
-    pending_token_metadata->tablets().set_resize_enabled(_topology_state_machine._topology.tablet_resize_enabled);
     co_return pending_token_metadata;
 }
 
@@ -5557,13 +5597,13 @@ future<> storage_service::clone_tablets_in_intranode_migration() {
     auto tm = get_token_metadata_ptr();
     const auto my_id = tm->get_my_id();
     for (const auto& [table, tmap] : tm->tablets().all_tables_ungrouped()) {
-        for (const auto& [tid, trinfo] : tmap->transitions()) {
+        for (const auto& [tid, trinfo] : tmap.transitions()) {
             if (trinfo.transition != locator::tablet_transition_kind::intranode_migration
                     || !intranode_migration_needs_clone_on_startup(trinfo.stage)
                     || !trinfo.pending_replica || trinfo.pending_replica->host != my_id) {
                 continue;
             }
-            auto leaving = locator::get_leaving_replica(tmap->get_tablet_info(tid), trinfo);
+            auto leaving = locator::get_leaving_replica(tmap.get_tablet_info(tid), trinfo);
             if (!leaving) {
                 on_internal_error(slogger, format("Tablet {} in intra-node migration has no leaving replica", locator::global_tablet_id{table, tid}));
             }
