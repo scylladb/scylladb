@@ -3904,8 +3904,10 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     using before_finalize_func = std::function<future<>()>;
 
     // Hosts that hold a tablet replica of one of `tables`, excluded nodes left
-    // out. A table that no longer exists has no replicas.
-    future<std::unordered_set<locator::host_id>> tablet_replica_hosts(const std::unordered_set<table_id>& tables) {
+    // out. A table that no longer exists has no replicas. If `dc` is set, only
+    // the hosts of this datacenter.
+    future<std::unordered_set<locator::host_id>> tablet_replica_hosts(const std::unordered_set<table_id>& tables,
+            const std::optional<sstring>& dc = std::nullopt) {
         // Pinned: a group0 write applied while for_each_tablet() yields, such as DROP TABLE,
         // would replace the token metadata and leave tmap dangling.
         const auto tmptr = get_token_metadata_ptr();
@@ -3917,6 +3919,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             const locator::tablet_map& tmap = tmptr->tablets().get_tablet_map(id);
             co_await tmap.for_each_tablet([&] (locator::tablet_id, const locator::tablet_info& tinfo) {
                 for (const locator::tablet_replica& replica : tinfo.replicas) {
+                    if (dc && tmptr->get_topology().get_datacenter(replica.host) != *dc) {
+                        continue;
+                    }
                     if (!_topo_sm._topology.excluded_tablet_nodes.contains(raft::server_id(replica.host.uuid()))) {
                         hosts.insert(replica.host);
                     }
@@ -3938,8 +3943,10 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
     // Sends `send` to every host holding a replica of a tablet of `tables`, in parallel, once it
     // has checked that all of them are alive. Nodes excluded from tablet operations are left out.
-    future<> send_to_tablet_replica_hosts(const std::unordered_set<table_id>& tables, desc_func desc, std::function<future<>(locator::host_id)> send) {
-        const auto replica_hosts = co_await tablet_replica_hosts(tables);
+    // If `dc` is set, only the hosts of this datacenter.
+    future<> send_to_tablet_replica_hosts(const std::unordered_set<table_id>& tables, desc_func desc, std::function<future<>(locator::host_id)> send,
+            const std::optional<sstring>& dc = std::nullopt) {
+        const auto replica_hosts = co_await tablet_replica_hosts(tables, dc);
         check_hosts_alive(replica_hosts, desc());
         co_await coroutine::parallel_for_each(replica_hosts, [&] (const locator::host_id& host_id) -> future<> {
             co_await send(host_id);
@@ -4545,8 +4552,10 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         bool skip_flush;
         gc_clock::time_point t;
         std::optional<gc_clock::time_point> expiry;
+        // Only the hosts of this datacenter take the snapshot, if set.
+        std::optional<sstring> dc;
         auto desc = [&] {
-            return fmt::format("SNAPSHOT on tables {}", ids);
+            return dc ? fmt::format("SNAPSHOT on tables {} in datacenter {}", ids, *dc) : fmt::format("SNAPSHOT on tables {}", ids);
         };
 
         const utils::UUID global_request_id = _topo_sm._topology.global_request_id.value();
@@ -4593,7 +4602,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             if (!prepare_error) {
                 // The ordered op fails the attempt while a replica is down and
                 // the coordinator retries it every second, check here first.
-                const auto replica_hosts = co_await tablet_replica_hosts(*topo_entry.snapshot_table_ids);
+                const auto replica_hosts = co_await tablet_replica_hosts(*topo_entry.snapshot_table_ids, topo_entry.snapshot_dc);
                 check_hosts_alive(replica_hosts, fmt::format("SNAPSHOT '{}'", *topo_entry.snapshot_tag));
                 const auto attempt = utils::UUID_gen::get_time_UUID();
                 while (true) {
@@ -4635,6 +4644,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 }
                 attempt_name = db::make_snapshot_attempt_name(*topology_requests_entry.snapshot_tag, *topology_requests_entry.snapshot_attempt);
                 skip_flush = topology_requests_entry.snapshot_skip_flush;
+                dc = topology_requests_entry.snapshot_dc;
                 t = gc_clock::from_time_t(db_clock::to_time_t(topology_requests_entry.start_time));
                 if (topology_requests_entry.snapshot_expiry) {
                     expiry = gc_clock::from_time_t(db_clock::to_time_t(*topology_requests_entry.snapshot_expiry));
@@ -4652,7 +4662,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             , [&](const std::unordered_set<table_id>& tables, const service::frozen_topology_guard& frozen_guard, utils::UUID) {
                 return send_to_tablet_replica_hosts(tables, desc, [&] (locator::host_id host_id) {
                     return ser::storage_proxy_rpc_verbs::send_snapshot_with_tablets(&_messaging, host_id, ids, attempt_name, t, skip_flush, expiry, frozen_guard);
-                });
+                }, dc);
             }
             , desc
             , "snapshot"
@@ -6208,6 +6218,25 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         co_await _lifecycle_notifier.unregister_subscriber(_vb_coordinator.get());
     }
 
+    // Runs the coordinator of the Alternator exports to S3 while the export service of this node runs.
+    future<> run_alternator_export_coordinator() {
+        auto& exports = _topo_sm.alternator_exports;
+        auto abort = _as.subscribe([&exports] () noexcept {
+            exports.event.broadcast();
+        });
+        while (true) {
+            co_await exports.event.when([&] { return _as.abort_requested() || exports.coordinator; });
+            if (_as.abort_requested()) {
+                co_return;
+            }
+            try {
+                co_await exports.coordinator(_raft, _term, _as);
+            } catch (...) {
+                on_fatal_internal_error(rtlogger, format("unhandled exception in the coordinator of the Alternator exports: {:t}", std::current_exception()));
+            }
+        }
+    }
+
     future<> mark_view_build_statuses_on_node_join(utils::chunked_vector<canonical_mutation>& out, const group0_guard& guard, raft::server_id node_id) {
         co_await _vb_coordinator->mark_view_build_statuses_on_node_join(out, guard, locator::host_id{node_id.uuid()});
     }
@@ -6795,6 +6824,7 @@ future<> topology_coordinator::run() {
     auto gossiper_orphan_remover = gossiper_orphan_remover_fiber();
     auto group0_voter_refresher = group0_voter_refresher_fiber();
     auto vb_coordinator_fiber = run_view_building_coordinator();
+    auto alternator_export_coordinator_fiber = run_alternator_export_coordinator();
 
     std::optional<future<>> event_wait;
 
@@ -6857,6 +6887,7 @@ future<> topology_coordinator::run() {
     co_await std::move(gossiper_orphan_remover);
     co_await std::move(group0_voter_refresher);
     co_await std::move(vb_coordinator_fiber);
+    co_await std::move(alternator_export_coordinator_fiber);
     co_await _vb_coordinator->stop();
 }
 

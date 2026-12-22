@@ -148,6 +148,9 @@ async def test_backup_with_non_existing_parameters(manager: ScyllaClusterManager
         assert status['state'] == 'failed'
         if ne_parameter == 'endpoint':
             assert status['error'] == 'std::invalid_argument: endpoint no-such-endpoint not found'
+        elif ne_parameter == 'bucket':
+            # Tools that read the error of the task match its type name.
+            assert status['error'].startswith('storage_io_error: '), status['error']
 
 
 async def test_backup_endpoint_config_is_live_updateable(manager: ScyllaClusterManager, object_storage):
@@ -2821,7 +2824,8 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
                                         do_repair: bool = False,
                                         topology = None,
                                         nr_rows: int = 100,
-                                        replicated_dcs: int = None):
+                                        replicated_dcs: int = None,
+                                        extra_config: dict = None):
     """
     Helper for tests of topology operation snapshot.
     The keyspace is replicated to the first replicated_dcs datacenters, or to all of them if not set.
@@ -2829,7 +2833,7 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
     if topology is None:
         topology = topo(rf = 3, nodes = 3, racks = 3, dcs = 1)
 
-    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage, extra_config)
 
     snapshot_name = unique_name('snap_')
 
@@ -2855,7 +2859,8 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
                 #todo: clear snapshot
                 pass
 
-async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo],
+                             move_files: bool = False):
     """
     Helper to run a cluster backup
     """
@@ -2866,15 +2871,17 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     prefixes = {dc: prefix if dc == s.datacenter else f"{prefix}_{dc}" for dc in sorted({ss.datacenter for ss in servers})}
     locations = [{"datacenter": dc, "endpoint": object_storage.address, "bucket": object_storage.bucket_name, "prefix": dc_prefix}
                  for dc, dc_prefix in prefixes.items()]
-    backup_tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, locations, tables = [cf])
+    backup_tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, locations, tables = [cf], move_files = move_files)
 
     backup_status = await manager.api.wait_task(s.ip_addr, backup_tid)
     assert backup_status is not None and backup_status.get('state') == 'done', "Cluster backup failed"
 
     # system_distributed is not NetworkTopologyStrategy, so the default LOCAL_QUORUM is not
-    # always achievable in a cluster of several datacenters
+    # always achievable in a cluster of several datacenters. Its RF is 3, so a cluster of one
+    # node achieves only ONE.
+    cl = ConsistencyLevel.ONE if len(servers) == 1 else ConsistencyLevel.QUORUM
     def read(query):
-        return list(cql.execute(SimpleStatement(query, consistency_level=ConsistencyLevel.QUORUM)))
+        return list(cql.execute(SimpleStatement(query, consistency_level=cl)))
 
     snap = read(f"SELECT * FROM system_distributed.snapshots WHERE name = '{snapshot_name}'")
     assert len(snap) == 1
@@ -2895,8 +2902,9 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     missing = [sst for sst in manifest.get('sstables', []) if sst['toc_name'] not in objects]
     assert not missing, f"manifest references sstables that were not uploaded: {[(sst['node'], sst['toc_name']) for sst in missing]}"
 
+    rows_name = snapshot_rows_name(cql, snapshot_name, cl)
     for ss in servers:
-        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND datacenter = '{ss.datacenter}'")
+        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{rows_name}' AND datacenter = '{ss.datacenter}'")
         assert len(locations) == 1
         assert locations[0].state >= 3
         assert locations[0].endpoint == object_storage.address
@@ -2905,7 +2913,7 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
 
         sstables = read(f"""
                     SELECT * FROM system_distributed.snapshot_sstables WHERE 
-                    snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND \"keyspace\" = '{ks}' AND
+                    snapshot_name = '{rows_name}' AND \"keyspace\" = '{ks}' AND
                     \"table\" = '{cf}' AND datacenter = '{ss.datacenter}' AND
                     rack = '{ss.rack}'
                     """)
@@ -2920,13 +2928,29 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
 
     return manifest
 
+async def run_cluster_backup_restore_and_clear(object_storage, topology, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
+                                               servers: list[ServerInfo]):
+    """
+    Helper. Backs up the snapshot, restores the table from the backup, and clears the snapshot.
+    """
+    await run_cluster_backup_clear_and_restore(object_storage, topology, manager, snapshot_name, ks, cf, servers)
+    await clear_cluster_snapshot(manager, servers[0], snapshot_name)
+
 @pytest.mark.asyncio
-async def test_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage):
+@pytest.mark.parametrize("topology", [
+    pytest.param(topo(rf = 3, nodes = 3, racks = 3, dcs = 1), id="three_nodes"),
+    # The snapshot catalog is in system_distributed, whose RF is 3. A cluster of one node
+    # cannot achieve QUORUM there (SCYLLADB-2835).
+    pytest.param(topo(rf = 1, nodes = 1, racks = 1, dcs = 1), id="one_node"),
+])
+async def test_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage, topology):
     """
     Tests a cluster snapshot can be backed up across cluster, and the files
-    are where we expect
+    are where we expect. Then the table is restored from the backup, and the
+    snapshot is cleared.
     """
-    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup, object_storage, 'rapunzel'), object_storage)
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_restore_and_clear, object_storage, topology), object_storage,
+                                        topology=topology)
 
 @pytest.mark.asyncio
 async def test_cluster_backup_with_auto_snapshot(manager: ScyllaClusterManager, object_storage):
@@ -2948,6 +2972,154 @@ async def test_cluster_snapshot_backup_to_new_location(manager: ScyllaClusterMan
     Tests a cluster snapshot can be backed to new location even when already backed up
     """
     await do_test_snapshot_on_all_nodes(manager, partial(run_double_cluster_backup, object_storage), object_storage)
+
+
+async def run_failed_cluster_backup_and_retry(object_storage, fault: str, error: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str,
+                                              servers: list[ServerInfo]):
+    """
+    Helper. The fault fails the backup on the second node, which is not the coordinator. The fault is
+    the name of an error injection, 'sstable_files_missing', or 'abort'. With 'abort', the test aborts
+    the backup while the node waits in an error injection before its uploads.
+    """
+    s, failing = servers
+    prefix = unique_name('rumpelstiltskin_')
+    [snapshot_dir] = await local_snapshot_dirs(manager, [failing], ks, snapshot_name)
+    files = sorted(os.listdir(snapshot_dir))
+    tocs = [f for f in files if f.endswith('TOC.txt')]
+    assert tocs, f"{snapshot_dir} has no SSTables"
+
+    if fault == 'sstable_files_missing':
+        # Move the files of one SSTable out of the snapshot. They come back after the failed backup.
+        hidden_dir = os.path.join(await manager.server_get_workdir(failing.server_id), 'hidden_sstable_files')
+        os.mkdir(hidden_dir)
+        for f in files:
+            if f.startswith(tocs[0].removesuffix('TOC.txt')):
+                os.rename(os.path.join(snapshot_dir, f), os.path.join(hidden_dir, f))
+    else:
+        injection = 'backup_task_pre_upload' if fault == 'abort' else fault
+        await manager.api.enable_injection(failing.ip_addr, injection, one_shot=False)
+    tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, [cluster_backup_location(s, object_storage, prefix)],
+                                                                 tables=[cf], move_files=True)
+    if fault == 'abort':
+        log = await manager.server_open_log(failing.server_id)
+        await manager.api.wait_for_injection_enter(failing.ip_addr, injection)
+        await manager.api.abort_task(s.ip_addr, tid)
+        # The injection ignores the abort. So the S3 requests that follow it must get the abort.
+        await log.wait_for('Stopping the uploads of the backup', timeout=60)
+        await manager.api.message_injection(failing.ip_addr, injection)
+    status = await manager.api.wait_task(s.ip_addr, tid)
+    if fault == 'sstable_files_missing':
+        for f in os.listdir(hidden_dir):
+            os.rename(os.path.join(hidden_dir, f), os.path.join(snapshot_dir, f))
+        os.rmdir(hidden_dir)
+    else:
+        await manager.api.disable_injection(failing.ip_addr, injection)
+    assert status is not None and status['state'] == 'failed' and error in status['error'], f"Expected the cluster backup to fail with '{error}': {status}"
+    # The node keeps the files of the SSTables that it did not mark, so the second backup can upload and mark them.
+    assert sorted(os.listdir(snapshot_dir)) == files
+    if fault == 'abort':
+        uploaded = {os.path.basename(k) for k in object_storage_keys(object_storage) if k.startswith(prefix)}
+        assert not uploaded & set(files), "The node uploaded files after the abort"
+
+    await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers, move_files=True)
+    # With move_files, each node deletes the files of an SSTable after its upload mark.
+    for d in await local_snapshot_dirs(manager, servers, ks, snapshot_name):
+        assert not any(f.endswith('TOC.txt') for f in os.listdir(d)), f"{d} keeps the files of an uploaded SSTable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("fault, error", [
+    # The node uploads the files of each SSTable, and then the upload mark fails.
+    ("cluster_backup_mark_failure", "cluster_backup_mark_failure: injected error"),
+    # The node reads the snapshot catalog, and the read does not find the SSTables of the request (#33488).
+    ("cluster_backup_sstables_not_found", "requested SSTables"),
+    # The snapshot of the node has no files of one requested SSTable.
+    ("sstable_files_missing", "has no files in"),
+    # An abort of the backup stops the uploads of a node that already got its request.
+    ("abort", "abort requested"),
+])
+async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager, object_storage, fault, error):
+    """
+    Tests that a cluster backup with move_files fails if a node cannot back up its SSTables,
+    and that the node keeps their files until their upload mark. Then the same backup runs
+    again, uploads and marks each SSTable, and deletes its files (SCYLLADB-2835).
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_failed_cluster_backup_and_retry, object_storage, fault, error), object_storage,
+                                        topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cluster_backup_abort_keeps_other_backup(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that an abort of a cluster backup stops only the uploads of this backup. Another backup of
+    the same snapshot, of another table, runs at the same time and completes.
+    """
+    servers, _ = await create_cluster(topo(rf=2, nodes=2, racks=2, dcs=1), manager, logger, object_storage)
+    s, node = servers
+    cql = manager.get_cql()
+    snapshot_name = unique_name('snap_')
+    location = cluster_backup_location(s, object_storage, unique_name('two_'))
+    injection = 'backup_task_pre_upload'
+
+    async with new_test_keyspace(manager, "WITH REPLICATION = { 'replication_factor' : 2 } AND tablets = {'initial': 2 }") as ks:
+        await create_tables_with_data(cql, [ks], ['t1', 't2'])
+        await manager.api.take_cluster_snapshot_of_tables(s.ip_addr, snapshot_name, [{'keyspace': ks}])
+        log = await manager.server_open_log(node.server_id)
+        await manager.api.enable_injection(node.ip_addr, injection, one_shot=False)
+        tids = []
+        for cf in ['t1', 't2']:
+            tids.append(await manager.api.backup_cluster_snapshot_of_tables(s.ip_addr, snapshot_name, [location], [{'keyspace': ks, 'table': cf}]))
+            await log.wait_for(f'Got backup request for snapshot .*, table {await manager.get_table_id(ks, cf)}', timeout=60)
+
+        await manager.api.abort_task(s.ip_addr, tids[0])
+        # The injection holds the uploads of both backups until the node got the stop. Then both continue.
+        await log.wait_for('Stopping the uploads of the backup', timeout=60)
+        await manager.api.disable_injection(node.ip_addr, injection)
+        aborted = await manager.api.wait_task(s.ip_addr, tids[0])
+        assert aborted['state'] == 'failed' and 'abort requested' in aborted['error'], aborted
+        other = await manager.api.wait_task(s.ip_addr, tids[1])
+        assert other['state'] == 'done', other
+
+
+async def run_cluster_backup_with_stale_catalog_replica(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
+                                                        servers: list[ServerInfo]):
+    """
+    Helper. The second node does not write the catalog rows of the snapshot to its own replica.
+    """
+    stale = servers[1]
+    await manager.api.enable_injection(stale.ip_addr, 'database_apply', one_shot=False,
+                                       parameters={'ks_name': 'system_distributed', 'cf_name': 'snapshot_sstables', 'what': 'throw'})
+    try:
+        await manager.api.take_cluster_snapshot(servers[0].ip_addr, ks, tag=snapshot_name, tables=[cf])
+    finally:
+        await manager.api.disable_injection(stale.ip_addr, 'database_apply')
+    # A read at ONE through the second node uses only its own replica. A read at QUORUM here could
+    # repair the replica, so the test does not do it.
+    stale_cql = await manager.get_cql_exclusive(stale)
+    rows = await stale_cql.run_async(SimpleStatement(f"""
+                SELECT * FROM system_distributed.snapshot_sstables WHERE
+                snapshot_name = '{snapshot_rows_name(manager.get_cql(), snapshot_name)}' AND \"keyspace\" = '{ks}' AND
+                \"table\" = '{cf}' AND datacenter = '{stale.datacenter}' AND rack = '{stale.rack}'
+                """, consistency_level=ConsistencyLevel.ONE))
+    assert not rows, 'the catalog replica of the second node has the rows of the snapshot'
+    await run_cluster_backup(object_storage, unique_name('rapunzel_'), manager, snapshot_name, ks, cf, servers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cluster_backup_reads_catalog_at_quorum(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that a node reads the SSTables of its backup request from the snapshot catalog at QUORUM (#33488).
+    The catalog replica of the second node misses the rows of the snapshot. The first and the third node
+    are in the same rack, so the coordinator of the backup reads the catalog from them, and does not
+    repair the second node. Without the read balancing by cache hit rate, a read at ONE on the second
+    node uses only its own replica: it does not find the SSTables, and the backup fails.
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_with_stale_catalog_replica, object_storage), object_storage,
+                                        do_snapshot=False, topology=topo(rf = 2, nodes = 3, racks = 2, dcs = 1),
+                                        extra_config={'cache_hit_rate_read_balancing': False})
 
 
 async def run_cluster_backup_and_check_redundancy(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
@@ -3953,15 +4125,15 @@ def snapshot_ref_attempts(keys, tag):
             attempts.add(m.group('attempt'))
     return attempts
 
-def snapshot_attempt_rows(cql, tag):
+def snapshot_attempt_rows(cql, tag, cl=ConsistencyLevel.QUORUM):
     return list(cql.execute(SimpleStatement(f"SELECT attempt, committed FROM system_distributed.snapshot_attempts WHERE tag = '{tag}'",
-                                            consistency_level=ConsistencyLevel.QUORUM)))
+                                            consistency_level=cl)))
 
-def snapshot_rows_name(cql, tag):
+def snapshot_rows_name(cql, tag, cl=ConsistencyLevel.QUORUM):
     """The name the tag's catalog rows are written under: the committed
     attempt's "{tag}/{attempt}". Falls back to the tag for a tag that was
     never snapshotted, so callers can assert that nothing was written."""
-    committed = [r.attempt for r in snapshot_attempt_rows(cql, tag) if r.committed]
+    committed = [r.attempt for r in snapshot_attempt_rows(cql, tag, cl) if r.committed]
     assert len(committed) <= 1, f'tag {tag} has several committed attempts: {committed}'
     return f'{tag}/{committed[0]}' if committed else tag
 

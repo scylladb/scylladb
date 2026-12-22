@@ -30,8 +30,9 @@ from cassandra import ConsistencyLevel
 import threading
 import random
 import re
+import uuid
 
-from test.cluster.util import get_replication, FeatureConfig
+from test.cluster.util import get_replication, FeatureConfig, trigger_snapshot
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
 from test.pylib.rest_client import inject_error
@@ -383,6 +384,146 @@ async def test_localnodes_down_normal_node(manager: ScyllaClusterManager):
         else:
             return False
     assert await wait_for(check_localnodes_one, time.time() + 60)
+
+
+# The configuration of a node that accepts exports to S3: the S3 server of the test is its only object
+# storage endpoint, and new keyspaces use tablets, which the export needs.
+def export_config(s3_storage):
+    return alternator_config | {'object_storage_endpoints': s3_storage.create_endpoint_conf(),
+                                'tablets_mode_for_new_keyspaces': 'enabled'}
+
+
+# Sets the backup bucket of the exports to the bucket of the S3 server of the test. A request reads
+# the option after its group0 read barrier, so it sees the new value.
+async def set_export_backup_bucket(manager: ScyllaClusterManager, servers, s3_storage):
+    cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async(f"ALTER CLUSTER WITH alternator_export_backup_bucket = '{s3_storage.bucket_name}'")
+
+
+# Test that an export request gets an UnknownOperationException while a node of the cluster does not
+# support the export, as during a rolling upgrade, and that it records no export. The export writes to
+# new group0 tables, which such a node does not know. After the upgrade of the last node, the request
+# works.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_export_needs_all_nodes_upgraded(manager: ScyllaClusterManager, s3_storage):
+    old_config = export_config(s3_storage) | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'ALTERNATOR_EXPORT'}]}
+    # The old node goes first: a cluster that has already enabled the feature refuses to admit it.
+    servers = await manager.servers_add(1, config=old_config, auto_rack_dc='dc1')
+    servers += await manager.servers_add(1, config=export_config(s3_storage), auto_rack_dc='dc1')
+    alternator = get_alternator(servers[1].ip_addr)
+    table = alternator.create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    table_arn = table.meta.client.describe_table(TableName=table.name)['Table']['TableArn']
+    with pytest.raises(ClientError, match='UnknownOperationException.*Upgrade all nodes'):
+        table.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='export-bucket')
+    cql, _ = await manager.get_ready_cql(servers)
+    assert list(await cql.run_async('SELECT export_id FROM system.alternator_exports')) == []
+
+    # After the upgrade of the last node, the cluster enables the feature. The node that did not
+    # restart then accepts the request, and the upgraded node finds the export.
+    await manager.server_update_config(servers[0].server_id, 'error_injections_at_startup', [])
+    await manager.server_restart(servers[0].server_id)
+    await set_export_backup_bucket(manager, servers, s3_storage)
+    client = table.meta.client
+    async def export_accepted():
+        try:
+            request = asyncio.to_thread(client.export_table_to_point_in_time, TableArn=table_arn, S3Bucket='export-bucket')
+            return (await request)['ExportDescription']
+        except ClientError as e:
+            assert 'Upgrade all nodes' in str(e)
+            return None
+    desc = await wait_for(export_accepted, time.time() + 60)
+    # The export runs, so its status can change: only the ARN is compared.
+    upgraded = get_alternator(servers[0].ip_addr).meta.client
+    assert upgraded.describe_export(ExportArn=desc['ExportArn'])['ExportDescription']['ExportArn'] == desc['ExportArn']
+
+
+# Test that a node which joins after an export gets the export and its ClientToken in the group0
+# snapshot. The snapshot truncates the group0 log, so the new node does not apply the command of
+# the export. DescribeExport reads the export row, and the retry reads the ClientToken row.
+async def test_export_in_group0_snapshot(manager: ScyllaClusterManager, s3_storage):
+    servers = await manager.servers_add(1, config=export_config(s3_storage))
+    await set_export_backup_bucket(manager, servers, s3_storage)
+    table = get_alternator(servers[0].ip_addr).create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    table_arn = table.meta.client.describe_table(TableName=table.name)['Table']['TableArn']
+    desc = table.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='export-bucket')['ExportDescription']
+    await manager.driver_connect(server=servers[0])
+    await trigger_snapshot(manager, servers[0])
+    new_server = await manager.server_add(config=alternator_config)
+    log = await manager.server_open_log(new_server.server_id)
+    assert await log.grep('transfer snapshot from'), 'the new node got no snapshot, so the test proves nothing'
+    new_client = get_alternator(new_server.ip_addr).meta.client
+    assert new_client.describe_export(ExportArn=desc['ExportArn'])['ExportDescription'] == desc
+    retry = new_client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='export-bucket', ClientToken=desc['ClientToken'])
+    assert retry['ExportDescription']['ExportArn'] == desc['ExportArn']
+
+
+# Test that a node which is behind in group0 finds an export that another node accepted: in
+# DescribeExport, in ListExports and in a retry of the request. The injection delays each group0
+# command on the second node by 1 second, so a local read without a read barrier does not find the
+# export.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_export_found_on_node_that_is_behind(manager: ScyllaClusterManager, s3_storage):
+    servers = await manager.servers_add(3, config=export_config(s3_storage), auto_rack_dc='dc1')
+    await set_export_backup_bucket(manager, servers, s3_storage)
+    first, behind = (get_alternator(s.ip_addr).meta.client for s in servers[:2])
+    table = get_alternator(servers[0].ip_addr).create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    table_arn = first.describe_table(TableName=table.name)['Table']['TableArn']
+    await manager.api.enable_injection(servers[1].ip_addr, 'group0_state_machine::delay_apply', one_shot=False)
+    for operation in ['describe', 'list', 'retry']:
+        request = {'TableArn': table_arn, 'S3Bucket': 'export-bucket', 'ClientToken': str(uuid.uuid4())}
+        # The second node applies the export at least 1 second after this time. Thus each answer of
+        # that node comes at least 1 second after it, also if the test pauses after the export.
+        start = time.time()
+        export_arn = (await asyncio.to_thread(first.export_table_to_point_in_time, **request))['ExportDescription']['ExportArn']
+        if operation == 'describe':
+            found = (await asyncio.to_thread(behind.describe_export, ExportArn=export_arn))['ExportDescription']['ExportArn']
+        elif operation == 'list':
+            listed = (await asyncio.to_thread(behind.list_exports, TableArn=table_arn, MaxResults=25))['ExportSummaries']
+            found = export_arn if export_arn in [s['ExportArn'] for s in listed] else None
+        else:
+            # The token lookup of the retry does a read barrier, finds the token, and answers. Without
+            # that barrier, the retry continues to accept(), which also finds the token, under the
+            # group0 guard. Thus only the injection before accept() shows the barrier of the lookup.
+            # Without the barrier, the request waits at the injection, and the time limit fails the test.
+            injection = 'alternator_export_before_accept'
+            await manager.api.enable_injection(servers[1].ip_addr, injection, one_shot=False)
+            retry = asyncio.to_thread(behind.export_table_to_point_in_time, **request)
+            found = (await asyncio.wait_for(retry, timeout=30))['ExportDescription']['ExportArn']
+            assert await manager.api.get_injection_enter_count(servers[1].ip_addr, injection) == 0
+            await manager.api.disable_injection(servers[1].ip_addr, injection)
+        assert found == export_arn, operation
+        # An answer before the delayed apply shows that the injection did not delay the node.
+        assert time.time() - start >= 0.9, operation
+
+
+# Test that the same ClientToken on two nodes at the same time starts one export. Each request stops
+# after its own lookup of the token, which finds nothing. Then both nodes send their group0 command.
+# Group0 applies one command. The other node gets a concurrent modification, reads the token again
+# under the group0 guard, and returns the export of the first node. One node cannot reach this
+# retry, because its group0 operations are serial.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_export_same_client_token_on_two_nodes(manager: ScyllaClusterManager, s3_storage):
+    servers = await manager.servers_add(3, config=export_config(s3_storage), auto_rack_dc='dc1')
+    await set_export_backup_bucket(manager, servers, s3_storage)
+    clients = [get_alternator(s.ip_addr).meta.client for s in servers[:2]]
+    table = get_alternator(servers[0].ip_addr).create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    table_arn = clients[0].describe_table(TableName=table.name)['Table']['TableArn']
+    injection = 'alternator_export_before_accept'
+    request = {'TableArn': table_arn, 'S3Bucket': 'export-bucket', 'ClientToken': str(uuid.uuid4())}
+    for s in servers[:2]:
+        await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
+    exports = [asyncio.create_task(asyncio.to_thread(c.export_table_to_point_in_time, **request)) for c in clients]
+    for s in servers[:2]:
+        await manager.api.wait_for_injection_enter(s.ip_addr, injection)
+    # A disabled injection releases its request.
+    await asyncio.gather(*(manager.api.disable_injection(s.ip_addr, injection) for s in servers[:2]))
+    arns = {(await export)['ExportDescription']['ExportArn'] for export in exports}
+    assert len(arns) == 1
+    assert [s['ExportArn'] for s in clients[0].list_exports(TableArn=table_arn)['ExportSummaries']] == list(arns)
 
 
 @pytest.mark.tier2
@@ -1155,43 +1296,75 @@ async def test_concurrent_modify_tags(manager: ScyllaClusterManager, op):
 
 @pytest.mark.skip_mode(mode='release', reason='dev mode is enough for this test')
 @pytest.mark.skip_mode(mode='debug', reason='dev mode is enough for this test')
-async def test_ddl_waiting_for_group0_does_not_hold_shutdown(manager: ScyllaClusterManager):
-    """A CreateTable that waits for group0 must not hold up a graceful
-       shutdown. The test removes the group0 quorum, so CreateTable waits in
+@pytest.mark.parametrize('operation, in_group0_write', [('CreateTable', False), ('ExportTableToPointInTime', False),
+        ('ExportTableToPointInTime', True), ('DescribeExport', False), ('ListExports', False)])
+async def test_ddl_waiting_for_group0_does_not_hold_shutdown(manager: ScyllaClusterManager, s3_storage, operation, in_group0_write):
+    """A request that waits for group0 must not hold up a graceful
+       shutdown. The test removes the group0 quorum, so the request waits in
        group0, and then stops the node. The stop must end long before the
-       group0 timeout, and CreateTable must fail.
+       group0 timeout, and the request must fail. CreateTable waits for a
+       group0 operation. The export requests wait for a group0 read barrier:
+       ExportTableToPointInTime and DescribeExport after a local read that
+       finds nothing, and ListExports before its read. With in_group0_write,
+       the export request passes its token lookup while group0 has a quorum.
+       Then it waits for its group0 command in accept().
     """
-    config = alternator_config | {'group0_raft_op_timeout_in_ms': 600_000}
+    # A request that reaches accept() needs the configuration of an export.
+    config = (export_config(s3_storage) if in_group0_write else alternator_config) | {'group0_raft_op_timeout_in_ms': 600_000}
     servers = await manager.servers_add(3, config=config, auto_rack_dc='dc1')
+    if in_group0_write:
+        await set_export_backup_bucket(manager, servers, s3_storage)
     alternator = get_alternator(servers[0].ip_addr)
+    client = alternator.meta.client
+    table_name = unique_table_name()
+    if operation != 'CreateTable':
+        # The export requests need a table, so create it while group0 has a quorum.
+        alternator.create_table(TableName=table_name, BillingMode='PAY_PER_REQUEST',
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'N'}])
+        table_arn = client.describe_table(TableName=table_name)['Table']['TableArn']
 
-    async def create_table_count():
+    async def operation_count():
         metrics = await manager.metrics.query(servers[0].ip_addr)
-        return metrics.get('scylla_alternator_operation', {'op': 'CreateTable'}) or 0
+        return metrics.get('scylla_alternator_operation', {'op': operation}) or 0
 
-    async def create_table_started():
-        return await create_table_count() > before or None
+    async def operation_started():
+        return await operation_count() > before or None
+
+    call = {
+        'CreateTable': lambda: client.create_table(TableName=table_name, BillingMode='PAY_PER_REQUEST',
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'N'}]),
+        'ExportTableToPointInTime': lambda: client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='export-bucket'),
+        'DescribeExport': lambda: client.describe_export(ExportArn=f'{table_arn}/export/{int(time.time() * 1000):014d}-0a0b0c0d'),
+        'ListExports': lambda: client.list_exports(TableArn=table_arn),
+    }[operation]
+    injection = 'alternator_export_before_accept'
+    if in_group0_write:
+        # The request stops after its token lookup, while group0 has a quorum.
+        await manager.api.enable_injection(servers[0].ip_addr, injection, one_shot=False)
+        request = asyncio.create_task(asyncio.to_thread(call))
+        await manager.api.wait_for_injection_enter(servers[0].ip_addr, injection)
 
     # Stop the other two nodes, so that group0 has no quorum.
     await asyncio.gather(*(manager.server_stop_gracefully(s.server_id) for s in servers[1:]))
 
-    # Start a CreateTable, and wait until the node counts it.
-    before = await create_table_count()
-    create = asyncio.create_task(asyncio.to_thread(alternator.meta.client.create_table,
-        TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
-        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
-        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'N'}]))
-    await wait_for(create_table_started, time.time() + 60)
+    if in_group0_write:
+        # A disabled injection releases its request. The request then waits for group0 in accept().
+        await manager.api.disable_injection(servers[0].ip_addr, injection)
+    else:
+        # Start the request, and wait until the node counts it.
+        before = await operation_count()
+        request = asyncio.create_task(asyncio.to_thread(call))
+        await wait_for(operation_started, time.time() + 60)
 
     # Without a quorum, the request waits in group0 for the group0 timeout.
     await asyncio.sleep(1)
-    assert not create.done()
+    assert not request.done()
 
     # The stop must not wait for the group0 timeout.
     await manager.server_stop_gracefully(servers[0].server_id, timeout=120)
     try:
-        await create
-        pytest.fail("CreateTable succeeded without a group0 quorum")
+        await request
+        pytest.fail(f"{operation} succeeded without a group0 quorum")
     except ClientError as e:
         assert e.response['Error']['Code'] == 'InternalServerError'
     except (botocore.exceptions.ConnectionError, botocore.exceptions.HTTPClientError):

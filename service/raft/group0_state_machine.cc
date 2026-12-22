@@ -253,6 +253,8 @@ future<> group0_state_machine::reload_modules(modules_to_reload modules) {
             make_view_building_state_transition = true;
         } else if (m.table == db::system_keyspace::scylla_local()->id()) {
             make_view_building_state_transition = true;
+        } else if (m.table == db::system_keyspace::alternator_exports()->id()) {
+            _ss._topology_state_machine.alternator_exports.on_group0_change();
         } else if (m.table == db::system_keyspace::cdc_streams_state()->id()) {
             const auto elements = m.pk.explode(*db::system_keyspace::cdc_streams_state());
             auto cdc_log_table_id = table_id(value_cast<utils::UUID>(uuid_type->deserialize_value(elements.front())));
@@ -571,6 +573,7 @@ future<> group0_state_machine::reload_state() {
     }
 
     _ss._topology_state_machine.event.broadcast();
+    _ss._topology_state_machine.alternator_exports.on_group0_change();
 }
 
 future<> group0_state_machine::transfer_snapshot(raft::server_id from_id, raft::snapshot_descriptor snp) {

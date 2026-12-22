@@ -115,6 +115,7 @@ public:
         global_topology_change_group,
         vnodes_to_tablets_migration_group,
         pow2_convergence_group,
+        alternator_export_group,
     };
 
     class task : public enable_lw_shared_from_this<task> {

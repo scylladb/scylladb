@@ -516,9 +516,10 @@ public:
         }
     }
 
-    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts,
+            std::function<future<>()> check) {
         co_await seastar::with_gate(_snapshot_gate, [&] () -> future<> {
-            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts);
+            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts, check);
         });
     }
 
@@ -1242,11 +1243,12 @@ private:
     using can_replace_op_with_ongoing_func = std::function<bool(const db::system_keyspace::topology_requests_entry&, const service::global_topology_request&)>;
     using create_op_mutations_func = std::function<global_topology_request(topology_request_tracking_mutation_builder&)>;
 
-    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin) {
+    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin,
+            std::function<future<>()> check = {}) {
         if (this_shard_id() != 0) {
             // group0 is only set on shard 0
             co_return co_await _sp.container().invoke_on(0, [&] (storage_proxy& sp) {
-                return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin);
+                return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin, check);
             });
         }
 
@@ -1255,6 +1257,9 @@ private:
         while (true) {
             group0_guard guard = co_await _group0_client.start_operation(_group0_as, raft_timeout{});
 
+            if (check) {
+                co_await check();
+            }
             auto desc = begin();
 
             if (!_sp._features.topology_global_request_queue) {
@@ -1341,7 +1346,8 @@ private:
         );
     }
 
-    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts,
+            std::function<future<>()> check) {
         std::unordered_set<table_id> ids;
         co_await do_topology_request("Snapshot table"
             , [&] {
@@ -1361,7 +1367,7 @@ private:
                 if (global_request == global_topology_request::snapshot_tables) {
                     const std::optional<topology::transition_state>& tstate = _topology_state_machine._topology.tstate;
                     if (!tstate || *tstate != topology::transition_state::snapshot_tables) {
-                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag;
+                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag && entry.snapshot_dc == opts.dc;
                     }
                 }
                 return false;
@@ -1373,10 +1379,14 @@ private:
                 if (opts.expires_at) {
                     trbuilder.set("snapshot_expiry", db_clock::from_time_t(gc_clock::to_time_t(*opts.expires_at)));
                 }
+                if (opts.dc) {
+                    trbuilder.set("snapshot_dc", *opts.dc);
+                }
                 slogger.info("Creating SNAPSHOT global topology request for tables {}", ks_cf_names);
                 return global_topology_request::snapshot_tables;
             }
             , "request_snapshot_with_tablets"
+            , std::move(check)
         );
     }
 
@@ -7543,9 +7553,13 @@ future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std:
     }
 }
 
-future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts) {
+future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts,
+        std::function<future<>()> check) {
     if (!features().snapshot_as_topology_operation) {
         throw std::runtime_error("Cannot do cluster wide snapshot. Feature 'snapshot_as_topology_operation' is not available in cluster");
+    }
+    if (opts.dc && !features().snapshot_of_one_dc) {
+        throw std::runtime_error("Cannot take a cluster snapshot of one datacenter. Feature 'SNAPSHOT_OF_ONE_DC' is not available in cluster");
     }
 
     for (auto& [ksname, _] : ks_tables) {
@@ -7563,7 +7577,7 @@ future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstri
     auto table_pairs = ks_tables | std::views::transform([](auto& p) { return std::pair<sstring, sstring>(p.first, p.second); }) 
         | std::ranges::to<std::vector>()
         ;
-    co_await remote().snapshot_with_tablets(table_pairs, tag, opts);
+    co_await remote().snapshot_with_tablets(table_pairs, tag, opts, std::move(check));
 }
 
 future<bool> storage_proxy::snapshot_in_progress(sstring tag) {
