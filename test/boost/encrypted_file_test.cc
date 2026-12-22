@@ -731,6 +731,35 @@ SEASTAR_TEST_CASE(test_encrypted_sink_data_large) {
     return test_random_data_sink({ 4096, 4096, 4096, 4096, 8192, 1232, 32, 4096, 134 });
 }
 
+// The wrapped sink may hold a started upload, so the encrypted sink has to close it even when
+// flushing it fails, and report that failure rather than the one of the close.
+SEASTAR_TEST_CASE(test_encrypted_sink_closes_wrapped_sink_after_failed_flush) {
+    class failing_flush_sink : public data_sink_impl {
+        bool& _closed;
+
+    public:
+        explicit failing_flush_sink(bool& closed)
+            : _closed(closed) {
+        }
+        future<> put(std::span<temporary_buffer<char>>) override {
+            return make_ready_future<>();
+        }
+        future<> flush() override {
+            return make_exception_future<>(std::runtime_error("flush failed"));
+        }
+        future<> close() override {
+            _closed = true;
+            return make_exception_future<>(std::runtime_error("close failed"));
+        }
+    };
+    auto [dst, k] = make_filename("test_sink_close");
+    bool closed = false;
+    data_sink sink(make_encrypted_sink(data_sink(std::make_unique<failing_flush_sink>(closed)), k));
+    co_await sink.put(generate_random<char>(13));
+    BOOST_REQUIRE_EXCEPTION(co_await sink.close(), std::runtime_error, exception_predicate::message_equals("flush failed"));
+    BOOST_REQUIRE(closed);
+}
+
 static future<> test_random_data_source(std::vector<size_t> sizes) {
     testlog.info("test_random_data_source with sizes: {} ({})", sizes, std::accumulate(sizes.begin(), sizes.end(), size_t(0), std::plus{}));
 
