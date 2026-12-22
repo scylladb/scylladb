@@ -297,7 +297,7 @@ future<schema_store::schema_entry> schema_store::get_schema(table_id table, tabl
     }
 
     // Read in `main`, so the read uses the system reader semaphore and is not rejected under overload,
-    // as in raft_groups_storage::read_row().
+    // as in read_row() in raft_groups_storage.cc.
     auto cm_opt = co_await with_scheduling_group(default_scheduling_group(), [this, table, schema_version] {
         return db::schema_tables::get_column_mapping_if_exists(_sys_ks, table, schema_version);
     });

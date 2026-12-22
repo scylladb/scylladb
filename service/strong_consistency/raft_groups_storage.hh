@@ -14,7 +14,6 @@
 #include "utils/chunked_vector.hh"
 
 #include <optional>
-#include <string_view>
 #include <vector>
 #include <deque>
 #include <functional>
@@ -27,7 +26,6 @@
 namespace cql3 {
 
 class query_processor;
-class untyped_result_set;
 
 namespace statements {
 
@@ -219,12 +217,6 @@ public:
     static mutation make_truncate_record_mutation(raft::group_id gid, shard_id shard, const truncate_record& record);
 
 private:
-    // Reads `columns` of the group's row in system.raft_groups, in `main`, through the system reader semaphore.
-    // In sl:default, where the raft servers run, the read would use the user semaphore, which sheds reads under
-    // overload. A failed read stops the raft server or the node.
-    static future<::shared_ptr<cql3::untyped_result_set>> read_row(cql3::query_processor& qp,
-            std::string_view columns, raft::group_id gid, shard_id shard);
-
     // Write the released record's descriptor into the raft_groups memtable, bypassing
     // the commitlog, with the record's ref moved in. One memtable flush
     // then makes the descriptor durable and lets the segment go, so the two cannot
