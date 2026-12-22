@@ -19,6 +19,8 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/enum.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <flat_set>
+#include <span>
 #include <unordered_set>
 #include <unordered_map>
 #include <variant>
@@ -375,12 +377,12 @@ public:
         _marked_for_deletion = mark_for_deletion::none;
     }
 
-    const std::set<generation_type>& compaction_ancestors() const {
+    const std::flat_set<generation_type>& compaction_ancestors() const {
         return _compaction_ancestors;
     }
 
-    void add_ancestor(generation_type generation) {
-        _compaction_ancestors.insert(generation);
+    void add_ancestors(std::span<const generation_type> generations) {
+        _compaction_ancestors.insert(generations.begin(), generations.end());
     }
 
     // Returns true iff this sstable contains data which belongs to many shards.
@@ -607,7 +609,7 @@ private:
     std::optional<open_flags> _open_mode;
     // _compaction_ancestors track which sstable generations were used to generate this sstable.
     // it is then used to generate the ancestors metadata in the statistics or scylla components.
-    std::set<generation_type> _compaction_ancestors;
+    std::flat_set<generation_type> _compaction_ancestors;
     file _index_file;
     seastar::shared_ptr<cached_file> _cached_index_file;
     file _data_file;
