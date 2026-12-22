@@ -257,6 +257,20 @@ static raft::log_entry_ptr make_mutation_entry(const schema_ptr& s, raft::term_t
             raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
 }
 
+// A pk of `s`'s table that this shard owns. A state machine applies a write on the shard
+// it runs on, and the flush of a memtable holding another shard's key fails.
+static int32_t pk_of_this_shard(replica::database& db, const schema_ptr& s) {
+    const auto& table = db.find_column_family(s);
+    for (int32_t pk = 0; pk < 1000; ++pk) {
+        const auto key = partition_key::from_single_value(*s, int32_type->decompose(pk));
+        if (table.shard_for_reads(dht::get_token(*s, key)) == this_shard_id()) {
+            return pk;
+        }
+    }
+    BOOST_FAIL("this shard owns no partition key of the table");
+    return 0;
+}
+
 // The schema_changed the leader appends ahead of the first write of `s`'s version.
 static raft::log_entry_ptr make_schema_changed_entry(const schema_ptr& s, raft::term_t term, raft::index_t idx) {
     raft::command cmd;
@@ -1900,6 +1914,173 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
 
         const auto released = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(released->idx, batch.back()->idx);
+    });
+}
+
+// A batch discarded for a dropped table may hold a schema_changed, which is then never applied.
+// A write of that version in a later batch is discarded like the rest, and is not an internal
+// error for not being announced.
+SEASTAR_TEST_CASE(test_groups_dropped_table_discards_a_write_of_an_unapplied_schema_changed) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        co_await env.execute_cql("CREATE TABLE ks.sc_dropped_switch (pk int PRIMARY KEY, v int)");
+        const auto v1 = env.local_db().find_schema("ks", "sc_dropped_switch");
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        raft_groups_storage storage(env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                *env.local_db().commitlog(), v1->id(), {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
+        raft_resize_tracker resize_tracker;
+        auto state_machine = make_state_machine(
+                locator::global_tablet_id{.table = v1->id(), .tablet = locator::tablet_id(0)},
+                gid, env.local_db(), env.migration_manager().local(),
+                env.get_system_keyspace().local(), storage, resize_tracker,
+                make_lw_shared<state_machine_stats>());
+
+        // A write applied before the drop, so that the state machine has checked v1 already.
+        const auto term = raft::term_t(1);
+        const std::vector<raft::log_entry_ptr> before_drop{
+                make_schema_changed_entry(v1, term, raft::index_t(1)),
+                make_mutation_entry(v1, term, raft::index_t(2), pk_of_this_shard(env.local_db(), v1), 2)};
+        co_await storage.store_log_entries(before_drop);
+        co_await state_machine->apply(before_drop);
+
+        co_await env.execute_cql("ALTER TABLE ks.sc_dropped_switch WITH comment = 'v2'");
+        const auto v2 = env.local_db().find_schema("ks", "sc_dropped_switch");
+        co_await env.execute_cql("DROP TABLE ks.sc_dropped_switch");
+
+        // The first batch is discarded at its write, with the schema_changed behind it.
+        const std::vector<raft::log_entry_ptr> discarded{
+                make_mutation_entry(v1, term, raft::index_t(3), 3, 3), make_schema_changed_entry(v2, term, raft::index_t(4))};
+        const std::vector<raft::log_entry_ptr> unannounced{make_mutation_entry(v2, term, raft::index_t(5), 5, 5)};
+        co_await storage.store_log_entries(discarded);
+        co_await storage.store_log_entries(unannounced);
+        co_await state_machine->apply(discarded);
+        co_await state_machine->apply(unannounced);
+    });
+}
+
+// A write of an older schema version needs no group0 barrier on a node that has the table's
+// current schema: the table in memory is the one the schema tables hold.
+SEASTAR_TEST_CASE(test_groups_old_version_write_takes_no_barrier) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        co_await env.execute_cql("CREATE TABLE ks.sc_old_version (pk int PRIMARY KEY, v int, c int)");
+        const auto old = env.local_db().find_schema("ks", "sc_old_version");
+        co_await env.execute_cql("ALTER TABLE ks.sc_old_version DROP c");
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        raft_groups_storage storage(env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                *env.local_db().commitlog(), old->id(), {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
+        raft_resize_tracker resize_tracker;
+        const auto stats = make_lw_shared<state_machine_stats>();
+        auto state_machine = make_state_machine(
+                locator::global_tablet_id{.table = old->id(), .tablet = locator::tablet_id(0)},
+                gid, env.local_db(), env.migration_manager().local(),
+                env.get_system_keyspace().local(), storage, resize_tracker, stats);
+
+        const auto term = raft::term_t(1);
+        const std::vector<raft::log_entry_ptr> batch{
+                make_schema_changed_entry(old, term, raft::index_t(1)),
+                make_mutation_entry(old, term, raft::index_t(2), pk_of_this_shard(env.local_db(), old), 2)};
+        co_await storage.store_log_entries(batch);
+        co_await state_machine->apply(batch);
+        BOOST_CHECK_EQUAL(stats->schema_barrier_waits, 0u);
+    });
+}
+
+static future<std::vector<table_schema_version>> listed_versions(cql3::query_processor& qp, raft::group_id gid) {
+    co_return (co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->schema_changes
+            | std::views::transform([] (const auto& r) { return r.change.version; }) | std::ranges::to<std::vector>();
+}
+
+// The state machine hands a schema_changed to the storage before it reports the entry applied,
+// so the release of the entry's record lists it in the row. A restarted state machine applies
+// its writes under the version the row lists.
+SEASTAR_TEST_CASE(test_groups_applied_schema_changed_reaches_the_row) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        co_await env.execute_cql("CREATE TABLE ks.sc_switch (pk int PRIMARY KEY, v int)");
+        const auto schema = env.local_db().find_schema("ks", "sc_switch");
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        raft_groups_storage storage(env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                *env.local_db().commitlog(), schema->id(), {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
+        raft_resize_tracker resize_tracker;
+        const auto make_state_machine_of = [&] (raft_groups_storage& persistence) {
+            return make_state_machine(
+                    locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
+                    gid, env.local_db(), env.migration_manager().local(),
+                    env.get_system_keyspace().local(), persistence, resize_tracker,
+                    make_lw_shared<state_machine_stats>());
+        };
+        auto state_machine = make_state_machine_of(storage);
+
+        const std::vector<raft::log_entry_ptr> batch{make_schema_changed_entry(schema, raft::term_t(1), raft::index_t(1))};
+        // Committed and closed before the apply, so that reporting the entry applied releases its record.
+        co_await storage.store_log_entries(batch);
+        co_await storage.store_commit_idx(raft::index_t(1));
+        storage.mark_segment_closed(round_past_every_segment());
+        co_await state_machine->apply(batch);
+        BOOST_CHECK((co_await listed_versions(env.local_qp(), gid)) == std::vector{schema->version()});
+
+        raft_groups_storage restarted(env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                *env.local_db().commitlog(), schema->id(), {});
+        co_await restarted.load_snapshot_descriptor();
+        auto restarted_state_machine = make_state_machine_of(restarted);
+        const std::vector<raft::log_entry_ptr> write{make_mutation_entry(schema, raft::term_t(1), raft::index_t(2),
+                pk_of_this_shard(env.local_db(), schema), 2)};
+        co_await restarted.store_log_entries(write);
+        // An internal error if the state machine knows no schema_changed for the write.
+        co_await restarted_state_machine->apply(write);
+    });
+}
+
+// An announcement reaches the row with the release of the record holding it, so the row's last
+// version is the one in effect at snapshot_idx. A version leaves the row once the segment files
+// up to the one where the version after it was announced are gone, since its writes may be
+// there. The version in effect stays.
+SEASTAR_TEST_CASE(test_groups_schema_changes_follow_the_releases) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        // A schema_changed of a fresh version. The storage does not read the mapping.
+        const auto make_announcement = [] {
+            return schema_changed{.version = table_schema_version(utils::make_random_uuid()),
+                    .group0_schema_version = table_schema_version(utils::UUID_gen::get_time_UUID())};
+        };
+        const auto a = make_announcement();
+        const auto b = make_announcement();
+        auto storage = make_groups_storage(env, gid);
+        co_await storage.bootstrap(make_single_voter_config(), false);
+        // Stores the entry at `idx` in a segment of its own.
+        const auto store = [&] (uint64_t idx) -> future<> {
+            co_await storage.store_log_entries({make_command_entry(raft::term_t(1), raft::index_t(idx))});
+            co_await cl.force_new_active_segment();
+        };
+        // Commits and applies everything up to `idx`, in closed segments.
+        const auto release = [&] (uint64_t idx) -> future<> {
+            storage.note_applied(raft::index_t(idx));
+            co_await storage.store_commit_idx(raft::index_t(idx));
+            storage.mark_segment_closed(round_past_every_segment());
+        };
+
+        co_await store(1);
+        storage.note_schema_changed(raft::index_t(1), a);
+        co_await store(2);
+        storage.note_schema_changed(raft::index_t(2), b);
+        // Applied, but its record is not released until it is committed.
+        storage.note_applied(raft::index_t(2));
+        BOOST_CHECK((co_await listed_versions(qp, gid)).empty());
+
+        co_await release(2);
+        BOOST_CHECK((co_await listed_versions(qp, gid)) == (std::vector{a.version, b.version}));
+
+        // The files of both segments go. b was announced in the second one.
+        const auto b_segment = (co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->schema_changes[1].segment;
+        co_await env.local_db().flush_commitlog();
+        co_await cl.wait_for_pending_deletes();
+        BOOST_REQUIRE_GT(cl.min_position().id, b_segment);
+        co_await store(3);
+        co_await release(3);
+        BOOST_CHECK((co_await listed_versions(qp, gid)) == std::vector{b.version});
     });
 }
 

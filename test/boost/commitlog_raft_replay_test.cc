@@ -3331,4 +3331,88 @@ SEASTAR_TEST_CASE(test_second_replay_reads_the_tail_of_a_replay_that_stopped_app
     }, sc_replay_config());
 }
 
+// Test: replay applies writes under the versions the log announces, and persists those
+// versions with the row's index (SCYLLADB-6021). A version announced again moves to the
+// end of the list. The segment recorded with the versions is the last one read. A write
+// of a version nothing announced refuses the boot.
+SEASTAR_TEST_CASE(test_replay_applies_writes_under_the_announced_schema) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        replayed_writes_fixture fx(env);
+        const auto v1 = fx.schema;
+        env.execute_cql("alter table ks.d add w int").get();
+        const auto v2 = env.local_db().find_schema("ks", "d");
+        const auto term = raft::term_t{1};
+        const auto write = [&] (const schema_ptr& s, int idx) {
+            return make_mutation_entry(s, term, raft::index_t(idx), idx, idx, 1000);
+        };
+
+        const auto gid = make_group_id();
+        seed_hosted_group(env, fx.group_table, gid, raft::index_t(0), raft::term_t(0));
+        auto buffer = make_replay_buffer(env);
+        replay_batch(buffer, gid, raft::index_t(0), {make_schema_changed_entry(v1, term, raft::index_t(1)), write(v1, 2),
+                make_schema_changed_entry(v2, term, raft::index_t(3)), write(v2, 4),
+                make_schema_changed_entry(v1, term, raft::index_t(5)), write(v1, 6)}, 7);
+        replay_batch(buffer, gid, raft::index_t(6), {make_dummy_entry(term, raft::index_t(7))}, 9);
+        finalize(buffer);
+        fx.require_rows({{2, 2}, {4, 4}, {6, 6}});
+        const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+                env.local_qp(), gid, this_shard_id()).get();
+        BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(6));
+        const auto& listed = persisted->schema_changes;
+        BOOST_REQUIRE_EQUAL(listed.size(), 2u);
+        BOOST_REQUIRE(listed[0].change.version == v2->version());
+        BOOST_REQUIRE(listed[1].change.version == v1->version());
+        BOOST_REQUIRE(listed[1].change.mapping == v1->get_column_mapping());
+        BOOST_REQUIRE(listed[1].change.group0_schema_version == reached_group0_version);
+        BOOST_REQUIRE_EQUAL(listed[0].segment, db::segment_id_type(9));
+        BOOST_REQUIRE_EQUAL(listed[1].segment, db::segment_id_type(9));
+
+        const auto unannounced = make_group_id();
+        seed_hosted_group(env, fx.group_table, unannounced, raft::index_t(0), raft::term_t(0));
+        seastar::testing::scoped_no_abort_on_internal_error no_abort;
+        BOOST_REQUIRE_EXCEPTION(replay_pass(env, unannounced, {
+                    {raft::index_t(0), {write(v2, 1)}},
+                    {raft::index_t(1), {make_dummy_entry(term, raft::index_t(2))}}}),
+                std::runtime_error, [] (const std::runtime_error& e) {
+                    return sstring(e.what()).find("which no schema_changed before it announced") != sstring::npos;
+                });
+    }, sc_replay_config());
+}
+
+// Test: strongly_consistent_tables_start_on_damaged_commitlog skips a write that no
+// schema_changed announced. Replay does so instead of refusing the boot, and the state
+// machine, which gets such a write from the tail of the log, instead of failing on it.
+SEASTAR_TEST_CASE(test_unannounced_write_is_skipped_when_the_override_is_set) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        replayed_writes_fixture fx(env);
+        const auto term = raft::term_t{1};
+        const auto gid = make_group_id();
+        seed_hosted_group(env, fx.group_table, gid, raft::index_t(0), raft::term_t(0));
+        const auto log = replay_pass(env, gid, {
+            {raft::index_t(0), {fx.write(term, raft::index_t(1), 1, 1, 1000)}},
+            {raft::index_t(1), {make_dummy_entry(term, raft::index_t(2))}},
+        });
+        // Not applied, and not left to the state machine either.
+        BOOST_REQUIRE_EQUAL(log_shape(log.entries), "1:2");
+        fx.require_rows({});
+
+        const auto running = make_group_id();
+        service::strong_consistency::raft_groups_storage storage(
+                env.local_qp(), env.local_db(), running, raft::server_id::create_random_id(),
+                this_shard_id(), *env.local_db().commitlog(), fx.schema->id(),
+                service::strong_consistency::recovered_raft_log{});
+        auto stop_storage = defer([&] noexcept { storage.abort().get(); });
+        service::strong_consistency::raft_resize_tracker resize_tracker;
+        auto state_machine = service::strong_consistency::make_state_machine(
+                fx.data_tablet, running, env.local_db(),
+                env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                make_lw_shared<service::strong_consistency::state_machine_stats>());
+        auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
+        const raft::log_entry_ptr_list tail{fx.write(term, raft::index_t(1), 1, 1, 1000)};
+        storage.store_log_entries(tail).get();
+        state_machine->apply(tail).get();
+        fx.require_rows({});
+    }, sc_replay_config_starting_on_damage());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

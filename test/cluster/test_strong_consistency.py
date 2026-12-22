@@ -29,6 +29,7 @@ import asyncio
 import ctypes
 import ctypes.util
 import os
+import json
 import pytest
 import logging
 import time
@@ -793,43 +794,73 @@ async def test_no_schema_when_apply_write(manager: ScyllaClusterManager):
         metrics = await manager.metrics.query(servers[2].ip_addr)
         assert metrics.get(f'{SC_APPLY_METRICS_PREFIX}schema_barrier_waits', {'ks': ks, 'cf': 'test'}) == 1
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_old_schema_when_apply_write(manager: ScyllaClusterManager):
-    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
-    # We don't want `servers[2]` to be a Raft leader (for both group0 and strong consistency groups),
-    # because we want `servers[2]` to receive Raft commands from others.
-    config = {'error_injections_at_startup': ['avoid_being_raft_leader']}
-    servers += [await manager.server_add(config=config, cmdline=DEFAULT_CMDLINE, property_file={'dc':'my_dc', 'rack': 'rack3'})]
+async def replica_rows(cql, host, table: str) -> dict:
+    """The rows of `host`'s own replica, by pk. A linearizable read would go to the leader."""
+    dump = SimpleStatement(f"SELECT pk, value FROM MUTATION_FRAGMENTS({table})", consistency_level=ConsistencyLevel.ONE)
+    return {r.pk: json.loads(r.value) for r in await cql.run_async(dump, host=host) if r.value}
+
+async def test_new_replica_applies_writes_of_a_schema_it_never_had(manager: ScyllaClusterManager):
+    """
+    A node that joins after an ALTER TABLE never had the version the table's writes were built
+    with, nor its system.scylla_table_schema_history row. It applies them by the mapping in the
+    group's log when the tablet moves there (SCYLLADB-6021).
+    """
+    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, property_file=[
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc1', 'rack': 'rack2'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+    ])
+    cql, _ = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int, c int)")
+        group_id = await get_table_raft_group_id(manager, ks, 'test')
+        await wait_for_leader(manager, servers[0], group_id)
+        for pk in range(10):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v, c) VALUES ({pk}, {pk + 1}, {pk})")
+        await cql.run_async(f"ALTER TABLE {ks}.test DROP c")
+
+        new_server = await manager.server_add(cmdline=DEFAULT_CMDLINE + ["--logger-log-level", "sc_state_machine=trace"],
+                                              property_file={'dc': 'dc1', 'rack': 'rack1'})
+        new_host_id = await manager.get_host_id(new_server.server_id)
+        src_host_id = await manager.get_host_id(servers[0].server_id)
+        [tablet] = await get_all_tablet_replicas(manager, servers[0], ks, 'test')
+        [src_shard] = [shard for host_id, shard in tablet.replicas if host_id == src_host_id]
+        await manager.api.move_tablet(servers[0].ip_addr, ks, 'test', src_host_id, src_shard, new_host_id, 0, tablet.last_token)
+        await manager.api.quiesce_topology(servers[0].ip_addr)
+        log = await manager.server_open_log(new_server.server_id)
+        assert await log.grep("Upgrading writes of table")
+
+        [new_host] = (await manager.get_ready_cql([new_server]))[1]
+        assert await replica_rows(cql, new_host, f"{ks}.test") == {pk: {'v': str(pk + 1)} for pk in range(10)}
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_write_waits_for_its_schema_announcement(manager: ScyllaClusterManager):
+    """
+    A write is appended only once the schema_changed of its version is committed: the
+    announcement can fail to reach the log alone, and no replica could apply a write behind it.
+    The injection drops the first announcement of the table.
+    """
+    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     (cql, hosts) = await manager.get_ready_cql(servers)
     host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
 
-    def host_by_host_id(host_id):
-        for hid, host in zip(host_ids, hosts):
-            if hid == host_id:
-                return host
-        raise RuntimeError(f"Can't find host for host_id {host_id}")
-
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
-        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int);")
-
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
         group_id = await get_table_raft_group_id(manager, ks, 'test')
-        leader_host_id = await wait_for_leader(manager, servers[0], group_id)
-        assert leader_host_id != host_ids[2]
-        leader_host = host_by_host_id(leader_host_id)
+        leader_idx = host_ids.index(await wait_for_leader(manager, servers[0], group_id))
+        leader, leader_host = servers[leader_idx], hosts[leader_idx]
+        log = await manager.server_open_log(leader.server_id)
 
-        await manager.api.enable_injection(servers[2].ip_addr, "strong_consistency_state_machine_wait_before_apply", one_shot=False)
-        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (10, 20)", host=leader_host)
+        await manager.api.enable_injection(leader.ip_addr, "sc_schema_announcement_not_appended", one_shot=True)
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (1, 10)", host=leader_host)
+        assert await log.grep(r"mutate\(\): the announcement of schema version \S+ of table \S+ did not go through")
 
-        await cql.run_async(f"ALTER TABLE {ks}.test ADD new_col int;", host=leader_host)
-        await manager.api.message_injection(servers[2].ip_addr, "strong_consistency_state_machine_wait_before_apply")
-        await manager.api.disable_injection(servers[2].ip_addr, "strong_consistency_state_machine_wait_before_apply")
-
-        rows = await cql.run_async(f"SELECT * FROM {ks}.test WHERE pk = 10;", host=hosts[2])
-        assert len(rows) == 1
-        row = rows[0]
-        assert row.pk == 10
-        assert row.c == 20
-        assert row.new_col is None
+        async def has_the_row(host):
+            return await replica_rows(cql, host, f"{ks}.test") == {1: {'c': '10'}} or None
+        for host in hosts:
+            await wait_for(lambda: has_the_row(host), time.time() + 60)
 
 async def test_forward_cql_prepared_with_bound_values(manager: ScyllaClusterManager):
     """
@@ -5608,3 +5639,20 @@ async def test_leader_leases_write_read_and_leader_change(
 
     await gather_safely(*[manager.server_stop_gracefully(s.server_id)
                           for i, s in enumerate(servers) if i != leader_idx])
+
+
+async def test_schema_too_large_to_announce_fails_the_write(manager: ScyllaClusterManager):
+    """
+    A column mapping over raft's command size limit cannot be announced, so the write fails
+    instead of being committed with no schema_changed of its version before it (SCYLLADB-6021).
+    """
+    [server] = await manager.servers_add(1, cmdline=DEFAULT_CMDLINE)
+    cql, _ = await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        # Each column adds its name and the name of its type to the mapping; 3000 of them
+        # serialize well over the 100 KiB raft_max_command_size.
+        columns = ", ".join(f"c{i} int" for i in range(3000))
+        async with new_test_table(manager, ks, f"pk int PRIMARY KEY, {columns}") as table:
+            with pytest.raises(InvalidRequest, match="too many columns for a strongly consistent write"):
+                await cql.run_async(f"INSERT INTO {table} (pk, c0) VALUES (0, 0)")
