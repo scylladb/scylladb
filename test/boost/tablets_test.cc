@@ -3924,6 +3924,119 @@ SEASTAR_THREAD_TEST_CASE(test_rack_list_allocation_avoids_excluded_nodes) {
     }, tablet_cql_test_config()).get();
 }
 
+// Tablet replica placement for numeric RF must avoid excluded nodes, even when they
+// are the least loaded nodes of their rack. The test raises RF with ALTER KEYSPACE
+// and creates a table, then checks that no new replica lands on such a node.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_numeric_rf_allocation_avoids_excluded_nodes_within_rack) {
+    auto cfg = tablet_cql_test_config();
+    // Keep numeric RF, which RF-rack-valid keyspaces would expand to rack lists.
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto dc = topo.dc();
+
+        topo.add_node(node_state::normal, 1);
+        topo.add_node(node_state::normal, 1);
+
+        // Create the keyspace before the excluded node joins, so that it holds no replicas.
+        auto ks1 = add_keyspace(e, {{dc, 1}}, 8);
+        auto table1 = add_table(e, ks1).get();
+
+        // More shards make the excluded node the least loaded one.
+        auto excluded = topo.add_node(node_state::normal, 8);
+        e.get_storage_service().local().mark_excluded({excluded}).get();
+
+        auto check_replicas = [&] (const tablet_map& tmap, size_t rf) {
+            tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& tinfo) {
+                BOOST_REQUIRE_EQUAL(tinfo.replicas.size(), rf);
+                for (auto& r : tinfo.replicas) {
+                    BOOST_REQUIRE(r.host != excluded);
+                }
+                return make_ready_future<>();
+            }).get();
+        };
+        auto tablet_map_of = [&] (table_id table) {
+            return e.local_token_metadata_ptr()->tablets().get_tablet_map(table).clone_gently().get();
+        };
+
+        // ALTER KEYSPACE from RF 1 to RF 2.
+        auto [new_tablet_map, new_opts] = alter_replication(e, ks1, table1, {{dc, sstring("2")}});
+        check_replicas(new_tablet_map, 2);
+
+        // CREATE TABLE.
+        auto ks2 = add_keyspace(e, {{dc, 2}}, 8);
+        auto table2 = add_table(e, ks2).get();
+        check_replicas(tablet_map_of(table2), 2);
+    }, cfg).get();
+}
+
+// Tablet replica placement for numeric RF must prefer a rack with a non-excluded node
+// over an excluded node of another rack, when both racks are equally due for a
+// replica. The test creates a table with RF 3 over two racks, where the first rack
+// has one live and one excluded node, and the second has two live nodes, then checks
+// that no replica lands on the excluded node.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_numeric_rf_allocation_prefers_racks_with_non_excluded_nodes) {
+    auto cfg = tablet_cql_test_config();
+    // Keep numeric RF, which RF-rack-valid keyspaces would expand to rack lists.
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto dc = topo.dc();
+        auto rack1 = topo.rack();
+        auto rack2 = topo.start_new_rack();
+        topo.add_node(node_state::normal, 1, rack1);
+        auto excluded = topo.add_node(node_state::normal, 1, rack1);
+        topo.add_node(node_state::normal, 1, rack2);
+        topo.add_node(node_state::normal, 1, rack2);
+        e.get_storage_service().local().mark_excluded({excluded}).get();
+
+        auto ks = add_keyspace(e, {{dc, 3}}, 8);
+        auto table = add_table(e, ks).get();
+        auto& tmap = e.local_token_metadata_ptr()->tablets().get_tablet_map(table);
+        tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& tinfo) {
+            BOOST_REQUIRE_EQUAL(tinfo.replicas.size(), 3);
+            for (auto& r : tinfo.replicas) {
+                BOOST_REQUIRE(r.host != excluded);
+            }
+            return make_ready_future<>();
+        }).get();
+    }, cfg).get();
+}
+
+// Preferring a rack with a non-excluded node must not break rack spread. The test
+// raises RF from 1 to 2 with ALTER KEYSPACE, where the rack holding the replica has a
+// spare live node, and the other rack has only an excluded node. It then checks that
+// every tablet still gets a replica in each rack.
+SEASTAR_THREAD_TEST_CASE(test_numeric_rf_allocation_spreads_across_racks) {
+    auto cfg = tablet_cql_test_config();
+    // Keep numeric RF, which RF-rack-valid keyspaces would expand to rack lists.
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto dc = topo.dc();
+        auto rack1 = topo.rack();
+        auto rack2 = topo.start_new_rack();
+        topo.add_node(node_state::normal, 1, rack1);
+        topo.add_node(node_state::normal, 1, rack1);
+        auto excluded = topo.add_node(node_state::normal, 1, rack2);
+        e.get_storage_service().local().mark_excluded({excluded}).get();
+
+        auto ks = add_keyspace(e, {{dc, 1}}, 8);
+        auto table = add_table(e, ks).get();
+
+        // ALTER KEYSPACE from RF 1 to RF 2.
+        auto [new_tablet_map, new_opts] = alter_replication(e, ks, table, {{dc, sstring("2")}});
+        check_rack_list(e.local_token_metadata_ptr()->get_topology(), new_tablet_map, dc, {rack1.rack, rack2.rack});
+    }, cfg).get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_per_shard_count_respected_with_rack_list) {
     cql_test_config cfg{};
     cfg.db_config->tablets_initial_scale_factor.set(10);
