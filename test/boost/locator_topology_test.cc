@@ -22,6 +22,7 @@
 
 #include "locator/host_id.hh"
 #include "locator/topology.hh"
+#include "utils/UUID_gen.hh"
 #include "locator/load_sketch.hh"
 #include "utils/log.hh"
 
@@ -91,6 +92,21 @@ SEASTAR_THREAD_TEST_CASE(test_moving) {
     BOOST_REQUIRE(topo.this_node()->topology() == &topo);
     BOOST_REQUIRE(!topo2.this_node());
     BOOST_REQUIRE(topo.get_config() == cfg);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_rack_uuid) {
+    auto dc_rack = endpoint_dc_rack{"DC0", "RACK0"};
+    auto expected = utils::UUID_gen::get_name_UUID(format("{}:{}", dc_rack.dc, dc_rack.rack));
+    topology::config cfg = {
+        .this_endpoint = gms::inet_address("127.0.0.1"),
+        .this_host_id = host_id::create_random_id(),
+        .local_dc_rack = dc_rack,
+    };
+    auto topo = topology(cfg);
+    BOOST_REQUIRE_EQUAL(topo.get_rack_uuid(), expected);
+
+    auto clone = topo.clone_gently().get();
+    BOOST_REQUIRE_EQUAL(clone.get_rack_uuid(), expected);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_update_node) {
