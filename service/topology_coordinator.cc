@@ -3974,6 +3974,7 @@ future<bool> topology_coordinator::maybe_retry_failed_rf_change_tablet_rebuilds(
     }
 
     auto tmptr = get_token_metadata_ptr();
+    const auto& topo = tmptr->get_topology();
     utils::chunked_vector<canonical_mutation> updates;
     for (auto& ks_name : _db.get_tablets_keyspaces()) {
         auto& ks = _db.find_keyspace(ks_name);
@@ -3993,7 +3994,8 @@ future<bool> topology_coordinator::maybe_retry_failed_rf_change_tablet_rebuilds(
             co_await new_tablet_map.for_each_tablet([&](locator::tablet_id tablet_id, const locator::tablet_info& tablet_info) -> future<> {
                 auto& replicas = tablet_map.get_tablet_info(tablet_id).replicas;
                 auto it = std::find_if(tablet_info.replicas.begin(), tablet_info.replicas.end(), [&](const auto& replica) {
-                    return std::find(replicas.begin(), replicas.end(), replica) == replicas.end();
+                    // A rebuild onto an excluded node cannot succeed. Retrying it would loop forever.
+                    return !std::ranges::contains(replicas, replica) && !topo.get_node(replica.host).is_excluded();
                 });
                 if (it == tablet_info.replicas.end()) {
                     co_return;
