@@ -242,8 +242,10 @@ future<key_ptr> local_file_provider::write_key_file(key_info info) {
         auto s = ss.str();
         auto tmpnam = _path + ".tmp";
         auto f = make_ready_future<>();
-        if (!_must_exist) {
-            f = seastar::recursive_touch_directory((bfs::path(tmpnam).remove_filename()).string());
+        auto dir = bfs::path(tmpnam).remove_filename();
+        // recursive_touch_directory() reads the first character of the path.
+        if (!_must_exist && !dir.empty()) {
+            f = seastar::recursive_touch_directory(dir.string());
         }
         return f.then([this, tmpnam, s] {
             return write_text_file_fully(tmpnam, s).then([this, tmpnam] {
