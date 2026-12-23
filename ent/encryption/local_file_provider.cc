@@ -214,9 +214,8 @@ future<> local_file_provider::read_key_file() {
                     std::throw_with_nested(configuration_error("Key file '" + _path + "' does not exist"));
                 }
                 std::throw_with_nested(service_error("read_key_file"));
-            } catch (std::invalid_argument& e) {
-                std::throw_with_nested(configuration_error(fmt::format("read_key_file: {}", e.what())));
             } catch (...) {
+                // Not a configuration_error, as it would isolate the node when a flush fails.
                 std::throw_with_nested(service_error(fmt::format("read_key_file: {:t}", std::current_exception())));
             }
         });
