@@ -193,11 +193,12 @@ async def test_staging_view_updates_survive_overload(manager: ScyllaClusterManag
             pytest.fail(f"{len(await missing_rows())} of {len(base_rows)} rows are missing from the view")
 
 
+@pytest.mark.parametrize("drain", [False, True])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_shutdown_while_repair_waits_to_register_staging_sstable(manager: ScyllaClusterManager):
+async def test_shutdown_while_repair_waits_to_register_staging_sstable(manager: ScyllaClusterManager, drain: bool):
     """
-    Verifies that a node stops, and loses no view update, when a repair waits
-    because too many staging sstables are queued for view updates.
+    Verifies that a node drains and stops, and loses no view update, when a
+    repair waits because too many staging sstables are queued for view updates.
     Reproduces SCYLLADB-7744.
     """
     servers = await manager.servers_add(2, cmdline=["--smp", "1"], auto_rack_dc="dc1")
@@ -243,6 +244,8 @@ async def test_shutdown_while_repair_waits_to_register_staging_sstable(manager: 
             return metrics.get("scylla_view_update_generator_pending_registrations") > 0 or None
         await wait_for(repair_waits, time.time() + 60)
 
+        if drain:
+            await asyncio.wait_for(manager.api.drain(node.ip_addr), timeout=120)
         await manager.server_stop_gracefully(node.server_id)
         repair.cancel()
         await asyncio.gather(repair, return_exceptions=True)
@@ -261,3 +264,77 @@ async def test_shutdown_while_repair_waits_to_register_staging_sstable(manager: 
         async def view_complete():
             return await local_rows("mv") == base_rows or None
         await wait_for(view_complete, time.time() + 30)
+
+
+@pytest.mark.parametrize("view_built", [False, True])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_staging_sstables_survive_drain(manager: ScyllaClusterManager, view_built: bool):
+    """
+    Verifies that staging sstables which are being processed when the node is
+    drained stay in staging, and are processed after a restart.
+    Reproduces SCYLLADB-7736.
+    """
+    node = await manager.server_add(cmdline=["--smp", "1"])
+    cql, _ = await manager.get_ready_cql([node])
+
+    # With tablets, the view building worker processes staging sstables while the
+    # view is being built. In the other cases the view update generator does.
+    ks_tablets = "{'enabled': false}" if view_built else "{'initial': 1}"
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          f"AND tablets = {ks_tablets}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.src (key int PRIMARY KEY, c int)")
+        await cql.run_async(f"CREATE TABLE {ks}.tab (key int PRIMARY KEY, c int)")
+        rows = 4000 # Enough to be still processing when draining closes the generator's gate.
+        insert = cql.prepare(f"INSERT INTO {ks}.src (key, c) VALUES (?, ?)")
+        await asyncio.gather(*[cql.run_async(insert, [i, i]) for i in range(rows)])
+        await manager.api.keyspace_flush(node.ip_addr, ks, "src")
+        src_dir = await get_table_dir(manager, node, ks, "src")
+        tab_dir = await get_table_dir(manager, node, ks, "tab")
+        for f in os.scandir(src_dir):
+            if f.is_file():
+                shutil.copy(f.path, os.path.join(tab_dir, "upload"))
+
+        build_pause = "view_building_worker_pause_build_range_task"
+        if not view_built:
+            await manager.api.enable_injection(node.ip_addr, build_pause, one_shot=True)
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab "
+                            "WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+        if view_built:
+            await wait_for_view(cql, "mv", 1)
+        else:
+            await manager.api.wait_for_injection_enter(node.ip_addr, build_pause)
+
+        staging_pause = "view_update_generator_pause_before_processing"
+        await manager.api.enable_injection(node.ip_addr, staging_pause, one_shot=True)
+        await manager.api.load_new_sstables(node.ip_addr, ks, "tab")
+        if not view_built:
+            await manager.api.message_injection(node.ip_addr, build_pause)
+        await manager.api.wait_for_injection_enter(node.ip_addr, staging_pause)
+
+        log = await manager.server_open_log(node.server_id)
+        mark = await log.mark()
+        drain = asyncio.create_task(manager.api.drain(node.ip_addr))
+        # Draining waits for the view building worker, so resume it before drain ends.
+        await log.wait_for("Draining view builder", from_mark=mark, timeout=60)
+        await manager.api.message_injection(node.ip_addr, staging_pause)
+        await drain
+        # Stopping the node too early would interrupt the processing, and hide a loss.
+        await log.wait_for("Processed .*sstables in|leaving .* unstaged sstables", from_mark=mark, timeout=60)
+
+        await manager.server_stop_gracefully(node.server_id)
+        await manager.server_start(node.server_id)
+        await wait_for_cql_and_get_hosts(cql, [node], time.time() + 60)
+
+        async def left_staging():
+            return not os.listdir(os.path.join(tab_dir, "staging")) or None
+        await wait_for(left_staging, time.time() + 60)
+        base_rows = set(await cql.run_async(f"SELECT key, c FROM {ks}.tab"))
+        assert len(base_rows) == rows
+        async def missing_rows():
+            return base_rows - set(await cql.run_async(f"SELECT key, c FROM {ks}.mv"))
+        async def view_complete():
+            return not await missing_rows() or None
+        try:
+            await wait_for(view_complete, time.time() + 30)
+        except AssertionError:
+            pytest.fail(f"{len(await missing_rows())} of {len(base_rows)} rows are missing from the view")

@@ -312,6 +312,8 @@ void view_update_generator::do_abort() noexcept {
 }
 
 future<> view_update_generator::drain() {
+    // View updates fail from here on, so staging sstables processed later would lose theirs.
+    do_abort();
     co_await _proxy.local().abort_view_writes();
     if (!_gate.is_closed()) {
         co_await _gate.close();
