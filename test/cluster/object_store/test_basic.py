@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import time
 import pytest
 import shutil
@@ -12,8 +13,10 @@ import uuid
 
 from test.pylib.s3mock_server import create_conf
 from botocore.exceptions import ClientError
+from cassandra import ReadFailure
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import SimpleStatement, ConsistencyLevel
+from test.pylib.encryption_provider import GcpKeyProviderFactory
 from test.pylib.rest_client import ScyllaMetricsClient
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
@@ -166,6 +169,67 @@ async def test_basic(manager: ScyllaClusterManager, object_storage, tmp_path, mo
         res = cql.execute(stmt)
         have_res = {x.name: x.value for x in res}
         assert have_res == rows, f'Unexpected table content: {have_res}'
+
+
+@pytest.mark.parametrize('failure', ['server_error', 'missing_key'])
+async def test_read_with_failing_key_provider(manager: ScyllaClusterManager, s3_storage, tmpdir, failure):
+    """A read of an encrypted sstable which cannot get its key stops the download it has started.
+
+    Reproduces SCYLLADB-7626: the download source was destroyed without being closed,
+    while its background fiber was still using it.
+    """
+    async with GcpKeyProviderFactory(tmpdir) as key_provider:
+        cfg = key_provider.configuration_parameters() | {'object_storage_endpoints': s3_storage.create_endpoint_conf()}
+        # The key must leave the cache for the read to ask the provider for it.
+        cfg['gcp_hosts'][key_provider.gcp_host] |= {'key_cache_expiry': '1000ms', 'key_cache_refresh': '200ms'}
+        server = await manager.server_add(config=cfg, cmdline=['--smp', '1', '--logger-log-level', 's3=trace'])
+        cql = manager.get_cql()
+        log = await manager.server_open_log(server.server_id)
+
+        async with new_test_keyspace(manager, keyspace_options(s3_storage) + " AND tablets = {'initial': 1}") as ks:
+            await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v blob)"
+                                f" WITH scylla_encryption_options = {key_provider.additional_cf_options()}"
+                                " AND compaction = {'class': 'NullCompactionStrategy'}")
+            # More than the 5 MiB a download buffers, so that its fiber cannot just run to completion.
+            insert = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+            # One at a time: the driver fails requests while the connection's socket is full.
+            for pk in range(12):
+                await cql.run_async(insert, [pk, os.urandom(1024 * 1024)])
+            await manager.api.flush_keyspace(server.ip_addr, ks)
+
+            async def read():
+                return await cql.run_async(f"SELECT pk FROM {ks}.test BYPASS CACHE USING TIMEOUT 60s", timeout=90)
+
+            assert len(await read()) == 12
+
+            vault = key_provider.gcp_server.vault
+            keys = vault.keys
+            # Let the key expire from the cache, which takes 1 s without use
+            await asyncio.sleep(3)
+            mark = await log.mark()
+            if failure == 'server_error':
+                vault.enter_error_state(True)
+            else:
+                vault.keys = {}
+            try:
+                with pytest.raises(ReadFailure):
+                    await read()
+            finally:
+                vault.enter_error_state(False)
+                vault.keys = keys
+
+            async def downloads(action):
+                # Not log.grep(): a destroyed source logs garbage for its name, which is not valid UTF-8.
+                with open(log.file, encoding='utf-8', errors='replace') as f:
+                    f.seek(mark)
+                    return sorted(re.findall(rf"{action} chunked_download_source for object '([^']*)'", f.read()))
+
+            started = await downloads("Constructing")
+            assert any(name.endswith('Data.db') for name in started), f"The read started no download of the data: {started}"
+            assert await downloads("Closing") == started
+
+            assert len(await read()) == 12
+
 
 async def test_garbage_collect(manager: ScyllaClusterManager, object_storage):
     '''verify ownership table is garbage-collected on boot'''

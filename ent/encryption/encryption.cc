@@ -942,9 +942,24 @@ public:
         case sstables::component_type::Partitions:
         case sstables::component_type::TemporaryHashes:
         case sstables::component_type::Unknown:
-            auto [id, esx] = get_encryption_schema_extension(sst, type);
-            if (esx) {
-                auto key = co_await esx->key_for_read(std::move(id));
+            bool encrypted = false;
+            shared_ptr<symmetric_key> key;
+            std::exception_ptr ex;
+            try {
+                auto [id, esx] = get_encryption_schema_extension(sst, type);
+                if (esx) {
+                    encrypted = true;
+                    key = co_await esx->key_for_read(std::move(id));
+                }
+            } catch (...) {
+                ex = std::current_exception();
+            }
+            if (ex) {
+                // An S3 source downloads in the background from its creation, until closed.
+                co_await src.close();
+                std::rethrow_exception(std::move(ex));
+            }
+            if (encrypted) {
                 co_return data_source(make_encrypted_source(std::move(src), std::move(key)));
             }
             co_return src;
