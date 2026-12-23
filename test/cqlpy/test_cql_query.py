@@ -3122,6 +3122,20 @@ def test_select_serial_consistency_multi_partition(cql, serial_consistency_table
                             [(1, 1), (1, 2)], ConsistencyLevel.SERIAL)
 
 
+# Reproduces SCYLLADB-6044: a SERIAL read whose ORDER BY is the reverse of
+# the clustering order ran its paxos round on the reversed query schema, and
+# learning the round's decision on that schema hit on_internal_error ("not
+# synced schema"), which aborts Scylla under --abort-on-internal-error.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_select_serial_in_reversed_order(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "pk int, ck int, v int, PRIMARY KEY (pk, ck)") as table:
+        for ck in range(3):
+            cql.execute(f"INSERT INTO {table} (pk, ck, v) VALUES (0, {ck}, {ck}) IF NOT EXISTS")
+        stmt = SimpleStatement(f"SELECT ck, v FROM {table} WHERE pk = 0 ORDER BY ck DESC",
+                               consistency_level=ConsistencyLevel.SERIAL)
+        assert [(r.ck, r.v) for r in cql.execute(stmt)] == [(2, 2), (1, 1), (0, 0)]
+
+
 def test_range_deletions_for_specific_column(cql, test_keyspace):
     with new_test_table(cql, test_keyspace, "pk int, ck int, col text, PRIMARY KEY(pk, ck)") as table:
         cql.execute(f"INSERT INTO {table} (pk, ck, col) VALUES (1, 1, 'aaa')")
