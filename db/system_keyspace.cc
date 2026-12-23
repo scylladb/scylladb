@@ -2047,6 +2047,14 @@ future<std::optional<gms::inet_address>> system_keyspace::get_ip_from_peers_tabl
     co_return std::nullopt;
 }
 
+future<std::optional<gms::inet_address>> system_keyspace::get_rpc_address_from_peers_table(gms::inet_address ep) {
+    const auto res = co_await execute_cql(format("SELECT rpc_address FROM system.{} WHERE peer = ?", PEERS), ep.addr());
+    if (res->empty() || !res->one().has("rpc_address")) {
+        co_return std::nullopt;
+    }
+    co_return gms::inet_address(res->one().get_as<net::inet_address>("rpc_address"));
+}
+
 future<system_keyspace::host_id_to_ip_map_t> system_keyspace::get_host_id_to_ip_map() {
     const auto cache = co_await get_or_load_peers_cache();
     co_return cache->host_id_to_inet_ip;

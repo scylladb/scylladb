@@ -313,6 +313,9 @@ public:
     // Return ip of the peers table entry with given host id
     future<std::optional<gms::inet_address>> get_ip_from_peers_table(locator::host_id id);
 
+    // Return the CQL address of the peers table entry with given ip
+    future<std::optional<gms::inet_address>> get_rpc_address_from_peers_table(gms::inet_address ep);
+
     using host_id_to_ip_map_t = std::unordered_map<locator::host_id, gms::inet_address>;
     future<host_id_to_ip_map_t> get_host_id_to_ip_map();
 

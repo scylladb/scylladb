@@ -887,7 +887,7 @@ private:
 
     future<> notify_down(inet_address endpoint, locator::host_id hid, bool announced_shutdown);
     future<> remove_rpc_client_after_shutdown_announce(inet_address endpoint, locator::host_id hid);
-    future<> notify_left(inet_address endpoint, locator::host_id hid);
+    future<> notify_left(inet_address endpoint, locator::host_id hid, std::optional<inet_address> cql_address);
     future<> notify_released(locator::host_id hid);
     future<> notify_up(inet_address endpoint, locator::host_id hid);
     future<> notify_joined(inet_address endpoint, locator::host_id hid);
@@ -1118,7 +1118,12 @@ private:
     future<utils::chunked_vector<canonical_mutation>> get_system_mutations(const sstring& ks_name, const sstring& cf_name);
 
     struct nodes_to_notify_after_sync {
-        std::vector<std::pair<gms::inet_address, locator::host_id>> left;
+        struct left_node {
+            gms::inet_address ip;
+            locator::host_id host_id;
+            std::optional<gms::inet_address> cql_address;
+        };
+        std::vector<left_node> left;
         std::vector<std::pair<gms::inet_address, locator::host_id>> joined;
         std::vector<locator::host_id> released;
     };

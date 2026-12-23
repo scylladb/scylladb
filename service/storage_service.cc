@@ -486,13 +486,16 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
 
     std::vector<future<>> sys_ks_futures;
 
-    auto process_left_node = [&] (raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip, bool notify) -> future<> {
+    // The CQL addresses of the left nodes which are still in system.peers. Drivers are notified about these nodes.
+    std::unordered_map<locator::host_id, std::optional<gms::inet_address>> left_cql_addresses;
+
+    auto process_left_node = [&] (raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip) -> future<> {
         if (ip) {
             sys_ks_futures.push_back(_sys_ks.local().remove_endpoint(*ip));
 
             co_await _gossiper.force_remove_endpoint(host_id, gms::null_permit_id);
-            if (notify) {
-                nodes_to_notify.left.push_back({*ip, host_id});
+            if (auto it = left_cql_addresses.find(host_id); it != left_cql_addresses.end()) {
+                nodes_to_notify.left.push_back({*ip, host_id, it->second});
             }
         }
 
@@ -585,10 +588,18 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
     sys_ks_futures.reserve(t.left_nodes.size() + t.normal_nodes.size() + t.transition_nodes.size());
 
     auto id_to_ip_map = co_await _sys_ks.local().get_host_id_to_ip_map();
+    // Read them all before any removal: an older left node can have had the same IP. The gossiper may
+    // not know the CQL address of a node that was down when we started.
+    for (const auto& id: t.left_nodes) {
+        locator::host_id host_id{id.uuid()};
+        if (auto it = id_to_ip_map.find(host_id); it != id_to_ip_map.end()) {
+            left_cql_addresses.emplace(host_id, co_await _sys_ks.local().get_rpc_address_from_peers_table(it->second));
+        }
+    }
     for (const auto& id: t.left_nodes) {
         locator::host_id host_id{id.uuid()};
         auto ip = _address_map.find(host_id);
-        co_await process_left_node(id, host_id, ip, id_to_ip_map.find(host_id) != id_to_ip_map.end());
+        co_await process_left_node(id, host_id, ip);
     }
     for (const auto& [id, rs]: t.normal_nodes) {
         locator::host_id host_id{id.uuid()};
@@ -636,8 +647,8 @@ future<> storage_service::notify_nodes_after_sync(nodes_to_notify_after_sync&& n
     for (auto host_id : nodes_to_notify.released) {
         co_await notify_released(host_id);
     }
-    for (auto [ip, host_id] : nodes_to_notify.left) {
-        co_await notify_left(ip, host_id);
+    for (auto [ip, host_id, cql_address] : nodes_to_notify.left) {
+        co_await notify_left(ip, host_id, cql_address);
     }
     for (auto [ip, host_id] : nodes_to_notify.joined) {
         co_await notify_joined(ip, host_id);
@@ -7803,11 +7814,11 @@ future<> storage_service::remove_rpc_client_after_shutdown_announce(inet_address
     _messaging.local().remove_rpc_client(netw::msg_addr{endpoint, 0}, hid);
 }
 
-future<> endpoint_lifecycle_notifier::notify_left(gms::inet_address endpoint, locator::host_id hid) {
-    return seastar::async([this, endpoint, hid] {
-        _subscribers.thread_for_each([endpoint, hid] (endpoint_lifecycle_subscriber* subscriber) {
+future<> endpoint_lifecycle_notifier::notify_left(gms::inet_address endpoint, locator::host_id hid, std::optional<gms::inet_address> cql_address) {
+    return seastar::async([this, endpoint, hid, cql_address] {
+        _subscribers.thread_for_each([endpoint, hid, cql_address] (endpoint_lifecycle_subscriber* subscriber) {
             try {
-                subscriber->on_leave_cluster(endpoint, hid);
+                subscriber->on_leave_cluster(endpoint, hid, cql_address);
             } catch (...) {
                 slogger.warn("Leave cluster notification failed {}/{}: {:t}", endpoint, hid, std::current_exception());
             }
@@ -7827,9 +7838,9 @@ future<> endpoint_lifecycle_notifier::notify_released(locator::host_id hid) {
     });
 }
 
-future<> storage_service::notify_left(inet_address endpoint, locator::host_id hid) {
-    co_await container().invoke_on_all([endpoint, hid] (auto&& ss) {
-        return ss._lifecycle_notifier.notify_left(endpoint, hid);
+future<> storage_service::notify_left(inet_address endpoint, locator::host_id hid, std::optional<inet_address> cql_address) {
+    co_await container().invoke_on_all([endpoint, hid, cql_address] (auto&& ss) {
+        return ss._lifecycle_notifier.notify_left(endpoint, hid, cql_address);
     });
     slogger.debug("Notify node {} has left the cluster", endpoint);
 }

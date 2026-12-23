@@ -10,6 +10,8 @@
 #include <seastar/core/gate.hh>
 #include "transport/response.hh"
 #include "gms/gossiper.hh"
+#include "cql3/query_processor.hh"
+#include "service/storage_proxy.hh"
 
 namespace cql_transport {
 
@@ -234,6 +236,44 @@ future<> cql_server::event_notifier::on_effective_service_levels_cache_reloaded(
     return _server.update_connections_service_level_params();
 }
 
+// Drivers know a node by its CQL address. If that is unknown, or another node has it too (e.g. it
+// took over the address of a dead one), use the gossip address, or drivers would take the event for that node.
+gms::inet_address cql_server::event_notifier::get_event_address(const gms::inet_address& endpoint, const locator::host_id& hid,
+        std::optional<gms::inet_address> cql_address) const
+{
+    const auto& gossiper = _server._gossiper;
+    // The address is given only when the node leaves. Then every member which has it too counts, even if it is
+    // down, but not a node which never joined: gossip can still know it.
+    const bool leaving = cql_address.has_value();
+    if (!cql_address) {
+        // A node which restarted with another IP can already have its new state when its old IP is reported down.
+        const auto eps = gossiper.get_endpoint_state_ptr(hid);
+        if (auto* v = eps && eps->get_ip() == endpoint ? eps->get_application_state_ptr(gms::application_state::RPC_ADDRESS) : nullptr) {
+            cql_address = gms::inet_address(v->value().linearize());
+        }
+    }
+    if (!cql_address) {
+        return endpoint;
+    }
+    if (hid == gossiper.my_host_id()) {
+        return *cql_address;
+    }
+    const auto tmptr = _server._query_processor.local().proxy().get_token_metadata_ptr();
+    const auto counts = [&] (const locator::host_id& other) {
+        if (!leaving) {
+            return gossiper.is_alive(other);
+        }
+        const auto* node = tmptr->get_topology().find_node(other);
+        return node && node->is_member();
+    };
+    const auto shared = gossiper.for_each_endpoint_state_until([&] (const gms::endpoint_state& eps) {
+        const auto other = eps.get_host_id();
+        auto* v = eps.get_application_state_ptr(gms::application_state::RPC_ADDRESS);
+        return stop_iteration(v && other != hid && counts(other) && gms::inet_address(v->value().linearize()) == *cql_address);
+    });
+    return shared ? endpoint : *cql_address;
+}
+
 void cql_server::event_notifier::on_join_cluster(const gms::inet_address& endpoint, locator::host_id hid)
 {
     if (!_server._gossiper.is_cql_ready(hid)) {
@@ -241,25 +281,27 @@ void cql_server::event_notifier::on_join_cluster(const gms::inet_address& endpoi
         return;
     }
 
-    send_join_cluster(endpoint);
+    send_join_cluster(endpoint, hid);
 }
 
-void cql_server::event_notifier::send_join_cluster(const gms::inet_address& endpoint)
+void cql_server::event_notifier::send_join_cluster(const gms::inet_address& endpoint, const locator::host_id& hid)
 {
+    const auto address = get_event_address(endpoint, hid);
     for (auto&& conn : _topology_change_listeners) {
         using namespace cql_transport;
         if (!conn->_pending_requests_gate.is_closed()) {
-            conn->write_response(conn->make_topology_change_event(event::topology_change::new_node(endpoint, conn->_server_addr.port())));
+            conn->write_response(conn->make_topology_change_event(event::topology_change::new_node(address, conn->_server_addr.port())));
         };
     }
 }
 
-void cql_server::event_notifier::on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid)
+void cql_server::event_notifier::on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid, std::optional<gms::inet_address> cql_address)
 {
+    const auto address = get_event_address(endpoint, hid, cql_address);
     for (auto&& conn : _topology_change_listeners) {
         using namespace cql_transport;
         if (!conn->_pending_requests_gate.is_closed()) {
-            conn->write_response(conn->make_topology_change_event(event::topology_change::removed_node(endpoint, conn->_server_addr.port())));
+            conn->write_response(conn->make_topology_change_event(event::topology_change::removed_node(address, conn->_server_addr.port())));
         };
     }
 }
@@ -267,16 +309,17 @@ void cql_server::event_notifier::on_leave_cluster(const gms::inet_address& endpo
 void cql_server::event_notifier::on_up(const gms::inet_address& endpoint, locator::host_id hid)
 {
     if (_endpoints_pending_joined_notification.erase(endpoint)) {
-        send_join_cluster(endpoint);
+        send_join_cluster(endpoint, hid);
     }
 
     bool was_up = _last_status_change.contains(endpoint) && _last_status_change.at(endpoint) == event::status_change::status_type::UP;
     _last_status_change[endpoint] = event::status_change::status_type::UP;
     if (!was_up) {
+        const auto address = get_event_address(endpoint, hid);
         for (auto&& conn : _status_change_listeners) {
             using namespace cql_transport;
             if (!conn->_pending_requests_gate.is_closed()) {
-                conn->write_response(conn->make_status_change_event(event::status_change::node_up(endpoint, conn->_server_addr.port())));
+                conn->write_response(conn->make_status_change_event(event::status_change::node_up(address, conn->_server_addr.port())));
             };
         }
     }
@@ -287,10 +330,11 @@ void cql_server::event_notifier::on_down(const gms::inet_address& endpoint, loca
     bool was_down = _last_status_change.contains(endpoint) && _last_status_change.at(endpoint) == event::status_change::status_type::DOWN;
     _last_status_change[endpoint] = event::status_change::status_type::DOWN;
     if (!was_down) {
+        const auto address = get_event_address(endpoint, hid);
         for (auto&& conn : _status_change_listeners) {
             using namespace cql_transport;
             if (!conn->_pending_requests_gate.is_closed()) {
-                conn->write_response(conn->make_status_change_event(event::status_change::node_down(endpoint, conn->_server_addr.port())));
+                conn->write_response(conn->make_status_change_event(event::status_change::node_down(address, conn->_server_addr.port())));
             };
         }
     }
