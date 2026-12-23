@@ -8,7 +8,9 @@
 
 #include "db/view/view_update_backlog.hh"
 #include "db/view/node_view_update_backlog.hh"
+#include <seastar/core/on_internal_error.hh>
 #include <seastar/core/timed_out_error.hh>
+#include <span>
 #include "gms/inet_address.hh"
 #include <seastar/util/defer.hh>
 #include "replica/database.hh"
@@ -74,6 +76,9 @@ private:
     // Tracks SSTables that are now being processed by view_update_generator's async loop
     // using unordered_map to provide a stable address for read_monitor, so operator() can safely return a reference.
     std::unordered_map<sstables::shared_sstable, read_monitor> _monitors;
+    // The view building worker can process an sstable which is also queued in the generator. They
+    // share the monitor, so it must live until both are done.
+    std::unordered_map<sstables::shared_sstable, size_t> _registrations;
 public:
     virtual sstables::read_monitor& operator()(sstables::shared_sstable sst) override {
         auto p = _monitors.try_emplace(sst, sst);
@@ -85,14 +90,22 @@ public:
     }
 
     void on_sstable_registration(const sstables::shared_sstable& sst) {
+        ++_registrations[sst];
         _inactive_pending_work += sst->data_size();
     }
 
-    void on_sstables_deregistration(const std::vector<sstables::shared_sstable>& ssts) noexcept {
+    void on_sstables_deregistration(std::span<const sstables::shared_sstable> ssts) noexcept {
         for (auto& sst : ssts) {
-            if (_monitors.contains(sst)) {
-                _monitors.erase(sst);
-            } else {
+            auto it = _registrations.find(sst);
+            if (it == _registrations.end()) {
+                on_internal_error_noexcept(vug_logger, "Deregistering a staging sstable which isn't registered");
+                continue;
+            }
+            const bool last = --it->second == 0;
+            if (last) {
+                _registrations.erase(it);
+            }
+            if (!last || !_monitors.erase(sst)) {
                 _inactive_pending_work -= sst->data_size();
             }
         }
@@ -267,12 +280,14 @@ future<> view_update_generator::process_staging_sstables(
     const auto generator_sub = utils::chain_abort_source(combined_as, _as);
     const auto caller_sub = utils::chain_abort_source(combined_as, as);
 
+    size_t registered = 0;
+    auto deregister_sstables = defer([this, &sstables, &registered] noexcept {
+        _progress_tracker->on_sstables_deregistration(std::span(sstables).first(registered));
+    });
     for (auto& sst : sstables) {
         _progress_tracker->on_sstable_registration(sst);
+        ++registered;
     }
-    auto deregister_sstables = defer([this, &sstables] noexcept {
-        _progress_tracker->on_sstables_deregistration(sstables);
-    });
 
     // Generate view updates from staging sstables
     auto start_time = db_clock::now();
