@@ -446,6 +446,30 @@ def test_uda_initcond_udt_case_sensitive_field(cql, test_keyspace, cassandra_bug
                     cql.execute(desc)
                     assert [tuple(r[0]) for r in cql.execute(select)] == [(15,)]
 
+# Test an aggregate whose initial condition contains single quotes, by itself
+# or inside a collection. The initial condition is saved in the schema as a CQL
+# literal, which must escape these quotes so it can be read back.
+# Reproduces SCYLLADB-7734 (the quotes weren't escaped, so reading the saved
+# literal back failed, which stopped group 0, or gave a different value).
+@pytest.mark.parametrize("state_type,initcond,expected", [
+    ("text", "'it''s'", "it's"),
+    ("list<text>", "['a'', ''b']", ["a', 'b"]),
+], ids=["text", "list"])
+def test_uda_initcond_with_single_quotes(cql, test_keyspace, has_java_udf, state_type, initcond, expected):
+    body = "LANGUAGE java AS 'return s;'" if has_java_udf else "LANGUAGE lua AS 'return s'"
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY') as table:
+        cql.execute(f'INSERT INTO {table} (p) VALUES (1)')
+        with new_function(cql, test_keyspace, f'(s {state_type}, x int) RETURNS NULL ON NULL INPUT RETURNS {state_type} {body}') as sf:
+            with new_aggregate(cql, test_keyspace, f'(int) SFUNC {sf} STYPE {state_type} INITCOND {initcond}') as agg:
+                select = f'SELECT {test_keyspace}.{agg}(p) FROM {table}'
+                assert [r[0] for r in cql.execute(select)] == [expected]
+                # DESCRIBE AGGREGATE prints the initial condition in the same
+                # way, and its output must re-create the aggregate.
+                desc = cql.execute(f'DESCRIBE AGGREGATE {test_keyspace}.{agg}').one().create_statement
+                cql.execute(f'DROP AGGREGATE {test_keyspace}.{agg}')
+                cql.execute(desc)
+                assert [r[0] for r in cql.execute(select)] == [expected]
+
 # Test that CREATE AGGREGATE refuses a state function declared RETURNS NULL
 # ON NULL INPUT when there is no INITCOND (or INITCOND is null): The state
 # starts as null, so such a state function would never be called, and the
