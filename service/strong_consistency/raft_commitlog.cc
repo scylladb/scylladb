@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <limits>
 #include <algorithm>
 #include <functional>
 #include <iterator>
@@ -67,6 +68,18 @@ void segment_record::trim_from(const raft::index_t idx) {
     while (!noncmd_indexes.empty() && noncmd_indexes.back() >= idx) {
         noncmd_indexes.pop_back();
     }
+}
+
+void segment_record::trim_up_to(const raft::index_t idx) noexcept {
+    first_index = idx + raft::index_t{1};
+    // The run which holds first_index stays.
+    auto first_run = terms.begin();
+    while (first_run != terms.end() && std::next(first_run) != terms.end() && std::next(first_run)->idx <= first_index) {
+        ++first_run;
+    }
+    terms.erase(terms.begin(), first_run);
+    configs.erase(configs.begin(), std::ranges::find_if(configs, [idx] (const auto& conf) { return conf.first > idx; }));
+    noncmd_indexes.erase(noncmd_indexes.begin(), std::ranges::upper_bound(noncmd_indexes, idx));
 }
 
 future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id raft_groups_table,
@@ -214,6 +227,16 @@ void raft_commitlog::pop_released() {
     _segment_queue.pop_front();
 }
 
+void raft_commitlog::forget_up_to(const raft::index_t idx) noexcept {
+    logger.debug("forget_up_to: group_id={}, idx={}", _group_id, idx);
+    while (!_segment_queue.empty() && _segment_queue.front().max_index <= idx) {
+        _segment_queue.pop_front();
+    }
+    if (!_segment_queue.empty() && _segment_queue.front().first_index <= idx) {
+        _segment_queue.front().trim_up_to(idx);
+    }
+}
+
 void raft_commitlog::release_all() {
     // Destroying the handles decrements the segments' use counts, and the emptied
     // queue leaves the destructor nothing to detach.
@@ -273,7 +296,7 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
             }
             const auto gid = tablet_map.get_tablet_raft_info(tablet_id).group_id;
             result.emplace(gid, raft_replay_consumer::hosted_group{
-                    .tablet = locator::global_tablet_id{.table = tid, .tablet = tablet_id},
+                    .table = tid,
                     .last_token = tablet_map.get_last_token(tablet_id)});
         }
     }
@@ -297,10 +320,15 @@ struct raft_replay_consumer::group_state {
     group_state(const hosted_group& hosted,
             const raft_groups_storage::persisted_descriptor& row);
 
-    const locator::global_tablet_id tablet;
+    const table_id table;
+    // The newest seal replay has cut the memtables at; see cut_at_seals_before().
+    raft::index_t cut_to{0};
 
     // snapshot_idx of the group's row.
     const raft::index_t row_idx;
+    // The tablet's data up to this index came with a snapshot from another replica;
+    // replay drops the entries at or below it.
+    const raft::index_t received_snapshot_idx;
     // The latest commit index read from a batch header.
     raft::index_t commit_idx{0};
     // The last index of the latest batch: where the log read so far ends. 0
@@ -322,19 +350,26 @@ struct raft_replay_consumer::group_state {
     // The last truncate the group applied: the row's record, advanced by the
     // truncates applied in this pass.
     truncate_record truncate;
+    // The group's seals: the row's, changed by the entries replay reads, so that
+    // replay writes the row the way apply did and cuts the tablet's memtables where
+    // apply cut them.
+    seal_ledger ledger;
 
     uint64_t applied = 0;
     uint64_t replaced = 0;
+    uint64_t dropped_by_snapshot = 0;
 };
 
 raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
         const raft_groups_storage::persisted_descriptor& row)
-    : tablet(hosted.tablet)
+    : table(hosted.table)
     , row_idx(row.idx)
+    , received_snapshot_idx(row.received_snapshot_idx)
     , applied_term(row.term)
     , config(row.config)
     , config_idx(row.idx)
     , truncate(row.truncate)
+    , ledger(row.ledger)
 {}
 
 raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_processor& qp,
@@ -350,6 +385,15 @@ raft_replay_consumer::~raft_replay_consumer() = default;
 const raft_replay_consumer::hosted_group* raft_replay_consumer::find_hosted_group(raft::group_id group_id) const {
     const auto it = _hosted_groups.find(group_id);
     return it == _hosted_groups.end() ? nullptr : &it->second;
+}
+
+void raft_replay_consumer::cut_at_seals_before(raft::group_id group_id, group_state& group, raft::index_t idx) {
+    const auto newest_seal = group.ledger.newest_seal_before(idx);
+    // One cut covers all the seals passed since the last one, as no data lies between them.
+    if (newest_seal > group.cut_to) {
+        _db.find_column_family(group.table).rotate_memtables(group_id);
+        group.cut_to = newest_seal;
+    }
 }
 
 future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_state& group,
@@ -376,6 +420,7 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
     if (!std::holds_alternative<raft::command>(entry->data)) {
         co_return;
     }
+    cut_at_seals_before(group_id, group, entry->idx);
     // No write below carries a segment reference: every memtable is flushed before
     // the replayed segments are deleted.
     auto cmd = detail::deserialize_raft_command(entry);
@@ -387,11 +432,24 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
         co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
+    } else if (auto* s = std::get_if<seal_command>(&cmd.change)) {
+        const raft_seal seal{.idx = entry->idx, .ts = s->timestamp};
+        if (auto m = group.ledger.seal_mutation(group_id, this_shard_id(), seal)) {
+            replay_logger.debug("group {}: replaying the seal at {}", group_id, entry->idx);
+            co_await _db.apply_in_memory(*m, m->schema()->table(), db::rp_handle(), db::no_timeout);
+            group.ledger.add_seal(seal);
+        }
+    } else if (auto* p = std::get_if<promote_command>(&cmd.change)) {
+        if (auto m = group.ledger.promote_mutation(group_id, this_shard_id(), p->seal_idx)) {
+            replay_logger.debug("group {}: replaying the promotion of the seal at {}", group_id, p->seal_idx);
+            co_await _db.apply_in_memory(*m, m->schema()->table(), db::rp_handle(), db::no_timeout);
+            group.ledger.promote_seal(p->seal_idx);
+        }
     } else {
         // The same code the state machine runs, against this pass's copy of the
         // truncate record. It drops the writes applied above, like the truncate did
         // before the crash, and every later entry is applied again after it.
-        co_await apply_truncate_command(_db, group.tablet, group_id, entry->idx,
+        co_await apply_truncate_command(_db, group.table, group_id, entry->idx,
                 std::get<truncate_command>(cmd.change), group.truncate, db::rp_handle());
     }
 }
@@ -420,7 +478,7 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         // before it reads the next entry. Nothing read here can be later in the
         // commitlog than a batch that needs it: the row is created before the group's
         // first batch is written, and afterwards releases write the descriptor and
-        // applies write the truncate record straight to the memtable, so the commitlog
+        // applies write the truncate record and the seals straight to the memtable, so the commitlog
         // holds no copy of those. The one descriptor that does go through the
         // commitlog is finalize()'s own. A replay that meets it only later in the
         // log computes the same index from the same batches.
@@ -436,6 +494,24 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
     }
     auto& group = group_it->second;
     _total_entries += entries.size();
+
+    // Covered by the snapshot the tablet's data came with. Applying them would put old
+    // writes of this replica over that data, and some of them were never committed.
+    // The group's log starts again above the snapshot, so they also don't count as a
+    // part of the log read so far.
+    const auto kept = std::ranges::find_if(entries, [&] (const raft::log_entry_ptr& entry) {
+        return entry->idx > group.received_snapshot_idx;
+    });
+    group.dropped_by_snapshot += kept - entries.begin();
+    entries.erase(entries.begin(), kept);
+    if (entries.empty()) {
+        // Raft cut the log at the batch's first index when it stored the batch, and
+        // all that is buffered is above that.
+        group.replaced += group.buf.size();
+        group.buf.clear();
+        group.top = raft::index_t{0};
+        co_return;
+    }
 
     const raft::index_t first = entries.front()->idx;
     // A header carries the commit index this node had stored when it wrote the
@@ -504,6 +580,8 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
         // been read, so what the buffer still holds there is current.
         const raft::index_t floor = std::max(group.commit_idx, group.row_idx);
         co_await apply_buffered(group_id, group, floor);
+        // The cut at a seal is made by the first entry past it, which the log may lack.
+        cut_at_seals_before(group_id, group, raft::index_t{std::numeric_limits<uint64_t>::max()});
 
         // Raft gets what is left as its log, which must continue right after what
         // is accounted for: the row's index, or the last entry applied. A gap there
@@ -516,7 +594,8 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
         // as the next replay needs it.
         const raft::index_t accounted = std::max(group.row_idx, group.applied_idx);
         const raft::index_t next = group.buf.empty() ? group.top + raft::index_t{1} : group.buf.front()->idx;
-        if (next != accounted + raft::index_t{1}) {
+        // With nothing read above a received snapshot there is no log to check.
+        if (group.top != raft::index_t{0} && next != accounted + raft::index_t{1}) {
             on_missing_entries(group_id, std::min(next, accounted + raft::index_t{1}),
                     std::max(next - raft::index_t{1}, accounted));
         }
@@ -526,8 +605,8 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
                     _qp, group_id, this_shard_id(), floor, group.applied_term, group.config);
         }
 
-        replay_logger.info("group {}: floor={}, row={}, applied={}, replaced={}, in_log={}",
-                group_id, floor, group.row_idx, group.applied, group.replaced, group.buf.size());
+        replay_logger.info("group {}: floor={}, row={}, applied={}, replaced={}, dropped_by_snapshot={}, in_log={}",
+                group_id, floor, group.row_idx, group.applied, group.replaced, group.dropped_by_snapshot, group.buf.size());
         if (group.buf.empty()) {
             continue;
         }

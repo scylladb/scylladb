@@ -29,7 +29,10 @@ mutation get_mutation(const modification_statement& stmt, const query_options& o
         api::timestamp_type ts, const modification_spec& spec) {
     const auto prefetch_data = update_parameters::prefetch_data(stmt.s);
     const auto ttl = stmt.get_time_to_live(options);
-    const auto params = update_parameters(stmt.s, options, ts, ttl, prefetch_data);
+    // Tombstone GC compares the deletion time with the promoted seal, a write timestamp,
+    // so both must come from the leader's write clock, not its wall clock.
+    const auto deletion_time = gc_clock::time_point(std::chrono::duration_cast<gc_clock::duration>(std::chrono::microseconds(ts)));
+    const auto params = update_parameters(stmt.s, options, ts, ttl, prefetch_data, deletion_time);
     auto muts = stmt.apply_updates(spec, params);
     if (muts.size() != 1) {
         on_internal_error(logger, ::format("statement '{}' has unexpected number of mutations {}",

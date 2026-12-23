@@ -596,6 +596,22 @@ async def test_sc_multishard_metadata_reads(manager: ScyllaClusterManager):
 
     await manager.server_stop_gracefully(server.server_id)
 
+async def test_sc_refresh_and_restore_are_refused(manager: ScyllaClusterManager):
+    """
+    Refresh and restore put sstables into the replicas past the raft log, so they
+    are refused for a strongly consistent table.
+    """
+    server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
+    await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2} AND consistency = 'global'") as ks:
+        async with new_test_table(manager, ks, "pk int PRIMARY KEY, c int") as table:
+            cf = table.split('.')[1]
+            with pytest.raises(HTTPError, match="strongly consistent"):
+                await manager.api.load_new_sstables(server.ip_addr, ks, cf)
+            with pytest.raises(HTTPError, match="strongly consistent"):
+                await manager.api.restore(server.ip_addr, ks, cf, "no-such-endpoint", "bucket", "prefix", ["me-1-big-TOC.txt"])
+
 async def test_sc_persistence_restart_with_smp_increase(manager: ScyllaClusterManager):
     """
     Verify that the metadata for strongly-consistent tables
@@ -1941,7 +1957,7 @@ async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClu
 
         # The follower doesn't find the schema of the mutation, so apply()
         # waits for the group0 barrier, which is blocked.
-        await log.wait_for(rf"apply\(\): waiting for the group0 barrier for tablet \S+, group_id={group_id}",
+        await log.wait_for(rf"apply\(\): waiting for the group0 barrier for table \S+, group_id={group_id}",
                            from_mark=mark)
         await manager.api.wait_for_injection_enter(target_server.ip_addr, block_barrier_injection)
         mark = await log.mark()
@@ -1950,7 +1966,7 @@ async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClu
         # blocked barrier to drop the table.
         await cql.run_async(f"DROP TABLE {table}", host=leader_host)
         # Verify that state_machine::apply was really aborted.
-        await log.wait_for(rf"apply\(\): execution for tablet \S+, group_id={group_id} aborted",
+        await log.wait_for(rf"apply\(\): execution for table \S+, group_id={group_id} aborted",
                            from_mark=mark, timeout=120)
         # And that the removal of the Raft group finished, still with the
         # barrier blocked.
@@ -1996,7 +2012,7 @@ async def test_state_machine_apply_retries_a_failed_group0_barrier(manager: Scyl
         try:
             mark = await log.mark()
             await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (0, 13)", host=leader_host)
-            await log.wait_for(rf"apply\(\): the group0 barrier for tablet \S+, group_id={group_id} failed, retrying",
+            await log.wait_for(rf"apply\(\): the group0 barrier for table \S+, group_id={group_id} failed, retrying",
                                from_mark=mark, timeout=60)
             await manager.api.disable_injection(target_server.ip_addr, "sleep_in_read_barrier")
             await log.wait_for(r"has schema version \S+ after the group0 read barrier", from_mark=mark, timeout=60)
@@ -2069,8 +2085,8 @@ async def test_abort_state_machine_apply_during_shutdown(manager: ScyllaClusterM
         await manager.api.message_injection(target_server.ip_addr, wait_before_apply_injection)
 
         # Verify that state_machine::apply reached the group0 barrier and was aborted.
-        await log.wait_for(rf"apply\(\): waiting for the group0 barrier for tablet \S+, group_id={group_id}",
-                           rf"apply\(\): execution for tablet \S+, group_id={group_id} aborted", from_mark=mark)
+        await log.wait_for(rf"apply\(\): waiting for the group0 barrier for table \S+, group_id={group_id}",
+                           rf"apply\(\): execution for table \S+, group_id={group_id} aborted", from_mark=mark)
 
         # The test framework should verify that we haven't observed any errors
         # during the stopping procedure.
@@ -5138,7 +5154,7 @@ async def test_truncate_replays_entry_when_record_not_flushed(manager: ScyllaClu
 
         await manager.api.enable_injection(server.ip_addr, 'truncate_apply_before_record', one_shot=True)
         trunc_future = cql.run_async(f"TRUNCATE TABLE {ks}.test")
-        await log.wait_for('truncating tablet')
+        await log.wait_for('truncating its data in table')
 
         # The TRUNCATE may still be waiting for the entry's apply; the kill ends it either way.
         await manager.server_stop(server.server_id, convict=False)

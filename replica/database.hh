@@ -10,6 +10,7 @@
 
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "locator/token_metadata.hh"
+#include "raft/raft_fwd.hh"
 #include "index/secondary_index_manager.hh"
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/sstring.hh>
@@ -76,6 +77,8 @@
 #include "utils/serialized_action.hh"
 #include "compaction/compaction_fwd.hh"
 #include "replica/compaction_group_fwd.hh"
+#include "raft/raft_fwd.hh"
+#include "utils/small_vector.hh"
 #include "replica/database_config.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "replica/tables_metadata_lock.hh"
@@ -352,6 +355,21 @@ public:
         _memtables.emplace_back(new_memtable());
     }
 
+    // Builds a memtable for add_memtable(shared_memtable) and makes room for it in the list,
+    // so that adding it allocates nothing and cannot fail.
+    shared_memtable prepare_memtable() {
+        _memtables.reserve(_memtables.size() + 1);
+        return new_memtable();
+    }
+
+    void add_memtable(shared_memtable mt) noexcept {
+        _memtables.push_back(std::move(mt));
+    }
+
+    bool contains(const shared_memtable& mt) const noexcept {
+        return std::ranges::find(_memtables, mt) != _memtables.end();
+    }
+
     dirty_memory_manager_logalloc::region_group& region_group() noexcept {
         return _dirty_memory_manager->region_group();
     }
@@ -474,6 +492,15 @@ public:
     }
 };
 
+// Seals of a strongly consistent tablet's Raft group. No sstable spans a seal.
+struct seal_boundaries {
+    api::timestamp_type promoted; // api::min_timestamp while no seal is promoted
+    api::timestamp_type newest;   // pending or promoted
+};
+
+// Returns nothing when the group does not run on this shard.
+using seal_boundaries_provider = std::function<std::optional<seal_boundaries>(raft::group_id)>;
+
 class table : public enable_lw_shared_from_this<table>
             , public weakly_referencable<table> {
 public:
@@ -541,6 +568,7 @@ private:
     // The storage_group_manager manages either a single storage_group for vnodes or per-tablet storage_group for tablets.
     // It contains and manages both the compaction_groups list and the storage_groups vector.
     std::unique_ptr<storage_group_manager> _sg_manager;
+    seal_boundaries_provider _seal_boundaries_provider;
     // Storage groups whose truncate_tablet_locally() is between swapping the sstables and
     // retiring the memtables, see wait_for_tablet_truncate().
     std::vector<const storage_group*> _truncating_storage_groups;
@@ -581,6 +609,9 @@ private:
     bool _compaction_disabled_by_user = false;
     std::optional<std::chrono::seconds> _scrub_period;
     bool _tombstone_gc_enabled = true;
+    // Every memtable switch joins it at once, so the phases are ordered like the switches
+    // and a flush which waits for the earlier phases covers all older data. No flush waits
+    // in it holding a flush permit: a rotated memtable's flush joins before it has one.
     utils::phased_barrier _flush_barrier;
     std::vector<view_ptr> _views;
 
@@ -1085,10 +1116,11 @@ public:
     api::timestamp_type min_memtable_timestamp() const;
     api::timestamp_type min_memtable_live_timestamp() const;
     api::timestamp_type min_memtable_live_row_marker_timestamp() const;
-    // Returns the highest timestamp this shard has stored for tokens in `range`. An upper bound: it
-    // covers the whole of every storage group the range overlaps. Nullopt if this shard stores
-    // nothing overlapping the range, i.e. no tablet owning such tokens is served here.
-    std::optional<api::timestamp_type> get_max_timestamp_for_token_range(dht::token_range range) const;
+    // The highest timestamp in the memtables and the sstables of the table on this shard.
+    api::timestamp_type get_max_timestamp() const;
+    // Returns the highest timestamp this shard has stored for the given tablet raft group of a
+    // strongly consistent table. It is an internal error if this shard holds no data of the group.
+    api::timestamp_type get_max_timestamp_for_tablet(raft::group_id gid) const;
 
     const row_cache& get_row_cache() const {
         return _cache;
@@ -1158,23 +1190,74 @@ private:
     void update_tombstone_gc_rf_one();
 
     future<> clear_inactive_reads_for_tablet(database& db, storage_group& sg);
+    future<> truncate_locally(database& db, locator::tablet_id tid);
+    future<> replace_data_locally(database& db, locator::tablet_id tid, std::vector<sstables::shared_sstable> new_sstables,
+            noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
+            noncopyable_function<void () noexcept> update_snapshot_in_memory);
     future<> stop_compaction_groups(storage_group& sg);
     future<> cleanup_compaction_groups(db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg);
 public:
     future<> cleanup_tablet(database&, db::system_keyspace&, locator::tablet_id);
     // For tests only.
     future<> cleanup_tablet_without_deallocation(database& db, db::system_keyspace& sys_ks, locator::tablet_id tid);
-    // Drops all data of the tablet on this shard: memtables are discarded without
-    // being flushed, sstables are deleted, the row cache is invalidated for the
-    // tablet's token range. The storage group stays allocated and writable, so the
-    // tablet keeps accepting writes right after the call.
+    // Drops all data of the tablet which the given raft group of a strongly consistent table
+    // serves, on this shard: memtables are discarded without being flushed, sstables are
+    // deleted, the row cache is invalidated for the tablet's token range. The storage group
+    // stays allocated and writable, so the tablet keeps accepting writes right after the call.
     //
-    // Meant for truncating a strongly consistent tablet from its Raft state machine,
-    // where the position of the truncate in the Raft log decides which writes survive.
-    // Hence no truncation or commitlog cleanup record is written: commitlog replay
-    // applies the group's entries in Raft log order, the truncate among them, so the
-    // truncate drops again what replay applied ahead of it
-    future<> truncate_tablet_locally(database& db, locator::tablet_id tid);
+    // The tablet is found by the group id, because the tablet id which a group started with
+    // goes stale when a resize renumbers the tablets. It is an internal error if this shard
+    // holds no data of the group, or if the group is a child of a resize which is not
+    // finalized: a truncate is not applied then.
+    //
+    // Meant for the group's Raft state machine, where the position of the truncate in the
+    // Raft log decides which writes survive. Hence no truncation or commitlog cleanup record
+    // is written: commitlog replay applies the group's entries in Raft log order, the truncate
+    // among them, so the truncate drops again what replay applied ahead of it
+    future<> truncate_tablet_locally(database& db, raft::group_id gid);
+    // Replaces all the data of the tablet which the given raft group of a strongly consistent
+    // table serves with `new_sstables`, which are sealed, owned by this shard and not in the
+    // table. A read sees all of the old data or all of the new. The caller keeps writes out of
+    // the tablet for the whole call, and nothing else may add sstables to it. Fails if this
+    // shard holds no data of the group, if the group is a child of a resize which is not
+    // finalized, or if the tablet is being split.
+    //
+    // `update_snapshot_on_disk` is called with the tablet's sstables once its memtables are
+    // flushed and before the sstables are swapped. The caller makes its snapshot on disk the
+    // new one there, and records these sstables as replaced. If it fails, the tablet keeps
+    // its data. Once it has returned the swap is retried until it is done. A failure which
+    // is returned after that is one of cleaning up the old sstables, and the tablet has the
+    // new data.
+    //
+    // `update_snapshot_in_memory` is called in the same step in which the sstables are
+    // swapped in memory, for what the caller keeps in memory of its snapshot.
+    future<> replace_tablet_data_locally(database& db, raft::group_id gid, std::vector<sstables::shared_sstable> new_sstables,
+            noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
+            noncopyable_function<void () noexcept> update_snapshot_in_memory = {});
+private:
+    struct captured_sstables;
+    class tablet_truncater;
+    future<std::vector<compaction::compaction_reenabler>> disable_tablet_compaction(const utils::small_vector<compaction_group_ptr, 3>& cgs, sstring reason);
+    // Removes the captured sstables from the backlog tracker and the cleanup state.
+    void forget_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs, const std::vector<captured_sstables>& captured);
+    // Waits for the reads which are in progress and evicts the readers which paged reads
+    // have parked: they may still use the sstables which were swapped out.
+    future<> wait_for_reads_of_swapped_out_sstables(database& db, storage_group& sg);
+    // Deletes the sstables which the groups hold as compacted but not deleted.
+    future<> delete_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs);
+public:
+    // Switches every compaction group of the storage groups holding the data of the given
+    // raft group to a new memtable without yielding, and flushes the old ones in the
+    // background. A flush of the table started after the call waits for them. Does nothing
+    // if this shard holds no data of the group.
+    void rotate_memtables(raft::group_id gid);
+    void set_seal_boundaries_provider(seal_boundaries_provider provider) {
+        _seal_boundaries_provider = std::move(provider);
+    }
+    // The seals of the range's tablet, read from its Raft group: nothing while they are
+    // not known, i.e. before the strong consistency layer registers its provider, or while
+    // the group does not run on this shard.
+    std::optional<seal_boundaries> seal_boundaries_for(const dht::token_range& range) const;
     future<const_mutation_partition_ptr> find_partition(schema_ptr, reader_permit permit, const dht::decorated_key& key) const;
     future<const_row_ptr> find_row(schema_ptr, reader_permit permit, const dht::decorated_key& partition_key, clustering_key clustering_key) const;
     shard_id shard_for_reads(dht::token t) const;
@@ -1241,6 +1324,14 @@ public:
     // Flushes the memtables of the table, or the separator buffers of a logstor table, so that the
     // recent writes of the table reach its storage.
     future<> flush();
+    // Waits for every memtable flush started so far, rotated ones included.
+    future<> await_started_flushes() {
+        return _flush_barrier.advance_and_await();
+    }
+    // Records `time` as the repair time of the tablet which the given raft group of a strongly
+    // consistent table serves. Does nothing if this shard holds no data of the group, or if the
+    // group is a child of a resize which is not finalized: its seals are not promoted yet.
+    void update_tablet_repair_time(raft::group_id gid, gc_clock::time_point time);
     bool needs_flush() const;
     future<> clear(); // discards memtable(s) without flushing them to disk.
     future<db::replay_position> discard_sstables(db_clock::time_point);
@@ -1305,6 +1396,9 @@ public:
 
     void start_compaction();
     void trigger_compaction();
+    // Of the compaction groups of the storage groups holding the data of the given raft
+    // group. Does nothing if this shard holds no data of the group.
+    void trigger_compaction(raft::group_id gid);
     void try_trigger_compaction(compaction_group& cg) noexcept;
     void trigger_logstor_compaction();
     // Triggers offstrategy compaction, if needed, in the background.
@@ -1558,6 +1652,21 @@ private:
     // The function never fails.
     // It either succeeds eventually after retrying or aborts.
     future<> seal_active_memtable(compaction_group& cg, flush_permit&&) noexcept;
+    // Runs a step of a memtable flush. Errors which may go away are retried, the others abort,
+    // unless the table is being stopped.
+    future<> with_flush_retry(std::function<future<>()> func);
+    // Accounts for `old` being switched out of its memtable list to be flushed.
+    // Returns the size of the flush.
+    size_t account_memtable_switch(memtable& old) noexcept;
+    void add_pending_flush(size_t memtable_size) noexcept;
+    void remove_pending_flush(size_t memtable_size) noexcept;
+    // The storage groups holding the data of the given tablet raft group of a strongly
+    // consistent table; none if this shard holds no data of the group. They hold more than
+    // the group's data if the group is a child of a split which is not finalized.
+    utils::chunked_vector<storage_group_ptr> storage_groups_for_raft_group(raft::group_id gid) const;
+    void rotate_memtables(const utils::chunked_vector<storage_group_ptr>& sgs);
+    future<> flush_rotated_memtable(compaction_group& cg, gate::holder flush_gate_holder, lw_shared_ptr<memtable> old,
+            future<> previous_flush, utils::phased_barrier::operation op) noexcept;
 
     void check_valid_rp(const db::replay_position&) const;
 
@@ -1585,8 +1694,10 @@ private:
     void refresh_pending_compactions_stat() noexcept;
 
     compaction_group* try_get_compaction_group_with_static_sharding() const;
-    // Flushes and visits the sstables of the storage groups overlapping tr, under the sstable list permit.
-    future<> for_each_sstable_in_storage_snapshot(dht::token_range tr, noncopyable_function<future<>(const sstables::shared_sstable&)> func);
+    // Flushes and visits the sstables of the storage groups, under the sstable list permit.
+    // on_snapshot: see take_storage_snapshot().
+    future<> for_each_sstable_in_storage_snapshot(utils::chunked_vector<storage_group_ptr> sgs,
+            noncopyable_function<future<>(const sstables::shared_sstable&)> func, noncopyable_function<void()> on_snapshot = {});
 public:
     void update_off_strategy_trigger();
     void enable_off_strategy_trigger();
@@ -1611,6 +1722,16 @@ public:
     // all compaction groups that overlap with a given token range. The output is
     // a list of SSTables that represent the snapshot.
     future<utils::chunked_vector<sstables::sstable_files_snapshot>> take_storage_snapshot(dht::token_range tr);
+    // Same as above, for the tablet which the given raft group of a strongly consistent table
+    // serves. Fails if this shard holds no data of the group, or if the group is a child of a
+    // resize which is not finalized.
+    //
+    // on_snapshot is called at the moment the list of sstables is taken, with no yield in
+    // between, so nothing changes the list between the two. The flush comes earlier: a write
+    // applied after it is in a memtable, not in the snapshot, though the callback may already
+    // see its effects elsewhere.
+    future<utils::chunked_vector<sstables::sstable_files_snapshot>> take_storage_snapshot(raft::group_id gid,
+            noncopyable_function<void()> on_snapshot);
     // Same as take_storage_snapshot(), without opening the component files.
     future<utils::chunked_vector<sstables::shared_sstable>> take_storage_sstables_snapshot(dht::token_range tr);
 

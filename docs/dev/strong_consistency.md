@@ -46,15 +46,19 @@ therefore no clustering key, so each group is one ordinary row.
 | Columns | Meaning | Written |
 | --- | --- | --- |
 | `vote_term`, `vote` | Raft's persisted term and vote | by CQL |
-| `snapshot_idx`, `snapshot_term`, `snapshot_config` | the snapshot descriptor: where the group's log starts on this shard | by CQL when the group is bootstrapped and at the end of commitlog replay; by a mutation applied to the memtable only at every release |
+| `snapshot_idx`, `snapshot_term`, `snapshot_config` | the snapshot descriptor: where the group's log starts on this shard | by CQL when the group is bootstrapped and at the end of commitlog replay; by a mutation applied to the memtable only at every release; with the row write which installs a received snapshot |
 | `start_resize`, `end_resize` | the resize markers a parent group has applied (see Tablet split). `start_resize` is a flag, `end_resize` holds the timestamp its marker entry carries | by a mutation applied to the memtable only, when the marker entry is applied |
-| `truncated_at`, `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied |
+| `truncated_at`, `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied; with the row write which installs a received snapshot |
+| `seals`, `promoted_seal` | the seals the group has applied and not promoted yet, and the last promoted one (see Seals below) | by a mutation applied to the memtable only, when the seal or promote entry is applied; with the row write which installs a received snapshot |
+| `sstables_to_delete` | the sstables which a snapshot transfer left in the tablet's directory and which are not its data (see Snapshot transfer below) | by a write which bypasses the commitlog: flushed at once when a transfer adds sstables, not flushed when they are taken off after being deleted |
+| `received_snapshot_idx` | the index of the last snapshot the tablet's data came with; commitlog replay drops the group's entries at or below it | with the row write which installs a received snapshot |
 
 - **A set `snapshot_idx` marks that this shard has bootstrapped the group.** A group
   without it is bootstrapped when it starts.
 - **`snapshot_idx` is a committed index.** It advances at a release, which needs every
-  index it covers to be committed, and at the end of commitlog replay, to a commit index
-  read from the commitlog. It is what a restart resumes from (`load_commit_idx()`), even
+  index it covers to be committed, at the end of commitlog replay, to a commit index
+  read from the commitlog, and when a received snapshot is installed, to the snapshot's
+  index. It is what a restart resumes from (`load_commit_idx()`), even
   though the group had usually committed further than its last release.
 - **There is no snapshot id column.** Raft only checks that a snapshot id is set, so
   `load_snapshot_descriptor()` makes one up.
@@ -133,6 +137,7 @@ persists is its row in `system.raft_groups`.
 │   raft metadata)        │  truncated_at /               │
 │                         │  last_truncate_request_id /   │
 │                         │  truncate_index               │
+│                         │  seals / promoted_seal        │
 └─────────────────────────┴───────────────────────────────┘
 ```
 
@@ -320,13 +325,16 @@ state_machine::apply(), for the entry at index N:
         with pin_raft_groups_for_apply(N)      // ref.clone(the system.raft_groups id)
     a truncate:
         apply_truncate_command(..., pin_raft_groups_for_apply(N))   // see Truncate
+    a seal or a promote:
+        apply the seals' cells to the system.raft_groups memtable,
+        with pin_raft_groups_for_apply(N)      // see Seals
     note_applied(N)                            // may release segment records
 ```
 
 - **A clone is counted under the table whose memtable gets it,** because a memtable flush
   drops its references under its own table id.
-- **A cell derived from a log entry travels with that entry's segment.** A resize marker
-  and the truncate record are cells of the group's row. They are written to the
+- **A cell derived from a log entry travels with that entry's segment.** A resize marker,
+  the truncate record, the seals and the promoted seal are cells of the group's row. They are written to the
   `system.raft_groups` memtable only, not through the commitlog, with a clone of the
   reference of the entry's segment. The entry therefore stays on disk until its cell is
   in an sstable. After a crash either the cell is durable, or the entry is on disk and is
@@ -420,9 +428,10 @@ write_snapshot_descriptor(r) noexcept:
   memtable, and an exception there terminates the process.
 - **`snapshot_idx` is always a committed index,** by the first condition. It is usually
   behind what the group has committed: it advances one segment at a time.
-- **`store_snapshot_descriptor()` does nothing.** Raft still calls it when its own
-  size-based snapshot trigger fires. Only releases, and the end of commitlog replay,
-  advance the row.
+- **`store_snapshot_descriptor()` does nothing for the group's own snapshots,** which
+  Raft takes when its size-based trigger fires: only releases, and the end of commitlog
+  replay, advance the row then. A snapshot received from another replica is installed
+  there (see Snapshot transfer).
 
 ### How a group learns that its segment is closed
 
@@ -478,9 +487,13 @@ keep the timestamp the leader gave them.
 | Cells | The value comes from | Written by |
 | --- | --- | --- |
 | vote, term | this replica's Raft | `store_term_and_vote()` |
-| snapshot index, term, configuration | this replica's Raft | `bootstrap()`, `write_snapshot_descriptor()` at a release, `store_descriptor()` at the end of commitlog replay |
+| snapshot index, term, configuration | this replica's Raft | `bootstrap()`, `write_snapshot_descriptor()` at a release, `store_descriptor()` at the end of commitlog replay, `update_snapshot_on_disk()` when a received snapshot is installed |
 | resize markers | a marker entry of the group's log | `make_resize_marker_mutation()`, when the entry is applied |
 | truncate record | a truncate entry of the group's log | `make_truncate_record_mutation()`, when the entry is applied |
+| seals, promoted seal | a seal or a promote entry of the group's log | `make_seals_mutation()`, `make_promote_seal_mutation()`, when the entry is applied |
+| truncate record, seals, promoted seal | the replica which sent the snapshot | `update_snapshot_on_disk()`, when a received snapshot is installed |
+| received snapshot index | this replica's Raft | `update_snapshot_on_disk()` |
+| sstables to delete | this replica | `make_sstables_to_delete_mutation()`, during a snapshot transfer and after the sstables are deleted |
 | the row's tombstone | the group leaves the shard for good | `erase_persisted_state()` |
 
 - **What the timestamps are for.** They order the writes that meet in one row. All of
@@ -536,8 +549,8 @@ apply_truncate_command(idx, command, record, entry_ref):
 ```
 
 - **`record`** is the group's truncate record: the last truncate entry the group applied
-  (`truncated_at`, `last_truncate_request_id`, `truncate_index`). The state machine reads
-  it from the group's row before it applies the entry. Replay keeps its own copy, read
+  (`truncated_at`, `last_truncate_request_id`, `truncate_index`). The state machine keeps
+  it in memory, read from the group's row when the group starts. Replay keeps its own copy, read
   with the row and updated by the truncates it applies.
 - **`entry_ref`** is a clone, under `system.raft_groups`, of the reference of the segment
   that holds the truncate entry (`pin_raft_groups_for_apply()`). It is empty during
@@ -594,7 +607,8 @@ disk, every later batch is on disk too, and all of them are applied again, in lo
 with no gaps. A cell that later entries set or delete ends in the right state. The one
 thing to watch is an apply that decides by reading the row, because the row on disk can
 already hold the effect of a later entry. The truncate is the only such apply, which is
-why its record holds the index.
+why its record holds the index. A seal and a promote read the row only to skip what it
+already holds, and the memtables are cut at a seal either way (see Seals).
 
 #### Why the record travels with the entry's segment
 
@@ -657,13 +671,11 @@ moment, so a write running concurrently with the `TRUNCATE` may land before the 
 tablet and after it on another, and so be dropped on the first and survive on the second.
 The same holds for a batch across tablets.
 
-Not implemented yet, planned as a follow-up:
-
-- Snapshot transfer has to carry the truncate record, and a replica installing a snapshot
-  whose `truncate_index` is above its applied index has to drop all its local data for the
-  tablet first: the truncate entry is below the snapshot, so the replica never applies it,
-  and without the drop the data it holds from before the truncate would survive. The
-  snapshot-transfer tickets do not mention this; it is written down only here.
+A snapshot transfer carries the truncate record. The receiving replica never applies a
+truncate entry which is below the snapshot, and doesn't need to: the snapshot replaces all
+the data of its tablet, and the record becomes its own in the same write of the row. A
+replica refuses to serve a snapshot whose index is below its `truncate_index`, see Snapshot
+transfer below.
 
 ### Group lifecycle and incarnations
 
@@ -755,6 +767,47 @@ tablet, not only strongly consistent ones:
   batch whose entries are not applied yet, so replay could skip a batch that is still
   needed. Nothing refuses such a repair yet, see the FIXME in `serving_replicas()`.
 
+### Seals
+
+A seal is a `seal_command` in a tablet's Raft log, the point at which every replica cuts the
+tablet's data. Applying it rotates the memtables holding the group's data, so the writes
+before and after the seal never share an sstable, and records the seal in the `seals` map
+of the group's row in `system.raft_groups`. The memtables are only switched on the apply path
+and flushed in the background, because waiting for a flush would stall the group's writes.
+Replay cuts the memtables at the seals the row holds and at the seals it reads from the log,
+before the first entry above each one, or when it finishes for a seal that ends the log.
+
+A seal is promoted once every replica of the group has applied it. Everything below the
+promoted seal is then the same on all replicas. A `promote_command` moves the seal to the
+`promoted_seal` column and drops it, and every older seal, from `seals`.
+
+The leader runs both steps in the seal proposer, once a minute per shard, and also
+seals as soon as a group reaches 32 MB of unsealed writes. It seals a group that
+has written 32 MB since its last seal, or whose oldest unsealed write is an hour old. It skips
+a group with four seals waiting for promotion, or a tablet being resized. It asks the members of
+each group it leads for the newest seal they have applied (`get_local_applied_seals`), and
+promotes the newest pending seal at or below their minimum. A new leader seeds its timestamps
+from the newest seal, so a write after a seal always gets a timestamp above it.
+
+Compaction reads the seals through the table's seal boundaries provider. An sstable's max
+timestamp tells which side of the seals it lies on:
+
+- below the promoted seal: repaired,
+- below the newest seal: repairing, never compacted,
+- at or above it: unrepaired.
+
+A seal's own timestamp counts as above it. Clearing a collection writes a tombstone one
+below the write's timestamp, so the first write after a seal may leave one stamped exactly
+the seal's timestamp.
+
+While the seals are not known, every sstable is repairing.
+
+The promoted seal is the tablet's repair time for tombstone GC in `repair` mode. As the
+memtables rotated by a seal are flushed in the background, a replica waits for these flushes
+before it records the promoted seal. The repair history isn't persisted, so the promoted seal
+is recorded again when the group starts. The `timeout` and `immediate` modes purge on time
+alone, so they're refused for strongly consistent tables.
+
 ### Crash recovery (commitlog replay)
 
 After a crash a group's state is in two places: its row, and the batches in the segments
@@ -804,6 +857,10 @@ add_batch(g, batch):
         st.c = 0                                    // the latest commit index from a header
         st.top = none                               // the last index of the latest batch
         st.buf = []                                 // entries above st.c, oldest first
+    drop the batch's entries with idx <= st.row.received_snapshot_idx
+    if none is left:
+        st.buf = [], st.top = none                  // the batch replaced them
+        return
     first = batch.entries.front().idx
     internal error unless st.c <= batch.commit_idx < first
     hole unless st.top is none or first <= st.top + 1
@@ -816,9 +873,10 @@ add_batch(g, batch):
 finalize(), after the pass, for each group:
     S = max(st.c, st.row.snapshot_idx)
     apply and drop the buffered entries with idx <= S
+    cut the memtables at the group's newest seal, unless already cut there   // see Seals
     accounted = max(st.row.snapshot_idx, the last entry applied)
     next = st.buf.front().idx, or st.top + 1 if st.buf is empty
-    hole unless next == accounted + 1               // then accounted == S
+    hole unless st.top is none or next == accounted + 1   // then accounted == S
     if S > st.row.snapshot_idx:
         store_descriptor(S, the term of entry S, the newest configuration applied)   // CQL
     write st.buf as one batch with header S into the new commitlog
@@ -833,9 +891,11 @@ yet when the node shuts down is detached, never released.
 
 "Apply" an entry (`apply_committed()`): it must be at or below
 `max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a write goes to the
-memtable of its table; a resize marker goes to the group's row; a truncate runs
+memtable of its table; a resize marker goes to the group's row; a seal or a promote goes
+to the group's row, unless the row already holds it; a truncate runs
 `apply_truncate_command()`; a configuration is remembered for the row that
-`finalize()` writes. No write made by replay carries a segment reference: all
+`finalize()` writes. Before a command is applied, the memtables are cut at the newest seal
+below it (see Seals). No write made by replay carries a segment reference: all
 memtables are flushed before any replayed segment is deleted.
 
 The checks and rules, one by one:
@@ -862,6 +922,7 @@ The checks and rules, one by one:
   | release | no, memtable only | No. Replay takes the commit index from batch headers. |
   | resize marker | no, memtable only | No. Replay writes it again when it applies the marker entry. |
   | truncate record | no, memtable only | No. Either it is in an sstable, or the truncate entry is on disk and replay applies it again. |
+  | seals, promoted seal | no, memtable only | No. Replay writes them again when it applies the seal or promote entry. |
   | the row written by `finalize()` | yes, in the new commitlog | No. A later replay computes the same value from the same segments. |
 
 - **A hosted group with a batch that is not skipped always has a row.** The bootstrap row
@@ -897,6 +958,11 @@ The checks and rules, one by one:
   the truncate. Those writes are in the entries after the truncate, so the two ways out
   that the refusal names bring them back: replay over the restored segment files applies
   them again, and a rebuilt replica does not use the local sstables.
+- **Entries at or below the row's `received_snapshot_idx` are dropped first.** The
+  tablet's data up to that index came with a snapshot from another replica (see Snapshot
+  transfer), and the group's log starts again above it. A batch which is dropped whole
+  still replaces what is buffered. With nothing read above the snapshot there is no log
+  to check for holes.
 - **Entries are applied when a header covers them.** Raft never replaces a committed
   entry, so every index at or below a header's commit index had its current copy written
   before that batch, and replay has read it.
@@ -1165,6 +1231,73 @@ the schema yet. Every replica applies every entry, so `apply_latency` counts eac
 every replica, except the committed entries a node applies from its commitlog when it
 starts.
 
+# Snapshot transfer
+
+Every replica drops the old part of its log once it is applied. Raft calls `take_snapshot()` for
+that when the log grows past its threshold; there is nothing to save, the applied entries
+are in the tablet's sstables and memtables, so it only returns an id. A follower which needs
+entries the leader no longer has, one which was down for long or a new one, can't be
+continued from the log. The leader sends it its snapshot descriptor instead, and the
+follower fetches the tablet's data.
+
+The follower, in `state_machine::transfer_snapshot()`:
+
+1. Asks the leader for the data at the descriptor's index (`stream_group_snapshot`). The
+   leader flushes the tablet and streams its sstables as files, as a tablet migration
+   does, together with the state which goes with them: the seals, the promoted seal, the
+   truncate record and the schema version. The data is the tablet's as it is at that
+   moment, so it may hold more than the index asked for. The entries above the index are
+   applied again on top of it, and the tablet ends up with the same data.
+2. Keeps the received sstables in the tablet's directory but out of the table, and records
+   them in `sstables_to_delete` before it seals them. The tablet keeps serving its old
+   data.
+3. Hands the descriptor to raft. If raft doesn't accept it, the received sstables are
+   deleted.
+
+Raft stores a snapshot before any entry above it, and that is when the data is replaced
+(`on_snapshot_stored()`), so the disk never holds such entries next to the old data:
+
+1. The group's apply lock is taken, so no batch is applied meanwhile.
+2. One durable write of the group's row makes the snapshot the group's: the descriptor,
+   the seals and the truncate record are the received ones, the received sstables go off
+   `sstables_to_delete` and the tablet's old ones go on it. A restart from here on starts
+   from the snapshot: the row records its index as `received_snapshot_idx`, and commitlog
+   replay drops the group's entries at or below it.
+3. The tablet's sstables are swapped in memory, and reads see the new data.
+4. The old sstables are deleted and taken off the list.
+
+A failure before the row is written is retried until it succeeds or the group is stopped;
+raft must not go on with the old data. After the row is written the replacement is not
+given up: the flush of the row and the swap are repeated until they are done, and a group
+can't be stopped in between. Deleting the old sstables may fail; they stay on the list.
+
+`sstables_to_delete` is what makes an interrupted transfer safe. A node which starts
+reads the lists of all its groups before it loads its tables, and the loader deletes the
+listed sstables instead of loading them. When a tablet leaves a node, the sstables on its
+group's list are deleted before the group's row is erased. A failure to delete them is only
+logged, and nothing is deleted for a dropped table.
+
+A replica refuses to serve a snapshot when it has not applied the index asked for, and when
+its `truncate_index` is above that index: the receiver applies the log again from the
+snapshot's index, and the truncate with it, which would drop the data it has just received.
+It also refuses when its promoted seal is above that index. The data is newer than the
+snapshot's index, and the log is applied again on top of it. A write below the seal and its
+tombstone may be purged on the source already; applied again on the receiver, the tombstone
+could be purged before the write is flushed, and the write would stay. With a snapshot at
+or above the seal nothing below the seal is applied again. In both cases it asks raft for
+a newer snapshot, for the leader's next attempt.
+
+A shard fetches at most two snapshots at a time. Refresh and restore are refused for
+strongly consistent tables: the swap assumes that nothing else adds sstables to the tablet.
+
+The leader does not keep its log for a follower which is receiving a snapshot, so if enough
+is written to the tablet during a transfer, the follower needs the whole tablet again when
+it finishes. A large tablet under steady writes may repeat this until the writes slow down.
+
+Not implemented yet:
+
+- A transfer while the tablets of the table are split or merged. Both sides refuse it.
+
 # Tablet split
 
 A strongly consistent tablet keeps its data in a Raft group of its own, so splitting one is
@@ -1186,8 +1319,8 @@ The markers are ordinary entries in the parent's log, so they are replicated and
 log order like any write. They are *not* carried as mutations, though: each marker is recorded
 as a column of the group's own row in `system.raft_groups`, whose partition key contains
 the shard hosting the group, and replicas may host the same group on different shards. A single
-mutation could therefore not serve all of them, so `raft_command` is a variant
-(`write_mutation`, `resize_marker`) and every replica builds its own mutation when it applies
+mutation could therefore not serve all of them, so a marker is an alternative of the
+`raft_command` variant, and every replica builds its own mutation when it applies
 the entry. The marker carries a timestamp taken by the leader which appended it. For `end_resize`
 every replica stores that timestamp as the value of the cell, so every replica and every replay
 records the same number. The cell itself is written at the replica's own local timestamp (see

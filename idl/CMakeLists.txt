@@ -60,6 +60,7 @@ set(idl_headers
   storage_service.idl.hh
   strong_consistency/state_machine.idl.hh
   strong_consistency/groups_manager.idl.hh
+  strong_consistency/snapshot_transfer.idl.hh
   group0_state_machine.idl.hh
   mapreduce_request.idl.hh
   replica_exception.idl.hh

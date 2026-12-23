@@ -12,6 +12,7 @@
 #include "idl/sstables.idl.hh"
 
 #include "streaming/stream_fwd.hh"
+#include "streaming/prepare_message.hh"
 #include "streaming/stream_blob.hh"
 
 namespace service {
@@ -64,6 +65,7 @@ enum class stream_reason : uint8_t {
     replace,
     tablet_migration,
     tablet_rebuild,
+    snapshot_transfer,
 };
 
 enum class stream_mutation_fragments_cmd : uint8_t {

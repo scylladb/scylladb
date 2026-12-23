@@ -75,7 +75,8 @@ class distributed_loader {
             sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw,
             db::view::sstable_destination_decision needs_view_update);
     static future<> populate_keyspace(sharded<replica::database>& db, sharded<db::system_keyspace>& sys_ks, keyspace& ks, sstring ks_name,
-            std::optional<service::storage_mode> storage_mode = std::nullopt);
+            std::optional<service::storage_mode> storage_mode = std::nullopt,
+            const std::unordered_set<sstables::generation_type>* sstables_to_delete = nullptr);
     static future<std::vector<std::vector<sstables::shared_sstable>>>
         get_sstables_from(sharded<replica::database>& db, table_id id, sstables::sstable_open_config cfg,
         noncopyable_function<future<>(global_table_ptr&, sharded<sstables::sstable_directory>&)> start_dir,
@@ -83,8 +84,10 @@ class distributed_loader {
 
 public:
     static future<> init_system_keyspace(sharded<db::system_keyspace>&, sharded<locator::effective_replication_map_factory>&, sharded<replica::database>&);
+    // The sstables with the generations in `sstables_to_delete` are deleted instead of being
+    // loaded.
     static future<> init_non_system_keyspaces(sharded<replica::database>& db, sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks,
-            service::raft_group0_client& group0_client, abort_source& as);
+            service::raft_group0_client& group0_client, abort_source& as, std::unordered_set<sstables::generation_type> sstables_to_delete);
 
     // Scan sstables under upload directory. Return a vector with this_smp_shard_count() entries.
     // Each entry with index of idx should be accessed on shard idx only.

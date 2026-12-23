@@ -29,6 +29,10 @@ namespace service {
 class migration_manager;
 }
 
+namespace netw {
+class messaging_service;
+}
+
 namespace service::strong_consistency {
 
 class raft_resize_tracker;
@@ -77,28 +81,48 @@ struct truncate_command {
     utils::UUID request_id;
 };
 
+// Cuts the data of the tablet at the entry's index: every replica switches the tablet to new
+// memtables when it applies the entry, and records the seal in its system.raft_groups row.
+struct seal_command {
+    // Taken by the leader which appended the seal: the writes before the seal have
+    // timestamps below it. Stored as a value in the row's seals cell, like the timestamp of
+    // a resize_marker. It is not the write time of any cell.
+    api::timestamp_type timestamp;
+};
+
+// Makes the seal at `seal_idx` the promoted one on every replica, and drops it and every
+// older seal from the pending ones.
+struct promote_command {
+    raft::index_t seal_idx;
+};
+
 struct raft_command {
     // Note: needs to be default-constructible to use with ser::deserialize, which is why the
     // marker, and not the write, comes first.
-    std::variant<resize_marker, write_mutation, truncate_command> change;
+    std::variant<resize_marker, write_mutation, truncate_command, seal_command, promote_command> change;
 };
 
 // Builds the mutation which records `marker` in the system.raft_groups row of the group `gid`
 // hosted on `shard`.
 mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker);
 
-std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,
+std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     raft::group_id gid,
     replica::database& db,
     service::migration_manager& mm,
     db::system_keyspace& sys_ks,
+    netw::messaging_service& ms,
     raft_groups_storage& storage,
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats);
 
-// Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid`, which
-// serves `tablet`, on this shard: drops the tablet's data, then updates `record` and writes it
-// to the group's row.
+// Records a promoted seal as the repair time of the tablet of its group: everything up to it is
+// on every replica, which is what tombstone GC in repair mode asks the repair history for.
+void record_promoted_seal(replica::table& table, raft::group_id gid, api::timestamp_type ts);
+
+// Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid` of
+// `table`, on this shard: drops the group's data, then updates `record` and writes it to the
+// group's row.
 //
 // `record` is the last truncate the group applied. It decides between two cases that both
 // carry a request id already recorded:
@@ -115,7 +139,7 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
 // flushes all memtables before it deletes any segment). A retry is then never replayed
 // without the record: either the record is in an sstable, or the first attempt's entry is
 // still on disk and is applied, and recorded, before the retry.
-future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
+future<> apply_truncate_command(replica::database& db, table_id table, raft::group_id gid,
         raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref);
 
 // Resolves schemas for frozen mutations and upgrades them to the current schema if needed.
