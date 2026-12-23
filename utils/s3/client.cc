@@ -20,6 +20,7 @@
 #else
 #include <rapidxml/rapidxml.hpp>
 #endif
+#include <seastar/core/abort_on_expiry.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/fstream.hh>
 #include <seastar/core/future.hh>
@@ -1579,6 +1580,34 @@ future<> client::multipart_upload::copy_part(sstring source_object, std::optiona
     });
 }
 
+// How long the DELETE that aborts a multipart upload may take, retries included.
+// Neither this client nor seastar's http client times requests out, so without a
+// limit an endpoint that accepts the connection and then never answers would hold
+// the DELETE forever - and with it whoever closes the sink, and client::close(),
+// which waits for every request in flight.
+//
+// The bound is not exact. It can be exceeded by:
+// - an attempt that seastar's http client starts after the time is up, which then
+//   cannot be cancelled. That happens when the time is up during a retry, or while
+//   a connection is being made (SCYLLADB-6270);
+// - a backoff of the retry strategy that is already running when the time is up,
+//   since the backoff cannot be cut short. The default strategy backs off for up
+//   to 60 s (before the seventh and later retries of a throttled request), so in
+//   the worst case the DELETE takes about twice this long;
+// - the throttling brake, which the default strategy waits for after the backoff,
+//   just as uncancellably;
+// - waiting for credentials, before the first attempt and on an expired token;
+// - the closing handshake of a TLS connection.
+static constexpr std::chrono::milliseconds abort_upload_timeout = 60s;
+
+// Returns abort_upload_timeout, or the shorter time that a test sets with the error injection
+// s3_abort_upload_timeout_ms. The DELETE of a copied piece has the same limit.
+static std::chrono::milliseconds cleanup_delete_timeout() {
+    return utils::get_local_injector().inject_parameter<uint32_t>("s3_abort_upload_timeout_ms")
+            .transform([] (uint32_t ms) { return std::chrono::milliseconds(ms); })
+            .value_or(abort_upload_timeout);
+}
+
 future<> client::multipart_upload::abort_upload() {
     // Part uploads still running in the background refer to this object, so wait
     // for them. complete_upload() may have closed the gate already.
@@ -1588,7 +1617,14 @@ future<> client::multipart_upload::abort_upload() {
     s3l.trace("DELETE upload {}", _upload_id);
     auto req = http::request::make("DELETE", _client->_host, _object_name);
     req.set_query_param("uploadId", std::exchange(_upload_id, "")); // now upload_started() returns false
-    co_await _client->make_request(std::move(req), ignore_reply, http::reply::status_type::no_content)
+    // The DELETE does not go with _as: an upload is often aborted precisely because
+    // _as fired, and an aborted source would stop the DELETE before it is even sent,
+    // leaving all the parts behind. A private abort source, armed by a timer, bounds
+    // it instead. It cancels the request itself rather than just stopping the wait for
+    // it, so the request - and the continuation below, which refers to this - is over
+    // by the time this returns.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + cleanup_delete_timeout());
+    co_await _client->make_request(std::move(req), ignore_reply, http::reply::status_type::no_content, &deadline.abort_source())
         .handle_exception([this](const std::exception_ptr& ex) -> future<> {
             // Here we discard whatever exception is thrown when aborting multipart upload since we don't care about cleanly aborting it since there are other
             // means to clean up dangling parts, for example `rclone cleanup` or S3 bucket's Lifecycle Management Policy
@@ -1835,9 +1871,14 @@ future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piec
             s3l.warn("couldn't flush piece {}: {} (upload id {})", piece._object_name, ex, _upload_id);
             remember_part_failure(first_part, std::move(ex));
         }
-        return _client->delete_object(piece._object_name).handle_exception([&piece] (auto ex) {
-            s3l.warn("failed to remove copy-upload piece {}", piece._object_name);
-        });
+        // A private deadline bounds the DELETE of the piece, as in abort_upload(). The DELETE does not use _as,
+        // because _as can be aborted already, and the client must delete the piece also then.
+        // The upload waits for this DELETE before it completes.
+        auto deadline = std::make_unique<abort_on_expiry<lowres_clock>>(lowres_clock::now() + cleanup_delete_timeout());
+        auto& as = deadline->abort_source();
+        return _client->delete_object(piece._object_name, &as).handle_exception([&piece] (auto ex) {
+            s3l.warn("failed to remove copy-upload piece {}: {}", piece._object_name, ex);
+        }).finally([deadline = std::move(deadline)] {});
     }).finally([gh = std::move(gh), piece_ptr = std::move(piece_ptr)] {});
 }
 
@@ -2501,7 +2542,7 @@ class client::readable_file : public file_impl {
             return make_ready_future<>();
         }
 
-        return _client->get_object_stats(_object_name).then([this] (auto st) {
+        return _client->get_object_stats(_object_name, _as).then([this] (auto st) {
             _stats = std::move(st);
             return make_ready_future<>();
         });
@@ -2639,13 +2680,14 @@ client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, 
             objects_per_page, entries_batch)
 {}
 
-client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page, size_t entries_batch)
+client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page, size_t entries_batch, seastar::abort_source* as)
     : _client(std::move(client))
     , _bucket(std::move(bucket))
     , _prefix(std::move(prefix))
     , _max_keys(format("{}", objects_per_page))
     , _filter(std::move(filter))
     , _queue(entries_batch)
+    , _as(as)
 {
 }
 
@@ -2705,6 +2747,9 @@ future<> client::bucket_lister::start_listing() {
 
         std::vector<sstring> names;
         try {
+            if (_as) {
+                _as->check();
+            }
             co_await _client->make_request(std::move(req),
                 [&names, &continuation_token] (const http::reply& reply, input_stream<char>&& in) mutable -> future<> {
                     auto input = std::move(in);
@@ -2712,9 +2757,10 @@ future<> client::bucket_lister::start_listing() {
                     auto list = parse_list_of_objects(std::move(body));
                     names = std::move(list.first);
                     continuation_token = std::move(list.second);
-                }, http::reply::status_type::ok);
+                }, http::reply::status_type::ok, _as);
         } catch (...) {
-            _queue.abort(std::current_exception());
+            // A page interrupted by the abort fails with an I/O error; report the abort instead.
+            _queue.abort(_as && _as->abort_requested() ? _as->abort_requested_exception_ptr() : std::current_exception());
             co_return;
         }
 
