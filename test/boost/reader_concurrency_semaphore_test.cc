@@ -7,6 +7,7 @@
  */
 
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include <seastar/util/closeable.hh>
 #include <seastar/core/file.hh>
 #include "reader_concurrency_semaphore.hh"
@@ -696,7 +697,7 @@ SEASTAR_TEST_CASE(reader_restriction_file_tracking) {
         }
 
         // All units should have been deposited back.
-        REQUIRE_EVENTUALLY_EQUAL<ssize_t>([&] { return semaphore.available_resources().memory; }, 4 * 1024);
+        REQUIRE_EVENTUALLY_EQUAL<utils::signed_size_t>([&] { return semaphore.available_resources().memory; }, 4 * 1024);
     });
 }
 
@@ -740,7 +741,7 @@ SEASTAR_TEST_CASE(reader_concurrency_semaphore_timeout) {
        }
 
         // All units should have been deposited back.
-        REQUIRE_EVENTUALLY_EQUAL<ssize_t>([&] { return semaphore.available_resources().memory; }, replica::new_reader_base_cost);
+        REQUIRE_EVENTUALLY_EQUAL<utils::signed_size_t>([&] { return semaphore.available_resources().memory; }, replica::new_reader_base_cost);
     });
 }
 
@@ -773,7 +774,7 @@ SEASTAR_THREAD_TEST_CASE(reader_concurrency_semaphore_abort) {
     }
 
     // All units should have been deposited back.
-    REQUIRE_EVENTUALLY_EQUAL<ssize_t>([&] { return semaphore.available_resources().memory; }, 2 * replica::new_reader_base_cost);
+    REQUIRE_EVENTUALLY_EQUAL<utils::signed_size_t>([&] { return semaphore.available_resources().memory; }, 2 * replica::new_reader_base_cost);
 }
 
 SEASTAR_TEST_CASE(reader_concurrency_semaphore_max_queue_length) {
@@ -804,7 +805,7 @@ SEASTAR_TEST_CASE(reader_concurrency_semaphore_max_queue_length) {
             }
         }
 
-        REQUIRE_EVENTUALLY_EQUAL<ssize_t>([&] { return semaphore.available_resources().memory; }, replica::new_reader_base_cost);
+        REQUIRE_EVENTUALLY_EQUAL<utils::signed_size_t>([&] { return semaphore.available_resources().memory; }, replica::new_reader_base_cost);
     });
 }
 
@@ -1515,14 +1516,14 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group) {
     auto check_sem_group = [&] {
         const auto total_shares = std::ranges::fold_left(scheduling_groups
                 | std::views::transform([] (const scheduling_group_with_shares& sgs) { return sgs.shares; }), size_t(0), std::plus{});
-        ssize_t total_memory = 0;
+        utils::signed_size_t total_memory = 0;
         sem_group.foreach_semaphore([&] (scheduling_group sg, reader_concurrency_semaphore& sem) {
             const auto res = sem.available_resources();
             BOOST_CHECK_EQUAL(res.count, initial_resources.count); // currently count is not partitioned among the semaphores
             auto it = std::find_if(scheduling_groups.begin(), scheduling_groups.end(), [sg] (const scheduling_group_with_shares& sgs) { return sgs.sg == sg; });
             BOOST_REQUIRE(it != scheduling_groups.end());
             const auto shares = it->shares;
-            const ssize_t expected_memory = std::floor((double(shares) / double(total_shares)) * initial_resources.memory);
+            const utils::signed_size_t expected_memory = std::floor((double(shares) / double(total_shares)) * initial_resources.memory);
             const auto memory_diff = std::abs(res.memory - expected_memory);
             testlog.trace("{}: {}/{} (shares) -> {}/{} (memory) | res.memory: {}", sg.name(), shares, total_shares, expected_memory, initial_resources.memory, res.memory);
             BOOST_CHECK_LE(memory_diff, scheduling_groups.size()); // due to integer division, we allow for ceil/floor (off-by-one), the remainder being added to any semaphore
@@ -1597,7 +1598,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group) {
 
 // Test shared pool memory split, borrowing, and returning
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_shared_pool) {
-    const ssize_t total_memory = 100 * 1024;
+    const utils::signed_size_t total_memory = 100 * 1024;
     const int max_count = 100;
     const double shared_pool_fraction = 0.5;
 
@@ -1625,8 +1626,8 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_shared_pool) {
 
     auto& sem1 = sem_group.get(sg1);
     auto& shared_pool = sem_group.get_shared_pool();
-    const ssize_t expected_ded_per_sg = (total_memory * (1 - shared_pool_fraction)) / 2;
-    const ssize_t expected_shared_pool = total_memory * shared_pool_fraction;
+    const utils::signed_size_t expected_ded_per_sg = (total_memory * (1 - shared_pool_fraction)) / 2;
+    const utils::signed_size_t expected_shared_pool = total_memory * shared_pool_fraction;
 
     // 1. Verify split
     BOOST_CHECK_EQUAL(shared_pool.total_memory(), expected_shared_pool);
@@ -1635,7 +1636,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_shared_pool) {
 
     // 2. Verify borrowing and returning
     auto permit = sem1.obtain_permit(nullptr, "test", 0, db::no_timeout, {}).get();
-    const ssize_t dedicated_mem = sem1.initial_resources().memory;
+    const utils::signed_size_t dedicated_mem = sem1.initial_resources().memory;
 
     {
         // Consume dedicated memory
@@ -1644,7 +1645,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_shared_pool) {
         BOOST_CHECK_EQUAL(shared_pool.available_memory(), expected_shared_pool);
 
         // Borrow from shared pool
-        const ssize_t borrow_amt = 1024;
+        const utils::signed_size_t borrow_amt = 1024;
         auto units_borrowed = permit.consume_memory(borrow_amt);
         BOOST_CHECK_LT(shared_pool.available_memory(), expected_shared_pool);
         BOOST_CHECK_GE(shared_pool.available_memory(), expected_shared_pool - borrow_amt);
@@ -1659,7 +1660,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_shared_pool) {
 
 // Test that multiple semaphores can borrow from the same shared pool
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_multiple_borrowers) {
-    const ssize_t total_memory = 20 * 1024;
+    const utils::signed_size_t total_memory = 20 * 1024;
     const int max_count = 100;
     const double shared_pool_fraction = 0.5;
 
@@ -1689,9 +1690,9 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_multiple_borrow
     auto& sem2 = sem_group.get(sg2);
     auto& shared_pool = sem_group.get_shared_pool();
 
-    const ssize_t dedicated1 = sem1.initial_resources().memory;
-    const ssize_t dedicated2 = sem2.initial_resources().memory;
-    const ssize_t shared_memory = shared_pool.total_memory();
+    const utils::signed_size_t dedicated1 = sem1.initial_resources().memory;
+    const utils::signed_size_t dedicated2 = sem2.initial_resources().memory;
+    const utils::signed_size_t shared_memory = shared_pool.total_memory();
 
     auto permit1 = sem1.obtain_permit(nullptr, "test1", 0, db::no_timeout, {}).get();
     auto permit2 = sem2.obtain_permit(nullptr, "test2", 0, db::no_timeout, {}).get();
@@ -1703,8 +1704,8 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_multiple_borrow
         BOOST_CHECK_EQUAL(shared_pool.available_memory(), shared_memory);
 
         // Both borrow from shared pool
-        const ssize_t borrow1 = 1024;
-        const ssize_t borrow2 = 2048;
+        const utils::signed_size_t borrow1 = 1024;
+        const utils::signed_size_t borrow2 = 2048;
         auto units1_borrowed = permit1.consume_memory(borrow1);
         auto units2_borrowed = permit2.consume_memory(borrow2);
 
@@ -1718,8 +1719,8 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_multiple_borrow
     // Randomly borrow and return memory
     std::vector<std::pair<reader_permit::resource_units, size_t>> active1;
     std::vector<std::pair<reader_permit::resource_units, size_t>> active2;
-    ssize_t allocated1 = 0;
-    ssize_t allocated2 = 0;
+    utils::signed_size_t allocated1 = 0;
+    utils::signed_size_t allocated2 = 0;
 
     for (int i = 0; i < 500; ++i) {
         bool do_alloc = true;
@@ -1731,22 +1732,22 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_multiple_borrow
             // Determine which semaphore to allocate from
             bool choose_sem1 = tests::random::get_bool();
             if (choose_sem1) {
-                const ssize_t max_alloc1 = std::min({
+                const utils::signed_size_t max_alloc1 = std::min({
                     dedicated1 + shared_memory - allocated1,
                     total_memory - (allocated1 + allocated2)
                 });
                 if (max_alloc1 > 0) {
-                    const ssize_t amt = tests::random::get_int<ssize_t>(1, std::min<ssize_t>(max_alloc1, 2048));
+                    const utils::signed_size_t amt = tests::random::get_int<utils::signed_size_t>(1, std::min<utils::signed_size_t>(max_alloc1, 2048));
                     active1.emplace_back(permit1.consume_memory(amt), amt);
                     allocated1 += amt;
                 }
             } else {
-                const ssize_t max_alloc2 = std::min({
+                const utils::signed_size_t max_alloc2 = std::min({
                     dedicated2 + shared_memory - allocated2,
                     total_memory - (allocated1 + allocated2)
                 });
                 if (max_alloc2 > 0) {
-                    const ssize_t amt = tests::random::get_int<ssize_t>(1, std::min<ssize_t>(max_alloc2, 2048));
+                    const utils::signed_size_t amt = tests::random::get_int<utils::signed_size_t>(1, std::min<utils::signed_size_t>(max_alloc2, 2048));
                     active2.emplace_back(permit2.consume_memory(amt), amt);
                     allocated2 += amt;
                 }
@@ -1772,14 +1773,14 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_multiple_borrow
         }
 
         // Sanity checks
-        const ssize_t expected_borrowed1 = std::max<ssize_t>(0, allocated1 - dedicated1);
-        const ssize_t expected_borrowed2 = std::max<ssize_t>(0, allocated2 - dedicated2);
+        const utils::signed_size_t expected_borrowed1 = std::max<utils::signed_size_t>(0, allocated1 - dedicated1);
+        const utils::signed_size_t expected_borrowed2 = std::max<utils::signed_size_t>(0, allocated2 - dedicated2);
         BOOST_CHECK_EQUAL(shared_pool.available_memory(), shared_memory - expected_borrowed1 - expected_borrowed2);
 
-        const ssize_t expected_sem1_mem = (allocated1 > dedicated1) ? 0 : dedicated1 - allocated1;
+        const utils::signed_size_t expected_sem1_mem = (allocated1 > dedicated1) ? 0 : dedicated1 - allocated1;
         BOOST_CHECK_EQUAL(sem1.available_resources().memory, expected_sem1_mem);
 
-        const ssize_t expected_sem2_mem = (allocated2 > dedicated2) ? 0 : dedicated2 - allocated2;
+        const utils::signed_size_t expected_sem2_mem = (allocated2 > dedicated2) ? 0 : dedicated2 - allocated2;
         BOOST_CHECK_EQUAL(sem2.available_resources().memory, expected_sem2_mem);
     }
 
@@ -1801,7 +1802,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_multiple_borrow
 // permit. Once the pool is exhausted, growth beyond the serialize limit
 // serializes as usual.
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_shared_pool_raises_serialize_limit) {
-    const ssize_t dedicated = 1024;
+    const utils::signed_size_t dedicated = 1024;
     const uint32_t serialize_multiplier = 2; // serialize_limit = 2 * dedicated
     reader_concurrency_semaphore_shared_pool shared_pool(dedicated);
 
@@ -1856,8 +1857,8 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_shared_pool_raises_se
 // another semaphore must not jump ahead and skim the returned memory, otherwise
 // a stream of small reads could starve a big cross-semaphore waiter.
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_shared_pool_no_starvation) {
-    const ssize_t dedicated = 100;
-    const ssize_t shared = 50;
+    const utils::signed_size_t dedicated = 100;
+    const utils::signed_size_t shared = 50;
     reader_concurrency_semaphore_shared_pool shared_pool(shared);
     shared_pool.borrow(shared);
 
@@ -1925,9 +1926,9 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_shared_pool_no_starva
 // to all waiters in registration order rather than stalling the rest until the
 // next return to the pool.
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_shared_pool_wakes_multiple_waiters) {
-    const ssize_t dedicated = 10;
-    const ssize_t shared = 60;
-    const ssize_t waiter_memory = dedicated; // each waiter is fully funded by the pool
+    const utils::signed_size_t dedicated = 10;
+    const utils::signed_size_t shared = 60;
+    const utils::signed_size_t waiter_memory = dedicated; // each waiter is fully funded by the pool
     constexpr int num_sems = 3;
     reader_concurrency_semaphore_shared_pool shared_pool(shared);
     // Drain the pool so the waiters below have to wait for memory to be returned.
@@ -1990,7 +1991,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_shared_pool_wakes_mul
 
 // Test that shared_pool_fraction of 0 means no shared pool is used
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_zero_shared_pool) {
-    const ssize_t total_memory = 10 * 1024;
+    const utils::signed_size_t total_memory = 10 * 1024;
     const int max_count = 100;
     const double shared_pool_fraction = 0.0;
 
@@ -2021,7 +2022,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_zero_shared_poo
 // Test that updating shared_pool_fraction at runtime re-splits the memory
 // between the shared pool and the per-scheduling-group dedicated portions.
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_shared_pool_live_update) {
-    const ssize_t total_memory = 100 * 1024;
+    const utils::signed_size_t total_memory = 100 * 1024;
     const int max_count = 100;
 
     auto serialize_multiplier = utils::updateable_value_source<uint32_t>(100);
@@ -2051,8 +2052,8 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_group_shared_pool_liv
     auto& shared_pool = sem_group.get_shared_pool();
 
     auto check_split = [&] (double fraction) {
-        const ssize_t expected_shared_pool = total_memory * fraction;
-        const ssize_t expected_ded_per_sg = (total_memory - expected_shared_pool) / 2;
+        const utils::signed_size_t expected_shared_pool = total_memory * fraction;
+        const utils::signed_size_t expected_ded_per_sg = (total_memory - expected_shared_pool) / 2;
         BOOST_CHECK_EQUAL(shared_pool.total_memory(), expected_shared_pool);
         BOOST_CHECK_LE(std::abs(sem1.initial_resources().memory - expected_ded_per_sg), 2);
     };
@@ -3285,7 +3286,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_release_base_resource
 
 // Reproducer for https://scylladb.atlassian.net/browse/SCYLLADB-1016
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_preemptive_abort_requested_memory_leak) {
-    const ssize_t memory = 1024;
+    const utils::signed_size_t memory = 1024;
     const uint32_t serialize_limit_multiplier = 2;
 
     reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, get_name(),

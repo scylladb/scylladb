@@ -30,6 +30,7 @@
 #include "test/lib/log.hh"
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/mutation_assertions.hh"
+#include "utils/signed_size.hh"
 
 using namespace replica::logstor;
 using namespace tests::logstor;
@@ -145,7 +146,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_index_key_hashes_key_representation) {
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
     auto schema = make_logstor_schema();
     struct accounting_subscriber : space_accounting_subscriber {
-        ssize_t live_bytes = 0;
+        utils::signed_size_t live_bytes = 0;
         size_t add_calls = 0;
         size_t free_calls = 0;
         size_t move_calls = 0;
@@ -177,7 +178,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
         }
 
         void on_move_record(record_location from, record_location to) noexcept override {
-            live_bytes += ssize_t(to.size) - ssize_t(from.size);
+            live_bytes += utils::signed_size_t(to.size) - utils::signed_size_t(from.size);
             ++move_calls;
             BOOST_REQUIRE(is_live(from));
             freed_locations.push_back(from);
@@ -189,7 +190,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
 
     // The index counts the bytes of the records it points at for the table it belongs to, which is
     // the same number the subscriber accumulates, so the two must agree after every operation.
-    auto check_live_bytes = [&] (ssize_t expected) {
+    auto check_live_bytes = [&] (utils::signed_size_t expected) {
         BOOST_REQUIRE_EQUAL(accounting.live_bytes, expected);
         BOOST_REQUIRE_EQUAL(index.get_usage().live_record_bytes, uint64_t(expected));
     };
@@ -210,7 +211,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
     auto outcome0 = index.insert(pk0, index_entry{.location = loc0, .timestamp = api::timestamp_type(10)});
     BOOST_REQUIRE(outcome0.inserted());
     BOOST_REQUIRE(!outcome0.previous_entry);
-    check_live_bytes(ssize_t(loc0.size));
+    check_live_bytes(utils::signed_size_t(loc0.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 1u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 0u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 1);
@@ -222,7 +223,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
     BOOST_REQUIRE(outcome_old.previous_entry);
     BOOST_REQUIRE(outcome_old.previous_entry->location == loc0);
     BOOST_REQUIRE_EQUAL(outcome_old.previous_entry->timestamp, api::timestamp_type(10));
-    check_live_bytes(ssize_t(loc0.size));
+    check_live_bytes(utils::signed_size_t(loc0.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 1u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 0u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 1);
@@ -234,7 +235,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
     BOOST_REQUIRE(outcome1.previous_entry);
     BOOST_REQUIRE(outcome1.previous_entry->location == loc0);
     BOOST_REQUIRE_EQUAL(outcome1.previous_entry->timestamp, api::timestamp_type(10));
-    check_live_bytes(ssize_t(loc1.size));
+    check_live_bytes(utils::signed_size_t(loc1.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 2u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 1u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 1);
@@ -247,7 +248,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
     auto outcome2 = index.insert(pk1, index_entry{.location = loc2, .timestamp = api::timestamp_type(7)});
     BOOST_REQUIRE(outcome2.inserted());
     BOOST_REQUIRE(!outcome2.previous_entry);
-    check_live_bytes(ssize_t(loc1.size + loc2.size));
+    check_live_bytes(utils::signed_size_t(loc1.size + loc2.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 3u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 1u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 2);
@@ -256,14 +257,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
 
     // erase(pk1, loc1): location mismatch, returns false, no accounting change  →  {pk0: loc1, pk1: loc2}
     BOOST_REQUIRE(!index.erase(pk1, loc1));
-    check_live_bytes(ssize_t(loc1.size + loc2.size));
+    check_live_bytes(utils::signed_size_t(loc1.size + loc2.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 3u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 1u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 2);
 
     // update_record_location(pk0, loc1 -> loc3): old location matches, succeeds, moves the record from loc1 to loc3  →  {pk0: loc3, pk1: loc2}
     BOOST_REQUIRE(index.update_record_location(pk0, loc1, loc3));
-    check_live_bytes(ssize_t(loc2.size + loc3.size));
+    check_live_bytes(utils::signed_size_t(loc2.size + loc3.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 3u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 1u);
     BOOST_REQUIRE_EQUAL(accounting.move_calls, 1u);
@@ -276,7 +277,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
 
     // update_record_location(pk0, loc1 -> loc4): old location no longer current, fails, no accounting change  →  {pk0: loc3, pk1: loc2}
     BOOST_REQUIRE(!index.update_record_location(pk0, loc1, loc4));
-    check_live_bytes(ssize_t(loc2.size + loc3.size));
+    check_live_bytes(utils::signed_size_t(loc2.size + loc3.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 3u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 1u);
     BOOST_REQUIRE_EQUAL(accounting.move_calls, 1u);
@@ -284,7 +285,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
 
     // erase(pk1, loc2): location matches, succeeds, frees loc2  →  {pk0: loc3}
     BOOST_REQUIRE(index.erase(pk1, loc2));
-    check_live_bytes(ssize_t(loc3.size));
+    check_live_bytes(utils::signed_size_t(loc3.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 3u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 2u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 1);
@@ -300,7 +301,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
     auto outcome5 = index.insert(pk2, index_entry{.location = loc5, .timestamp = api::timestamp_type(13)});
     BOOST_REQUIRE(outcome5.inserted());
     BOOST_REQUIRE(!outcome5.previous_entry);
-    check_live_bytes(ssize_t(loc3.size + loc4.size + loc5.size));
+    check_live_bytes(utils::signed_size_t(loc3.size + loc4.size + loc5.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 5u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 2u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 3);
@@ -310,7 +311,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
             std::optional(interval_bound(pk1.token(), true)),
             std::optional(interval_bound(pk1.token(), true)));
     index.erase(pk1_range).get();
-    check_live_bytes(ssize_t(loc3.size + loc5.size));
+    check_live_bytes(utils::signed_size_t(loc3.size + loc5.size));
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 5u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 3u);
     BOOST_REQUIRE_EQUAL(accounting.live_location_count(), 2);
@@ -334,7 +335,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_erase_and_clear_space_accounting) {
     auto schema = make_logstor_schema();
     struct accounting_subscriber : space_accounting_subscriber {
-        ssize_t live_bytes = 0;
+        utils::signed_size_t live_bytes = 0;
         size_t add_calls = 0;
         size_t free_calls = 0;
         std::vector<record_location> freed_locations;
@@ -351,13 +352,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_erase_and_clear_space_
         }
 
         void on_move_record(record_location from, record_location to) noexcept override {
-            live_bytes += ssize_t(to.size) - ssize_t(from.size);
+            live_bytes += utils::signed_size_t(to.size) - utils::signed_size_t(from.size);
         }
     } accounting;
 
     primary_index index(accounting, nullptr, false);
 
-    auto check_live_bytes = [&] (ssize_t expected) {
+    auto check_live_bytes = [&] (utils::signed_size_t expected) {
         BOOST_REQUIRE_EQUAL(accounting.live_bytes, expected);
         BOOST_REQUIRE_EQUAL(index.get_usage().live_record_bytes, uint64_t(expected));
     };
@@ -393,7 +394,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_erase_and_clear_space_
 
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 5u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 0u);
-    check_live_bytes(ssize_t(entries[0].loc.size + entries[1].loc.size + entries[2].loc.size + entries[3].loc.size + entries[4].loc.size));
+    check_live_bytes(utils::signed_size_t(entries[0].loc.size + entries[1].loc.size + entries[2].loc.size + entries[3].loc.size + entries[4].loc.size));
 
     dht::token_range range(
             std::optional(interval_bound(entries[1].key.token(), true)),
@@ -402,7 +403,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_erase_and_clear_space_
 
     BOOST_REQUIRE_EQUAL(accounting.add_calls, 5u);
     BOOST_REQUIRE_EQUAL(accounting.free_calls, 3u);
-    check_live_bytes(ssize_t(entries[0].loc.size + entries[4].loc.size));
+    check_live_bytes(utils::signed_size_t(entries[0].loc.size + entries[4].loc.size));
     BOOST_REQUIRE(lookup_location(index, entries[0].key, *schema).has_value());
     BOOST_REQUIRE(!lookup_location(index, entries[1].key, *schema).has_value());
     BOOST_REQUIRE(!lookup_location(index, entries[2].key, *schema).has_value());

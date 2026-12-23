@@ -11,6 +11,7 @@
 #include "sstables/shared_sstable.hh"
 #include "db/timeout_clock.hh"
 #include "utils/chunked_vector.hh"
+#include "utils/signed_size.hh"
 #include "schema/schema_fwd.hh"
 #include "gc_clock.hh"
 
@@ -107,7 +108,7 @@ private:
 
     std::pair<stop_iteration, uint64_t> generate_updates_from_staging_sstables(lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable>& sstables);
 public:
-    ssize_t available_register_units() const { return _registration_sem.available_units(); }
+    utils::signed_size_t available_register_units() const { return _registration_sem.available_units(); }
     size_t queued_batches_count() const { return _sstables_with_tables.size(); }
 
     // Reader's schema must be the same as the base schema of each of the views.

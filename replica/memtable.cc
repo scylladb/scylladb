@@ -909,7 +909,7 @@ auto fmt::formatter<replica::memtable>::format(replica::memtable& mt,
     return fmt::format_to(ctx.out(), "{{memtable: [{}]}}", fmt::join(mt.partitions, ",\n"));
 }
 
-void replica::memtable::increase_usage(logalloc::region* r, ssize_t delta) {
+void replica::memtable::increase_usage(logalloc::region* r, utils::signed_size_t delta) {
     SCYLLA_ASSERT(delta >= 0);
     _dirty_mgr.region_group().increase_usage(r);
     _dirty_mgr.region_group().update_unspooled(delta);
@@ -920,7 +920,7 @@ void replica::memtable::decrease_evictable_usage(logalloc::region* r) {
     _dirty_mgr.region_group().decrease_usage(r);
 }
 
-void replica::memtable::decrease_usage(logalloc::region* r, ssize_t delta) {
+void replica::memtable::decrease_usage(logalloc::region* r, utils::signed_size_t delta) {
     SCYLLA_ASSERT(delta <= 0);
     _dirty_mgr.region_group().decrease_usage(r);
     _dirty_mgr.region_group().update_unspooled(delta);

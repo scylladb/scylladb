@@ -40,6 +40,7 @@
 #include "db/snapshot/manifest.hh"
 #include "cell_locking.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/logalloc.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/managed_bytes.hh"
@@ -5762,7 +5763,7 @@ table::local_base_lock(
     }
 }
 
-const ssize_t new_reader_base_cost{16 * 1024};
+const utils::signed_size_t new_reader_base_cost{16 * 1024};
 
 size_t table::estimate_read_memory_cost() const {
     return new_reader_base_cost;

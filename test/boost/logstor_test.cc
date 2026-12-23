@@ -71,6 +71,7 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/disk-error-handler.hh"
+#include "utils/signed_size.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 
@@ -249,12 +250,12 @@ size_t record_size_with_value(schema_ptr schema, const sstring& pk, size_t value
 // to whatever is left over. The serialized size grows by a byte per value byte, apart from the
 // value's length prefix, so this converges in a step or two.
 mutation make_kv_mutation_of_record_size(schema_ptr schema, const sstring& pk, size_t record_size) {
-    const auto target = static_cast<ssize_t>(record_size);
-    auto size_with_value = [&] (ssize_t value_size) {
-        return static_cast<ssize_t>(record_size_with_value(schema, pk, std::max<ssize_t>(value_size, 0)));
+    const auto target = static_cast<utils::signed_size_t>(record_size);
+    auto size_with_value = [&] (utils::signed_size_t value_size) {
+        return static_cast<utils::signed_size_t>(record_size_with_value(schema, pk, std::max<utils::signed_size_t>(value_size, 0)));
     };
 
-    ssize_t value_size = target - size_with_value(0);
+    utils::signed_size_t value_size = target - size_with_value(0);
     for (int i = 0; i < 4 && size_with_value(value_size) != target; ++i) {
         value_size += target - size_with_value(value_size);
     }
@@ -4281,7 +4282,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_hit_honors_max_buffer_si
 
     std::vector<mutation_fragment_v2::kind> kinds;
     // The memory charged to the permit after each fill, when the fragments of the fill are gone.
-    std::vector<ssize_t> memory;
+    std::vector<utils::signed_size_t> memory;
     while (!rd.is_end_of_stream()) {
         rd.fill_buffer().get();
         while (!rd.is_buffer_empty()) {

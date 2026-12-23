@@ -178,7 +178,7 @@ u32 mul_by_x_pow_mul8(u32 p, u64 e) {
     return pmul_mod(v0, v1);
 }
 
-u32 fast_crc32_combine(u32 crc, u32 crc2, ssize_t len2) {
+u32 fast_crc32_combine(u32 crc, u32 crc2, size_t len2) {
     if (len2 == 0) {
         return crc;
     }
@@ -213,7 +213,7 @@ u32 fast_crc32_combine(u32 crc, u32 crc2, ssize_t len2) {
 
 #include <zlib.h>
 
-u32 fast_crc32_combine(u32 crc, u32 crc2, ssize_t len2) {
+u32 fast_crc32_combine(u32 crc, u32 crc2, size_t len2) {
     if (len2 == 0) {
         return crc;
     }
