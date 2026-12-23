@@ -632,3 +632,23 @@ def test_indexed_token_filtering_on_clustering_prefix(cql, test_keyspace, token)
             return list(cql.execute(SimpleStatement(query, fetch_size=None)))
         assert select('c1, c2') == [(1, 2)]
         assert select('v') == [(1,)]
+
+# An index read ignores clustering restrictions unless the partition key is all
+# EQ, and always ignores a partition key IN. Both must still be applied.
+# Reproduces SCYLLADB-7576.
+@pytest.mark.parametrize('index', ['v', 'c2'])
+def test_indexed_filtering_with_partition_key_not_eq(cql, test_keyspace, scylla_only, index):
+    with new_test_table(cql, test_keyspace, 'p int, c1 int, c2 int, v int, PRIMARY KEY (p, c1, c2)') as table:
+        cql.execute(f"CREATE INDEX ON {table}({index})")
+        for p in range(1, 4):
+            for c in range(1, 3):
+                cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES ({p}, {c}, {c}, 1)")
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES ({p}, 1, 2, 1)")
+        def select(where):
+            return sorted(cql.execute(f"SELECT p, c1 FROM {table} WHERE {where} AND {index} = {1 if index == 'v' else 2} ALLOW FILTERING"))
+        c = 'c1 = 2' if index == 'v' else 'c1 > 1'
+        assert select(f"p > 1 AND {c}") == [(2, 2), (3, 2)]
+        assert select(f"p IN (1, 2) AND {c}") == [(1, 2), (2, 2)]
+        assert select(f"p = 1 AND {c}") == [(1, 2)]
+        if index == 'c2':
+            assert select("p IN (1, 2)") == [(1, 1), (1, 2), (2, 1), (2, 2)]

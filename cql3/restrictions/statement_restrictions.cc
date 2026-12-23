@@ -1728,6 +1728,14 @@ where_clause_analysis::has_non_primary_key_restriction() const {
     return !is_empty_restriction(nonprimary_key_restrictions);
 }
 
+// An index read gets a clustering range only if the whole partition key is restricted by EQ.
+// token() can match several partition keys, even with EQ.
+bool
+select_restrictions::index_read_skips_clustering_prefix() const {
+    return _uses_secondary_indexing
+            && (_analysis.has_token_restrictions() || !_analysis.partition_key_restrictions_is_all_eq());
+}
+
 bool
 select_restrictions::ck_restrictions_need_filtering() const {
     if (is_empty_restriction(_analysis.clustering_columns_restrictions)) {
@@ -1736,10 +1744,7 @@ select_restrictions::ck_restrictions_need_filtering() const {
 
     return _analysis.has_partition_key_unrestricted_components()
             || _analysis.clustering_key_restrictions_need_filtering()
-            // If token restrictions are present in an indexed query, then all other restrictions need to be filtered.
-            // A single token restriction can have multiple matching partition key values.
-            // Because of this we can't create a clustering prefix with more than token restriction.
-            || (_uses_secondary_indexing && _analysis.has_token_restrictions());
+            || index_read_skips_clustering_prefix();
 }
 
 bool
@@ -1876,9 +1881,8 @@ void select_restrictions::calculate_column_defs_for_filtering_and_erase_restrict
                 }
             }
         }
-        // Fetch what build_filters() evaluates. A token() read of a global index doesn't apply the clustering prefix.
-        const bool filter_all_ck = _analysis.has_partition_key_unrestricted_components()
-                || (_uses_secondary_indexing && _analysis.has_token_restrictions());
+        // Fetch what build_filters() evaluates.
+        const bool filter_all_ck = _analysis.has_partition_key_unrestricted_components() || index_read_skips_clustering_prefix();
         if (_analysis.has_multi_column || ck_restrictions_need_filtering()) {
             column_id first_filtering_id = filter_all_ck ? 0 : _analysis.schema->clustering_key_columns().begin()->id +
                     _analysis.num_clustering_prefix_columns_that_need_not_be_filtered();
@@ -2025,7 +2029,8 @@ void select_restrictions::process_clustering_columns_restrictions() {
     }
 
     if (_analysis.clustering_key_restrictions_need_filtering()) {
-        if (_has_queriable_ck_index) {
+        // An index read ignores a partition key IN. Without ALLOW FILTERING, the query is rejected as before.
+        if (_has_queriable_ck_index && (!_allow_filtering || _analysis.partition_range_is_simple || _analysis.pk_restrictions_need_filtering())) {
             _uses_secondary_indexing = true;
         } else if (!_allow_filtering) {
             _analysis.validate_clustering_columns_form_a_prefix();
