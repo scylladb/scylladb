@@ -284,12 +284,19 @@ future<> select_statement::check_access(query_processor& qp, const service::clie
         // Will be validated afterwards.
         co_return;
     }
+    if (!_user_functions.empty()) {
+        co_await state.has_execute_access(_user_functions);
+    }
+}
+
+void select_statement::set_user_functions(std::vector<shared_ptr<functions::function>> user_functions) {
     if (!_selection->is_trivial()) {
-        std::vector<::shared_ptr<functions::function>> used_functions = _selection->used_functions();
-        auto not_native = [] (::shared_ptr<functions::function> func) { return !func->is_native(); };
-        for (const auto& used_function : used_functions | std::ranges::views::filter(not_native)) {
-            sstring encoded_signature = auth::encode_signature(used_function->name().name, used_function->arg_types());
-            co_await state.has_function_access(used_function->name().keyspace, encoded_signature, auth::permission::EXECUTE);
+        std::ranges::copy(_selection->used_functions(), std::back_inserter(user_functions));
+    }
+    _user_functions.clear();
+    for (auto& f : user_functions) {
+        if (!f->is_native() && std::ranges::find(_user_functions, f) == _user_functions.end()) {
+            _user_functions.push_back(std::move(f));
         }
     }
 }
@@ -2531,6 +2538,8 @@ std::unique_ptr<prepared_statement> select_statement::prepare(data_dictionary::d
                 stats,
                 std::move(prepared_attrs));
     }
+
+    stmt->set_user_functions(ctx.user_functions());
 
     auto partition_key_bind_indices = ctx.get_partition_key_bind_indexes(*schema);
 

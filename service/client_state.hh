@@ -32,6 +32,10 @@ namespace data_dictionary {
 class database;
 }
 
+namespace db::functions {
+class function;
+}
+
 namespace qos {
 class service_level_controller;
 }
@@ -423,6 +427,9 @@ public:
     future<> has_functions_access(auth::permission p) const;
     future<> has_functions_access(const sstring& ks, auth::permission p) const;
     future<> has_function_access(const sstring& ks, const sstring& function_signature, auth::permission p) const;
+    // Checks the EXECUTE permission on each user-defined function in the
+    // list. Native functions need no permission, and are skipped.
+    future<> has_execute_access(const std::vector<shared_ptr<db::functions::function>>& functions) const;
 private:
     future<> check_internal_table_permissions(std::string_view ks, std::string_view table_name, auth::permission permission, const auth::resource& resource) const;
     future<> check_access_rules(const sstring& ks, auth::permission permission, const auth::resource& resource,

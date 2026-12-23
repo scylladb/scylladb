@@ -24,9 +24,15 @@ class truncate_statement : public cql_statement {
     schema_ptr _schema;
     const std::unique_ptr<attributes> _attrs;
     const uint32_t _bound_terms;
+    // The user-defined functions the statement calls, in USING TIMEOUT.
+    std::vector<shared_ptr<db::functions::function>> _user_functions;
 public:
     truncate_statement(schema_ptr schema, std::unique_ptr<attributes> prepared_attrs, uint32_t bound_terms);
     truncate_statement(const truncate_statement&);
+
+    void set_user_functions(std::vector<shared_ptr<db::functions::function>> user_functions) {
+        _user_functions = std::move(user_functions);
+    }
 
     const sstring& keyspace() const;
 

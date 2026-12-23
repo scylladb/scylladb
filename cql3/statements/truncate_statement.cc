@@ -43,6 +43,7 @@ std::unique_ptr<prepared_statement> truncate_statement::prepare(data_dictionary:
     prepare_context& ctx = get_prepare_context();
     prepared_attributes->fill_prepare_context(ctx);
     auto stmt = ::make_shared<cql3::statements::truncate_statement>(std::move(schema), std::move(prepared_attributes), ctx.bound_variables_size());
+    stmt->set_user_functions(ctx.user_functions());
     // TRUNCATE has no restrictions, so no bind marker can stand for a partition key component.
     return std::make_unique<prepared_statement>(audit_info(), std::move(stmt), ctx, std::vector<uint16_t>());
 }
@@ -62,6 +63,7 @@ truncate_statement::truncate_statement(const truncate_statement& ts)
     , _schema(ts._schema)
     , _attrs(std::make_unique<attributes>(*ts._attrs))
     , _bound_terms(ts._bound_terms)
+    , _user_functions(ts._user_functions)
 { }
 
 const sstring& truncate_statement::keyspace() const {
@@ -84,7 +86,13 @@ bool truncate_statement::depends_on(std::string_view ks_name, std::optional<std:
 
 future<> truncate_statement::check_access(query_processor& qp, const service::client_state& state) const
 {
-    return state.has_column_family_access(keyspace(), column_family(), auth::permission::MODIFY);
+    auto f = state.has_column_family_access(keyspace(), column_family(), auth::permission::MODIFY);
+    if (!_user_functions.empty()) {
+        f = f.then([this, &state] {
+            return state.has_execute_access(_user_functions);
+        });
+    }
+    return f;
 }
 
 void truncate_statement::validate(query_processor&, const service::client_state& state) const
