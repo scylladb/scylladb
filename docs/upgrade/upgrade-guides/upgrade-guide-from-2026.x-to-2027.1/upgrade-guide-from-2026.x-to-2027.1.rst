@@ -77,6 +77,22 @@ We recommend upgrading the Monitoring Stack to the latest version.
   OAuth token server (the ``token_uri`` in the service-account credentials) must
   support TLS 1.3. Their TLS settings cannot be overridden.
 
+**Check Security Options**
+
+|NEW_VERSION| refuses to start if ``scylla.yaml`` sets one of the following options
+to a value that it cannot use. Earlier versions start without the protection.
+
+* ``authenticator``, ``authorizer`` and ``alternator_enforce_authorization``.
+  Earlier versions log ``Invalid value for authenticator``,
+  ``Invalid value for authorizer`` or ``bad conversion`` at startup. The names of
+  the authenticators and authorizers are case-sensitive.
+  ``alternator_enforce_authorization`` must be a YAML boolean, such as ``true``,
+  ``false``, ``yes`` or ``no``: ``1`` and ``0`` are refused in ``scylla.yaml``, although
+  the command line accepts them.
+* ``system_info_encryption`` and ``user_info_encryption``, if they are not a map, or
+  have a key without a value, or with a list. Earlier versions log ``bad conversion``, ignore the whole
+  option and write the data unencrypted.
+
 **Check Feature Updates**
 
 See the ScyllaDB Release Notes for the latest updates. The Release Notes are published 
