@@ -12,6 +12,7 @@
 import os
 import re
 import shutil
+import time
 from contextlib import nullcontext
 
 import pytest
@@ -20,8 +21,9 @@ import requests
 from test.pylib.skip_types import skip_env
 
 from . import nodetool
+from .test_materialized_view import wait_for_view_built
 from .test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
-from .util import new_test_table, unique_name
+from .util import new_materialized_view, new_test_table, unique_name
 
 # Test that loading sstables from the upload directory fails, with an error
 # message which explains why, when the directory isn't writable, when the
@@ -128,3 +130,40 @@ def test_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, te
 @pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
 def test_refresh_snapshot_into_ics_table_without_truncate(cql, test_keyspace, scylla_data_dir, temp_workdir, scylla_only):
     check_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, temp_workdir, 'IncrementalCompactionStrategy', truncate=False)
+
+# View updates of loaded sstables are generated in batches of 2 MB. Check that
+# a partition deletion covers the rows in all the batches of its partition.
+# With tablets, refresh drops the deleted rows earlier, so this is a control.
+# Reproduces SCYLLADB-7377.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_refresh_large_deleted_partition_with_view(cql, test_keyspace, scylla_data_dir, temp_workdir, scylla_only):
+    with new_test_table(cql, test_keyspace, 'pk int, ck int, v int, pad blob, PRIMARY KEY (pk, ck)') as table, \
+         nodetool.no_autocompaction_context(cql, table), \
+         new_materialized_view(cql, table, 'pk, ck, v', 'v, pk, ck', 'v is not null and pk is not null and ck is not null') as mv:
+        wait_for_view_built(cql, mv)
+        nrows = 30
+        insert = cql.prepare(f'INSERT INTO {table} (pk, ck, v, pad) VALUES (1, ?, 0, ?) USING TIMESTAMP 1')
+        for ck in range(nrows):
+            cql.execute(insert, [ck, b'x' * 100000])
+        # Without this flush, the memtable would drop the deleted rows
+        nodetool.flush(cql, table)
+        cql.execute(f'DELETE FROM {table} USING TIMESTAMP 2 WHERE pk = 1')
+        # A live row in the last batch: when the view has it, it's up to date
+        cql.execute(f'INSERT INTO {table} (pk, ck, v) VALUES (1, {nrows}, 0) USING TIMESTAMP 3')
+        nodetool.flush(cql, table)
+        tag = unique_name()
+        snapshot_tables(cql, [table], tag)
+        try:
+            saved = save_snapshot(cql, scylla_data_dir, table, tag, temp_workdir)
+        finally:
+            nodetool.del_snapshot(cql, tag)
+        cql.execute(f'TRUNCATE {table}')
+        assert list(cql.execute(f'SELECT ck FROM {mv}')) == []
+        restore_with_refresh(cql, scylla_data_dir, saved, table)
+        assert list(cql.execute(f'SELECT ck FROM {table} WHERE pk = 1')) == [(nrows,)]
+        # The view is updated in the background
+        deadline = time.time() + 60
+        while (nrows,) not in (view_rows := list(cql.execute(f'SELECT ck FROM {mv} WHERE v = 0'))):
+            assert time.time() < deadline, 'the view was not updated'
+            time.sleep(0.1)
+        assert view_rows == [(nrows,)]
