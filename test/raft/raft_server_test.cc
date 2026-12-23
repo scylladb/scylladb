@@ -1609,6 +1609,53 @@ SEASTAR_THREAD_TEST_CASE(test_applier_stops_on_abort) {
     BOOST_CHECK_LE(applied->size(), 1);
 }
 
+// With apply_sole_voter_log_on_start off, start() of a sole voter returns while
+// the state machine holds the entries of the log back. The server still commits
+// the entries on its own, and applies them once the state machine lets it.
+SEASTAR_THREAD_TEST_CASE(test_sole_voter_starts_without_applying_its_log) {
+    auto applied = make_lw_shared<std::vector<int>>();
+    raft_cluster<std::chrono::steady_clock> cluster(
+            test_case {
+                .nodes = 1,
+                .initial_states = {{.le = {{1, 10}, {1, 11}, {1, 12}}}},
+                .config = std::vector<raft::server::configuration>(1,
+                        raft::server::configuration { .apply_sole_voter_log_on_start = false })
+            },
+            [applied](raft::server_id id, const raft::log_entry_ptr_list& commands, lw_shared_ptr<hasher_int> hasher) {
+                for (auto&& entry : commands) {
+                    auto&& d = std::get<raft::command>(entry->data);
+                    auto is = ser::as_input_stream(d);
+                    applied->push_back(ser::deserialize(is, std::type_identity<int>()));
+                }
+                return commands.size();
+            },
+            // Greater than the number of entries in the log, so the state
+            // machine's done promise does not fire during the test.
+            100, 0, 0, false, tick_delay, rpc_config{});
+
+    // Hold the applier fiber on the first entries which it gets.
+    delay_apply = to_raft_id(0);
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+    auto release_apply = defer([] noexcept {
+        delay_apply.reset();
+        if (apply_release.waiters()) {
+            apply_release.signal();
+        }
+    });
+
+    auto& server = cluster.get_server(0);
+    // The applier fiber gets only committed entries.
+    apply_entered.wait().get();
+    BOOST_REQUIRE_GE(server.get_status().commit_idx, raft::index_t{3});
+    BOOST_REQUIRE(applied->empty());
+
+    apply_release.signal();
+    server.wait_for_apply(raft::index_t{3}, nullptr).get();
+    const std::vector<int> expected{10, 11, 12};
+    BOOST_CHECK_EQUAL_COLLECTIONS(applied->begin(), applied->end(), expected.begin(), expected.end());
+}
+
 // wait_for_apply() waits for the given entry to be applied without contacting
 // other servers, so it works without a quorum.
 SEASTAR_THREAD_TEST_CASE(test_wait_for_apply_without_quorum) {

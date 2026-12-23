@@ -108,6 +108,12 @@ public:
         // the list once that one can take over. Replaced by set_priority_members().
         // Empty => ordinary Raft.
         std::vector<server_id> priority_members;
+        // If true, start() of the sole voter of a non-joint configuration treats the whole log as
+        // committed, and waits until the state machine has applied it. If false, start() waits only
+        // for the entries up to the persisted commit index, and the server commits the rest once it
+        // is the leader. A server whose state machine may hold its entries back for long needs false,
+        // because start() would wait for as long. Read only by start().
+        bool apply_sole_voter_log_on_start = true;
     };
 
     virtual ~server() {}
