@@ -165,6 +165,42 @@ def test_lua_decimal_sub(cql, test_keyspace, scylla_only):
         assert call_lua(cql, test_keyspace, table, "(a decimal, b decimal) CALLED ON NULL INPUT RETURNS decimal",
                         "return a - b", args="val1, val2") == [Decimal(3)]
 
+# The methods of a decimal can be reached by the script and called with any
+# arguments. Check that arguments which aren't valid operands are reported as
+# a failure of the function, and don't crash.
+# Reproduces SCYLLADB-7537.
+@pytest.mark.parametrize('body,error', [
+    ('return d.__add(1, 2)', 'decimal arithmetic requires a decimal operand'),
+    ('return d.__sub("1", {})', 'decimal arithmetic requires a decimal operand'),
+    ('return d.__add()', 'decimal arithmetic requires a decimal operand'),
+    ('return setmetatable({}, getmetatable(d)) + 1', 'decimal arithmetic requires a decimal operand'),
+    ('return d + coroutine.create(function() end)', 'unexpected value'),
+    ('return coroutine.create(function() end) - d', 'unexpected value'),
+    ('return coroutine.create(function() end)', 'unexpected value'),
+    # These were always reported correctly
+    ('return d + {}', 'value is not a number'),
+    ('return d + "x"', 'value is not a number'),
+    ('return d + nil', 'unexpected value')])
+def test_lua_decimal_invalid_operand(cql, test_keyspace, scylla_only, body, error):
+    with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val decimal") as table:
+        cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 4.5)")
+        with pytest.raises((InvalidRequest, FunctionFailure), match=error):
+            call_lua(cql, test_keyspace, table, "(d decimal) CALLED ON NULL INPUT RETURNS decimal", body)
+
+# An invalid operand raises an ordinary Lua error: pcall() catches it, and
+# it doesn't crash in a finalizer which runs when the Lua state is closed.
+# Valid operands still work when a method is called directly.
+# Reproduces SCYLLADB-7537.
+@pytest.mark.parametrize('body,expected', [
+    ('local ok, err = pcall(function() return d + {} end) return ok and "no error" or err', 'value is not a number'),
+    ('setmetatable({}, {__gc = function() return d + {} end}) return "ok"', 'ok'),
+    ('return d.__add(d, 1)', '5.5'),
+    ('return d.__sub(d, 1)', '3.5')])
+def test_lua_decimal_operand_error_handling(cql, test_keyspace, scylla_only, body, expected):
+    with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val decimal") as table:
+        cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 4.5)")
+        assert call_lua(cql, test_keyspace, table, "(d decimal) CALLED ON NULL INPUT RETURNS text", body) == [expected]
+
 def test_lua_decimal_return(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val1 varint, val2 decimal") as table:
         cql.execute(f"INSERT INTO {table} (key, val1, val2) VALUES ('foo', 42, 42.2)")

@@ -251,15 +251,19 @@ static auto visit_lua_raw_value(lua_State* l, int index, Func&& f) {
     }
     case LUA_TTABLE:
         return f(lua_table{});
+    case LUA_TUSERDATA:
+        // Scripts of `scylla sstable script` also see other kinds of user data.
+        if (auto* d = get_decimal(l, index)) {
+            return f(*d);
+        }
+        [[fallthrough]];
     case LUA_TBOOLEAN:
     case LUA_TFUNCTION:
     case LUA_TNIL:
-        throw exceptions::invalid_request_exception("unexpected value");
-    case LUA_TUSERDATA:
-        return f(*get_decimal(l, index));
     case LUA_TTHREAD:
+        throw exceptions::invalid_request_exception("unexpected value");
     case LUA_TLIGHTUSERDATA:
-        SCYLLA_ASSERT(0 && "We never make thread or light user data visible to scripts");
+        SCYLLA_ASSERT(0 && "We never make light user data visible to scripts");
     }
     SCYLLA_ASSERT(0 && "invalid lua type");
 }
@@ -354,7 +358,10 @@ template <typename Func> static auto visit_lua_decimal(lua_State* l, int index, 
 }
 
 static int decimal_gc(lua_State *l) {
-    std::destroy_at(get_decimal(l, 1));
+    // A script can set the decimal metatable on a table, so this may not be a decimal.
+    if (auto* d = get_decimal(l, 1)) {
+        std::destroy_at(d);
+    }
     return 0;
 }
 
@@ -367,14 +374,16 @@ static const big_decimal& get_decimal_in_binary_op(lua_State* l) {
     if (a == nullptr) {
         lua_insert(l, 1);
         a = get_decimal(l, 1);
-        SCYLLA_ASSERT(a);
+        // A script can get the method from the metatable and call it with any arguments.
+        if (a == nullptr) {
+            throw exceptions::invalid_request_exception("decimal arithmetic requires a decimal operand");
+        }
     }
     return *a;
 }
 
 template<typename Func>
 static void visit_decimal_bin_op(lua_State* l, Func&& F) {
-    const auto& a = get_decimal_in_binary_op(l);
     struct bin_op_visitor {
         const big_decimal& a;
         Func& F;
@@ -387,7 +396,17 @@ static void visit_decimal_bin_op(lua_State* l, Func&& F) {
         }
     };
 
-    visit_lua_decimal(l, -1, bin_op_visitor{a, F, l});
+    // Raise a Lua error, because lua_close() may run this from a script's __gc, where a C++ exception would terminate.
+    char msg[256];
+    try {
+        const auto& a = get_decimal_in_binary_op(l);
+        visit_lua_decimal(l, -1, bin_op_visitor{a, F, l});
+        return;
+    } catch (const std::exception& e) {
+        // Raised only after the catch block, since lua_error() may use longjmp().
+        *fmt::format_to_n(msg, sizeof(msg) - 1, "{}", e.what()).out = '\0';
+    }
+    luaL_error(l, "%s", msg);
 }
 
 static int decimal_add(lua_State* l) {
