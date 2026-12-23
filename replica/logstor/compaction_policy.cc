@@ -194,10 +194,18 @@ std::optional<compaction_batch> select_compaction_batch(const segment_set& segme
     // the threshold stops the selection only after the buckets pass the threshold. In the bucket
     // that the threshold cuts, each segment is checked, and the scan skips at most `batch_cap`
     // segments over the threshold there.
+    // A held segment is not a candidate, because compaction cannot free the segment until the
+    // other references are released, and the copies of its records take segments until then. The
+    // scan skips such a segment in any bucket, and counts it in the same limit.
+    // During a record stream under writes, the segments that the source did not read yet can become
+    // the least utilized segments of the group. When `batch_cap` of them come first, the group has
+    // no batch until the source reads them, but without the skip, compaction would select the same
+    // segments and free nothing until the source releases them.
     //
     // So a scan reads at most twice `batch_cap` segments, however many segments the bucket holds.
     // A candidate behind more skipped segments waits until more of its records die and it moves
-    // to a lower bucket, or until the threshold increases.
+    // to a lower bucket, until the threshold increases, or until the references to the skipped
+    // segments are released.
     const auto min_free_space = min_free_space_of(limits.utilization_threshold, segment_size);
     const auto threshold_bucket = min_free_space > 0 ? segment_descriptor_hist_options.bucket_of(min_free_space) : 0;
 
@@ -211,6 +219,12 @@ std::optional<compaction_batch> select_compaction_batch(const segment_set& segme
         if (min_free_space > 0 && desc.free_space < min_free_space) {
             if (segment_descriptor_hist_options.bucket_of(desc.free_space) < threshold_bucket
                     || ++skipped >= limits.batch_cap) {
+                break;
+            }
+            continue;
+        }
+        if (desc.is_held()) {
+            if (++skipped >= limits.batch_cap) {
                 break;
             }
             continue;

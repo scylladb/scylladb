@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "replica/logstor/segment_io.hh"
+#include "replica/logstor/segment_scanner.hh"
 
 #include <algorithm>
 #include <exception>
@@ -20,6 +20,7 @@
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/core/simple-stream.hh>
 #include <seastar/util/log.hh>
+#include <seastar/util/memory-data-source.hh>
 
 #include "serializer_impl.hh"
 #include "utils/small_vector.hh"
@@ -147,10 +148,12 @@ void chunk_records::iterator::read_next() {
     } catch (const std::runtime_error&) {
         std::throw_with_nested(std::runtime_error(fmt::format("Cannot read the record at offset {} of {}", record_offset, segment_id)));
     }
+    // The record frames of a chunk fill the part of its body before the schema table, and the body
+    // CRC matches, so a record frame that does not fit in the rest of that part means a bug in the
+    // writer. A scan that stopped there would lose the records after the frame without notice.
     if (!record) {
-        logstor_logger.warn("Skipped the rest of a chunk of {}: the record frame at offset {} does not fit in the chunk body, which matches its CRC. "
-                "The segment is corrupt; the records from this offset to the end of the chunk are lost.", segment_id, record_offset);
-        return;
+        throw std::runtime_error(fmt::format("Cannot read the record at offset {} of {}, because its record frame does not fit in the record frames of the chunk",
+                record_offset, segment_id));
     }
 
     // Compaction and the separator take the mapping of the record's version from the registry, which
@@ -180,6 +183,24 @@ void chunk_records::iterator::read_next() {
     // The next record frame starts at a multiple of record_alignment.
     const size_t consumed = records_size - _records.size();
     _records.skip(std::min(align_up(consumed, ondisk::record_alignment) - consumed, _records.size()));
+}
+
+future<std::optional<scanned_chunk>> parse_chunk(temporary_buffer<char> chunk) {
+    const size_t chunk_size = chunk.size();
+    auto in = seastar::util::as_input_stream(std::move(chunk));
+    segment_reader reader(in);
+    std::optional<scanned_chunk> result;
+    if (auto header = co_await read_chunk_header(reader, log_segment_id{}, std::nullopt)) {
+        const size_t body_position = reader.position();
+        auto body = co_await read_chunk_body(reader, *header);
+        if (body && body->valid && reader.position() == chunk_size) {
+            auto schema_table = parse_schema_table(body->schema_table(), body_position, log_segment_id{});
+            result.emplace(scanned_chunk(log_segment_id{}, header->segment, std::move(body->buf), body->records_size, body_position, true,
+                    std::move(schema_table)));
+        }
+    }
+    co_await in.close();
+    co_return result;
 }
 
 segment_scanner::segment_scanner(seastar::input_stream<char>& in, log_segment_id segment_id, size_t segment_size)
@@ -225,14 +246,6 @@ future<std::optional<scanned_chunk>> segment_scanner::read_chunk() {
     // segment_seq from it, and a segment_seq that is on disk must not go to a new segment again,
     // even when the body of its chunk is torn.
     auto seg_info = ch.segment;
-    switch (seg_info.kind()) {
-    case segment_kind::mixed:
-        break;
-    case segment_kind::full:
-        // A full segment has only one chunk.
-        _state = scan_state::last;
-        break;
-    }
 
     const size_t body_position = _reader.position();
     if (body_position + chunk_body_size(ch) > _segment_size) {
@@ -284,95 +297,6 @@ void segment_scanner::report_failed_chunks() const {
 future<std::optional<ondisk::chunk_header>> read_chunk_header(seastar::input_stream<char>& in, log_segment_id segment_id) {
     segment_reader reader(in);
     co_return co_await read_chunk_header(reader, segment_id, std::nullopt);
-}
-
-streamed_segment_rewriter::streamed_segment_rewriter(log_segment_id target_segment, segment_sequence target_seq, streamed_buffer_consumer on_buffer)
-    : _target_segment(target_segment)
-    , _target_seq(target_seq)
-    , _on_buffer(std::move(on_buffer)) {
-}
-
-ondisk::chunk_header_common streamed_segment_rewriter::read_chunk_header_common() const {
-    simple_memory_input_stream in(_pending_data.data(), ondisk::chunk_header_common_size);
-    return ser::deserialize(in, std::type_identity<ondisk::chunk_header_common>{});
-}
-
-void streamed_segment_rewriter::maybe_parse_initial_header() {
-    if (_initial_header_size || _pending_data.size() < ondisk::chunk_header_common_size) {
-        return;
-    }
-
-    auto common = read_chunk_header_common();
-    if (common.magic == ondisk::chunk_header_magic && !ondisk::can_read_version(common.version)) {
-        throw std::runtime_error(fmt::format("Streamed logstor chunk has format version {}, and this release reads versions {} to {}",
-                common.version, ondisk::min_read_version, ondisk::current_version));
-    }
-    if (!ondisk::validate_chunk_header_fields(common)) {
-        throw std::runtime_error("Invalid streamed logstor chunk header");
-    }
-    _initial_header_size = ondisk::chunk_header_size(common.kind);
-}
-
-void streamed_segment_rewriter::rewrite_chunk_header() {
-    auto common = read_chunk_header_common();
-    const auto rest = std::span<const char>(_pending_data.data() + ondisk::chunk_header_common_size, *_initial_header_size - ondisk::chunk_header_common_size);
-    auto ch = ondisk::parse_chunk_header(common, rest);
-    if (!ch) {
-        throw std::runtime_error("Invalid streamed logstor chunk header");
-    }
-    if (const auto unknown = ondisk::unknown_chunk_flags(*ch)) {
-        throw std::runtime_error(fmt::format("Streamed logstor chunk has flags {:#x} that this release does not define", unknown));
-    }
-
-    logstor_logger.trace("Rewriting chunk header for segment {} seq {} with seq {}", _target_segment, common.segment_seq, _target_seq);
-
-    // The rewriter changes only segment_seq and the CRC, so that the other bytes of the header keep
-    // the values that the sender wrote, also the reserved bytes.
-    common.segment_seq = _target_seq;
-    common.crc = ondisk::calculate_chunk_header_crc(common, rest);
-
-    simple_memory_output_stream out(_pending_data.data(), ondisk::chunk_header_common_size);
-    ser::serialize<ondisk::chunk_header_common>(out, common);
-}
-
-future<> streamed_segment_rewriter::flush_pending_data() {
-    if (_pending_data.empty()) {
-        co_return;
-    }
-    co_await _on_buffer(bytes_view(reinterpret_cast<const int8_t*>(_pending_data.data()), _pending_data.size()));
-    _pending_data.clear();
-}
-
-future<> streamed_segment_rewriter::put(std::span<temporary_buffer<char>> data) {
-    for (auto& buf : data) {
-        if (buf.empty()) {
-            continue;
-        }
-
-        if (_header_rewritten) {
-            co_await _on_buffer(bytes_view(reinterpret_cast<const int8_t*>(buf.get()), buf.size()));
-            continue;
-        }
-
-        _pending_data.insert(_pending_data.end(), buf.get(), buf.get() + buf.size());
-        maybe_parse_initial_header();
-        if (_initial_header_size && _pending_data.size() >= *_initial_header_size) {
-            rewrite_chunk_header();
-            _header_rewritten = true;
-            co_await flush_pending_data();
-        }
-    }
-}
-
-future<> streamed_segment_rewriter::close() {
-    if (!_header_rewritten && !_pending_data.empty()) {
-        throw std::runtime_error("Truncated streamed logstor segment header");
-    }
-    co_return;
-}
-
-size_t streamed_segment_rewriter::buffer_size() const noexcept {
-    return 128 * 1024;
 }
 
 }
