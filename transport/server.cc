@@ -779,7 +779,8 @@ cql_processor::forward_cql(
             auto result = std::make_unique<cql_transport::response>(stream, cql_binary_opcode::ERROR,
                                                         response.response_flags, std::move(response.response_body));
             if (response.timeout) {
-                co_return co_await sleep_until_timeout_passes(*response.timeout, std::move(result), as);
+                // Its value is by the target's monotonic clock, which counts from that node's boot, so use our own deadline.
+                co_return co_await sleep_until_timeout_passes(timeout, std::move(result), as);
             }
             co_return std::move(result);
         }

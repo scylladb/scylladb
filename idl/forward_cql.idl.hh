@@ -62,8 +62,8 @@ struct forward_cql_execute_response {
     // trying to execute the request, so we include it here.
     locator::host_id target_host;
     unsigned target_shard;
-    // Optional timeout for read_failure_exception_with_timeout - the coordinator
-    // should call sleep_until_timeout_passes() before returning the response
+    // Set for read_failure_exception_with_timeout - the coordinator should wait until its own
+    // deadline before returning the response. The value is by the sender's monotonic clock: ignore it.
     std::optional<seastar::lowres_clock::time_point> timeout;
 };
 
