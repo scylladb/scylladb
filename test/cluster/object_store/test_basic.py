@@ -21,7 +21,7 @@ from test.pylib.object_storage import format_tuples, keyspace_options
 from test.cqlpy.rest_api import scylla_inject_error
 from test.cluster.test_alternator import alternator_config, get_alternator, unique_table_name
 from test.cluster.test_config import wait_for_config
-from test.cluster.util import new_test_keyspace, wait_for_token_ring_and_group0_consistency
+from test.cluster.util import new_test_keyspace, reconnect_driver, wait_for_token_ring_and_group0_consistency
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.util import wait_for, unique_name
 
@@ -1506,6 +1506,53 @@ async def test_registry_sealed_state_survives_ungraceful_restart(manager: Scylla
         res = await cql.run_async(
             SimpleStatement(f"SELECT * FROM {ks}.test;", consistency_level=ConsistencyLevel.ONE), host=host)
         assert {r.name: r.value for r in res} == rows, 'Unexpected table content after restart'
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_failed_startup_flushes_object_storage_tables(manager: ScyllaClusterManager, object_storage):
+    """A startup that fails after the node accepted writes must exit cleanly and keep the writes.
+
+    The node is held late in its startup, while the other replica writes to it, and then fails on
+    a bad authenticator configuration. Closing the table flushes these writes, which adds sstables
+    to the registry, so the registry must still be there.
+    Reproduces SCYLLADB-7745.
+    """
+    cfg = {'object_storage_endpoints': object_storage.create_endpoint_conf()}
+    servers = await manager.servers_add(2, config=cfg, property_file=[{'dc': 'dc1', 'rack': 'r1'},
+                                                                      {'dc': 'dc1', 'rack': 'r2'}])
+    failing, writer = servers
+    cql, [_, writer_host] = await manager.get_ready_cql(servers)
+    await cql.run_async(f"CREATE KEYSPACE ks {keyspace_options(object_storage, rf=2)}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int)")
+
+    await manager.server_stop_gracefully(failing.server_id, seen_by=[writer])
+    injection = 'pause_before_starting_auth_service'
+    # The query needs a capture group for the role name.
+    bad_auth = {'authenticator': 'CertificateAuthenticator',
+                'auth_certificate_role_queries': [{'source': 'SUBJECT', 'query': 'CN='}]}
+    await manager.server_update_config(failing.server_id, config_options={
+        'error_injections_at_startup': [injection], **bad_auth})
+    log = await manager.server_open_log(failing.server_id)
+    mark = await log.mark()
+    start = asyncio.create_task(manager.server_start(failing.server_id,
+                                                     expected_error='Role query must have exactly one mark expression'))
+    await log.wait_for(f'{injection}: waiting for message', from_mark=mark)
+    await manager.server_sees_other_server(writer.ip_addr, failing.ip_addr)
+    for pk in range(10):
+        await cql.run_async(SimpleStatement(f"INSERT INTO ks.t (pk, v) VALUES ({pk}, {pk})",
+                                            consistency_level=ConsistencyLevel.ALL), host=writer_host)
+    await manager.api.message_injection(failing.ip_addr, injection)
+    await start
+
+    for option in ['error_injections_at_startup', *bad_auth]:
+        await manager.server_remove_config_option(failing.server_id, option)
+    await manager.server_start(failing.server_id)
+    # Only the restarted node is left to answer the read.
+    await manager.server_stop(writer.server_id, convict=True)
+    cql = await reconnect_driver(manager)
+    [host] = await wait_for_cql_and_get_hosts(cql, [failing], time.time() + 60)
+    rows = await cql.run_async(SimpleStatement("SELECT pk, v FROM ks.t", consistency_level=ConsistencyLevel.ONE), host=host)
+    assert sorted((r.pk, r.v) for r in rows) == [(pk, pk) for pk in range(10)]
 
 
 async def test_alter_keyspace_cluster_config_option(manager: ScyllaClusterManager, object_storage):

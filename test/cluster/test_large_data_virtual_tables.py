@@ -91,3 +91,53 @@ async def test_group0_does_not_wait_for_legacy_tables_drop(manager: ScyllaCluste
         await manager.api.message_injection(server.ip_addr, PAUSE_DROP)
     for server in servers:
         await wait_for_legacy_tables_dropped(manager, server)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_failed_start_during_compaction_with_large_rows(manager: ScyllaClusterManager):
+    """
+    Reproduces SCYLLADB-7585. A start that fails after compactions were enabled
+    must stop them before it unplugs the system keyspace. A stopped compaction
+    deletes its large-data sstables, which aborts the node without the system
+    keyspace while the legacy system.large_* tables are in use.
+    """
+    suppress = {'name': 'suppress_features', 'value': 'LARGE_DATA_VIRTUAL_TABLES'}
+    server = await manager.server_add(config={
+        'compaction_large_row_warning_threshold_mb': 1,
+        'error_injections_at_startup': [suppress],
+    }, cmdline=['--logger-log-level', 'compaction=debug'])
+    cql = manager.get_cql()
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                        " AND tablets = {'initial': 1}")
+    # Small output sstables, so that some are complete when the compaction is stopped.
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v blob) WITH compression = {}"
+                        " AND compaction = {'class': 'LeveledCompactionStrategy', 'sstable_size_in_mb': 1}")
+    await manager.api.disable_autocompaction(server.ip_addr, "ks")
+    insert = cql.prepare("INSERT INTO ks.t (pk, v) VALUES (?, ?)")
+    for _ in range(5):
+        for pk in range(12):
+            await cql.run_async(insert, [pk, bytes(1200 * 1024)])
+        await manager.api.keyspace_flush(server.ip_addr, "ks")
+    await manager.server_stop_gracefully(server.server_id)
+
+    # The compaction reads 72 MB at 1 MB/s, so it is still running when the start fails.
+    pause = 'pause_before_starting_auth_service'
+    await manager.server_update_config(server.server_id, config_options={
+        'compaction_throughput_mb_per_sec': 1,
+        'error_injections_at_startup': [suppress, pause],
+        # The query needs a capture group for the role name.
+        'authenticator': 'CertificateAuthenticator',
+        'auth_certificate_role_queries': [{'source': 'SUBJECT', 'query': 'CN='}],
+    })
+    log = await manager.server_open_log(server.server_id)
+    mark = await log.mark()
+    start = asyncio.create_task(manager.server_start(server.server_id,
+                                                     expected_error="Role query must have exactly one mark expression"))
+    await log.wait_for(f"{pause}: waiting for message", from_mark=mark)
+    # Each output sstable has one large row, so the first one is complete when the second is written.
+    first_output, _ = await log.wait_for(r":comp\] large_data - Writing large row ks/t", from_mark=mark)
+    await log.wait_for(r":comp\] large_data - Writing large row ks/t", from_mark=first_output)
+    await manager.api.message_injection(server.ip_addr, pause)
+    await start
+    assert await log.grep(r"Compact ks\.t .*Deleting sstable\(s\) .* never attached", from_mark=mark), \
+        "The compaction was not stopped by the failed start"
