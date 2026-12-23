@@ -13,6 +13,8 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/expr/evaluate.hh"
 #include "types/json_utils.hh"
+#include "types/list.hh"
+#include "types/tuple.hh"
 #include "utils/big_decimal.hh"
 
 namespace cql3 {
@@ -72,6 +74,9 @@ rjson::value value_to_json(const data_type& type, const raw_value& val) {
     // which preserves the exact digits.
     // TODO: once to_json_string() uses a lossless representation for these
     // types (SCYLLADB-1574), revert its common use.
+    if ((base_type == decimal_type || base_type == varint_type) && val.is_empty_value()) {
+        return rjson::empty_string();
+    }
     if (base_type == decimal_type) {
         auto bd = value_cast<big_decimal>(base_type->deserialize(to_bytes(val.view())));
         return rjson::from_string(bd.to_string_canonical());
@@ -79,6 +84,26 @@ rjson::value value_to_json(const data_type& type, const raw_value& val) {
     if (base_type == varint_type) {
         auto json_str = to_json_string(*base_type, to_bytes(val.view()));
         return rjson::from_string(json_str);
+    }
+    // Decimal and varint elements need the same care, so convert one element at a time.
+    if (base_type->is_list()) {
+        const auto& element_type = static_cast<const list_type_impl&>(*base_type).get_elements_type();
+        auto arr = rjson::empty_array();
+        for (auto& element : expr::get_list_elements(val)) {
+            rjson::push_back(arr, value_to_json(element_type, raw_value::make_value(std::move(element))));
+        }
+        return arr;
+    }
+    if (base_type->is_tuple() && !base_type->is_user_type()) {
+        const auto& element_types = static_cast<const tuple_type_impl&>(*base_type).all_types();
+        auto elements = expr::get_tuple_elements(val, *base_type);
+        // A tuple value may have fewer elements than its type; the missing ones are null.
+        elements.resize(element_types.size());
+        auto arr = rjson::empty_array();
+        for (size_t i = 0; i < element_types.size(); ++i) {
+            rjson::push_back(arr, value_to_json(element_types[i], raw_value::make_value(std::move(elements[i]))));
+        }
+        return arr;
     }
     auto json_str = to_json_string(*base_type, to_bytes(val.view()));
     return rjson::parse(json_str);
