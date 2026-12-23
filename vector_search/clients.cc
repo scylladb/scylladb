@@ -9,6 +9,7 @@
 #include "clients.hh"
 #include "load_balancer.hh"
 #include "utils/exceptions.hh"
+#include <algorithm>
 #include <random>
 #include <expected>
 #include <seastar/coroutine/as_future.hh>
@@ -118,17 +119,40 @@ future<clients::get_clients_result> clients::get_clients(abort_source& as) {
 
 future<> clients::handle_changed(const std::vector<uri>& uris, const dns::host_address_map& addrs) {
     clear();
+    seastar::shared_ptr<seastar::tls::certificate_credentials> creds;
+    std::exception_ptr err;
+    const auto needs_credentials = [&addrs](const uri& u) {
+        return u.schema == uri::schema_type::https && addrs.contains(u.host);
+    };
+    if (std::ranges::any_of(uris, needs_credentials)) {
+        try {
+            creds = co_await _truststore.get();
+        } catch (...) {
+            err = std::current_exception();
+        }
+    }
+    if (addrs.empty()) {
+        // The URIs were changed while we waited. The refresh this triggered will create the clients.
+        co_return;
+    }
+    // A URI change modifies uris and addrs, so don't preempt while iterating them.
     for (const auto& uri : uris) {
+        if (err && uri.schema == uri::schema_type::https) {
+            continue;
+        }
         auto it = addrs.find(uri.host);
         if (it != addrs.end()) {
             for (const auto& addr : it->second) {
-                _clients.push_back(co_await make_client(uri, addr));
+                _clients.push_back(make_client(uri, addr, creds));
             }
         }
     }
 
     _refresh_cv.broadcast();
     co_await close_old_clients();
+    if (err) {
+        co_await coroutine::return_exception_ptr(std::move(err));
+    }
 }
 
 future<> clients::stop() {
@@ -172,10 +196,10 @@ future<> clients::close_old_clients() {
     });
 }
 
-seastar::future<seastar::lw_shared_ptr<client>> clients::make_client(const uri& uri_, const seastar::net::inet_address& addr_) {
-    auto creds = uri_.schema == uri::schema_type::https ? co_await _truststore.get() : nullptr;
-    auto c = make_lw_shared<client>(_logger, client::endpoint_type{uri_.host, uri_.port, addr_}, _unreachable_node_detection_time_in_ms, creds);
-    co_return c;
+seastar::lw_shared_ptr<client> clients::make_client(
+        const uri& uri_, const seastar::net::inet_address& addr_, seastar::shared_ptr<seastar::tls::certificate_credentials> creds) {
+    return make_lw_shared<client>(_logger, client::endpoint_type{uri_.host, uri_.port, addr_}, _unreachable_node_detection_time_in_ms,
+            uri_.schema == uri::schema_type::https ? std::move(creds) : nullptr);
 }
 
 } // namespace vector_search

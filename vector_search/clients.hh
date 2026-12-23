@@ -42,6 +42,8 @@ public:
     seastar::future<request_result> request(
             seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content, seastar::abort_source& as);
 
+    /// Both arguments are references to live data, which a URI change modifies and
+    /// clears: they must not be iterated across a preemption point.
     seastar::future<> handle_changed(const std::vector<uri>& uris, const dns::host_address_map& addrs);
 
     seastar::future<> stop();
@@ -66,7 +68,8 @@ public:
 private:
     seastar::future<> close_clients();
     seastar::future<> close_old_clients();
-    seastar::future<seastar::lw_shared_ptr<client>> make_client(const uri& uri_, const seastar::net::inet_address& addr_);
+    seastar::lw_shared_ptr<client> make_client(
+            const uri& uri_, const seastar::net::inet_address& addr_, seastar::shared_ptr<seastar::tls::certificate_credentials> creds);
 
     clients_vec _clients;
     sequential_producer<clients_vec> _producer;
