@@ -6,6 +6,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+#include <algorithm>
+#include <cctype>
 #include <unordered_map>
 #include <stdexcept>
 #include <regex>
@@ -24,6 +26,7 @@
 #include "encryption_exceptions.hh"
 #include "encryption_config.hh"
 #include "db/config.hh"
+#include "utils/log.hh"
 
 namespace encryption {
 
@@ -32,6 +35,11 @@ namespace bfs = std::filesystem;
 const sstring default_key_file_path = (bfs::path(db::config::get_conf_dir()) / "data_encryption_keys").string();
 
 static const key_info system_key_info{ "System", 0 };
+
+static logging::logger lfp_log("local_file_key_provider");
+
+// A file is parsed without yielding, so keep this small.
+static constexpr size_t max_key_file_size = 64 * 1024;
 
 class local_file_provider : public key_provider {
 public:
@@ -90,7 +98,7 @@ private:
     encryption_context& _ctxt;
     sstring _path;
     semaphore _sem;
-    bool _read_file = false;
+    bool _has_other_text = false;
     bool _must_exist = false;
 };
 
@@ -173,7 +181,6 @@ local_file_provider::load_or_create_local(const key_info& info) {
         // and keep the keys that the others added after this one had read the file.
         static thread_local semaphore write_sem(1);
         return with_semaphore(write_sem, 1, [this, info] {
-            _read_file = false;
             return read_key_file().then([this, info] {
                 return write_key_file(info);
             });
@@ -182,41 +189,71 @@ local_file_provider::load_or_create_local(const key_info& info) {
 }
 
 future<> local_file_provider::read_key_file() {
-    if (_read_file) {
-        return make_ready_future();
-    }
-
     // #1923 - a key can have a descriptor string line "AES:128:<data>" iff user relies on
     // defaults. Must match this as well.
-    static const std::regex key_line_expr(R"foo((\w+(?:\/\w+)?(?:\/\w+)?)\:(\d+)\:(\S+)\s*)foo");
+    // Without the \b, searching a long word that isn't a key is quadratic, and stalls the shard.
+    static const std::regex key_line_expr(R"foo(\b(\w+(?:\/\w+)?(?:\/\w+)?)\:(\d+)\:(\S+)\s*)foo");
 
     return with_semaphore(_sem, 1, [this] {
         // could do this twice, but it is only reading
-        return read_text_file_fully(_path).then([this](temporary_buffer<char> buf) {
+        return file_stat(_path).then([this](stat_data st) {
+            if (st.type != directory_entry_type::regular) {
+                throw std::runtime_error(fmt::format("'{}' is not a regular file", _path));
+            }
+            if (st.size > max_key_file_size) {
+                throw std::runtime_error(fmt::format("'{}' is too large for a key file", _path));
+            }
+            return read_text_file_fully(_path);
+        }).then([this](temporary_buffer<char> buf) {
             auto i = std::cregex_iterator(buf.begin(), buf.end(), key_line_expr);
             auto e = std::cregex_iterator();
+            auto is_blank = [](const char* begin, const char* end) {
+                return std::all_of(begin, end, [](unsigned char c) { return std::isspace(c); });
+            };
+
+            decltype(_keys) keys;
+            bool has_other_text = false;
+            const char* pos = buf.begin();
 
             while (i != e) {
                 std::cmatch m = *i;
-                auto alg = m[1].str();
-                auto len = std::stoul(m[2].str());
-                auto key = m[3].str();
+                has_other_text |= !is_blank(pos, m[0].first);
+                pos = m[0].second;
+                try {
+                    auto alg = m[1].str();
+                    auto len = std::stoul(m[2].str());
+                    auto key = m[3].str();
 
-                auto info = key_info{alg, unsigned(len)};
-                if (!_keys.count(info)) {
+                    auto info = key_info{alg, unsigned(len)};
                     auto kb = base64_decode(key);
-                    auto k = make_shared<symmetric_key>(info, kb);
-                    _keys.emplace(info, std::move(k));
+                    if (kb.empty()) {
+                        // symmetric_key would generate a random key, which isn't saved.
+                        throw std::invalid_argument("empty key");
+                    }
+                    // The first key of each kind is used, but the others are checked too.
+                    keys.emplace(info, make_shared<symmetric_key>(info, kb));
+                } catch (const std::bad_alloc&) {
+                    throw;
+                } catch (...) {
+                    // The reason may quote the file, so it isn't reported.
+                    lfp_log.warn("Key file '{}' has an invalid entry at offset {}", _path, m[0].first - buf.begin());
+                    if (_must_exist) {
+                        throw std::runtime_error(fmt::format("System key file '{}' has an invalid entry", _path));
+                    }
+                    has_other_text = true;
                 }
                 ++i;
             }
-            _read_file = true;
+            // Keys which are already in use take precedence.
+            _keys.merge(keys);
+            _has_other_text = has_other_text || !is_blank(pos, buf.end());
         }).handle_exception([this](auto ep) {
             try {
                 std::rethrow_exception(ep);
             } catch (std::system_error& e) {
                 if (e.code() == std::error_code(ENOENT, std::system_category())) {
                     if (!_must_exist) {
+                        _has_other_text = false;
                         return;
                     }
                     std::throw_with_nested(configuration_error("Key file '" + _path + "' does not exist"));
@@ -240,6 +277,10 @@ future<key_ptr> local_file_provider::write_key_file(key_info info) {
             return make_ready_future<key_ptr>(_keys.at(info));
         }
 
+        if (_has_other_text) {
+            throw std::runtime_error("the file has text other than valid keys, which would be lost");
+        }
+
         auto k = make_shared<symmetric_key>(info);
 
         std::ostringstream ss;
@@ -248,6 +289,9 @@ future<key_ptr> local_file_provider::write_key_file(key_info info) {
         }
         ss << info.alg << ":" << info.len << ":" << base64_encode(k->key()) << std::endl;
         auto s = ss.str();
+        if (s.size() > max_key_file_size) {
+            throw std::runtime_error("the file has too many keys");
+        }
         auto tmpnam = _path + ".tmp";
         auto f = make_ready_future<>();
         if (!_must_exist) {

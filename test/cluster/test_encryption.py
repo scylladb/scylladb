@@ -5,6 +5,7 @@
 #
 
 import asyncio
+import base64
 import contextlib
 import tempfile
 import time
@@ -83,6 +84,90 @@ async def test_file_streaming_respects_encryption(manager: ScyllaClusterManager,
 
     rows = cql.execute("SELECT * from ks.t WHERE pk = 'alamakota'")
     assert len(list(rows)) == 1
+
+
+def local_key_file_options(path: str, strength: int = 128) -> str:
+    """scylla_encryption_options with a local key file"""
+    return f"""scylla_encryption_options = {{
+        'key_provider': 'LocalFileSystemKeyProviderFactory',
+        'cipher_algorithm': 'AES/CBC/PKCS5Padding',
+        'secret_key_strength': {strength},
+        'secret_key_file': '{path}'}}"""
+
+
+async def test_secret_key_file_is_not_a_key_file(manager: ScyllaClusterManager, workdir):
+    """A secret_key_file which has anything but keys must be left alone, and its content
+    must not reach the client. Reproduces SCYLLADB-7608."""
+    await manager.server_add(cmdline=['--smp=1'])
+    cql = manager.get_cql()
+    key = f"AES/CBC/PKCS5Padding:128:{base64.b64encode(bytes(16)).decode()}\n"
+
+    async with await create_ks(manager) as ks:
+        names = (f"{ks}.t{i}" for i in itertools.count())
+
+        async def create_table(path, strength=128):
+            await cql.run_async(f"CREATE TABLE {next(names)} (pk int PRIMARY KEY) WITH {local_key_file_options(path, strength)}")
+
+        async def check_refused(path, error, strength=128):
+            with pytest.raises(ConfigurationException, match=error) as exc:
+                await create_table(path, strength)
+            assert "secret_word" not in str(exc.value)
+            assert "not_base64" not in str(exc.value)
+
+        def write(name, content):
+            path = os.path.join(workdir, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            return path
+
+        def read(path):
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+
+        # Controls: a missing or a blank file is created, and a key is added to a key file.
+        for path in (os.path.join(workdir, "new", "key"), write("blank", "\n")):
+            await create_table(path)
+            first = read(path)
+            assert first.strip().startswith("AES/CBC/PKCS5Padding:128:")
+            await create_table(path, strength=256)
+            assert first.strip() in read(path)
+            assert "AES/CBC/PKCS5Padding:256:" in read(path)
+
+        for name, content, error in [
+                ("text", "some: setting\n", "text other than valid keys"),
+                ("long_word", "x" * 20000, "text other than valid keys"),
+                ("too_large", key + "\n" * 65536, "too large"),
+                ("bad_key", "secret_word:42:not_base64!\n", "text other than valid keys"),
+                ("empty_key", "AES/CBC/PKCS5Padding:128:---\n", "text other than valid keys"),
+                ("bad_algorithm", "secret_word:42:AAAA\n", "text other than valid keys")]:
+            path = write(name, content)
+            await check_refused(path, error)
+            assert read(path) == content
+
+        # A key can be read from a file with other text before or after it, but not added to it.
+        for name, content in [
+                ("text_before", "# text\n" + key),
+                ("text_after", key + "text\n"),
+                ("time_after", key + "# created 2026-12-23 12:30:45\n"),
+                ("bad_duplicate", key + "AES/CBC/PKCS5Padding:128:not_base64!\n")]:
+            path = write(name, content)
+            await create_table(path)
+            await check_refused(path, "text other than valid keys", strength=256)
+            assert read(path) == content
+            write(name, key)
+            await create_table(path, strength=256)
+            assert key in read(path)
+
+        # The file may change after its first use
+        path = write("text_added_later", key)
+        await create_table(path)
+        write("text_added_later", key + "# text\n")
+        await check_refused(path, "text other than valid keys", strength=256)
+        assert read(path) == key + "# text\n"
+
+        fifo = os.path.join(workdir, "fifo")
+        os.mkfifo(fifo)
+        await check_refused(fifo, "not a regular file")
 
 
 def filter_ciphers(kp: KeyProviderFactory, ciphers=dict[str, list[int]]) -> list[tuple[str, len]]:
@@ -363,6 +448,30 @@ async def test_local_key_file_path_alias(manager: ScyllaClusterManager, workdir)
         cql, _ = await manager.get_ready_cql([server])
         for i in range(len(tables)):
             assert [row.pk for row in await cql.run_async(f"SELECT pk FROM {ks}.t{i}")] == [i]
+
+
+async def test_local_key_file_does_not_overwrite_other_file(manager: ScyllaClusterManager):
+    """A secret_key_file which isn't a key file must be left alone, e.g. a component of another table's sstable.
+    Reproduces SCYLLADB-7608."""
+    server = await manager.server_add()
+    cql = manager.get_cql()
+    async with await create_ks(manager) as ks:
+        async with new_test_table(manager, ks, "pk int PRIMARY KEY") as other:
+            await cql.run_async(f"INSERT INTO {other} (pk) VALUES (1)")
+            await manager.api.keyspace_flush(server.ip_addr, ks)
+            toc = glob.glob(os.path.join(await manager.server_get_workdir(server.server_id), "data", f"{other.replace('.', '/')}-*", "*-TOC.txt"))[0]
+            with open(toc, encoding="utf-8") as f:
+                content = f.read()
+
+            refused = False
+            try:
+                await cql.run_async(f"""CREATE TABLE {ks}.t (pk int PRIMARY KEY) WITH scylla_encryption_options = {{
+                    'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{toc}'}}""")
+            except ConfigurationException:
+                refused = True
+            with open(toc, encoding="utf-8") as f:
+                assert f.read() == content
+            assert refused
 
 
 def get_sstables(node_workdir, ks:str, table:str, sst_type = None):

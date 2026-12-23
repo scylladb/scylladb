@@ -409,6 +409,9 @@ desired key provider:
 
             AES/CBC/PKCS5Padding:128:8stVxW5ypYhNxsnRVS1A6suKhk0sG4Tj
 
+         ScyllaDB doesn't read a key file larger than 64 KB, and doesn't add a key to a file that
+         has other text.
+
       #. Securely copy the key file, using ``scp`` or similar, to the same path
          on all nodes in the cluster. Make sure the key on each target node is
          moved to the same location as the source directory and that the target
