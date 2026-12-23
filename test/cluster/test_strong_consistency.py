@@ -4448,15 +4448,29 @@ async def test_forwarding_to_leader_before_auth_starts(manager: ScyllaClusterMan
 
 
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
-async def test_drain_waits_for_forwarded_requests(manager: ScyllaClusterManager):
+async def test_stop_with_forwarded_requests(manager: ScyllaClusterManager):
     """
-    Verifies that draining the Raft leader of a tablet waits for the requests forwarded
-    to it. A forwarded write which outlived the drain would reach Raft after the commitlog
-    is shut down, and abort the node. With a single replica the leader cannot hand its
-    leadership over, so it stays the leader through the drain.
+    The Raft leader of a tablet is stopped while it handles a write which the other node
+    forwarded to it. With a single replica the leader cannot hand its leadership over, so it
+    stays the leader and handles the write itself. The write is held on the leader by an
+    injection.
+
+    1. Graceful stop (SCYLLADB-5594). Before it shuts gossip down, the stop waits for the
+       forwarded requests, so the write released during the wait succeeds. Before the fix gossip
+       and messaging_service shut down right after the CQL server, and the origin fails the write
+       with WriteFailure "Write request failed while forwarding".
+    2. Drain, with the write held past request_timeout_on_shutdown_in_seconds. The wait gives up
+       at that timeout, not at the write's own one. The drain of forwarded requests after
+       messaging_service has shut down still waits for the write: a write which outlived it would
+       reach Raft after the commitlog is shut down, and abort the node.
     """
     injection = "wait_before_handling_forwarded_request"
-    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
+    shutdown_timeout = 2
+    # test.py sets shutdown_announce_in_ms to 0, so the origin drops its RPC connection to the
+    # stopping node as soon as it learns of the shutdown, and a reply sent just before that would
+    # race with the drop. Use the default, which such replies have in production.
+    servers = await manager.servers_add(2, config={"shutdown_announce_in_ms": 2000},
+                                        cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     cql, hosts = await manager.get_ready_cql(servers)
     host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
 
@@ -4468,32 +4482,80 @@ async def test_drain_waits_for_forwarded_requests(manager: ScyllaClusterManager)
             group_id = await get_table_raft_group_id(manager, ks, table_name)
             [(leader_host_id, _)] = await get_tablet_replicas(manager, servers[0], ks, table_name, 0)
             leader_idx = host_ids.index(leader_host_id)
-            leader_server = servers[leader_idx]
-            other_host = hosts[1 - leader_idx]
-            await wait_for_leader(manager, leader_server, group_id, expected_host_id=leader_host_id)
+            leader, origin = servers[leader_idx], servers[1 - leader_idx]
+            origin_host = hosts[1 - leader_idx]
+            log = await manager.server_open_log(leader.server_id)
 
-            log = await manager.server_open_log(leader_server.server_id)
-            mark = await log.mark()
-            await manager.api.enable_injection(leader_server.ip_addr, injection, one_shot=True)
-            write = cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES (0, 1)",
-                                                  retry_policy=FallthroughRetryPolicy()), host=other_host)
-            await log.wait_for(f"{injection}: waiting for message", from_mark=mark, timeout=60)
+            async def hold_forwarded_write(pk: int):
+                """Write row `pk` through the origin and wait until the leader holds it."""
+                await wait_for_leader(manager, leader, group_id, expected_host_id=leader_host_id)
+                mark = await log.mark()
+                await manager.api.enable_injection(leader.ip_addr, injection, one_shot=True)
+                write = asyncio.ensure_future(cql.run_async(
+                        SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES ({pk}, {pk}) USING TIMEOUT 120s",
+                                        retry_policy=FallthroughRetryPolicy()), host=origin_host))
+                await log.wait_for(f"{injection}: waiting for message", from_mark=mark, timeout=60)
+                return write, mark
 
-            drain = asyncio.create_task(manager.api.drain(leader_server.ip_addr))
-            # The drain of forwarded requests follows right after this, so if it did not
-            # wait for the write, it would finish before we release the write.
-            await log.wait_for("Stop transport: shutdown messaging_service done", from_mark=mark, timeout=60)
-            await manager.api.message_injection(leader_server.ip_addr, injection)
-            await drain
+            logger.info("1. Stopping the leader while it holds a forwarded write")
+            write, mark = await hold_forwarded_write(1)
+            stop = asyncio.create_task(manager.server_stop_gracefully(leader.server_id))
+            try:
+                # With the fix the stop now waits for the write; before it, the stop goes on and
+                # shuts down messaging_service, so the reply is lost.
+                await log.wait_for("Stop transport: waiting for forwarded CQL requests"
+                                   "|Stop transport: shutdown messaging_service done", from_mark=mark, timeout=60)
+                # If the wait has ended already, it did not count the write.
+                assert not await log.grep("Stop transport: wait for forwarded CQL requests done", from_mark=mark), \
+                    "The stop did not wait for the forwarded write"
+            finally:
+                await manager.api.message_injection(leader.ip_addr, injection)
+                write_result, stop_result = await asyncio.gather(write, stop, return_exceptions=True)
+            if isinstance(write_result, (WriteFailure, WriteTimeout)):
+                pytest.fail(f"SCYLLADB-5594: the write forwarded to the stopping leader failed: {write_result!r}")
+            for result in (write_result, stop_result):
+                if isinstance(result, BaseException):
+                    raise result
+
+            await manager.server_update_config(leader.server_id, "request_timeout_on_shutdown_in_seconds", shutdown_timeout)
+            await manager.server_start(leader.server_id)
+            await manager.server_sees_other_server(origin.ip_addr, leader.ip_addr)
+            await wait_for_leader(manager, leader, group_id, expected_host_id=leader_host_id)
+            rows = await cql.run_async(f"SELECT v FROM {table} WHERE pk = 1", host=origin_host)
+            assert [r.v for r in rows] == [1], "SCYLLADB-5594: the acknowledged forwarded write is not readable"
+
+            logger.info("2. Draining the leader while it holds a forwarded write past the shutdown timeout")
+            write, mark = await hold_forwarded_write(2)
+            drain = asyncio.create_task(manager.api.drain(leader.ip_addr))
+            try:
+                # The drain of forwarded requests follows right after this, so if it did not
+                # wait for the write, it would finish before we release the write.
+                await log.wait_for("Stop transport: shutdown messaging_service done", from_mark=mark, timeout=60)
+            finally:
+                await manager.api.message_injection(leader.ip_addr, injection)
+                await drain
             # The write may fail, because messaging_service has shut down before it finished.
             await asyncio.gather(write, return_exceptions=True)
+
+            started = await log.grep("Stop transport: waiting for forwarded CQL requests", from_mark=mark)
+            gave_up = await log.grep("Forwarded CQL requests did not finish before the shutdown timeout", from_mark=mark)
+            assert started and gave_up, "The drain did not wait for the held forwarded write until the shutdown timeout"
+            def log_time(line: str) -> datetime:
+                ts = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3})", line)
+                assert ts, f"No timestamp in the log line: {line}"
+                return datetime.strptime(ts.group(1), "%Y-%m-%d %H:%M:%S,%f")
+            waited = (log_time(gave_up[0][0]) - log_time(started[0][0])).total_seconds()
+            # The slack below covers the lowres clock and the log timestamps, the one above scheduling.
+            assert shutdown_timeout - 1 <= waited < shutdown_timeout + 10, \
+                f"The wait for the held forwarded write took {waited:.1f}s, its timeout is {shutdown_timeout}s"
 
             released, _ = await log.wait_for(f"{injection}: message received", from_mark=mark, timeout=60)
             drained, _ = await log.wait_for("Stop transport: drain forwarded CQL requests done", from_mark=mark, timeout=60)
             assert released < drained, "The drain did not wait for the forwarded write"
 
-            await manager.server_stop_gracefully(leader_server.server_id)
-            await manager.server_start(leader_server.server_id)
+            await manager.server_stop_gracefully(leader.server_id)
+            await manager.server_start(leader.server_id)
+
 
 async def test_bootstrap_with_existing_sc_table(manager: ScyllaClusterManager):
     """
