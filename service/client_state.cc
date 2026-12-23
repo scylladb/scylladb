@@ -37,7 +37,7 @@ future<> service::client_state::check_user_can_login() {
 
     auto& role_manager = _auth_service->underlying_role_manager();
 
-    const bool exists = co_await role_manager.exists(*_user->name);
+    const bool exists = co_await role_manager.exists_or_auto_create(*_user->name);
 
     if (!exists) {
         throw exceptions::authentication_exception(

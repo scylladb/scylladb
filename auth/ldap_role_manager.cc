@@ -427,6 +427,10 @@ future<> ldap_role_manager::create_role(std::string_view role_name) {
 }
 
 future<bool> ldap_role_manager::exists(std::string_view role_name) {
+    return _std_mgr.exists(role_name);
+}
+
+future<bool> ldap_role_manager::exists_or_auto_create(std::string_view role_name) {
     bool exists = co_await _std_mgr.exists(role_name);
     if (exists) {
         co_return true;

@@ -189,6 +189,12 @@ public:
     virtual future<bool> exists(std::string_view role_name) = 0;
 
     ///
+    /// Like exists(), but for a user who has just authenticated: a role manager backed by an external directory may
+    /// create the missing role. Starts a group0 operation, so the caller must not hold a group0 guard.
+    ///
+    virtual future<bool> exists_or_auto_create(std::string_view role_name) { return exists(role_name); }
+
+    ///
     /// \returns an exceptional future with \ref nonexistant_role if the role does not exist.
     ///
     virtual future<bool> is_superuser(std::string_view role_name) = 0;
