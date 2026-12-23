@@ -2832,7 +2832,23 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             db.local().check_rf_rack_validity(token_metadata.local().get());
 
             startlog.info("Verifying that all of the tablet keyspaces use rack list replication factors");
-            db.local().check_rack_list_everywhere(cfg->enforce_rack_list());
+            auto check_rack_lists = [&] {
+                const auto& opt = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::enforce_rack_list);
+                db.local().check_rack_list_everywhere(cluster_config_manager.local().resolve_boolean_config(opt, {}));
+            };
+            try {
+                check_rack_lists();
+            } catch (const std::invalid_argument&) {
+                startlog.info("A tablet keyspace does not use rack lists. Checking again while no group0 command is being applied");
+                // This node may still be applying group0 commands, which can change both the
+                // keyspaces and the stored enforce_rack_list. Before refusing to start, read both
+                // again while no command is applied, so that they belong to the same group0 state.
+                // The first check does not wait for that: the topology coordinator holds the lock
+                // through whole steps of a topology operation.
+                auto apply_lock = group0_client.hold_read_apply_mutex(stop_signal.as_local_abort_source()).get();
+                cluster_config_manager.local().refresh().get();
+                check_rack_lists();
+            }
 
             // The table-based audit backend needs Raft (via join_cluster)
             // to create its keyspace and table.

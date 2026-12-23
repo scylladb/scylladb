@@ -386,7 +386,8 @@ future<rack_list_colocation_state> find_required_rack_list_colocations(
         token_metadata_ptr tmptr,
         db::system_keyspace* sys_ks,
         const std::unordered_set<utils::UUID>& paused_rf_change_requests,
-        const std::unordered_set<locator::global_tablet_id>& already_planned_migrations) {
+        const std::unordered_set<locator::global_tablet_id>& already_planned_migrations,
+        bool enforce_rack_list) {
     rack_list_colocation_state state;
 
     auto get_node = [&] (locator::host_id host) -> const locator::node& {
@@ -408,7 +409,7 @@ future<rack_list_colocation_state> find_required_rack_list_colocations(
         std::unordered_map<sstring, sstring> saved_ks_props = *req_entry.new_keyspace_rf_change_data;
         cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{saved_ks_props.begin(), saved_ks_props.end()}};
         new_ks_props.validate(db.features());
-        auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, db.features(), db.get_config());
+        auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, db.features(), db.get_config(), enforce_rack_list);
 
         auto tables_with_mvs = ks.metadata()->tables();
         auto views = ks.metadata()->views();
@@ -496,8 +497,9 @@ future<bool> requires_rack_list_colocation(
         replica::database& db,
         locator::token_metadata_ptr tmptr,
         db::system_keyspace* sys_ks,
-        utils::UUID request_id) {
-    auto res = co_await find_required_rack_list_colocations(db, tmptr, sys_ks, {request_id}, {});
+        utils::UUID request_id,
+        bool enforce_rack_list) {
+    auto res = co_await find_required_rack_list_colocations(db, tmptr, sys_ks, {request_id}, {}, enforce_rack_list);
     co_return res.request_to_resume != request_id;
 }
 
@@ -1251,6 +1253,14 @@ public:
         max_write_streaming_load = db.get_config().tablet_streaming_write_concurrency_per_shard();
     }
 
+    // Read from this node's cache, which can lag behind ALTER CLUSTER. A lag only delays the switch
+    // between balancing per rack and per datacenter. A colocation does not depend on the value: the
+    // request that needs it changes no replication factor.
+    bool enforce_rack_list() const {
+        const auto& opt = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::enforce_rack_list);
+        return _cluster_config_manager.resolve_boolean_config(opt, {});
+    }
+
     bool ongoing_rack_list_colocation() const {
         return _topology != nullptr && _sys_ks != nullptr && !_topology->paused_rf_change_requests.empty();
     }
@@ -1314,7 +1324,7 @@ public:
             pm.generator = make_plan(pm.plan, dc, rack, std::move(rf_change_actions));
         };
         for (auto&& dc : topo.get_datacenters()) {
-            if (_db.get_config().rf_rack_valid_keyspaces() || _db.get_config().enforce_rack_list() || rack_list_colocation || !rf_change_prep.actions.empty()) {
+            if (_db.get_config().rf_rack_valid_keyspaces() || enforce_rack_list() || rack_list_colocation || !rf_change_prep.actions.empty()) {
                 for (auto rack : topo.get_datacenter_racks().at(dc) | std::views::keys) {
                     add_plan_maker(fmt::format("{}/{}", dc, rack), dc, rack, rf_change_prep.actions[{dc, rack}]);
                 }
@@ -1873,7 +1883,7 @@ public:
         }
 
         auto colocation_state = co_await find_required_rack_list_colocations(_db, _tm, _sys_ks,
-            _topology->paused_rf_change_requests, _scheduled_tablets);
+            _topology->paused_rf_change_requests, _scheduled_tablets, enforce_rack_list());
 
         for (auto& [dc, racks] : colocation_state.dst_dc_rack_to_tablets) {
             auto requests_it = colocation_state.dst_to_requests.find(dc);
@@ -5585,17 +5595,22 @@ const locator::network_topology_strategy* validate_keyspace_for_migration(
 // numeric replication factors, which the migration carries to the tablets world.
 // FIXME: Convert numeric RFs to rack lists on migration finalization if
 // enforce_rack_list is enabled.
-rf_rack_valid validate_rf_for_tablets_migration(const replica::database& db,
-        const locator::token_metadata_ptr& tmptr,
+future<rf_rack_valid> validate_rf_for_tablets_migration(const replica::database& db,
+        cql3::query_processor& qp,
+        const group0_guard& guard,
+        locator::token_metadata_ptr tmptr,
         const locator::network_topology_strategy& nts,
         const sstring& ks_name) {
+    const bool enforce_rack_list = co_await db::cluster_config_manager::read_cluster_scope_boolean_config(
+            qp, guard, db::cluster_config_registry::option_name::enforce_rack_list);
     const auto& ks = db.find_keyspace(ks_name);
 
-    if (db.get_config().enforce_rack_list()) {
+    if (enforce_rack_list) {
         throw std::runtime_error(fmt::format(
                 "Cannot migrate keyspace {} to tablets: the enforce_rack_list option is enabled, but the migrated"
-                " keyspace would keep its numeric replication factors. Disable enforce_rack_list, migrate, convert"
-                " the replication factors to rack lists with ALTER KEYSPACE, then enable it again.", ks_name));
+                " keyspace would keep its numeric replication factors. Run ALTER CLUSTER WITH enforce_rack_list = false,"
+                " migrate, convert the replication factors to rack lists with ALTER KEYSPACE, then run"
+                " ALTER CLUSTER WITH enforce_rack_list = true.", ks_name));
     }
 
     // Check that RF <= #nodes.
@@ -5625,9 +5640,9 @@ rf_rack_valid validate_rf_for_tablets_migration(const replica::database& db,
         }
         // e.what() states that RF-rack-validity is required, which doesn't
         // hold here, so it isn't passed on.
-        return rf_rack_valid::no;
+        co_return rf_rack_valid::no;
     }
-    return rf_rack_valid::yes;
+    co_return rf_rack_valid::yes;
 }
 
 // Validates that the materialized views of a keyspace can be migrated from

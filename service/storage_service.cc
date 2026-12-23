@@ -4270,7 +4270,7 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
             break;
         }
 
-        if (!validate_rf_for_tablets_migration(db, get_token_metadata_ptr(), *nts, ks_name)) {
+        if (!co_await validate_rf_for_tablets_migration(db, _qp, guard, get_token_metadata_ptr(), *nts, ks_name)) {
             slogger.warn("Keyspace '{}' will not be RF-rack-valid after the migration to tablets: the replication"
                     " factor doesn't match the rack count in at least one datacenter. A rack failure may reduce"
                     " availability.", ks_name);
