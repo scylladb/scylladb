@@ -16,7 +16,11 @@
 #include "types/tuple.hh"
 #include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"
+#include "db/cql_type_parser.hh"
+#include "data_dictionary/user_types_metadata.hh"
 #include "cql3/cql3_type.hh"
+#include "cql3/expr/expression.hh"
+#include "cql3/util.hh"
 #include "utils/big_decimal.hh"
 #include "utils/chunked_string.hh"
 #include "utils/managed_bytes.hh"
@@ -704,8 +708,14 @@ BOOST_AUTO_TEST_CASE(test_vector_rejects_truncated_variable_element_length) {
 
 // Counters deserialize to bigints, which made the size computed for the vector too small. Reproduces SCYLLADB-7535.
 BOOST_AUTO_TEST_CASE(test_vector_of_counters_round_trip) {
+    // A new vector can't have counters, but a stored schema may, so build the type by parsing it.
     auto t = db::marshal::type_parser("org.apache.cassandra.db.marshal.VectorType("
             "org.apache.cassandra.db.marshal.VectorType(org.apache.cassandra.db.marshal.CounterColumnType, 2), 2)").parse();
+    // Stored schemas are loaded with this parser, which must still accept the type.
+    BOOST_REQUIRE(db::cql_type_parser::parse("ks", "vector<vector<counter, 2>, 2>", data_dictionary::dummy_user_types_storage()) == t);
+    // So must the parser of a view's stored WHERE clause.
+    BOOST_REQUIRE_NO_THROW(cql3::util::where_clause_to_relations("v = (vector<counter, 2>)[1, 2]", cql3::internal_dialect()));
+    BOOST_REQUIRE_THROW(cql3::util::where_clause_to_relations("v = (vector<counter, 2>)[1, 2]", cql3::dialect{}), exceptions::invalid_request_exception);
 
     auto inner = from_hex("08" "0000000000000001" "08" "0000000000000002");
     auto outer = from_hex("12") + inner + from_hex("12") + inner;

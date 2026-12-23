@@ -639,7 +639,7 @@ Vectors
 A ``vector`` is an array of a given number of elements of a given type.
 For example, a ``vector<float, 3>`` holds vectors of 3 floats
 (in mathematical terms, these are 3-dimensional float vectors).
-None of the elements stored in a vector can be null.
+None of the elements stored in a vector can be null, and they cannot be counters.
 The vector type and it's respective literal are defined by:
 
 .. code-block::

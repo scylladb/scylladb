@@ -2153,6 +2153,8 @@ tuple_type [bool internal] returns [shared_ptr<cql3::cql3_type::raw> t]
 vector_type returns [shared_ptr<cql3::cql3_type::raw> pt]
     : K_VECTOR '<' t=comparator_type[false] ',' d=INTEGER '>'
         {
+            if (!_dialect.counters_in_vector && t && t->is_counter())
+                throw exceptions::invalid_request_exception("Counters are not allowed inside vectors");
             if ($d.text[0] == '-')
                 throw exceptions::invalid_request_exception("Vectors must have a dimension greater than 0");
             unsigned long parsed_dimension;
