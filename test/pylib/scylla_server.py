@@ -113,6 +113,10 @@ def make_scylla_conf(mode: str, host_addr: str, seed_addrs: List[str], cluster_n
         'request_timeout_in_ms': request_timeout_in_ms,
         'request_timeout_on_shutdown_in_seconds': int(request_timeout_in_ms/1000),
         'group0_raft_op_timeout_in_ms': 300000,
+        # A node started without a group 0 quorum waits this long, instead of 30 seconds,
+        # before it serves. A test that sets its own startup injections replaces this list.
+        **({} if mode == 'release' else {'error_injections_at_startup': [
+            {'name': 'cluster_config_startup_sync_timeout_in_ms', 'value': '5000'}]}),
         'user_defined_function_time_limit_ms': 1000,
 
         'strict_allow_filtering': True,
