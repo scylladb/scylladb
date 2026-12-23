@@ -24,6 +24,7 @@
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/util/noncopyable_function.hh>
 
+#include <utility>
 #include <variant>
 
 #include "auth/service.hh"
@@ -5148,10 +5149,12 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
                 if (_rollback) {
                     if (_topo_sm._topology.global_request == global_topology_request::new_cdc_generation && _feature_service.topology_global_request_queue) {
-                        topology_request_tracking_mutation_builder rtbuilder(*_topo_sm._topology.global_request_id);
                         // if this is global command fail it since there is nothing to rollback
-                        rtbuilder.done(*_rollback);
-                        _rollback.reset();
+                        const auto error = *std::exchange(_rollback, std::nullopt);
+                        // The failed barrier consumed the guard.
+                        guard = co_await start_operation();
+                        topology_request_tracking_mutation_builder rtbuilder(*_topo_sm._topology.global_request_id);
+                        rtbuilder.done(error);
                         co_await update_topology_state(std::move(guard), {builder.build(), rtbuilder.build()}, "committed new CDC generation command failed");
                     }
                     break;

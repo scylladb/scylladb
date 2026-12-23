@@ -5,7 +5,7 @@
 #
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
-from test.pylib.rest_client import inject_error
+from test.pylib.rest_client import HTTPError, inject_error
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 
 from cassandra.cluster import ConsistencyLevel # type: ignore # pylint: disable=no-name-in-module
@@ -120,3 +120,35 @@ async def test_multiple_unpublished_cdc_generations(request, manager: ScyllaClus
             gen_timestamps = await wait_for(new_gen_appeared, time.time() + 60, 0.01)
 
         assert len(gen_timestamps) == 4
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_check_and_repair_with_failed_barrier(manager: ScyllaClusterManager) -> None:
+    """If the barrier before committing the new generation fails, cdc_streams_check_and_repair must fail
+       and a later one must succeed. The failure used to crash the topology coordinator."""
+    servers = [await manager.server_add() for _ in range(3)]
+    cql = manager.get_cql()
+
+    async def check_and_repair(server: ServerInfo) -> None:
+        await manager.api.client.post("/storage_service/cdc_streams_check_and_repair", server.ip_addr, timeout=60)
+
+    async def get_generations() -> set:
+        rows = await cql.run_async("SELECT DISTINCT committed_cdc_generations AS gens FROM system.topology WHERE key = 'topology'")
+        return set(rows[0].gens)
+
+    # Makes the last CDC generation not match the token ring.
+    await manager.decommission_node(servers.pop().server_id)
+    generations = await get_generations()
+
+    # The coordinator doesn't send the barrier to itself, and it may change.
+    for s in servers:
+        await manager.api.enable_injection(s.ip_addr, 'raft_topology_barrier_fail', one_shot=False)
+    with pytest.raises(HTTPError, match="Check and repair cdc stream failed"):
+        await check_and_repair(servers[0])
+    for s in servers:
+        await manager.api.disable_injection(s.ip_addr, 'raft_topology_barrier_fail')
+    assert await get_generations() == generations
+
+    # Concurrent requests are coalesced into one new generation.
+    await asyncio.gather(*[check_and_repair(servers[i % 2]) for i in range(4)])
+    assert len(await get_generations() - generations) == 1
