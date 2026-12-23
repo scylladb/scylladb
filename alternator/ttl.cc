@@ -201,6 +201,10 @@ static unsigned long bigdecimal_to_ul(const big_decimal& bd) {
     }
     if (bd.scale() == 0) {
         // The fast path, when the expiration time is an integer, scale==0.
+        // The cast alone would keep only the low 64 bits of a larger number.
+        if (bd.unscaled_value() > std::numeric_limits<unsigned long>::max()) {
+            return std::numeric_limits<unsigned long>::max();
+        }
         return static_cast<unsigned long>(bd.unscaled_value());
     }
     // Because the mantissa can be of arbitrary length, we work on it
