@@ -1065,6 +1065,8 @@ template <typename T> static future<std::vector<user_type>> create_types(keyspac
                     field_types.push_back(f->as_cql3_type().to_string());
                 }
                 builder.add(t->get_name_as_string(), t->string_field_names(), std::move(field_types));
+                // A type added once per changed type it uses would look like a dependency cycle.
+                break;
             }
         }
     }
