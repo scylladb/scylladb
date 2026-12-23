@@ -17,6 +17,7 @@
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "mutation/mutation.hh"
+#include "types/listlike_partial_deserializing_iterator.hh"
 #include "types/map.hh"
 
 namespace cql3 {
@@ -78,8 +79,13 @@ maps::do_put(mutation_cell_collector& m, const clustering_key_prefix& prefix, co
         collection_mutation_writer mut(tombstone{});
 
         auto ctype = static_cast<const map_type_impl*>(column.type.get());
-        for (auto&& e : expr::get_map_elements(map_value)) {
-            mut.push_back(e.first, params.make_cell(*ctype->get_values_type(), raw_value_view::make_value(e.second), atomic_cell::collection_member::yes));
+        // Walk the serialized map in place: a large one is expensive to copy element by element.
+        managed_bytes_view in = map_value.to_managed_bytes_view();
+        const int size = read_collection_size(in);
+        for (int i = 0; i != size; ++i) {
+            const managed_bytes_view key = read_collection_key(in);
+            const managed_bytes_view value = read_collection_value_nonnull(in);
+            mut.push_back(key, params.make_cell(*ctype->get_values_type(), value, atomic_cell::collection_member::yes));
         }
 
         m.set_cell(prefix, column, std::move(mut).finish());
