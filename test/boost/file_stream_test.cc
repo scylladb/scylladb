@@ -1106,6 +1106,18 @@ SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_corruption_uncompressed_da
     test_sstable_stream_receiver_corruption(component_type::Data, compress_sstable::no);
 }
 
+// Reproducer for SCYLLADB-7673.
+SEASTAR_TEST_CASE(test_clone_sstable_rejects_invalid_shard) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        streaming::clone_sstable_request req{};
+        req.dst_shard_id = this_smp_shard_count();
+        BOOST_REQUIRE_EXCEPTION(
+                streaming::clone_sstable_handler(env.local_db(), env.view_building_worker().local(), env.get_feature_service().local(), std::move(req)).get(),
+                std::runtime_error,
+                [] (const std::runtime_error& e) { return std::string_view(e.what()).contains("Invalid destination shard"); });
+    });
+}
+
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_no_corruption_compressed) {
     test_sstable_stream_receiver_corruption(std::nullopt, compress_sstable::yes, false);
 }
