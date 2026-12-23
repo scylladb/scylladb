@@ -5124,12 +5124,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 // Note: if there was a replace or removenode going on, we'd need to put the replaced/removed
                 // node into `exclude_nodes` parameter in `exec_global_command`, but CDC generations are never
                 // introduced during replace/remove.
-                topology_mutation_builder builder(guard.write_timestamp());
-                if (_topo_sm._topology.global_request == global_topology_request::new_cdc_generation) {
+                const auto end_global_request = [](topology_mutation_builder& builder) {
                     builder.del_global_topology_request();
                     builder.del_global_topology_request_id();
                     builder.del_transition_state();
-                }
+                };
 
                 try {
                     guard = co_await exec_global_command(std::move(guard), raft_topology_cmd::command::barrier, {_raft.id()});
@@ -5153,6 +5152,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         const auto error = *std::exchange(_rollback, std::nullopt);
                         // The failed barrier consumed the guard.
                         guard = co_await start_operation();
+                        topology_mutation_builder builder(guard.write_timestamp());
+                        end_global_request(builder);
                         topology_request_tracking_mutation_builder rtbuilder(*_topo_sm._topology.global_request_id);
                         rtbuilder.done(error);
                         co_await update_topology_state(std::move(guard), {builder.build(), rtbuilder.build()}, "committed new CDC generation command failed");
@@ -5211,8 +5212,12 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 // committed) - they won't coordinate CDC-enabled writes until they reconnect to the
                 // majority and commit.
                 utils::chunked_vector<canonical_mutation> updates;
+                // Must use the guard taken after the barrier. With an older timestamp, the new generation
+                // would be hidden if the publisher fiber had overwritten the generation sets meanwhile.
+                topology_mutation_builder builder(guard.write_timestamp());
                 builder.add_new_committed_cdc_generation(cdc_gen_id);
                 if (_topo_sm._topology.global_request == global_topology_request::new_cdc_generation) {
+                    end_global_request(builder);
                     if (_feature_service.topology_global_request_queue) {
                         topology_request_tracking_mutation_builder rtbuilder(*_topo_sm._topology.global_request_id);
                         rtbuilder.done();
