@@ -562,6 +562,8 @@ static void validate_not_last_table(storage_proxy& sp, const keyspace_metadata& 
 
 utils::chunked_vector<mutation> prepare_keyspace_update_announcement(replica::database& db, lw_shared_ptr<keyspace_metadata> ksm, api::timestamp_type ts) {
     db.validate_keyspace_update(*ksm);
+    // ksm can hold the tables and types of the keyspace. They do not change here, so do not log or write them.
+    ksm = keyspace_metadata::new_keyspace(*ksm);
     mlogger.info("Update Keyspace: {}", ksm);
     return db::schema_tables::make_create_keyspace_mutations(db.features().cluster_schema_features(), ksm, ts);
 }

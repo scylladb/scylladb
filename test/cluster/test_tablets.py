@@ -1251,6 +1251,49 @@ async def test_multi_rf_increase_before_decrease_0_N(request: pytest.FixtureRequ
         assert all(host in [r[0] for r in t.replicas] for host in host_ids[0:3])
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_multi_rf_change_abort_does_not_rewrite_tables(manager: ScyllaClusterManager, scale_timeout) -> None:
+    """
+    Aborting an RF change must not write the schema of the tables again. They do not change,
+    but every node drops their prepared statements when their schema is written.
+
+    Reproduces SCYLLADB-7763.
+    """
+    config = {"tablets_mode_for_new_keyspaces": "enabled"}
+    servers = await manager.servers_add(2, config=config, property_file=[
+        {"dc": "dc1", "rack": "rack1a"},
+        {"dc": "dc2", "rack": "rack2a"}])
+    cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int)")
+    await cql.run_async("CREATE MATERIALIZED VIEW ks.tv AS SELECT * FROM ks.t WHERE pk IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, pk)")
+
+    async def schema_write_times():
+        await asyncio.gather(*[read_barrier(manager.api, s.ip_addr) for s in servers])
+        table = await cql.run_async("SELECT writetime(comment) AS t FROM system_schema.tables WHERE keyspace_name = 'ks' AND table_name = 't'")
+        view = await cql.run_async("SELECT writetime(comment) AS t FROM system_schema.views WHERE keyspace_name = 'ks' AND view_name = 'tv'")
+        return table[0].t, view[0].t
+
+    before = await schema_write_times()
+
+    # Hold the RF change before the view gets its replicas in dc2. After that, it can't be aborted.
+    injection = "determine_rf_change_actions_per_rack_throw"
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, injection, one_shot=False) for s in servers])
+    rf_change = cql.run_async(
+        "ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a'], 'dc2': ['rack2a']}")
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, deadline=time.time() + scale_timeout(60))
+
+    task_manager = TaskManagerClient(manager.api)
+    await read_barrier(manager.api, servers[0].ip_addr)
+    tasks = await task_manager.list_tasks(servers[0].ip_addr, "global_topology_requests")
+    [task] = [t for t in tasks if t.type == "keyspace_rf_change"]
+    await task_manager.abort_task(servers[0].ip_addr, task.task_id)
+    await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, injection) for s in servers])
+    with pytest.raises(InvalidRequest, match="Aborted by user request"):
+        await rf_change
+
+    assert await schema_write_times() == before
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_numeric_rf_to_rack_list_conversion_abort(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     async def get_replication_options(ks: str, host, ip_addr):
         await read_barrier(manager.api, ip_addr)
