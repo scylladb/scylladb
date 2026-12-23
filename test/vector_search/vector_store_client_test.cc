@@ -1013,6 +1013,34 @@ SEASTAR_TEST_CASE(vector_store_client_secondary_uri) {
             }));
 }
 
+// An HTTPS primary without addresses doesn't need the truststore, so a missing one must not block the secondary.
+SEASTAR_TEST_CASE(vector_store_client_secondary_uri_unresolved_https_primary_missing_truststore) {
+    auto secondary = co_await make_vs_mock_server();
+    auto cfg = make_config();
+    cfg.db_config->vector_store_primary_uri.set("https://primary.node:1");
+    cfg.db_config->vector_store_secondary_uri.set(format("http://secondary.node:{}", secondary->port()));
+    cfg.db_config->vector_store_encryption_options.set({{"truststore", "/no/such/truststore.pem"}});
+    co_await do_with_cql_env(
+            [&](cql_test_env& env) -> future<> {
+                auto as = abort_source_timeout();
+                auto schema = co_await create_test_table(env, "ks", "idx");
+                auto& vs = env.vector_store_client().local();
+                // Short, as the request waits this long for the primary's addresses before it tries the secondary.
+                configure(vs)
+                        .with_wait_for_client_timeout(milliseconds(100))
+                        .with_dns({{"primary.node", std::vector<std::string>{}}, {"secondary.node", std::vector<std::string>{secondary->host()}}});
+                vs.start_background_tasks();
+
+                auto keys = co_await vs.ann("ks", "idx", schema, std::vector<float>{0.1, 0.2, 0.3}, 2, rjson::empty_object(), as.reset());
+
+                BOOST_CHECK(keys);
+            },
+            cfg)
+            .finally(coroutine::lambda([&] -> future<> {
+                co_await secondary->stop();
+            }));
+}
+
 SEASTAR_TEST_CASE(vector_store_client_secondary_uri_only) {
     auto secondary = co_await make_vs_mock_server();
     auto cfg = make_config();
