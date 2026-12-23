@@ -18,7 +18,7 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.skip_types import skip_env
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas
-from test.pylib.util import unique_name, wait_for, wait_for_first_completed
+from test.pylib.util import unique_name, wait_for, wait_for_feature, wait_for_first_completed
 from test.cluster.util import wait_for_cql_and_get_hosts, create_new_test_keyspace, new_test_keyspace, reconnect_driver, \
     get_topology_coordinator, parse_replication_options, get_replication, get_replica_count, get_current_group0_config, \
     FeatureConfig
@@ -505,6 +505,45 @@ async def test_singledc_alter_tablets_rf(manager: ScyllaClusterManager):
             await change_rf(10) # Trying to increase the RF by more than 2 should fail.
         with pytest.raises(InvalidRequest):
             await change_rf(0) # Trying to decrease the RF by more than 2 should fail.
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_queued_rf_change_ignores_legacy_request_properties(manager: ScyllaClusterManager) -> None:
+    """Reproduces SCYLLADB-7624: an RF change requested before TOPOLOGY_GLOBAL_REQUEST_QUEUE is enabled
+       leaves its properties in system.topology. RF changes requested after the upgrade must not use them."""
+    suppress = {'name': 'suppress_features', 'value': 'TOPOLOGY_GLOBAL_REQUEST_QUEUE'}
+    server = await manager.server_add(config={'rf_rack_valid_keyspaces': False, 'tablets_mode_for_new_keyspaces': 'enabled',
+                                              'error_injections_at_startup': [suppress]},
+                                      property_file={'dc': 'dc1', 'rack': 'r1'})
+    cql = manager.get_cql()
+
+    async def change_rf(ks: str, rf: int) -> None:
+        await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': {rf}}}")
+
+    def get_rf(ks: str) -> int:
+        return get_replica_count(get_replication(cql, ks)['dc1'])
+
+    opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}"
+    ks1 = await create_new_test_keyspace(cql, opts)
+    ks2 = await create_new_test_keyspace(cql, opts)
+    await change_rf(ks1, 2)
+    assert get_rf(ks1) == 2
+    stale = await cql.run_async("SELECT DISTINCT new_keyspace_rf_change_ks_name AS ks FROM system.topology WHERE key = 'topology'")
+    assert [row.ks for row in stale] == [ks1]
+
+    logger.info("Upgrading the node")
+    await manager.server_stop_gracefully(server.server_id)
+    await manager.server_remove_config_option(server.server_id, 'error_injections_at_startup')
+    await manager.server_start(server.server_id)
+    cql = await reconnect_driver(manager)
+    host = (await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60))[0]
+    await wait_for_feature('TOPOLOGY_GLOBAL_REQUEST_QUEUE', cql, host, time.time() + 60)
+
+    await change_rf(ks2, 2)
+    assert (get_rf(ks1), get_rf(ks2)) == (2, 2)
+    await change_rf(ks1, 3)
+    assert (get_rf(ks1), get_rf(ks2)) == (3, 2)
+
 
 async def test_arbitrary_multi_rf_change_fails(manager: ScyllaClusterManager):
     config = {"rf_rack_valid_keyspaces": "false", "enable_tablets": "true", "tablet_load_stats_refresh_interval_in_seconds": 1}
