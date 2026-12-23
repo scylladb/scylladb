@@ -226,6 +226,97 @@ collection_mutation make_collection_mutation(tombstone t, bytes key1, atomic_cel
     return std::move(w).finish();
 }
 
+// merge() copies runs of elements in their serialized form. The result must be
+// the same as when merging element by element.
+SEASTAR_THREAD_TEST_CASE(test_collection_merge) {
+    auto type = map_type_impl::get_instance(int32_type, bytes_type, true);
+    const auto now = gc_clock::now();
+    using cells = std::map<int32_t, atomic_cell>;
+    auto& rng = tests::random::gen();
+    auto rnd = [&] (int max) { return tests::random::get_int(0, max, rng); };
+
+    auto make_cells = [&] (int n, int max_key) {
+        cells ret;
+        for (int i = 0; i < n; ++i) {
+            // Few distinct timestamps and values, so that ties are common.
+            const auto ts = rnd(3);
+            const auto value = bytes(rnd(2) * 20, 'v');
+            auto cell = rnd(4) == 0 ? atomic_cell::make_dead(ts, now)
+                    : rnd(4) == 0 ? atomic_cell::make_live(*bytes_type, ts, value, now + 10s, 10s, atomic_cell::collection_member::yes)
+                    : atomic_cell::make_live(*bytes_type, ts, value, atomic_cell::collection_member::yes);
+            ret.insert_or_assign(rnd(max_key), std::move(cell));
+        }
+        return ret;
+    };
+    auto serialize = [&] (tombstone tomb, const cells& cs) {
+        collection_mutation_writer w(tomb);
+        for (auto& [key, cell] : cs) {
+            auto k = int32_type->decompose(key);
+            w.push_back(managed_bytes_view(k), atomic_cell_view(cell));
+        }
+        return std::move(w).finish();
+    };
+    auto expected = [&] (tombstone ta, const cells& a, tombstone tb, const cells& b) {
+        cells ret;
+        for (auto& [key, cell] : a) {
+            if (!tb || cell.timestamp() > tb.timestamp) {
+                ret.emplace(key, atomic_cell(*bytes_type, cell));
+            }
+        }
+        for (auto& [key, cell] : b) {
+            if (!ta || cell.timestamp() > ta.timestamp) {
+                auto it = ret.find(key);
+                if (it == ret.end() || compare_atomic_cell_for_merge(it->second, cell) <= 0) {
+                    ret.insert_or_assign(key, atomic_cell(*bytes_type, cell));
+                }
+            }
+        }
+        return serialize(std::max(ta, tb), ret);
+    };
+    auto same = [] (collection_mutation_view x, collection_mutation_view y) { return x.data == y.data; };
+
+    for (int i = 0; i < 1000; ++i) {
+        // Some large inputs, to have elements that span fragments.
+        const int n1 = i % 100 == 0 ? 10000 : rnd(50);
+        const int n2 = rnd(1) ? rnd(3) : rnd(50);
+        const int max_key = 1 + 2 * std::max(n1, n2);
+        const auto t1 = rnd(2) ? tombstone() : tombstone(rnd(3), now);
+        const auto t2 = rnd(2) ? tombstone() : tombstone(rnd(3), now);
+        const auto c1 = make_cells(n1, max_key);
+        const auto c2 = make_cells(n2, max_key);
+        const auto m1 = serialize(t1, c1);
+        const auto m2 = serialize(t2, c2);
+        BOOST_REQUIRE(same(merge(*type, m1, m2), expected(t1, c1, t2, c2)));
+        BOOST_REQUIRE(same(merge(*type, m2, m1), expected(t2, c2, t1, c1)));
+    }
+}
+
+// Keys that compare equal are one element, even if their bytes differ. The first argument's key is kept.
+SEASTAR_THREAD_TEST_CASE(test_collection_merge_equal_keys_of_different_bytes) {
+    auto type = map_type_impl::get_instance(decimal_type, bytes_type, true);
+    BOOST_REQUIRE(decimal_type->from_string("1.0") != decimal_type->from_string("1.00"));
+    using elements = std::vector<std::pair<sstring, api::timestamp_type>>;
+    auto make = [&] (const elements& es) {
+        collection_mutation_writer w({});
+        for (auto& [key, ts] : es) {
+            const auto k = decimal_type->from_string(key);
+            const auto cell = atomic_cell::make_live(*bytes_type, ts, bytes("v"), atomic_cell::collection_member::yes);
+            w.push_back(managed_bytes_view(k), atomic_cell_view(cell));
+        }
+        return std::move(w).finish();
+    };
+    auto check = [&] (const elements& a, const elements& b, const elements& expected) {
+        const auto merged = merge(*type, make(a), make(b));
+        BOOST_REQUIRE(collection_mutation_view(merged).data == collection_mutation_view(make(expected)).data);
+    };
+    for (api::timestamp_type ts : {1, 3}) {
+        const auto newest = std::max<api::timestamp_type>(ts, 2);
+        // The element before the equal keys comes from either side.
+        check({{"0.5", 1}, {"1.0", ts}, {"3", 1}}, {{"1.00", 2}, {"2", 1}}, {{"0.5", 1}, {"1.0", newest}, {"2", 1}, {"3", 1}});
+        check({{"1.0", ts}, {"3", 1}}, {{"0.5", 1}, {"1.00", 2}, {"2", 1}}, {{"0.5", 1}, {"1.0", newest}, {"2", 1}, {"3", 1}});
+    }
+}
+
 // Unit tests for collection_mutation_writer and collection_mutation_view::iterator,
 // which provide direct, zero-copy access to the serialized collection format.
 

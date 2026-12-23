@@ -163,6 +163,9 @@ public:
         push_back(std::move(kv.first), std::move(kv.second));
     }
 
+    // `elements` must be exactly `count` serialized elements, sorted after those already written.
+    void append_serialized(managed_bytes_view elements, uint32_t count);
+
     collection_mutation finish() &&;
 };
 
