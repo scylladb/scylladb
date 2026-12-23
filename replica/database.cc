@@ -4371,7 +4371,7 @@ mutation_reader make_tablet_streaming_reader(sharded<replica::database>& db, sch
         const dht::partition_range_vector& ranges, gc_clock::time_point compaction_time, std::optional<size_t> buffer_size) {
     auto erm = db.local().find_column_family(schema).get_effective_replication_map();
     const auto& tm = erm->get_token_metadata();
-    const auto& tablets = tm.tablets().get_tablet_map(schema->id());
+    const auto& tablets = erm->get_tablet_map();
 
     // Group the pieces of `ranges` by tablet. The splitter yields them in
     // token order, one per (range, tablet) pair, and skips tablets that have
