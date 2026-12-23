@@ -415,7 +415,9 @@ static int decimal_add(lua_State* l) {
 }
 
 static int decimal_sub(lua_State* l) {
-    visit_decimal_bin_op(l, [](auto&& a, auto&& b) { return a - b; });
+    // visit_decimal_bin_op() passes the decimal first, even if it is the right operand.
+    const bool swapped = !get_decimal(l, 1);
+    visit_decimal_bin_op(l, [swapped](auto&& a, auto&& b) { return swapped ? b - a : a - b; });
     return 1;
 }
 

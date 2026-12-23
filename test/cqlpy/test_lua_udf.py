@@ -165,6 +165,35 @@ def test_lua_decimal_sub(cql, test_keyspace, scylla_only):
         assert call_lua(cql, test_keyspace, table, "(a decimal, b decimal) CALLED ON NULL INPUT RETURNS decimal",
                         "return a - b", args="val1, val2") == [Decimal(3)]
 
+# Subtraction must keep the order of its operands when only the right one is
+# a decimal. A varint is also passed to Lua as a decimal.
+# Reproduces SCYLLADB-7749.
+@pytest.mark.parametrize('body,expected', [
+    ('return 1 - d', -3.5),
+    ('return 1.5 - d', -3.0),
+    ('return "1" - d', -3.5),
+    ('return "1.25" - d', -3.25),
+    ('return i - d', 5.5),
+    ('return 1 - v', -2.0),
+    ('return 1.5 - v', -1.5),
+    ('return "1" - v', -2.0),
+    ('return i - v', 7.0),
+    ('return d.__sub(1, d)', -3.5),
+    # Controls: the left operand is a decimal, or the order doesn't matter
+    ('return d - 1', 3.5),
+    ('return d - 1.5', 3.0),
+    ('return d - "1"', 3.5),
+    ('return v - 1', 2.0),
+    ('return d - v', 1.5),
+    ('return v - d', -1.5),
+    ('return 1 + d', 5.5),
+    ('return "1" + v', 4.0)])
+def test_lua_decimal_sub_operand_order(cql, test_keyspace, scylla_only, body, expected):
+    with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, d decimal, v varint, i int") as table:
+        cql.execute(f"INSERT INTO {table} (key, d, v, i) VALUES ('foo', 4.5, 3, 10)")
+        assert call_lua(cql, test_keyspace, table, "(d decimal, v varint, i int) CALLED ON NULL INPUT RETURNS double",
+                        body, args="d, v, i") == [expected]
+
 # The methods of a decimal can be reached by the script and called with any
 # arguments. Check that arguments which aren't valid operands are reported as
 # a failure of the function, and don't crash.
