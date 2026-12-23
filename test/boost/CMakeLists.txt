@@ -216,6 +216,8 @@ add_scylla_test(mvcc_test
   KIND SEASTAR)
 add_scylla_test(nonwrapping_interval_test
   KIND BOOST)
+add_scylla_test(notifier_test
+  KIND SEASTAR)
 add_scylla_test(observable_test
   KIND BOOST)
 add_scylla_test(partitioner_test

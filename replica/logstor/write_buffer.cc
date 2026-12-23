@@ -508,8 +508,7 @@ void write_buffer_ring::arm_head_flush_timer() {
 }
 
 void write_buffer_ring::wake_consumer() noexcept {
-    ++_consumer_wakeups;
-    _consumer_progress_cv.signal();
+    _consumer_progress_cv.notify();
 }
 
 void write_buffer_ring::on_head_flush_timer() noexcept {
@@ -663,8 +662,7 @@ future<> write_buffer_ring::stop() {
 
     // Wake the consumer so it can observe the closing gate and exit.
     auto close_fut = _async_gate.close();
-    ++_consumer_wakeups;
-    _consumer_progress_cv.broadcast();
+    _consumer_progress_cv.notify();
     co_await std::move(close_fut);
     co_await std::move(_consumer);
 
@@ -790,7 +788,7 @@ future<> write_buffer_ring::consumer_loop() {
         while (true) {
             bool progressed = false;
             // The work below may yield, and a wakeup that comes meanwhile must not be missed.
-            auto wakeups = _consumer_wakeups;
+            auto seen = _consumer_progress_cv.generation();
 
             progressed |= co_await reclaim_completed_tails();
 
@@ -810,7 +808,7 @@ future<> write_buffer_ring::consumer_loop() {
             }
 
             if (!progressed) {
-                co_await _consumer_progress_cv.wait([&] { return _consumer_wakeups != wakeups; });
+                co_await _consumer_progress_cv.when_since(seen);
             }
 
             co_await coroutine::maybe_yield();

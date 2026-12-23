@@ -28,6 +28,7 @@
 #include "replica/logstor/column_mapping_registry.hh"
 #include "replica/logstor/ondisk.hh"
 #include "timeout_config.hh"
+#include "utils/notifier.hh"
 #include "utils/small_vector.hh"
 
 namespace replica {
@@ -640,10 +641,7 @@ class write_buffer_ring {
     // Wakes the consumer whenever a state change may let it make forward
     // progress again: queued writes arrive, the head buffer gains data or
     // advances, a flush completes, a tail is reclaimed, or shutdown begins.
-    seastar::condition_variable _consumer_progress_cv;
-    // Counts the wakeups of wake_consumer(), so that the consumer doesn't miss one that
-    // comes while it isn't waiting.
-    uint64_t _consumer_wakeups = 0;
+    utils::notifier _consumer_progress_cv;
 
     // Notified when queued writes are removed or expired, so flush() can wait
     // for the pre-flush queue boundary to advance.
