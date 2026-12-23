@@ -2511,3 +2511,34 @@ async def test_hint_rejected_by_large_data_guardrail_is_discarded(manager: Scyll
     assert metrics["sent_total"] == 0, f"Unexpected number of sent hints: {metrics}"
     assert metrics["discarded"] == 1, f"Unexpected number of discarded hints: {metrics}"
     assert metrics["send_errors"] == 0, f"The hint was retried: {metrics}"
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_failure_to_open_hint_store(manager: ScyllaClusterManager):
+    """
+    Opening a hint store creates a commitlog, which starts allocating a segment in the
+    background, and then lists the hint directory. If the listing failed, the commitlog
+    was destroyed under the background allocation, and the node crashed.
+
+    The node must survive, and store hints afterwards. Reproduces SCYLLADB-7593.
+    """
+    s1, s2 = await manager.servers_add(2, cmdline=["--smp", "1"], auto_rack_dc="dc1")
+
+    cql = await manager.get_cql_exclusive(s1)
+    await cql.run_async("CREATE KEYSPACE ks WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int)")
+    insert = SimpleStatement("INSERT INTO ks.t (pk, v) VALUES (0, 0)", consistency_level=ConsistencyLevel.ONE)
+
+    async def write_until_metric_grows(name):
+        before = await get_hint_metrics(manager.metrics, s1.ip_addr, name)
+
+        async def grew():
+            await cql.run_async(insert)
+            return True if await get_hint_metrics(manager.metrics, s1.ip_addr, name) > before else None
+        await wait_for(grew, time.time() + 60)
+
+    await pause_servers(manager, [s2], [s1])
+    async with inject_error(manager.api, s1.ip_addr, "fail_to_list_hint_segments"):
+        await write_until_metric_grows("errors")
+    await write_until_metric_grows("written")
+    await unpause_servers(manager, [s2], [s1])
