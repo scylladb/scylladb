@@ -6890,7 +6890,27 @@ future<> table::wait_for_tablet_truncate(const dht::partition_range& range) {
     });
 }
 
-future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
+future<> table::truncate_tablet_locally(database& db, raft::group_id gid) {
+    const auto extent = _sg_manager->find_raft_group(gid);
+    if (!extent) {
+        on_internal_error(tlogger, format("truncate_tablet_locally(): {}.{}: this shard holds no data of raft group {}",
+                schema()->ks_name(), schema()->cf_name(), gid));
+    }
+    // A truncate and the finalization of a resize are separate topology transitions and do not
+    // overlap, and the children of a resize exist only from the start of its finalization. So
+    // the entry of a truncate is appended to the log of a group which serves a tablet. The
+    // finalization which replaces that group later has to wait until every replica has applied
+    // the whole log of the group, so the entry is also applied while the group serves the tablet.
+    if (extent->covers != raft_group_extent::kind::whole) {
+        on_internal_error(tlogger, format("truncate_tablet_locally(): {}.{}: raft group {} is a child of a resize of tablet {} "
+                "which is not finalized", schema()->ks_name(), schema()->cf_name(), gid, extent->tablet));
+    }
+    return truncate_locally(db, extent->tablet);
+}
+
+// Nothing suspends between the caller finding the tablet and the gate of its storage group
+// being held here.
+future<> table::truncate_locally(database& db, locator::tablet_id tid) {
     auto holder = async_gate().hold();
     auto& sg = storage_group_for_id(tid.value());
     auto sg_holder = sg.async_gate().hold();
