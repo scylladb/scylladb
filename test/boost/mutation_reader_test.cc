@@ -3331,6 +3331,62 @@ void check_evictable_reader_validation_is_triggered(
 
 }
 
+// Reproduces SCYLLADB-7597: a reader recreated after the static row lost the
+// partition's specific clustering ranges and returned already-paged rows.
+SEASTAR_THREAD_TEST_CASE(test_evictable_reader_recreate_keeps_specific_ranges) {
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::no_limits{}, get_name(), reader_concurrency_semaphore::register_metrics::no);
+    auto stop_sem = deferred_stop(semaphore);
+    simple_schema s;
+    auto schema = s.schema();
+    auto permit = semaphore.make_tracking_only_permit(schema, get_name(), db::no_timeout, {});
+
+    const auto pk = s.make_pkey();
+    std::deque<mutation_fragment_v2> frags;
+    frags.emplace_back(*schema, permit, partition_start(pk, {}));
+    frags.emplace_back(s.make_static_row_v2(permit, "s"));
+    for (int i = 0; i < 4; ++i) {
+        frags.emplace_back(s.make_row_v2(permit, s.make_ckey(i), "v"));
+    }
+    frags.emplace_back(*schema, permit, partition_end{});
+
+    auto slice = partition_slice_builder(*schema).build();
+    slice.set_range(*schema, pk.key(), {query::clustering_range::make_starting_with({s.make_ckey(1), false})});
+
+    auto ms = mutation_source([&frags] (
+            schema_ptr schema,
+            reader_permit permit,
+            const dht::partition_range& range,
+            const query::partition_slice& slice,
+            tracing::trace_state_ptr trace_state,
+            streamed_mutation::forwarding fwd_sm,
+            mutation_reader::forwarding fwd_mr) {
+        auto reader = make_mutation_reader_from_fragments(schema, permit, copy_fragments(*schema, permit, frags), range, slice);
+        reader.set_max_buffer_size(1);
+        return reader;
+    });
+
+    const auto prange = dht::partition_range::make_open_ended_both_sides();
+    auto rd = make_auto_paused_evictable_reader(std::move(ms), schema, permit, prange, slice, {}, mutation_reader::forwarding::no);
+    auto close_rd = deferred_close(rd);
+    rd.set_max_buffer_size(1);
+
+    BOOST_REQUIRE(rd().get()->is_partition_start());
+    BOOST_REQUIRE(rd().get()->is_static_row());
+    // Otherwise a row was already read, which hides the problem.
+    BOOST_REQUIRE(rd.is_buffer_empty());
+    BOOST_REQUIRE(semaphore.try_evict_one_inactive_read().get());
+
+    std::vector<clustering_key> cks;
+    while (auto mf = rd().get()) {
+        if (mf->is_clustering_row()) {
+            cks.push_back(mf->as_clustering_row().key());
+        }
+    }
+    BOOST_REQUIRE_EQUAL(cks.size(), 2);
+    BOOST_REQUIRE(cks[0].equal(*schema, s.make_ckey(2)));
+    BOOST_REQUIRE(cks[1].equal(*schema, s.make_ckey(3)));
+}
+
 SEASTAR_THREAD_TEST_CASE(test_evictable_reader_self_validation) {
     set_abort_on_internal_error(false);
     auto reset_on_internal_abort = defer([] noexcept {
