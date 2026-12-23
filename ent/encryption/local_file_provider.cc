@@ -166,7 +166,7 @@ local_file_provider::load_or_create_local(const key_info& info) {
         if (_keys.count(info)) {
             return make_ready_future<key_ptr>(_keys.at(info));
         }
-        if (info == system_key_info) {
+        if (_must_exist && info == system_key_info) {
             if (_keys.size() != 1) {
                 _keys.clear();
                 return make_exception_future<key_ptr>(std::invalid_argument("System key must contain exactly one entry"));

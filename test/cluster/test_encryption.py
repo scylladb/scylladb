@@ -86,11 +86,11 @@ async def test_file_streaming_respects_encryption(manager: ScyllaClusterManager,
     assert len(list(rows)) == 1
 
 
-def local_key_file_options(path: str, strength: int = 128) -> str:
+def local_key_file_options(path: str, strength: int = 128, cipher: str = "AES/CBC/PKCS5Padding") -> str:
     """scylla_encryption_options with a local key file"""
     return f"""scylla_encryption_options = {{
         'key_provider': 'LocalFileSystemKeyProviderFactory',
-        'cipher_algorithm': 'AES/CBC/PKCS5Padding',
+        'cipher_algorithm': '{cipher}',
         'secret_key_strength': {strength},
         'secret_key_file': '{path}'}}"""
 
@@ -105,8 +105,8 @@ async def test_secret_key_file_is_not_a_key_file(manager: ScyllaClusterManager, 
     async with await create_ks(manager) as ks:
         names = (f"{ks}.t{i}" for i in itertools.count())
 
-        async def create_table(path, strength=128):
-            await cql.run_async(f"CREATE TABLE {next(names)} (pk int PRIMARY KEY) WITH {local_key_file_options(path, strength)}")
+        async def create_table(path, strength=128, **kwargs):
+            await cql.run_async(f"CREATE TABLE {next(names)} (pk int PRIMARY KEY) WITH {local_key_file_options(path, strength, **kwargs)}")
 
         async def check_refused(path, error, strength=128):
             with pytest.raises(ConfigurationException, match=error) as exc:
@@ -164,6 +164,13 @@ async def test_secret_key_file_is_not_a_key_file(manager: ScyllaClusterManager, 
         write("text_added_later", key + "# text\n")
         await check_refused(path, "text other than valid keys", strength=256)
         assert read(path) == key + "# text\n"
+
+        # The name which is used internally for the system key isn't a cipher
+        path = write("system", key)
+        with pytest.raises(ConfigurationException, match="Invalid algorithm"):
+            await create_table(path, strength=0, cipher="System")
+        await create_table(path)
+        assert read(path) == key
 
         fifo = os.path.join(workdir, "fifo")
         os.mkfifo(fifo)
