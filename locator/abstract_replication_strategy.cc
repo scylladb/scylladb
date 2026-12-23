@@ -527,14 +527,22 @@ future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_r
 
 future<mutable_static_effective_replication_map_ptr> vnode_effective_replication_map::clone_gently(replication_strategy_ptr rs, token_metadata_ptr tmptr) const {
     replication_map replication_map;
-    ring_mapping pending_endpoints;
-    ring_mapping read_endpoints;
-    std::unordered_set<locator::host_id> dirty_endpoints;
-
     for (auto& i : *_replication_map) {
         replication_map.emplace(i.first, i.second);
         co_await coroutine::maybe_yield();
     }
+    co_return co_await make_with_replicas(std::move(rs), std::move(tmptr), make_lw_shared<const locator::replication_map>(std::move(replication_map)));
+}
+
+future<mutable_static_effective_replication_map_ptr> vnode_effective_replication_map::share_replicas(replication_strategy_ptr rs, token_metadata_ptr tmptr) const {
+    return make_with_replicas(std::move(rs), std::move(tmptr), _replication_map);
+}
+
+future<mutable_static_effective_replication_map_ptr> vnode_effective_replication_map::make_with_replicas(replication_strategy_ptr rs, token_metadata_ptr tmptr,
+        lw_shared_ptr<const replication_map> replication_map) const {
+    ring_mapping pending_endpoints;
+    ring_mapping read_endpoints;
+    std::unordered_set<locator::host_id> dirty_endpoints;
 
     for (const auto& i : *_pending_endpoints) {
         *pending_endpoints += i;
@@ -549,7 +557,7 @@ future<mutable_static_effective_replication_map_ptr> vnode_effective_replication
     // no need to yield while copying since this is bound by nodes, not vnodes
     dirty_endpoints = _dirty_endpoints;
 
-    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), make_lw_shared<const locator::replication_map>(std::move(replication_map)),
+    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), std::move(replication_map),
         std::move(pending_endpoints), std::move(read_endpoints), std::move(dirty_endpoints), _replication_factor);
 }
 
