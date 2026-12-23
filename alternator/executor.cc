@@ -193,6 +193,17 @@ static std::string_view table_status_to_sstring(table_status tbl_status) {
     return "UNKNOWN";
 }
 
+// The status of an existing table, for the responses of DescribeTable,
+// CreateTable and UpdateTable. Most changes to a table are finished when the
+// request returns, so the table is ACTIVE. An exception is enabling a stream
+// on an existing table with tablets: UpdateTable only requests the stream,
+// and the stream - and its ARN - is created later. Until then, the table is
+// UPDATING, so that an application that waits for the table to be ACTIVE can
+// then rely on having a LatestStreamArn.
+static table_status get_table_status(const schema& schema) {
+    return schema.cdc_options().enable_requested() ? table_status::updating : table_status::active;
+}
+
 void executor::maybe_audit(
     std::unique_ptr<audit::audit_info_alternator>& audit_info,
     audit::statement_category category,
@@ -396,7 +407,7 @@ void executor::supplement_table_info(rjson::value& descr, const schema& schema, 
     auto creation_time = get_table_creation_time(schema);
 
     rjson::add(descr, "CreationDateTime", rjson::value(creation_time));
-    rjson::add(descr, "TableStatus", "ACTIVE");
+    rjson::add(descr, "TableStatus", rjson::from_string(table_status_to_sstring(get_table_status(schema))));
     rjson::add(descr, "TableId", rjson::from_string(schema.id().to_sstring()));
 
     complete_warm_throughput(descr);
@@ -648,9 +659,8 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
     // FIXME: In DynamoDB the CreateTable implementation is asynchronous, and
     // the table may be in "Creating" state until creating is finished.
     // We don't currently do this in Alternator - instead CreateTable waits
-    // until the table is really available. So/ DescribeTable returns either
-    // ACTIVE or doesn't exist at all (and DescribeTable returns an error).
-    // The states CREATING and UPDATING are not currently returned.
+    // until the table is really available. So DescribeTable never returns
+    // CREATING: until the table is available, DescribeTable returns an error.
     rjson::add(table_description, "TableStatus", rjson::from_string(table_status_to_sstring(tbl_status)));
     rjson::add(table_description, "TableArn", generate_arn_for_table(*schema));
     rjson::add(table_description, "TableId", rjson::from_string(schema->id().to_sstring()));
@@ -877,7 +887,7 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
     get_stats_from_schema(_proxy, *schema)->api_operations.describe_table++;
     tracing::add_alternator_table_name(trace_state, schema->cf_name());
 
-    std::variant<rjson::value, api_error> table_description_result = co_await fill_table_description(schema, table_status::active, client_state, trace_state, permit);
+    std::variant<rjson::value, api_error> table_description_result = co_await fill_table_description(schema, get_table_status(*schema), client_state, trace_state, permit);
     if (auto error = std::get_if<api_error>(&table_description_result)) {
         co_return std::move(*error);
     }
