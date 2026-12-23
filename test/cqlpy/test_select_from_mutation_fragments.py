@@ -763,3 +763,25 @@ def test_virtual_table(cql, scylla_only):
 
     for row in clients:
         assert row.mutation_source == "virtual-table"
+
+
+# Dropping the cache while MUTATION_FRAGMENTS() reads a partition from it left
+# the reader to free the cached rows, which crashed the node.
+# Reproduces SCYLLADB-7584.
+def test_cache_dropped_during_read(cql, test_keyspace, scylla_only):
+    with util.new_test_table(cql, test_keyspace, 'pk int, ck int, v text, PRIMARY KEY (pk, ck)') as table:
+        insert = cql.prepare(f'INSERT INTO {table} (pk, ck, v) VALUES (0, ?, ?)')
+        # Large enough that the read yields before it reaches the end of the partition.
+        for ck in range(1000):
+            cql.execute(insert, [ck, 'x' * 500])
+        nodetool.flush(cql, table)
+        dump = f"SELECT * FROM MUTATION_FRAGMENTS({table}) WHERE pk = 0 AND mutation_source = 'row-cache'"
+        cached_reads = 0
+        for _ in range(5):
+            read_into_cache(cql, table, 'pk = 0')
+            reads = [cql.execute_async(dump) for _ in range(8)]
+            requests.post(f'{nodetool.rest_api_url(cql)}/system/drop_sstable_caches').raise_for_status()
+            # A read that starts after the drop finds nothing in the cache.
+            cached_reads += sum(1 for r in reads if list(r.result()))
+        assert cached_reads > 0
+        assert len(list(cql.execute(f'SELECT ck FROM {table} WHERE pk = 0'))) == 1000
