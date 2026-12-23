@@ -7,10 +7,12 @@ import asyncio
 import logging
 import time
 
+import pytest
+
 from test.cluster.util import new_test_keyspace, new_test_table
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.tablets import get_all_tablet_replicas
+from test.pylib.tablets import get_all_tablet_replicas, get_tablet_replica
 from test.pylib.util import wait_for_cql_and_get_hosts
 
 logger = logging.getLogger(__name__)
@@ -82,3 +84,39 @@ async def test_size_estimates_report_primary_tablets(manager: ScyllaClusterManag
         estimates = await estimates_per_host(manager, servers, hosts, ks, cf)
         await check_estimates(manager, servers[0], ks, cf, estimates, N)
         assert reporters(estimates)[t.last_token] != src_host
+
+
+# Reproduces SCYLLADB-7514: while a tablet migrates between shards of a node, both shards hold
+# its sstables, and size_estimates counted them on both.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_size_estimates_intranode_migration(manager: ScyllaClusterManager):
+    server = await manager.server_add(cmdline=["--smp", "2"])
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    N = 1000
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as ks, \
+               new_test_table(manager, ks, "pk int PRIMARY KEY") as table:
+        cf = table.split(".")[1]
+        insert = cql.prepare(f"INSERT INTO {table} (pk) VALUES (?)")
+        await asyncio.gather(*[cql.run_async(insert, [k]) for k in range(N)])
+        await manager.api.keyspace_flush(server.ip_addr, ks, cf)
+
+        async def total():
+            rows = await cql.run_async(f"SELECT partitions_count FROM system.size_estimates "
+                                       f"WHERE keyspace_name = '{ks}' AND table_name = '{cf}'")
+            return sum(r.partitions_count for r in rows)
+
+        assert N / 1.25 < await total() < N * 1.25
+
+        # Stop the move after the sstables are cloned to the new shard, while reads still use the old one.
+        await manager.api.enable_injection(server.ip_addr, "pause_after_streaming_tablet", one_shot=True)
+        host, src_shard = await get_tablet_replica(manager, server, ks, cf, 0)
+        move = asyncio.create_task(manager.api.move_tablet(server.ip_addr, ks, cf, host, src_shard, host, 1 - src_shard, 0))
+        await manager.api.wait_for_injection_enter(server.ip_addr, "pause_after_streaming_tablet")
+        try:
+            assert N / 1.25 < await total() < N * 1.25
+        finally:
+            await manager.api.message_injection(server.ip_addr, "pause_after_streaming_tablet")
+            await move
+        assert N / 1.25 < await total() < N * 1.25
