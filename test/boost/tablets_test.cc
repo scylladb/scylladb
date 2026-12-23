@@ -23,7 +23,9 @@
 #include <fmt/ranges.h>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
+#include <seastar/core/metrics_api.hh>
 #include "test/lib/cql_test_env.hh"
+#include "message/messaging_service.hh"
 #include "test/lib/log.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
@@ -8134,6 +8136,80 @@ SEASTAR_THREAD_TEST_CASE(test_strongly_consistent_tablets_move_between_nodes) {
         }
         BOOST_REQUIRE_MESSAGE(saw_migration_to_host2, "Expected migrations of strongly consistent tablets to the other node");
     }, strongly_consistent_tablet_cql_test_config()).get();
+}
+
+// Reads that ran through the reader semaphore of `group` (successful or failed), summed over all shards.
+static uint64_t reader_semaphore_reads(cql_test_env& env, scheduling_group group) {
+    return env.db().map_reduce0([group] (replica::database& db) {
+        // get_reader_concurrency_semaphore() picks the semaphore of the current scheduling group.
+        return with_scheduling_group(group, [&db] {
+            const auto& stats = db.get_reader_concurrency_semaphore().get_stats();
+            return stats.total_successful_reads + stats.total_failed_reads;
+        });
+    }, uint64_t(0), std::plus<uint64_t>()).get();
+}
+
+// Tasks that ran in `group`, summed over all shards.
+static uint64_t tasks_processed_in(cql_test_env& env, scheduling_group group) {
+    return env.db().map_reduce0([group] (replica::database&) {
+        const sstring group_name = seastar::metrics::impl::escaped_string(group.name()).value();
+        for (const auto& [instance, metric] : seastar::metrics::impl::get_value_map().at("scheduler_tasks_processed")) {
+            if (instance.labels().at("group").value() == group_name) {
+                return (*metric)().ui();
+            }
+        }
+        BOOST_FAIL(fmt::format("no scheduler_tasks_processed series for scheduling group {}", group.name()));
+        return uint64_t(0);
+    }, uint64_t(0), std::plus<uint64_t>()).get();
+}
+
+// Reproduces SCYLLADB-7012: the raft servers of strongly consistent tablets ran in `gossip`, inherited from the
+// group0 apply path that starts them. They must run in sl:default and still read system.raft_groups through the
+// system reader semaphore: the sl:default semaphore sheds reads under overload, and a failed read stops the node.
+SEASTAR_THREAD_TEST_CASE(test_strongly_consistent_raft_servers_run_in_sl_default) {
+    // By default cql_test_env runs the body in sl:default. thread_attributes{default_scheduling_group()}
+    // below moves the body to `main`, so only the raft servers can run tasks or reads in sl:default.
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        const auto sl_default_group = env.service_level_controller_service().local().get_default_scheduling_group();
+        const auto reads_before = reader_semaphore_reads(env, sl_default_group);
+        env.execute_cql("CREATE KEYSPACE sc_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                " AND tablets = {'initial': 4} AND consistency = 'global'").get();
+        env.execute_cql("CREATE TABLE sc_ks.tbl (pk int PRIMARY KEY, v int)").get();
+        const auto tasks_before = tasks_processed_in(env, sl_default_group);
+        // Each write waits for the leader of its tablet. So after the writes, every raft server
+        // has loaded its state, and its leader_info_updater has read the truncate record.
+        const int writes = 100;
+        for (int pk = 0; pk < writes; ++pk) {
+            env.execute_cql(fmt::format("INSERT INTO sc_ks.tbl (pk, v) VALUES ({}, {})", pk, pk),
+                    std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>())).get();
+        }
+        // Each write runs about 6 tasks in sl:default. Before the fix, with the raft servers in `gossip`,
+        // the writes ran none. Require at least one task per write.
+        BOOST_REQUIRE_GE(tasks_processed_in(env, sl_default_group) - tasks_before, uint64_t(writes));
+        BOOST_REQUIRE_EQUAL(reader_semaphore_reads(env, sl_default_group), reads_before);
+    }, strongly_consistent_tablet_cql_test_config(), thread_attributes{default_scheduling_group()}).get();
+}
+
+// SCYLLADB-7012: a raft verb sent from a service level's scheduling group, by a raft server or as a forwarded
+// group0 request, uses the connection of a statement verb sent from that group. So the peer handles the verb
+// in the same group. A raft verb sent from `gossip`, where the group0 server runs, keeps index 0.
+SEASTAR_THREAD_TEST_CASE(test_raft_verbs_from_service_level_use_its_statement_connection) {
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& messaging = env.get_messaging_service().local();
+        const auto sl_default_group = env.service_level_controller_service().local().get_default_scheduling_group();
+        const auto gossip_group = env.local_db().get_gossip_scheduling_group();
+        auto client_idx_in = [&messaging] (scheduling_group group, netw::messaging_verb verb) {
+            return with_scheduling_group(group, [&messaging, verb] { return messaging.get_rpc_client_idx(verb); }).get();
+        };
+        const auto statement_idx = client_idx_in(sl_default_group, netw::messaging_verb::MUTATION);
+        BOOST_REQUIRE_NE(statement_idx, 0u);
+        for (auto verb : {netw::messaging_verb::RAFT_APPEND_ENTRIES, netw::messaging_verb::RAFT_ADD_ENTRY}) {
+            BOOST_REQUIRE_EQUAL(client_idx_in(sl_default_group, verb), statement_idx);
+            BOOST_REQUIRE_EQUAL(client_idx_in(gossip_group, verb), 0u);
+        }
+        // Only group0 code sends RAFT_READ_BARRIER.
+        BOOST_REQUIRE_EQUAL(client_idx_in(sl_default_group, netw::messaging_verb::RAFT_READ_BARRIER), 0u);
+    }).get();
 }
 
 SEASTAR_THREAD_TEST_CASE(test_tablet_range_splitter_for_reads) {
