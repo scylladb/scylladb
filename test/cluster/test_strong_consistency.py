@@ -5590,3 +5590,23 @@ async def test_leader_leases_write_read_and_leader_change(
 
     await gather_safely(*[manager.server_stop_gracefully(s.server_id)
                           for i, s in enumerate(servers) if i != leader_idx])
+
+async def test_nodes_restarted_together_start_raft_groups(manager: ScyllaClusterManager):
+    """
+    Reproducer for SCYLLADB-6019: nodes restarted together knew no peer IP until
+    join_cluster(), so their tablet raft groups could not elect a leader and each
+    node waited the full 30 s for them before opening CQL.
+    """
+    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
+    ks = await create_new_test_keyspace(manager.get_cql(), "WITH replication = {'class': 'NetworkTopologyStrategy', "
+                                        "'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'")
+    await manager.get_cql().run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, c int)")
+
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    marks = [await log.mark() for log in logs]
+    for s in servers:
+        await manager.server_stop(s.server_id, convict=False)
+    await gather_safely(*(manager.server_start(s.server_id) for s in servers))
+
+    for s, log, mark in zip(servers, logs, marks):
+        assert not await log.grep("Not all Raft groups started", from_mark=mark), f"server {s.server_id}"
