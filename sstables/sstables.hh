@@ -1057,6 +1057,12 @@ public:
         return _features;
     }
 
+    // Whether the sstable has all the features, compatible and incompatible
+    // ones, which this node sets on the sstables it writes in version `v`.
+    // Sstables lacking some of them were written by an older Scylla version,
+    // and rewriting them sets the missing features.
+    bool has_all_features(sstable_version_types v) const;
+
     void set_features(sstable_enabled_features sef) {
         _features = sef;
     }

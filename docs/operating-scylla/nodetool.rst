@@ -146,7 +146,7 @@ Operations that are not listed below are currently not available.
 * :doc:`tablestats </operating-scylla/nodetool-commands/tablestats/>` - Provides in-depth diagnostics regard table. 
 * :doc:`tasks </operating-scylla/nodetool-commands/tasks/index>` - Manage tasks manager tasks.
 * :doc:`toppartitions </operating-scylla/nodetool-commands/toppartitions/>` - Samples the writes and reads on the node and reports the most active partitions in the specified table(s) and time frame.
-* :doc:`upgradesstables </operating-scylla/nodetool-commands/upgradesstables>` - Upgrades each table that is not running the latest ScyllaDB version, by rewriting SSTables.
+* :doc:`upgradesstables </operating-scylla/nodetool-commands/upgradesstables>` - Rewrites SSTables which are on an older SSTable format version or schema version, or lack SSTable features.
 * :doc:`version </operating-scylla/nodetool-commands/version>` - Print the Apache Cassandra version that ScyllaDB is most compatible with (not the ScyllaDB version).
 * :doc:`viewbuildstatus </operating-scylla/nodetool-commands/viewbuildstatus/>` - Shows the progress of a materialized view build.
 

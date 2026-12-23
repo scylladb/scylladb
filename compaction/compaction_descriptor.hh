@@ -86,6 +86,23 @@ using compaction_sstable_creator_fn = std::function<sstables::shared_sstable(sha
 // Replaces old sstable(s) by new one(s) which contain all non-expired data.
 using compaction_sstable_replacer_fn = std::function<void(compaction_completion_desc)>;
 
+// Selects the sstables that an sstable upgrade rewrites: all of them, or the
+// ones which are outdated in any of the selected respects.
+struct sstable_upgrade_filter {
+    // Rewrite all sstables, regardless of the other members.
+    bool all = false;
+    // Rewrite sstables on an older sstable version than the one the node writes.
+    bool outdated_sstable_version = false;
+    // Rewrite sstables written with a different schema version than the
+    // table's current one, or not recording their schema version.
+    // Schema versions can only be compared for equality, so any change
+    // of the schema makes the existing sstables outdated.
+    bool outdated_schema_version = false;
+    // Rewrite sstables lacking some of the features (compatible and
+    // incompatible ones) which the node sets on the sstables it writes.
+    bool outdated_features = false;
+};
+
 class compaction_type_options {
 public:
     struct regular {

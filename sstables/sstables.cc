@@ -2832,7 +2832,7 @@ sstable::write_scylla_metadata(shard_id shard, struct run_identifier identifier,
     // Note: data.set() wants an rvalue, so we have to make a copy. It's a uint64 anyway.
     _components->scylla_metadata->data.set<scylla_metadata_type::Features>(sstable_enabled_features(_features));
     if (supports_incompatible_features(_version)) {
-        _components->scylla_metadata->data.set<scylla_metadata_type::IncompatibleFeatures>(sstable_incompatible_features{});
+        _components->scylla_metadata->data.set<scylla_metadata_type::IncompatibleFeatures>(sstable_incompatible_features::all());
     }
     _components->scylla_metadata->data.set<scylla_metadata_type::RunIdentifier>(std::move(identifier));
     if (ld_stats) {
@@ -3698,6 +3698,18 @@ bool index_holds_physical_positions(sstable_version_types v) {
 // without CompressionInfo.db.
 bool chunk_has_length_framing(sstable_version_types v) {
     return index_holds_physical_positions(v);
+}
+
+bool sstable::has_all_features(sstable_version_types v) const {
+    if (!features().includes(sstable_enabled_features::all())) {
+        return false;
+    }
+    if (!supports_incompatible_features(v)) {
+        return true;
+    }
+    const auto* md = get_scylla_metadata();
+    const auto* incompatible = md ? md->get_incompatible_features() : nullptr;
+    return (incompatible ? *incompatible : sstable_incompatible_features{}).includes(sstable_incompatible_features::all());
 }
 
 // Every Scylla version that can read these formats checks the
