@@ -335,6 +335,35 @@ def test_rename_to_name_in_same_statement(cql, test_keyspace, renames):
         with pytest.raises(InvalidRequest):
             cql.execute(f'ALTER TABLE {table} RENAME {renames}')
 
+# One ADD must not add two columns of the same name, whatever their types.
+# Reproduces SCYLLADB-7755.
+@pytest.mark.parametrize('columns', [
+    'x int, x int',
+    'x text, x int',
+    'x int, x text',
+    'x list<int>, x int',
+    'x int, x list<int>',
+    'x int static, x int',
+    'x int, y int, x int'])
+def test_add_repeated_column(cql, test_keyspace, columns):
+    with new_test_table(cql, test_keyspace, 'p int, c int, v int, PRIMARY KEY (p, c)') as table:
+        with pytest.raises(InvalidRequest, match='more than once|already exists'):
+            cql.execute(f'ALTER TABLE {table} ADD ({columns})')
+        # Nothing was added, and different columns can be added together.
+        cql.execute(f'ALTER TABLE {table} ADD (x int, y text)')
+        cql.execute(f"INSERT INTO {table} (p, c, v, x, y) VALUES (1, 2, 3, 4, 'a')")
+        assert list(cql.execute(f'SELECT p, c, v, x, y FROM {table}')) == [(1, 2, 3, 4, 'a')]
+
+# The same for DROP. Cassandra ignores the repetition, so scylla_only.
+def test_drop_repeated_column(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v int, w int') as table:
+        cql.execute(f'INSERT INTO {table} (p, v, w) VALUES (1, 2, 3)')
+        with pytest.raises(InvalidRequest, match='more than once'):
+            cql.execute(f'ALTER TABLE {table} DROP (v, v)')
+        assert list(cql.execute(f'SELECT p, v, w FROM {table}')) == [(1, 2, 3)]
+        cql.execute(f'ALTER TABLE {table} DROP (v, w)')
+        assert list(cql.execute(f'SELECT * FROM {table}')) == [(1,)]
+
 # The following tests were translated from scylla-dtest's schema_test.py.
 
 # Test that a column can't be dropped from a COMPACT STORAGE table.
