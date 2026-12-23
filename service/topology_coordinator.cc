@@ -2392,9 +2392,13 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             if (error.empty()) {
                 const bool has_tables = !ks.metadata()->cf_meta_data().empty();
                 try {
+                    auto new_ks_md = make_lw_shared<data_dictionary::keyspace_metadata>(*ks_md);
+                    // The replicas follow next_strategy_options. Do not compute the options from the statement again:
+                    // a numeric RF is expanded to random racks, which can differ from the ones with the replicas.
+                    new_ks_md->set_strategy_options(ks_md->next_strategy_options_opt().value());
+                    // preferred_rack is the only other property that was not applied when the RF change started.
                     cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{completion.saved_ks_props.begin(), completion.saved_ks_props.end()}};
-                    new_ks_props.validate(_db.features());
-                    auto new_ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *get_token_metadata_ptr(), _db.features(), _db.get_config());
+                    new_ks_md->set_preferred_rack(new_ks_props.get_preferred_rack().value_or(ks_md->preferred_rack()));
                     _db.validate_keyspace_update(*new_ks_md);
                     if (!has_tables) {
                         // No replicas keep the nodes of a new rack in the cluster. Reject a rack whose last node is leaving.

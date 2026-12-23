@@ -1081,6 +1081,113 @@ async def test_multi_rf_change_fails_when_new_rack_is_leaving(manager: ScyllaClu
     await decommission
     await check_system_schema_keyspaces(manager, "ks", {'dc1': ['rack1a']}, None)
 
+async def test_multi_rf_change_stores_racks_with_replicas(manager: ScyllaClusterManager) -> None:
+    """
+    When rack lists are enforced, ALTER KEYSPACE that adds a datacenter with a numeric RF
+    picks the racks at random. The rack list stored at the end of the RF change must name
+    the racks that got the replicas.
+
+    Reproduces SCYLLADB-7530.
+    """
+    config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": False, "enforce_rack_list": True}
+    servers = await manager.servers_add(4, config=config, property_file=[
+        {"dc": "dc1", "rack": "rack1a"},
+        {"dc": "dc2", "rack": "rack2a"},
+        {"dc": "dc2", "rack": "rack2b"},
+        {"dc": "dc2", "rack": "rack2c"}])
+    rack_of_host = {await manager.get_host_id(s.server_id): s.rack for s in servers}
+    cql, _ = await manager.get_ready_cql(servers)
+
+    # Two random picks of 1 rack out of 3 are often equal. For all 6 keyspaces, that happens once in 729 runs.
+    keyspaces = [f"ks{i}" for i in range(6)]
+    for ks in keyspaces:
+        await cql.run_async(f"CREATE KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']}}"
+                            " AND tablets = {'initial': 1}")
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+
+    await asyncio.gather(*[
+        cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a'], 'dc2': 1}}")
+        for ks in keyspaces])
+
+    await asyncio.gather(*[read_barrier(manager.api, s.ip_addr) for s in servers])
+    for ks in keyspaces:
+        tablets = await get_all_tablet_replicas(manager, servers[0], ks, "t")
+        racks_with_replicas = {rack_of_host[host] for tablet in tablets for host, _ in tablet.replicas}
+        replication = get_replication(cql, ks)
+        assert racks_with_replicas == {"rack1a", *replication["dc2"]}, f"{ks} is stored with {replication}"
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_multi_rf_change_keeps_concurrent_durable_writes(manager: ScyllaClusterManager, scale_timeout) -> None:
+    """
+    ALTER KEYSPACE can set durable_writes while an RF change of the same keyspace is running.
+    The end of the RF change must not reset it.
+    """
+    config = {"tablets_mode_for_new_keyspaces": "enabled"}
+    servers = await manager.servers_add(2, config=config, property_file=[
+        {"dc": "dc1", "rack": "rack1a"},
+        {"dc": "dc2", "rack": "rack2a"}])
+    cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+
+    # Hold the RF change after dc2 gets its replicas, before the new replication is stored.
+    injection = "determine_rf_change_actions_per_rack_throw"
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, injection, one_shot=False) for s in servers])
+    rf_change = cql.run_async(
+        "ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a'], 'dc2': ['rack2a']}")
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, deadline=time.time() + scale_timeout(60))
+
+    await cql.run_async("ALTER KEYSPACE ks WITH durable_writes = false")
+
+    # Let the RF change finish.
+    await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, injection) for s in servers])
+    await rf_change
+
+    await check_system_schema_keyspaces(manager, "ks", {'dc1': ['rack1a'], 'dc2': ['rack2a']}, None)
+    rows = await cql.run_async("SELECT durable_writes FROM system_schema.keyspaces WHERE keyspace_name = 'ks'")
+    assert rows[0].durable_writes is False
+
+@pytest.mark.parametrize("enforce_rack_list", [False, True])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_multi_rf_change_completes_when_new_rack_cannot_leave(manager: ScyllaClusterManager, scale_timeout, enforce_rack_list: bool) -> None:
+    """
+    An RF change adds replicas in rack2a, and then the only node of this rack is decommissioned.
+    The replicas can't move to another rack, so the decommission must fail and the RF change must complete.
+    """
+    config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": False, "enforce_rack_list": enforce_rack_list}
+    servers = await manager.servers_add(3, config=config, property_file=[
+        {"dc": "dc1", "rack": "rack1a"},
+        {"dc": "dc2", "rack": "rack2a"},
+        {"dc": "dc2", "rack": "rack2b"}])
+    rack_of_host = {await manager.get_host_id(s.server_id): s.rack for s in servers}
+    cql, hosts = await manager.get_ready_cql(servers)
+    dc1_host = hosts[0]
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']} AND tablets = {'initial': 8}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+
+    # Hold the RF change after rack2a gets its replicas, before the new replication is stored.
+    # This also holds all tablet migrations.
+    injection = "determine_rf_change_actions_per_rack_throw"
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, injection, one_shot=False) for s in servers])
+    rf_change = cql.run_async(
+        "ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a'], 'dc2': ['rack2a']}", host=dc1_host)
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, deadline=time.time() + scale_timeout(60))
+
+    decommission = asyncio.create_task(manager.decommission_node(servers[1].server_id, expected_error="Decommission failed"))
+    async def leave_requested():
+        rows = await cql.run_async("SELECT topology_request FROM system.topology WHERE key = 'topology'", host=dc1_host)
+        return any(row.topology_request == 'leave' for row in rows) or None
+    await wait_for(leave_requested, time.time() + scale_timeout(60))
+
+    # Let the RF change finish, and then the decommission.
+    await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, injection) for s in servers])
+    await rf_change
+    await decommission
+
+    await check_system_schema_keyspaces(manager, "ks", {'dc1': ['rack1a'], 'dc2': ['rack2a']}, None)
+    tablets = await get_all_tablet_replicas(manager, servers[0], "ks", "t")
+    assert {rack_of_host[host] for tablet in tablets for host, _ in tablet.replicas} == {"rack1a", "rack2a"}
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting a 0->N RF increase (adding a new DC)."""
