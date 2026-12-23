@@ -369,6 +369,14 @@ is different, or can be configured in Alternator:
   this limit defaults to 100 but can be changed with 
   the `alternator_max_items_in_batch_write` configuration parameter.
 
+* DynamoDB limits each BatchGetItem request to 100 items. Alternator does not
+  have this limit. As in DynamoDB, a BatchGetItem response has up to 16 MB of
+  items, and the other keys are returned in `UnprocessedKeys`. Applications
+  must check `UnprocessedKeys` and request those keys again. Earlier versions
+  of Alternator returned all the items in one response, whatever their size.
+  An item counts with its full size, also when only some of its attributes are
+  requested.
+
 * DynamoDB limits the name of tables, GSIs and LSIs, to 255 characters each.
   In Alternator, the limit is different:
     * A table's name is limited to 192 characters.
