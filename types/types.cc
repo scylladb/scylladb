@@ -3820,6 +3820,10 @@ bytes_ostream serialize_for_cql(const abstract_type& type, collection_mutation_v
     ));
 }
 
+bool is_sent_with_collection_timestamps(const abstract_type& type) {
+    return type.is_multi_cell() && !type.is_list();
+}
+
 bytes_ostream serialize_for_cql_with_timestamps(const abstract_type& type, collection_mutation_view v) {
     throwing_assert(type.is_multi_cell());
 
