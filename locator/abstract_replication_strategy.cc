@@ -521,7 +521,7 @@ future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_r
     }
 
     auto rf = rs->get_replication_factor(*tmptr);
-    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), std::move(replication_map),
+    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), make_lw_shared<const locator::replication_map>(std::move(replication_map)),
         std::move(pending_endpoints), std::move(read_endpoints), std::move(dirty_endpoints), rf);
 }
 
@@ -531,7 +531,7 @@ future<mutable_static_effective_replication_map_ptr> vnode_effective_replication
     ring_mapping read_endpoints;
     std::unordered_set<locator::host_id> dirty_endpoints;
 
-    for (auto& i : _replication_map) {
+    for (auto& i : *_replication_map) {
         replication_map.emplace(i.first, i.second);
         co_await coroutine::maybe_yield();
     }
@@ -549,7 +549,7 @@ future<mutable_static_effective_replication_map_ptr> vnode_effective_replication
     // no need to yield while copying since this is bound by nodes, not vnodes
     dirty_endpoints = _dirty_endpoints;
 
-    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), std::move(replication_map),
+    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), make_lw_shared<const locator::replication_map>(std::move(replication_map)),
         std::move(pending_endpoints), std::move(read_endpoints), std::move(dirty_endpoints), _replication_factor);
 }
 
@@ -559,8 +559,8 @@ host_id_vector_replica_set vnode_effective_replication_map::do_get_replicas(cons
     const token& key_token = _rs->natural_endpoints_depend_on_token()
         ? (is_vnode ? tok : _tmptr->first_token(tok))
         : default_replication_map_key;
-    const auto it = _replication_map.find(key_token);
-    if (it == _replication_map.end()) {
+    const auto it = _replication_map->find(key_token);
+    if (it == _replication_map->end()) {
         on_internal_error(rslogger, format("Token {} not found in replication map: natural_endpoints_depend_on_token={} token={} vnode_token={}",
                 key_token, _rs->natural_endpoints_depend_on_token(), tok, _tmptr->first_token(tok)));
     }
