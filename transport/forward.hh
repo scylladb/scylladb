@@ -25,8 +25,9 @@ struct forward_cql_execute_request {
     cql3::dialect dialect;
     service::forwarded_client_state client_state;
     std::optional<tracing::trace_info> trace_info;
-    cql3::computed_function_values cached_fn_calls;
+    std::unordered_map<uint8_t, bytes_opt> cached_fn_calls;
     std::optional<db_clock::time_point> deadline;
+    cql3::computed_function_values batch_cached_fn_calls;
 };
 
 enum class forward_cql_status : uint8_t {

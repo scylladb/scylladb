@@ -1082,6 +1082,44 @@ async def test_forward_cql_prepare_exception_passthrough(manager: ScyllaClusterM
         await manager.api.message_injection(forwarder.ip_addr, "group0_state_machine::block_apply")
 
 
+@pytest.mark.parametrize("opcode", ['QUERY', 'BATCH'])
+async def test_forwarded_write_keeps_its_partition_key(manager: ScyllaClusterManager, opcode: str):
+    """
+    A write whose partition key is computed by currentTimestamp() keeps its key when it is forwarded
+    to the leader of the key's tablet. The leader of a BATCH request computed another key, so it often
+    redirected the request to the leader of another tablet (SCYLLADB-7575).
+    """
+    # With RF=1, all tablets of a keyspace are in one rack, so both nodes must share it
+    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, property_file={'dc': 'dc1', 'rack': 'rack1'})
+    await manager.disable_tablet_balancing()
+    (cql, hosts) = await manager.get_ready_cql(servers)
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                                          " AND tablets = {'initial': 16} AND consistency = 'global'") as ks:
+        async with new_test_table(manager, ks, "pk timestamp, ck int, PRIMARY KEY (pk, ck)") as table:
+            await read_barrier(manager.api, servers[1].ip_addr)
+            inserts = [SimpleStatement(f"INSERT INTO {table} (pk, ck) VALUES (currentTimestamp(), {ck})",
+                                       consistency_level=ConsistencyLevel.QUORUM) for ck in range(2)]
+            statement = inserts[0]
+            if opcode == 'BATCH':
+                statement = BatchStatement(consistency_level=ConsistencyLevel.QUORUM)
+                statement.add_all(inserts, [None] * len(inserts))
+
+            async def forwarded(result: str) -> int:
+                metrics = await manager.metrics.query(servers[0].ip_addr)
+                return metrics.get(f'scylla_transport_requests_forwarded_{result}') or 0
+            successful_before, redirected_before, failed_before = [await forwarded(r) for r in ('successfully', 'redirected', 'failed')]
+            for _ in range(40):
+                try:
+                    await cql.run_async(statement, host=hosts[0])
+                except InvalidRequest as e:
+                    # The two timestamps may differ, but then the batch is rejected before it is forwarded
+                    assert opcode == 'BATCH' and "must target the same partition" in str(e)
+            # Make sure that the test exercised forwarding
+            assert await forwarded('successfully') > successful_before
+            assert await forwarded('redirected') == redirected_before
+            assert await forwarded('failed') == failed_before
+
+
 @pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
 @pytest.mark.parametrize("opcode", ['QUERY', 'EXECUTE', 'BATCH'])
 async def test_forwarded_write_keeps_its_deadline(manager: ScyllaClusterManager, scale_timeout, opcode: str):

@@ -34,7 +34,9 @@ extern const cql_config default_cql_config;
 
 class column_specification;
 
-using computed_function_values = std::unordered_map<uint8_t, bytes_opt>;
+// The low 8 bits of a key are the function_call's lwt_cache_id. For a BATCH request, whose statements
+// are prepared separately so their ids collide, the higher bits are the index of the statement.
+using computed_function_values = std::unordered_map<uint32_t, bytes_opt>;
 
 using unset_bind_variable_vector = utils::small_vector<bool, 16>;
 
