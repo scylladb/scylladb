@@ -34,6 +34,8 @@ cfg = {
     # The default clamps every tablet of a test to 51 MiB, so they would all look the same size.
     'minimal_tablet_size_for_balancing': 1024,
     'enable_keyspace_column_family_metrics': True,
+    # The balancer spreads the tablets of all tables together, so keep the system keyspaces on vnodes.
+    'tablets_mode_for_new_keyspaces': 'disabled',
 }
 
 
@@ -151,7 +153,7 @@ async def test_tablet_split_trigger_by_size(manager: ScyllaClusterManager):
         # visible to tablet load stats.
         await manager.api.keyspace_flush(servers[0].ip_addr, ks, "test")
 
-        await s0_log.wait_for('Detected tablet split for table', from_mark=s0_mark, timeout=60)
+        await s0_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s0_mark, timeout=60)
 
         # Verify all data is accessible after the split
         for i in range(key_count):
@@ -165,7 +167,7 @@ async def test_tablet_split_trigger_by_size(manager: ScyllaClusterManager):
         for i in range(1, key_count):
             await cql.run_async(f"DELETE FROM {ks}.test WHERE pk = {i}")
         await manager.api.keyspace_flush(servers[0].ip_addr, ks, "test")
-        await s0_log.wait_for('Detected tablet merge for table', from_mark=s0_mark, timeout=60)
+        await s0_log.wait_for(f'Detected tablet merge for table {ks}.test', from_mark=s0_mark, timeout=60)
         assert await get_tablet_count(manager, servers[0], ks, 'test') == 1
 
         # The merge came from the live records alone: no segment was compacted.

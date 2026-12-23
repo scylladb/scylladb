@@ -1676,7 +1676,10 @@ async def test_alternator_mtls(manager: ScyllaClusterManager, tmp_path):
             '--alternator-encryption-options', 'keyfile=conf/scylla.key',
             '--alternator-encryption-options', 'require_client_auth=true',
             '--alternator-encryption-options', f'truststore={tmp_path}/ca.crt',
-        ])
+        ],
+        # The CQL session of the test is anonymous and may not read the tables which the
+        # cluster manager needs to look at the system keyspaces; one node needs no change of them.
+        manage_system_keyspaces=False)
     url = f"https://{servers[0].ip_addr}:8043"
 
     # Helper: create a boto3 Alternator connection for mTLS.
@@ -2057,7 +2060,10 @@ async def test_alternator_mtls_san(manager: ScyllaClusterManager, tmp_path):
             '--alternator-encryption-options', 'keyfile=conf/scylla.key',
             '--alternator-encryption-options', 'require_client_auth=true',
             '--alternator-encryption-options', f'truststore={tmp_path}/ca.crt',
-        ])
+        ],
+        # The CQL session of the test is anonymous and may not read the tables which the
+        # cluster manager needs to look at the system keyspaces; one node needs no change of them.
+        manage_system_keyspaces=False)
     url = f"https://{servers[0].ip_addr}:8043"
 
     def get_alternator_mtls(cert_name):

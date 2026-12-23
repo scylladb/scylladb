@@ -39,15 +39,20 @@ async def test_sole_voter_loads_table_from_uncommitted_log_tail(manager: ScyllaC
     or has a non-voter beside it: a two-node cluster keeps a single voter,
     and that variant tells a sole voter from a sole member.
     """
-    servers = [await manager.server_add()]
+    # The test needs its CREATE TABLE to be the next group 0 command after the injection is enabled, so
+    # keep the system keyspaces on vnodes: the load balancer resizes and moves their tablets when nodes
+    # are added.
+    config = {'tablets_mode_for_new_keyspaces': 'disabled'}
+    servers = [await manager.server_add(config=config)]
     if with_non_voter:
-        servers.append(await manager.server_add())
+        servers.append(await manager.server_add(config=config))
     voters = [host_id for host_id, can_vote in await get_current_group0_config(manager, servers[0]) if can_vote]
     assert len(voters) == 1, f"expected a sole voter, got {voters}"
     [srv] = [s for s in servers if str(await manager.get_host_id(s.server_id)) == voters[0]]
 
     cql, [host] = await manager.get_ready_cql([srv])
-    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}", host=host)
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                        " AND tablets = {'enabled': true}", host=host)
 
     logger.info("Killing the voter with the CREATE TABLE entry in the log, past the persisted commit index")
     await manager.api.enable_injection(srv.ip_addr, INJECTION, one_shot=False)

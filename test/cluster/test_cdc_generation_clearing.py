@@ -30,6 +30,9 @@ async def test_cdc_generation_clearing(manager: ScyllaClusterManager):
     logger.info("Bootstrapping first node")
     servers = [await manager.server_add(cmdline=['--logger-log-level', 'storage_service=trace:raft_topology=trace'],
                                         config={'error_injections_at_startup': ['increase_cdc_generation_leeway']})]
+    # The load balancer splits and moves the tablets of the system keyspaces as nodes join, and each
+    # step changes system.topology, which the consistency checks below read from one node after another.
+    await manager.disable_tablet_balancing()
 
     log_file1 = await manager.server_open_log(servers[0].server_id)
     mark: Optional[int] = None
@@ -98,6 +101,8 @@ async def test_unpublished_cdc_generations_arent_cleared(manager: ScyllaClusterM
     servers = await manager.servers_add(1, config={
         'error_injections_at_startup': ['clean_obsolete_cdc_generations_change_ts_ub']
     })
+    # See test_cdc_generation_clearing.
+    await manager.disable_tablet_balancing()
 
     cql = manager.get_cql()
     logger.info("Waiting for driver")

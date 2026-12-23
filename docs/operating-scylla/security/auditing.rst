@@ -339,6 +339,10 @@ For example:
    * By default every DC will contain 3 audit replicas. If a new DC is added, in order for it to also contain audit replicas, audit's schema has to be manually altered.
    * CL for writes is still equal to ``1``, which implies that reading audit rows with CL=Quorum may fail, which is especially true for clusters with less than 3 nodes.
 
+.. note:: Where new keyspaces use tablets by default, the ``audit`` keyspace is created on tablets with a
+   single replica instead, and you extend it to every rack with ``ALTER KEYSPACE``. See
+   :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
+
 **Procedure**
 
 #. Set the ``audit`` parameter in the ``scylla.yaml`` file to ``table``.

@@ -49,7 +49,8 @@ from test.pylib.driver_utils import control_connection_query_fallback_options, s
 from test.pylib.host_registry import Host, HostRegistry
 from test.pylib.internal_types import ServerNum, IPAddress, HostID, ServerInfo, ServerUpState, SeastarIOMetricName
 from test.pylib.log_browsing import ScyllaLogFile
-from test.pylib.rest_client import HTTPError, ScyllaMetricsClient, ScyllaRESTAPIClient
+from test.pylib.rest_client import HTTPError, ScyllaMetricsClient, ScyllaRESTAPIClient, read_barrier
+from test.pylib.system_keyspaces import extend_system_keyspaces, shrink_system_keyspaces
 from test.pylib.scylla_server import (
     SCYLLA_CMDLINE_OPTIONS,
     ScyllaServer,
@@ -262,6 +263,14 @@ class ScyllaCluster:
         self.exclusive_clusters: list[CassandraCluster] = []
         self.ignore_log_patterns: list[str] = []  # patterns to ignore in server logs when checking for errors
         self.ignore_cores_log_patterns: list[str] = []  # patterns to ignore in server logs when checking for core files
+        # Whether the cluster keeps the system keyspaces which start on tablets with a single replica
+        # (audit, system_traces) replicated to every rack, as an operator is expected to: it extends
+        # them after starting nodes and shrinks them before removing a rack's last node. Tests which
+        # block RF changes or tablet migrations turn it off, or pass manage_system_keyspaces=False.
+        self.manage_system_keyspaces: bool = True
+        # Servers added with start=False which have not started yet. Only the first start of a
+        # server can bring a new rack, so server_start() extends the system keyspaces only for these.
+        self._never_started: set[ServerNum] = set()
 
         # The cluster's own loop, claimed by run_in_thread(): its operations
         # run there (see cluster_op), whichever loop or thread they are
@@ -550,6 +559,7 @@ class ScyllaCluster:
                 self.running[server.server_id] = server
             else:
                 self.stopped[server.server_id] = server
+                self._never_started.add(server.server_id)
             self.logger.info("Cluster %s added %s", self, server)
 
         return server.server_info()
@@ -1392,7 +1402,8 @@ class ScyllaCluster:
                            cmdline_options_override: list[str] | None = None,
                            append_env_override: dict[str, str] | None = None,
                            auth_provider: dict[str, str] | None = None,
-                           replace_cmdline_options: bool = False) -> None:
+                           replace_cmdline_options: bool = False,
+                           manage_system_keyspaces: bool = True) -> None:
         """Start specified server.
 
         When expected_error is None, waits until Scylla reports that all
@@ -1416,6 +1427,13 @@ class ScyllaCluster:
         `append_env_override` replaces the server's environment.
 
         If `expected_crash` is True, ignore cores and backtraces related to `expected_error`.
+
+        When this is the first start of a server added with start=False and the driver is connected
+        (connect_driver), the system keyspaces on tablets are then extended to its rack, as in
+        servers_add(). Without the driver they are not, and the next server which is added or first
+        started with it extends them to every rack they miss. A restart does not extend them: it
+        cannot bring a new rack, and it may follow a restart of the whole cluster, when the driver
+        has no connection yet and the ALTER KEYSPACE would wait for the nodes which are still down.
         """
         if expected_error is not None:
             self.ignore_log_patterns.append(re.escape(expected_error))
@@ -1436,6 +1454,7 @@ class ScyllaCluster:
                 auth_provider=auth_provider,
                 replace_cmdline_options=replace_cmdline_options,
             )
+        first_start = expected_error is None and server_id in self._never_started
         await self.server_sees_others(server_id, wait_others, interval = wait_interval)
         await self._server_seen_live_by(server_id, seen_by, interval=wait_interval)
         if expected_error is None and connect_driver:
@@ -1443,6 +1462,11 @@ class ScyllaCluster:
                 self._driver_update()
             else:
                 await self.driver_connect()
+            if first_start and self.manage_system_keyspaces and manage_system_keyspaces:
+                await self.extend_system_keyspaces()
+        # Only now, so that a start which follows a failure of a step above still extends the system keyspaces.
+        if first_start:
+            self._never_started.discard(server_id)
 
     async def server_restart(self,
                              server_id: ServerNum,
@@ -1522,6 +1546,52 @@ class ScyllaCluster:
                 ignored_ips.append(ignored_server.ip_addr)
         return ignored_ips
 
+    async def _system_keyspaces_barrier(self) -> None:
+        """Best effort: makes the running servers see the latest topology and schema. A server
+        which cannot do it soon (paused, or without a group0 majority) is skipped."""
+        async def barrier(ip: IPAddress) -> None:
+            try:
+                async with asyncio.timeout(10):
+                    await read_barrier(self.api, ip, timeout=5)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                self.logger.info("Read barrier on %s for the system keyspaces failed: %s", ip, exc)
+        await gather_safely(*(barrier(s.ip_addr) for s in self._running_server_infos()))
+
+    async def extend_system_keyspaces(self) -> None:
+        """Extend the system keyspaces on tablets to every token-owning rack, see test/pylib/system_keyspaces.py."""
+        if self.cql:
+            await extend_system_keyspaces(self.cql, self._system_keyspaces_barrier)
+
+    async def _shrink_system_keyspaces(self, server_id: ServerNum, initiator_id: ServerNum | None = None,
+                                       ignore_dead: list[IPAddress | HostID] | None = None) -> None:
+        """Shrink the system keyspaces on tablets off the rack of the server, if it is the rack's
+        last token-owning node. For a removenode, pass the initiator and the ignored dead nodes:
+        the ignored nodes do not count as token owners of the rack, the statements go to the
+        initiator, and the removed and the ignored nodes are marked as excluded first, because an
+        RF change of a tablets keyspace waits for every node which is not."""
+        if not self.cql or not self.manage_system_keyspaces:
+            return
+        info = self.servers[server_id].server_info()
+        host_id = await self.get_host_id(server_id)
+        ignored: list[HostID] = []
+        for dead in ignore_dead or []:
+            # See _get_ignored_ip_addresses() for the way IP addresses and host IDs are told apart.
+            if '.' in dead:
+                ignored_server = next(s for s in await self.all_servers() if s.ip_addr == dead)
+                ignored.append(await self.get_host_id(ignored_server.server_id))
+            else:
+                ignored.append(cast(HostID, dead))
+        host = None
+        exclude = None
+        if initiator_id is not None:
+            initiator_ip = self.servers[initiator_id].ip_addr
+            host = next((h for h in self.cql.cluster.metadata.all_hosts() if h.address == initiator_ip), None)
+
+            async def exclude() -> None:
+                await self.api.exclude_node(initiator_ip, [host_id, *ignored])
+        await shrink_system_keyspaces(self.cql, self._system_keyspaces_barrier, host_id, info.datacenter, info.rack,
+                                      ignored_dead=ignored, host=host, before_alter=exclude)
+
     async def server_add(self,
                          replace_cfg: ReplaceConfig | None = None,
                          cmdline: list[str] | None = None,
@@ -1536,7 +1606,8 @@ class ScyllaCluster:
                          expected_server_up_state: ServerUpState = ServerUpState.SERVING,
                          connect_driver: bool = True,
                          launcher: list[str] | None = None,
-                         driver_connect_opts: dict[str, Any] | None = None) -> ServerInfo:
+                         driver_connect_opts: dict[str, Any] | None = None,
+                         manage_system_keyspaces: bool = True) -> ServerInfo:
         """Add a new server: servers_add() with one server.
 
         When start=True and expected_error is None, waits until Scylla reports
@@ -1552,6 +1623,9 @@ class ScyllaCluster:
         on every start, e.g. to run it in another namespace. It must exec the
         executable rather than fork it. By default the executable is started
         directly.
+
+        manage_system_keyspaces=False keeps the system keyspaces from being extended to the
+        server's rack, see manage_system_keyspaces of the cluster.
         """
         [s_info] = await self.servers_add(
             servers_num=1,
@@ -1569,6 +1643,7 @@ class ScyllaCluster:
             expected_server_up_state=expected_server_up_state,
             connect_driver=connect_driver,
             launcher=launcher,
+            manage_system_keyspaces=manage_system_keyspaces,
         )
         return s_info
 
@@ -1588,7 +1663,8 @@ class ScyllaCluster:
                           timeout: float | None = ScyllaServer.TOPOLOGY_TIMEOUT,
                           expected_server_up_state: ServerUpState = ServerUpState.SERVING,
                           connect_driver: bool = True,
-                          launcher: list[str] | None = None) -> list[ServerInfo]:
+                          launcher: list[str] | None = None,
+                          manage_system_keyspaces: bool = True) -> list[ServerInfo]:
         """Add new servers concurrently.
 
         When start=True and expected_error is None, waits until Scylla reports
@@ -1600,6 +1676,10 @@ class ScyllaCluster:
         as in server_add(); replace_cfg needs servers_num=1.  timeout is per
         server: the whole call may take timeout * servers_num, and None means
         no limit.
+
+        Once the servers have started, the system keyspaces on tablets are extended to their racks
+        with ALTER KEYSPACE, and the call returns when that is done; see manage_system_keyspaces of
+        the cluster.
 
         This function can be called only if the cluster uses consistent topology changes, which support
         concurrent bootstraps. If your test does not fulfill this condition, and you want to add multiple
@@ -1667,6 +1747,8 @@ class ScyllaCluster:
                 self._driver_update()
             elif start:
                 await self.driver_connect(**(driver_connect_opts or {}))
+            if start and self.manage_system_keyspaces and manage_system_keyspaces:
+                await self.extend_system_keyspaces()
         return s_infos
 
     async def remove_node(self,
@@ -1676,7 +1758,10 @@ class ScyllaCluster:
                           expected_error: str | None = None,
                           wait_dead: bool = True,
                           timeout: float | None = ScyllaServer.TOPOLOGY_TIMEOUT) -> None:
-        """Invoke remove node Scylla REST API for a specified server."""
+        """Invoke remove node Scylla REST API for a specified server.
+
+        If the server is the last token-owning node of its rack, the system keyspaces on tablets
+        are first shrunk off the rack, see manage_system_keyspaces of the cluster."""
 
         ignore_dead = ignore_dead or []
         if expected_error is not None:
@@ -1694,6 +1779,8 @@ class ScyllaCluster:
             await gather_safely(*(self.others_not_see_server(ip) for ip in dead_ips))
 
         async with asyncio.timeout(timeout):
+            if expected_error is None:
+                await self._shrink_system_keyspaces(server_id, initiator_id, ignore_dead)
             await self._remove_node(
                 initiator_id, server_id, ignore_dead=ignore_dead, expected_error=expected_error,
             )
@@ -1703,12 +1790,17 @@ class ScyllaCluster:
                                 server_id: ServerNum,
                                 expected_error: str | None = None,
                                 timeout: float | None = ScyllaServer.TOPOLOGY_TIMEOUT) -> None:
-        """Tell a node to decommission with Scylla REST API."""
+        """Tell a node to decommission with Scylla REST API.
+
+        If the server is the last token-owning node of its rack, the system keyspaces on tablets
+        are first shrunk off the rack, see manage_system_keyspaces of the cluster."""
 
         if expected_error is not None:
             self.ignore_log_patterns.append(re.escape(expected_error))
 
         async with asyncio.timeout(timeout):
+            if expected_error is None:
+                await self._shrink_system_keyspaces(server_id)
             await self._decommission_node(server_id, expected_error=expected_error)
         self._driver_update()
 

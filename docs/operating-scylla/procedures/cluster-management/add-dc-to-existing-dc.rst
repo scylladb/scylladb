@@ -162,6 +162,10 @@ Add New DC
    * System: ``system_distributed``, ``system_traces``, for example, replicate the data to three nodes in the new DC.
    * ``audit`` - if enabled - replicate the data to three nodes in the new DC.
 
+   Where ``audit`` and ``system_traces`` use tablets, alter them first, adding the racks of the new DC
+   one per statement, and then the user keyspaces. See
+   :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
+
    For example:
 
    Before

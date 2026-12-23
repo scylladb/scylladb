@@ -12,6 +12,7 @@
 #include "utils/error_injection.hh"
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
+#include <ranges>
 #include "table_helper.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/statements/create_table_statement.hh"
@@ -20,6 +21,9 @@
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "transport/messages/result_message.hh"
+#include "locator/tablets.hh"
+#include "db/config.hh"
+#include "gms/feature_service.hh"
 
 static logging::logger tlogger("table_helper");
 
@@ -192,7 +196,8 @@ future<> table_helper::insert(cql3::query_processor& qp, service::migration_mana
 }
 
 future<> table_helper::setup_keyspace(cql3::query_processor& qp, service::migration_manager& mm, std::string_view keyspace_name, sstring replication_strategy_name,
-                                      sstring replication_factor, service::query_state& qs, std::vector<table_helper*> tables) {
+                                      sstring replication_factor, service::query_state& qs, std::vector<table_helper*> tables, std::optional<unsigned int> initial_tablets,
+                                      std::optional<db::tablet_options> per_table_tablet_options) {
     if (this_shard_id() != 0) {
         co_return;
     }
@@ -219,14 +224,34 @@ future<> table_helper::setup_keyspace(cql3::query_processor& qp, service::migrat
 
         if (!db.has_keyspace(keyspace_name)) {
             locator::replication_strategy_config_options opts;
-            if (replication_strategy_name == "org.apache.cassandra.locator.NetworkTopologyStrategy") {
+            if (initial_tablets) {
+                // A tablets keyspace starts with a single replica, in the rack of the node
+                // which creates it, or in the first rack which can host a replica if this
+                // node cannot (a zero-token node). The operator adds the other racks with
+                // ALTER KEYSPACE. `replication_factor` applies to vnodes.
+                auto tmptr = qp.proxy().get_token_metadata_ptr();
+                const auto& local = tmptr->get_topology().get_location();
+                if (std::ranges::contains(locator::get_allowed_racks(*tmptr, local.dc), local.rack)) {
+                    opts[local.dc] = locator::rack_list{local.rack};
+                } else {
+                    for (const auto& dc : tmptr->get_datacenter_racks_token_owners() | std::views::keys) {
+                        if (auto racks = locator::get_allowed_racks(*tmptr, dc); !racks.empty()) {
+                            opts[dc] = locator::rack_list{racks.front()};
+                            break;
+                        }
+                    }
+                }
+                if (opts.empty()) {
+                    throw std::runtime_error(seastar::format("Cannot create keyspace {}: no rack can host a tablet replica", keyspace_name));
+                }
+            } else if (replication_strategy_name == "org.apache.cassandra.locator.NetworkTopologyStrategy") {
                 for (const auto &dc: qp.proxy().get_token_metadata_ptr()->get_topology().get_datacenters())
                     opts[dc] = replication_factor;
             }
             else {
                 opts["replication_factor"] = replication_factor;
             }
-            auto ksm = keyspace_metadata::new_keyspace(keyspace_name, replication_strategy_name, std::move(opts), std::nullopt, std::nullopt, true);
+            auto ksm = keyspace_metadata::new_keyspace(keyspace_name, replication_strategy_name, std::move(opts), initial_tablets, std::nullopt, true);
             try {
                 co_await mm.announce(service::prepare_new_keyspace_announcement(db.real_database(), ksm, ts),
                         std::move(group0_guard), seastar::format("table_helper: create {} keyspace", keyspace_name));
@@ -245,6 +270,12 @@ future<> table_helper::setup_keyspace(cql3::query_processor& qp, service::migrat
 
         co_await coroutine::parallel_for_each(tables, [&] (auto&& table) -> future<> {
             auto schema = parse_new_cf_statement(qp, table->_create_cql);
+            // The keyspace may have been created on vnodes, by a node configured otherwise.
+            if (per_table_tablet_options && db.find_keyspace(keyspace_name).metadata()->uses_tablets()) {
+                schema_builder builder{schema};
+                builder.set_tablet_options(per_table_tablet_options->to_map());
+                schema = builder.build();
+            }
             if (!db.has_schema(schema->ks_name(), schema->cf_name())) {
                 co_return co_await service::prepare_new_column_family_announcement(table_mutations, qp.proxy(), *ksm, schema, ts);
             }
@@ -261,4 +292,24 @@ future<> table_helper::setup_keyspace(cql3::query_processor& qp, service::migrat
             tlogger.info("Concurrent operation is detected while creating tables for {} keyspace, retrying.", keyspace_name);
         }
     }
+}
+
+future<> table_helper::setup_rack_list_system_keyspace(cql3::query_processor& qp, service::migration_manager& mm, std::string_view keyspace_name,
+                                                       sstring vnode_strategy, unsigned vnode_rf, service::query_state& qs, std::vector<table_helper*> tables) {
+    const auto& feat = qp.db().features();
+    const bool wants_tablets = qp.db().get_config().enable_tablets_by_default();
+    if (!wants_tablets || !feat.tablets || !feat.rack_list_rf) {
+        // Once per node: system_traces is set up on every shard.
+        if (wants_tablets && this_shard_id() == 0 && !qp.db().has_keyspace(keyspace_name)) {
+            tlogger.warn("Creating keyspace {} on vnodes: the cluster features it needs on tablets are not all enabled yet "
+                         "(upgrade in progress?). The keyspace stays on vnodes once created.", keyspace_name);
+        }
+        return setup_keyspace(qp, mm, keyspace_name, std::move(vnode_strategy), std::to_string(vnode_rf), qs, std::move(tables));
+    }
+    // A small table which is not on the hot path needs few tablets; a high count would take
+    // up the per-shard tablet budget of the tables which need it.
+    db::tablet_options options;
+    options.min_per_shard_tablet_count = 1;
+    return setup_keyspace(qp, mm, keyspace_name, "org.apache.cassandra.locator.NetworkTopologyStrategy", std::to_string(vnode_rf), qs,
+            std::move(tables), 0, std::move(options));
 }

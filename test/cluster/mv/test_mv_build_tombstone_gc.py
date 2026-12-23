@@ -240,7 +240,10 @@ async def test_view_build_suspends_tombstone_gc_before_state_reload(manager: Scy
     view building state, in one group0 command. The view replica is held between
     the two, so the view exists there while the state of its build is not loaded.
     """
-    base_node, view_node = await manager.servers_add(2)
+    # The pause is taken by the first group 0 command which the view replica applies, and that has to
+    # be the CREATE MATERIALIZED VIEW. Keep the system keyspaces on vnodes: the load balancer resizes
+    # and moves their tablets when nodes are added, and each step of that is a group 0 command.
+    base_node, view_node = await manager.servers_add(2, config={'tablets_mode_for_new_keyspaces': 'disabled'})
     cql, hosts = await manager.get_ready_cql([base_node, view_node])
     base_host = next(h for h in hosts if h.address == base_node.ip_addr)
     view_host = next(h for h in hosts if h.address == view_node.ip_addr)

@@ -16,6 +16,10 @@ Tracing is a ScyllaDB tool meant to help debugging and analyzing internal flows 
 
           Such configuration will speed up reads and writes (if combined with a reasonable consistency level, such as ONE or LOCAL_ONE).
 
+          This advice applies where ``system_traces`` uses vnodes. Where new keyspaces use tablets by default,
+          ``system_traces`` is created on tablets with a single replica, and you extend it to every rack with
+          ``ALTER KEYSPACE``, see :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
+
 User Defined CQL Query Tracing 
 ..............................
 

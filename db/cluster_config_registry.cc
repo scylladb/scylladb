@@ -67,6 +67,7 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Declared here so that the options below may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
+config_value parse_system_keyspace_rack_check(std::string_view value);
 config_value parse_object_storage_endpoints(std::string_view value);
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
 
@@ -250,6 +251,18 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    // What CREATE and ALTER KEYSPACE do when a keyspace on tablets would start replicating to a
+    // rack the system keyspaces on tablets do not, see service/rack_list_system_keyspaces.hh.
+    option{
+        .name = option_name::system_keyspace_rack_check,
+        .description = "What CREATE and ALTER KEYSPACE do when a user keyspace on tablets would start replicating to a rack which the system keyspaces "
+                "on tablets (audit, system_traces) do not replicate to, or when an ALTER KEYSPACE of a system keyspace would remove "
+                "such a rack: 'warn' executes the statement and returns a warning, 'error' rejects it",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("warn"),
+        .custom_parser = parse_system_keyspace_rack_check,
+        .custom_expected_description = "'warn' or 'error'",
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
@@ -429,6 +442,13 @@ config_value parse_auto_scrub_period_seconds(std::string_view value) {
 config_value parse_compaction_controller(std::string_view value) {
     if (value != "backlog_proportional" && value != "rate_matching") {
         throw marshal_exception("expected 'backlog_proportional' or 'rate_matching'");
+    }
+    return value;
+}
+
+config_value parse_system_keyspace_rack_check(std::string_view value) {
+    if (value != "warn" && value != "error") {
+        throw marshal_exception("expected 'warn' or 'error'");
     }
     return value;
 }

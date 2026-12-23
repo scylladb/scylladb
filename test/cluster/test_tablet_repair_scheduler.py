@@ -526,7 +526,8 @@ async def resume_paused_repairs(manager: ScyllaClusterManager, servers: list[Ser
 async def pause_repairs_and_start_auto_repair(manager: ScyllaClusterManager, tm: TaskManagerClient, servers: list[ServerInfo], ks: str, injection: str):
     """Pause tablet repairs with the injection, turn on auto repair with a one second threshold and wait for an auto repair to be in progress."""
     await inject_error_on(manager, injection, servers)
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=True, auto_repair_threshold=1)
+    # Per table, so that auto repairs of the system keyspaces on tablets do not take the paused repair slots.
+    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=True, auto_repair_threshold=1, config_per_table=True)
     while not await list_auto_repair_tasks(tm, servers[0], ks):
         await asyncio.sleep(0.1)
 
@@ -584,7 +585,7 @@ async def test_tablet_user_repair_waits_for_auto_repair(manager: ScyllaClusterMa
         kinds = ["auto" if auto_finished.search(line) else "user" for line in lines]
         assert "user" in kinds, f"no user repair of tablet {gid} was initiated"
         assert "auto" in kinds and kinds.index("auto") < kinds.index("user"), f"{gid}: {lines}"
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
+    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1, config_per_table=True)
     await inject_error_off(manager, injection, servers)
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -624,7 +625,7 @@ async def test_tablet_user_repair_pending_abort(manager: ScyllaClusterManager):
         return False
     while not await auto_repair_finished():
         await asyncio.sleep(0.1)
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
+    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1, config_per_table=True)
     await inject_error_off(manager, injection, servers)
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -660,7 +661,7 @@ async def test_tablet_user_repair_await_completion_split(manager: ScyllaClusterM
 
     mark = await logs[0].mark()
     await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': {2 * nr_tablets}}}")
-    await logs[0].wait_for("Detected tablet split for table", from_mark=mark)
+    await logs[0].wait_for(f"Detected tablet split for table {ks}.test", from_mark=mark)
     await read_barrier(manager.api, servers[0].ip_addr)
     assert len(await load_tablet_pending_repair_requests(cql, hosts[0], table_id)) == 2 * nr_tablets
 
@@ -735,7 +736,11 @@ async def check_has_repair_time(cql, hosts, table_id, timeout = 300):
 
 async def test_tablet_auto_repair_cfg_enable(manager: ScyllaClusterManager):
     cmdline = ["--auto-repair-enabled-default", "1",  "--auto-repair-threshold-default-in-seconds", "1"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
+    # Auto repair is on for every table from the start. With the system keyspaces on tablets their tablets
+    # are repaired every second too, and an ALTER KEYSPACE which changes replication returns only when the
+    # topology is idle, so keep the system keyspaces on vnodes.
+    config = {'tablets_mode_for_new_keyspaces': 'disabled'}
+    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True, config=config)
     # Check repair is executed
     await check_has_repair_time(cql, hosts[0:1], table_id)
 
