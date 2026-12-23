@@ -41,6 +41,8 @@ public:
     execute(query_processor&, service::query_state&, const query_options&, std::optional<service::group0_guard> guard) const override;
 
     virtual sstring mask_secrets(sstring text) const override;
+
+    virtual bool may_have_secrets() const override { return true; }
 };
 
 }

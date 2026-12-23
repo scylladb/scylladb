@@ -46,6 +46,8 @@ public:
 
     virtual sstring mask_secrets(sstring text) const override;
 
+    virtual bool may_have_secrets() const override { return true; }
+
 private:
     future<> grant_permissions_to_creator(const service::client_state&, ::service::group0_batch&) const;
 };

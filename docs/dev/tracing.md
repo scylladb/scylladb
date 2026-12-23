@@ -119,7 +119,7 @@ Note that there is no guaranteed way to know when the tracing of a particular se
 * `coordinator`: address of a coordinator that received this query from a Client
 * `duration`: the total duration of this tracing session
 * `parameters`: this map contains string pairs that describe the query which may include:
-   * query string
+   * query string, with `'***'` in place of the password of a `CREATE` or `ALTER` statement for a `ROLE` or `USER`. The text of a statement which can't be parsed is not recorded, and a placeholder says so
    * consistency level
    * etc.
 * `request`: a short string describing the current query, like "Execute CQL3 query"

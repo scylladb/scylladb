@@ -9,9 +9,11 @@
 import pytest
 import re
 import time
+from datetime import datetime, timezone
 from . import rest_api
+from cassandra import ConsistencyLevel
 from cassandra.protocol import SyntaxException, InvalidRequest, Unauthorized, ConfigurationException
-from cassandra.query import BatchStatement, BatchType
+from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table, new_secondary_index
 from contextlib import contextmanager
 from test.pylib.skip_types import skip_env
@@ -1976,3 +1978,121 @@ def test_search_indexing_permissions_are_isolated(cql, test_keyspace, skip_witho
         eventually_unauthorized(lambda: bob_session.execute(f'SELECT * FROM {t2}'))
         with pytest.raises(Unauthorized, match=none_of(bob, listed2)):
             bob_session.execute(f'SELECT * FROM {t2}')
+
+# A context manager in which the slow query log records all requests.
+@contextmanager
+def log_all_queries(cql):
+    old = rest_api.get_request(cql, 'storage_service/slow_query')
+    rest_api.post_request(cql, 'storage_service/slow_query?enable=true&threshold=0')
+    try:
+        yield
+    finally:
+        rest_api.post_request(cql, f"storage_service/slow_query?enable={str(old['enable']).lower()}&threshold={old['threshold']}")
+
+# The password in a role statement must not reach the tracing tables, which
+# includes the slow query log: they record the statement's text with '***'
+# instead of the password, like the audit log does. This is checked for each
+# request that carries the text: QUERY, PREPARE, EXECUTE, and both kinds of
+# statements in a BATCH, where a role statement is an error, but is still
+# recorded. The ID of the prepared statement isn't recorded either, as it is
+# an unsalted hash of the text, from which a weak password can be guessed.
+# The text of a statement which can't be parsed isn't recorded, as Scylla can't
+# tell whether it has a password in it, and where. A placeholder is recorded.
+# Other statements are recorded as they are, even if they fail.
+# This test is slow - it takes a few seconds - because Scylla writes tracing
+# records to the tables only every two seconds.
+# Scylla-only because it uses Scylla's slow query log and REST API.
+# Reproduces SCYLLADB-6677.
+def test_traced_role_password_is_masked(cql, scylla_only):
+    role = unique_name()
+    user = unique_name()
+    secret = 'secret_' + unique_name()
+    QUERY = 'Execute CQL3 query'
+    PREPARE = 'Preparing CQL3 query'
+    EXECUTE = 'Execute CQL3 prepared query'
+    BATCH = 'Execute batch of CQL3 queries'
+    expected = set() # The (request, text) pairs which should be recorded
+    PLACEHOLDER = "<not recorded: the statement can't be parsed>"
+    unparsed = []    # The ids of the traces of statements which can't be parsed
+    unparsed_prepares = 0 # A PREPARE doesn't return the id of its trace, so they are counted
+    start = datetime.now(timezone.utc).replace(tzinfo=None)
+    # Return the given statement with a password in place of its {}, after
+    # noting that it should be recorded, masked, for each of the requests.
+    def expect(requests, statement, password=secret):
+        expected.update((request, statement.format("'***'")) for request in requests)
+        return statement.format(f"'{password}'")
+    try:
+        with log_all_queries(cql):
+            cql.execute(expect([QUERY], f"CREATE ROLE {role} WITH PASSWORD = {{}}"), trace=True)
+            cql.execute(expect([QUERY], f"ALTER ROLE {role} WITH LOGIN = false AND PASSWORD = {{}}"), trace=True)
+            cql.execute(expect([QUERY], f"CREATE USER {user} WITH PASSWORD {{}}"), trace=True)
+            cql.execute(expect([QUERY], f"ALTER USER {user} WITH PASSWORD {{}}"), trace=True)
+            with pytest.raises(InvalidRequest, match='already exists'):
+                cql.execute(expect([QUERY], f"CREATE ROLE {role} WITH HASHED PASSWORD = {{}}", hashed_password), trace=True)
+            prepared = cql.prepare(expect([PREPARE, EXECUTE, BATCH], f"ALTER ROLE {role} WITH PASSWORD = {{}}"))
+            prepared_id = prepared.query_id.hex()
+            cql.execute(prepared, trace=True)
+            for statement in [prepared, expect([BATCH], f"ALTER ROLE {user} WITH PASSWORD = {{}}")]:
+                batch = BatchStatement()
+                batch.add(statement)
+                with pytest.raises(InvalidRequest, match='Invalid statement in batch'):
+                    cql.execute(batch, trace=True)
+            for statement in [f"ALTER ROLE {role} WITH PASSWORD '{secret}'",
+                              f"ALTER ROLE {role} WITH PASSWORD = {secret}",
+                              f"alter role {role} with pasword = '{secret}'",
+                              f"ALTER ROEL {role} WITH PASSWORD = '{secret}'",
+                              f"ALTER ROEL {role} WITH PSSWORD = '{secret}'",
+                              f"GRANT ALL ON ALL KEYSPACES TO {role} IDENTIFIED BY '{secret}'",
+                              # The parser stops at the invalid dimension
+                              f"CREATE TABLE {role}.t (p int PRIMARY KEY, v vector<int, 0>); ALTER ROLE {role} WITH PASSWORD = '{secret}'"]:
+                future = cql.execute_async(statement, trace=True)
+                with pytest.raises((SyntaxException, InvalidRequest)):
+                    future.result()
+                unparsed += future.get_query_trace_ids()
+                with pytest.raises((SyntaxException, InvalidRequest)):
+                    cql.prepare(statement)
+                unparsed_prepares += 1
+            nonexistent = expect([QUERY, PREPARE], f"SELECT * FROM {role}.nonexistent")
+            with pytest.raises(InvalidRequest, match='does not exist'):
+                cql.execute(nonexistent, trace=True)
+            with pytest.raises(InvalidRequest, match='does not exist'):
+                cql.prepare(nonexistent)
+            # The ID is left out only for role statements
+            other = cql.prepare(expect([PREPARE, EXECUTE], "SELECT * FROM system.local"))
+            cql.execute(other, trace=True)
+        # system_traces has RF=2, so it is read with CL=ONE
+        def read(table):
+            return list(cql.execute(SimpleStatement(f'SELECT * FROM system_traces.{table}', consistency_level=ConsistencyLevel.ONE)))
+        deadline = time.time() + 60
+        while True:
+            slow, sessions, events = read('node_slow_log'), read('sessions'), read('events')
+            for row in map(str, slow + sessions + events):
+                assert secret not in row
+                assert prepared_id not in row
+                assert not (role in row and hashed_password in row)
+            slow_ids = {r.session_id for r in slow}
+            sessions = [r for r in sessions if r.session_id in slow_ids]
+            recorded = {(r.request.split(' [')[0], (r.parameters or {}).get('query')) for r in sessions}
+            placeholders = [r for r in sessions if (r.parameters or {}).get('query') == PLACEHOLDER and r.started_at >= start]
+            missing = (expected - recorded) | (set(unparsed) - {r.session_id for r in placeholders})
+            prepares_without_text = sum(r.request == PREPARE for r in placeholders)
+            if not missing and prepares_without_text >= unparsed_prepares:
+                break
+            assert time.time() < deadline, f'not found in the tracing tables: {missing}, {prepares_without_text} of {unparsed_prepares} PREPAREs'
+            time.sleep(0.1)
+        assert f"{EXECUTE} [{other.query_id.hex()}]" in {r.request for r in sessions}
+    finally:
+        cql.execute(f"DROP ROLE IF EXISTS {role}")
+        cql.execute(f"DROP ROLE IF EXISTS {user}")
+
+
+# A role statement which parses, but fails before it is prepared, is parsed again for the trace, and recorded masked.
+def test_traced_role_password_is_masked_if_not_prepared(cql, scylla_only):
+    injection = 'query_processor-parse_statement-test_failure'
+    # The one-shot injection fails only the first parse of a text with its name
+    with rest_api.scylla_inject_error(cql, injection, one_shot=True):
+        future = cql.execute_async(f"ALTER USER '{injection}' WITH PASSWORD 'secret'", trace=True)
+        with pytest.raises(SyntaxException, match=injection):
+            future.result()
+    parameters = future.get_query_trace(max_wait=60).parameters
+    assert parameters['query'] == f"ALTER USER '{injection}' WITH PASSWORD '***'"
