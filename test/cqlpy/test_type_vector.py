@@ -7,6 +7,7 @@
 
 import pytest
 from .util import new_test_table, is_scylla, unique_name
+from . import nodetool
 from cassandra.protocol import InvalidRequest, SyntaxException
 
 
@@ -86,3 +87,62 @@ def test_drop_type_used_by_dropped_vector_column(cql, test_keyspace):
             assert list(cql.execute(f'SELECT p, z FROM {table}')) == [(1, 2)]
     finally:
         cql.execute(f'DROP TYPE IF EXISTS {udt}')
+
+# Bind the given already-serialized values. The Python driver itself cannot
+# send an empty value for a type like int.
+def execute_with_raw_values(cql, stmt, values):
+    bound = cql.prepare(stmt).bind([None] * len(values))
+    bound.values = values
+    cql.execute(bound)
+
+
+# An empty element makes a vector of fixed-length elements too short, and flushing
+# such a vector wrote an unreadable sstable. Reproduces SCYLLADB-7629.
+@pytest.mark.parametrize("element_type,good,empty", [
+    ("int", "1", "blobasint(0x)"),
+    ("bigint", "1", "blobasbigint(0x)"),
+    ("float", "1", "blobasfloat(0x)"),
+    ("double", "1", "blobasdouble(0x)"),
+    ("boolean", "true", "blobasboolean(0x)"),
+    ("timestamp", "'2020-01-01'", "''"),
+    ("uuid", "50554d6e-29bb-11e5-b345-feff819cdc9f", "blobasuuid(0x)"),
+    ("frozen<vector<int, 2>>", "[1, 2]", "[1, blobasint(0x)]"),
+])
+def test_vector_empty_fixed_length_element_is_rejected(cql, test_keyspace, element_type, good, empty):
+    with new_test_table(cql, test_keyspace, f"p int primary key, v vector<{element_type}, 2>") as table:
+        cql.execute(f"INSERT INTO {table} (p, v) VALUES (0, [{good}, {good}])")
+        for vector in [f"[{good}, {empty}]", f"[{empty}, {good}]", f"[{empty}, {empty}]"]:
+            with pytest.raises(InvalidRequest, match="(?i)empty|null"):
+                cql.execute(f"INSERT INTO {table} (p, v) VALUES (1, {vector})")
+        assert [(0,)] == list(cql.execute(f"SELECT p FROM {table}"))
+
+
+# Like the previous test, but the empty element is a bound value.
+# Reproduces SCYLLADB-7629.
+def test_vector_empty_fixed_length_bound_element_is_rejected(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int primary key, v vector<int, 2>") as table:
+        stmt = f"INSERT INTO {table} (p, v) VALUES (1, [1, ?])"
+        with pytest.raises(InvalidRequest, match="(?i)empty|null"):
+            execute_with_raw_values(cql, stmt, [b""])
+        execute_with_raw_values(cql, stmt, [b"\0\0\0\2"])
+        assert [([1, 2],)] == list(cql.execute(f"SELECT v FROM {table}"))
+
+
+# Like the previous tests, but the empty element comes from INSERT JSON, where
+# an empty string is accepted as an empty float.
+# Reproduces SCYLLADB-7629.
+def test_vector_empty_fixed_length_json_element_is_rejected(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int primary key, v vector<float, 2>") as table:
+        with pytest.raises(InvalidRequest):
+            cql.execute(f"INSERT INTO {table} JSON '{{\"p\": 1, \"v\": [1, \"\"]}}'")
+        cql.execute(f"INSERT INTO {table} JSON '{{\"p\": 1, \"v\": [1, 2]}}'")
+        assert [([1, 2],)] == list(cql.execute(f"SELECT v FROM {table}"))
+
+
+# A vector whose elements have a variable length stores the length of each
+# element, so it can have empty elements, also after it is written to disk.
+def test_vector_empty_variable_length_element(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int primary key, v vector<text, 3>, w int") as table:
+        cql.execute(f"INSERT INTO {table} (p, v, w) VALUES (1, ['a', '', 'c'], 2)")
+        nodetool.flush(cql, table)
+        assert [(["a", "", "c"], 2)] == list(cql.execute(f"SELECT v, w FROM {table}"))

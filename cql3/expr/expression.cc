@@ -1679,7 +1679,7 @@ static managed_bytes reserialize_value(View value_bytes,
             for (auto& ev : element_views) {
                 elements.push_back(reserialize_value(ev, elements_type));
             }
-            return vector_type_impl::build_value_fragmented(std::move(elements), elements_type.value_length_if_fixed());
+            return vector_type_impl::build_value_fragmented(std::move(elements), vtype.value_length_if_fixed());
         });
     }
     on_internal_error(expr_logger,
