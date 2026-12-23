@@ -4161,7 +4161,7 @@ sstring data_value::to_parsable_string() const {
         || type_kind == abstract_type::kind::timestamp
     ) {
         // Put quotes on types that require it
-        return fmt::format("'{}'", *this);
+        return cql3::util::single_quote(fmt::to_string(*this));
     }
 
     // For simple types the default operator<< should work ok
