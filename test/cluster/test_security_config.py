@@ -76,3 +76,89 @@ async def test_valid_encryption_at_rest_options(manager: ScyllaClusterManager, t
     log = await manager.server_open_log(server.server_id)
     assert await log.grep('Adding system info encryption')
     assert await log.grep('Adding user info encryption')
+
+
+CERTIFICATE = {'certificate': 'conf/scylla.crt', 'keyfile': 'conf/scylla.key'}
+
+
+@pytest.mark.parametrize('config, expected_error', [
+    ({'server_encryption_options': {'internode_encryption': 'ALL', **CERTIFICATE}},
+     'invalid internode_encryption in server_encryption_options'),
+    ({'server_encryption_options': {'internode_encryption': 'all', 'require_client_auth': 'yes', **CERTIFICATE}},
+     'invalid require_client_auth in server_encryption_options'),
+    ({'client_encryption_options': {'enabled': 'yes', **CERTIFICATE}},
+     'invalid enabled in client_encryption_options'),
+    ({'client_encryption_options': {'enabled': True, 'require_client_auth': 'on', **CERTIFICATE}},
+     'invalid require_client_auth in client_encryption_options'),
+    ({'alternator_https_port': 8043, 'alternator_encryption_options': {'require_client_auth': 'yes', **CERTIFICATE}},
+     'invalid require_client_auth in alternator_encryption_options'),
+    # A key without a value made the node ignore the whole map, including "enabled".
+    ({'client_encryption_options': {'enabled': True, 'truststore': None, **CERTIFICATE}},
+     'invalid client_encryption_options'),
+    ({'client_encryption_options': {'enabled': True, 'cipher_suites': ['TLS_AES_256_GCM_SHA384'], **CERTIFICATE}},
+     'invalid client_encryption_options'),
+    ({'server_encryption_options': {'internode_encryption': 'yes', **CERTIFICATE}},
+     'invalid internode_encryption in server_encryption_options'),
+    # The TLS port also listens without internode_encryption, if there is a certificate.
+    ({'server_encryption_options': {'require_client_auth': 'on', **CERTIFICATE}},
+     'invalid require_client_auth in server_encryption_options'),
+    ({'client_encryption_options': {'enabled': 'on', **CERTIFICATE}},
+     'invalid enabled in client_encryption_options'),
+    ({'client_encryption_options': {'enabled': True, 'require_client_auth': 'required', **CERTIFICATE}},
+     'invalid require_client_auth in client_encryption_options'),
+    ({'alternator_https_port_proxy_protocol': 8043, 'alternator_encryption_options': {'require_client_auth': 'yes', **CERTIFICATE}},
+     'invalid require_client_auth in alternator_encryption_options'),
+])
+async def test_invalid_tls_option_refuses_to_start(manager: ScyllaClusterManager, config: dict[str, Any], expected_error: str) -> None:
+    """
+    Reproduces SCYLLADB-7675: the node started without the TLS protection and, except for a
+    map it can't read, logged nothing about it.
+    """
+    await manager.server_add(config=config, connect_driver=False, expected_error=f'Refusing to start with an {expected_error}')
+
+
+async def test_invalid_tls_option_on_the_command_line_refuses_to_start(manager: ScyllaClusterManager) -> None:
+    """The command line is checked too."""
+    await manager.server_add(cmdline=['--client-encryption-options', 'enabled=yes'], connect_driver=False,
+                             expected_error='Refusing to start with an invalid enabled in client_encryption_options')
+
+
+async def test_accepted_tls_option_spellings(manager: ScyllaClusterManager) -> None:
+    """The spellings that already worked as intended still start the node. An unknown key is only logged."""
+    server = await manager.server_add(config={
+        'server_encryption_options': {'internode_encryption': 'None', 'require_client_auth': 'off', **CERTIFICATE},
+        'client_encryption_options': {'enabled': False, 'require_client_auth': 'yes'},
+        'alternator_https_port': 8043,
+        'alternator_write_isolation': 'always',
+        'alternator_encryption_options': {'require_client_auth': 'Optional', 'trust_store': 'x', **CERTIFICATE},
+    })
+    log = await manager.server_open_log(server.server_id)
+    assert await log.grep('Unknown key trust_store in alternator_encryption_options is ignored')
+    assert len(await log.grep('Unknown key .* in .*_encryption_options')) == 1
+
+
+@pytest.mark.parametrize('server_options, client_options', [
+    ({'internode_encryption': 'all', 'require_client_auth': 'TRUE'}, {'enabled': 'True'}),
+    ({'internode_encryption': 'dc', 'require_client_auth': '1'}, {'enabled': '1', 'require_client_auth': 'off'}),
+    ({'internode_encryption': 'rack', 'require_client_auth': 'False'}, {'enabled': 'no'}),
+    ({'internode_encryption': 'transitional', 'require_client_auth': 'Optional'}, {'enabled': 'n'}),
+    ({'internode_encryption': 'none'}, {'enabled': '0'}),
+    ({'internode_encryption': 'no'}, {'enabled': ''}),
+])
+async def test_accepted_tls_option_values(manager: ScyllaClusterManager, server_options: dict[str, str], client_options: dict[str, str]) -> None:
+    """Every accepted value still starts the node, which serves CQL with or without TLS as asked."""
+    server = await manager.server_add(config={
+        'server_encryption_options': {**server_options, **CERTIFICATE},
+        'client_encryption_options': {**client_options, **CERTIFICATE},
+    }, connect_driver=False)
+    mode = 'encrypted' if client_options['enabled'] in ('True', '1') else 'unencrypted'
+    log = await manager.server_open_log(server.server_id)
+    await log.wait_for(rf'Starting listening for CQL clients on .* \({mode}, ', timeout=60)
+
+
+async def test_require_client_auth_without_tls_is_ignored(manager: ScyllaClusterManager) -> None:
+    """A value without an effect must not fail an upgrade."""
+    await manager.server_add(config={
+        'server_encryption_options': {'require_client_auth': 'yes'},
+        'alternator_encryption_options': {'require_client_auth': 'yes'},
+    })

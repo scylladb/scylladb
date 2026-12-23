@@ -230,6 +230,9 @@ static const std::unordered_map<sstring, std::string_view> security_options = {
         {"alternator_enforce_authorization", "true or false"},
         {"system_info_encryption", "a map in which every key has a single value"},
         {"user_info_encryption", "a map in which every key has a single value"},
+        {"server_encryption_options", "a map in which every key has a single value"},
+        {"client_encryption_options", "a map in which every key has a single value"},
+        {"alternator_encryption_options", "a map in which every key has a single value"},
 };
 
 enum class config_read { startup, reload };
@@ -966,6 +969,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // Registration parses the option value, so an invalid value fails
             // startup.
             register_speculative_retry_initializer(*cfg);
+
+            utils::validate_tls_options(*cfg);
 
             cfg->setup_directories();
 
