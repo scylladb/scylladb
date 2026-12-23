@@ -3213,6 +3213,10 @@ void storage_proxy_stats::stats::register_stats() {
                        sm::description("number of failed read-repair data requests redirected to a spare replica"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
+        sm::make_counter("read_repair_spare_write_redirects", read_repair_spare_write_redirects,
+                       sm::description("number of replicas replaced by a spare replica after a failed read-repair write"),
+                       {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
+
         sm::make_counter("read_timeouts", [this]{return read_timeouts; },
                        sm::description("number of read request failed due to a timeout"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
@@ -6048,6 +6052,25 @@ protected:
         }
         return false;
     }
+    // Replaces the targets which failed the read-repair write by spare replicas,
+    // so that read repair can reconcile again, with the spares read first. A spare
+    // can't simply get the failed target's diff: the diff doesn't account for
+    // tombstones only the spare holds, and the spare would store data they shadow
+    // apart from them. Returns false, replacing nothing, unless every failed target
+    // can be replaced.
+    bool replace_failed_write_targets(const exceptions::replica_failure_map& failed) {
+        if (failed.empty() || failed.size() > _spares.size()) {
+            return false;
+        }
+        for (const auto& f : failed) {
+            auto spare = *pop_spare();
+            slogger.debug("Read repair: write to {} failed, reconciling again with {} in its place", f.replica, spare);
+            tracing::trace(_trace_state, "Read repair: write to /{} failed, reconciling again with /{} in its place", f.replica, spare);
+            ++_proxy->get_stats().read_repair_spare_write_redirects;
+            std::ranges::replace(_targets, f.replica, spare);
+        }
+        return true;
+    }
     void make_data_requests(digest_resolver_ptr resolver, targets_iterator begin, targets_iterator end, clock_type::time_point timeout, bool want_digest) {
         auto start = latency_clock::now();
         for (const locator::host_id& ep : std::ranges::subrange(begin, end)) {
@@ -6200,7 +6223,8 @@ protected:
                     (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(diffs), _cl, _trace_state, _permit).then(utils::result_wrap([this, result = std::move(result)] () mutable {
                         _result_promise.set_value(std::move(result));
                         return make_ready_future<::result<>>(bo::success());
-                    })).then_wrapped([this, exec] (future<::result<>>&& f) {
+                    })).then_wrapped([this, exec, cl, timeout, cmd] (future<::result<>>&& f) {
+                        bool reconciling_again = false;
                         // All errors are handled, it's OK to discard the result.
                         (void)utils::result_try([&] {
                             return f.get();
@@ -6208,10 +6232,26 @@ protected:
                             // convert write error to read error
                             _result_promise.set_value(read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _block_for - 1, _block_for, true));
                             return bo::success();
+                        }), utils::result_catch<mutation_write_failure_exception>([&] (const auto& e, auto&& handle) -> ::result<> {
+                            // The write has its own timeout, so it can fail after the read's deadline.
+                            if (clock_type::now() < timeout && replace_failed_write_targets(e.failed_replicas)) {
+                                reconciling_again = true;
+                            } else {
+                                handle.forward_to_promise(_result_promise);
+                            }
+                            return bo::success();
                         }), utils::result_catch_dots([&] (auto&& handle) -> ::result<> {
                             handle.forward_to_promise(_result_promise);
                             return bo::success();
                         }));
+                        if (reconciling_again) {
+                            try {
+                                reconcile(cl, timeout, cmd);
+                                return;
+                            } catch (...) {
+                                _result_promise.set_exception(std::current_exception());
+                            }
+                        }
                         on_read_resolved();
                     });
                 } else {
