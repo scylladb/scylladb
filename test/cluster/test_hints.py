@@ -26,7 +26,7 @@ from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.util import gather_safely, wait_for, wait_for_cql_and_get_hosts
 
 from test.pylib.encryption_provider import LocalFileSystemKeyProviderFactory
-from test.cluster.util import (check_token_ring_and_group0_consistency,
+from test.cluster.util import (new_test_keyspace, new_test_table, check_token_ring_and_group0_consistency,
                                commitlog_sector_has_data, corrupt_commitlog_segment,
                                create_new_test_keyspace, get_commitlog_segment_id,
                                get_topology_coordinator, keyspace_has_tablets)
@@ -2511,3 +2511,34 @@ async def test_hint_rejected_by_large_data_guardrail_is_discarded(manager: Scyll
     assert metrics["sent_total"] == 0, f"Unexpected number of sent hints: {metrics}"
     assert metrics["discarded"] == 1, f"Unexpected number of discarded hints: {metrics}"
     assert metrics["send_errors"] == 0, f"The hint was retried: {metrics}"
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_failure_to_open_hint_store(manager: ScyllaClusterManager):
+    """
+    Opening a hint store creates a commitlog, which starts allocating a segment in the
+    background, and then lists the hint directory. If the listing failed, the commitlog
+    was destroyed under the background allocation, and the node crashed.
+
+    The node must survive, and store hints afterwards. Reproduces SCYLLADB-7593.
+    """
+    s1, s2 = await manager.servers_add(2, cmdline=["--smp", "1"], auto_rack_dc="dc1")
+
+    cql = await manager.get_cql_exclusive(s1)
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks, \
+            new_test_table(manager, ks, "pk int PRIMARY KEY, v int") as table:
+        insert = SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES (0, 0)", consistency_level=ConsistencyLevel.ONE)
+
+        async def write_until_metric_grows(name):
+            before = await get_hint_metrics(manager.metrics, s1.ip_addr, name)
+
+            async def grew():
+                await cql.run_async(insert)
+                return True if await get_hint_metrics(manager.metrics, s1.ip_addr, name) > before else None
+            await wait_for(grew, time.time() + 60)
+
+        await pause_servers(manager, [s2], [s1])
+        async with inject_error(manager.api, s1.ip_addr, "fail_to_list_hint_segments"):
+            await write_until_metric_grows("errors")
+        await write_until_metric_grows("written")
+        await unpause_servers(manager, [s2], [s1])
