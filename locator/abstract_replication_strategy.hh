@@ -687,7 +687,7 @@ public:
     // Therefore create should be called first on shard 0, then on all other shards.
     //
     // On shard 0, `reuse_from` may name a map of an earlier token_metadata version.
-    // Its replicas are cloned instead of calculated if it has the same replication
+    // Its replicas are shared instead of calculated if it has the same replication
     // strategy. The caller must know that the vnode ring of `tmptr` is the same.
     future<static_erm_ptr> create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr,
             static_erm_ptr reuse_from = {});

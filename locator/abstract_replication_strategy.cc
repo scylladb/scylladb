@@ -642,7 +642,7 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
             && reuse_vnode->get_replication_strategy().get_config_options() == rs->get_config_options()) {
         rslogger.debug("create_static_effective_replication_map: reusing the replicas of ring version {} for {}",
                 reuse_vnode->get_token_metadata_ptr()->get_ring_version(), key);
-        new_erm = co_await reuse_vnode->clone_gently(rs, tmptr);
+        new_erm = co_await reuse_vnode->share_replicas(rs, tmptr);
         ++_stats.vnode_maps_reused;
         co_return insert_effective_replication_map(std::move(new_erm), std::move(key));
     }
