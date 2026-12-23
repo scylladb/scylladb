@@ -64,6 +64,11 @@ public:
     // Returns the number of roles in the cache.
     size_t roles_count() const noexcept;
 
+    // Aborted when the process begins to stop.
+    abort_source& get_abort_source() noexcept {
+        return _as;
+    }
+
     // The callback doesn't suspend (no co_await) so it observes the state
     // of the cache atomically.
     void for_each_role(const std::function<void(const role_name_t&, const role_record&)>& func) const;

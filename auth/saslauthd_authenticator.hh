@@ -10,6 +10,10 @@
 
 #pragma once
 
+#include <chrono>
+
+#include <seastar/core/abort_source.hh>
+
 #include "auth/authenticator.hh"
 #include "auth/cache.hh"
 
@@ -30,6 +34,7 @@ struct config;
 /// to saslauthd, gets its response, and allows or denies authentication based on that response.
 class saslauthd_authenticator : public authenticator {
     sstring _socket_path; ///< Path to the domain socket on which saslauthd is listening.
+    seastar::abort_source& _as; ///< Aborted when the process begins to stop.
 public:
     saslauthd_authenticator(cql3::query_processor&, ::service::raft_group0_client&, ::service::migration_manager&, cache&, const config&);
 
@@ -69,7 +74,14 @@ struct saslauthd_credentials {
     sstring username, password, service, realm;
 };
 
-future<bool> authenticate_with_saslauthd(sstring saslauthd_socket_path, const saslauthd_credentials& creds);
+/// PAM or a remote directory behind saslauthd can take many seconds, so this only bounds a saslauthd that is stuck.
+/// It equals the default time that shutdown gives to requests (request_timeout_on_shutdown_in_seconds).
+constexpr std::chrono::milliseconds default_saslauthd_timeout = std::chrono::seconds(30);
+
+/// Fails with authentication_exception if saslauthd doesn't complete its answer within \p timeout, and with
+/// overloaded_exception if \p as is aborted first.
+future<bool> authenticate_with_saslauthd(sstring saslauthd_socket_path, const saslauthd_credentials& creds,
+        std::chrono::milliseconds timeout = default_saslauthd_timeout, seastar::abort_source* as = nullptr);
 
 }
 
