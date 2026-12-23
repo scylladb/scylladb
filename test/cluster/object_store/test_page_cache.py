@@ -322,9 +322,14 @@ async def test_cache_survives_restart(manager: ScyllaClusterManager, s3_storage)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
 
-
+        log = await manager.server_open_log(server.server_id)
+        mark = await log.mark()
         await manager.server_restart(server.server_id)
         cql, _ = await manager.get_ready_cql([server])
+        # Check that the node logs the count of its cache's bytes, which it
+        # makes in the background when it starts.
+        await log.wait_for(r'Counted \d+ bytes in \d+ pages of the object storage page cache, in [\d.]+ seconds',
+                           from_mark=mark, timeout=60)
         requests_before = await read_requests(manager, server, s3_storage)
         assert scan(cql, ks) == data
         assert await read_requests(manager, server, s3_storage) == requests_before
@@ -801,6 +806,9 @@ async def test_compaction_reads_cache(manager: ScyllaClusterManager, s3_storage)
     async def compaction_requests(scan_first):
         async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
             data = await create_table(manager, server, ks)
+            # Automatic compaction mustn't replace the sstables which the
+            # scan cached before the compaction which the test measures.
+            await manager.api.disable_autocompaction(server.ip_addr, ks)
             # Write a second sstable, overwriting some of the rows.
             update = cql.prepare(f'UPDATE {ks}.test SET v = ? WHERE p = ?')
             for p in range(0, 400, 10):
@@ -887,6 +895,9 @@ async def test_compaction_evicts_compacted_sstables(manager: ScyllaClusterManage
     cql = manager.get_cql()
     async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
+        # The test checks which sstables are cached before compaction, so
+        # automatic compaction mustn't replace them earlier.
+        await manager.api.disable_autocompaction(server.ip_addr, ks)
         update = cql.prepare(f'UPDATE {ks}.test SET v = ? WHERE p = ?')
         for p in range(0, 400, 10):
             data[p] = f'updated {p}'
