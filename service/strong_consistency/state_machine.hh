@@ -96,9 +96,9 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats);
 
-// Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid`, which
-// serves `tablet`, on this shard: drops the tablet's data, then updates `record` and writes it
-// to the group's row.
+// Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid` of
+// `table`, on this shard: drops the group's data, then updates `record` and writes it to the
+// group's row.
 //
 // `record` is the last truncate the group applied. It decides between two cases that both
 // carry a request id already recorded:
@@ -115,7 +115,7 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
 // flushes all memtables before it deletes any segment). A retry is then never replayed
 // without the record: either the record is in an sstable, or the first attempt's entry is
 // still on disk and is applied, and recorded, before the retry.
-future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
+future<> apply_truncate_command(replica::database& db, table_id table, raft::group_id gid,
         raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref);
 
 // Resolves schemas for frozen mutations and upgrades them to the current schema if needed.
