@@ -827,7 +827,7 @@ auto fmt::formatter<cql3::expr::expression::printer>::format(const cql3::expr::e
             },
             [&] (const untyped_constant& uc) {
                 if (uc.partial_type == untyped_constant::type_class::string) {
-                    out = fmt::format_to(out, "'{}'", uc.raw_text.linearize());
+                    out = fmt::format_to(out, "{}", cql3::util::single_quote(uc.raw_text.linearize()));
                 } else {
                     out = fmt::format_to(out, "{}", uc.raw_text.linearize());
                 }

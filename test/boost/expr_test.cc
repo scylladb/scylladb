@@ -347,7 +347,8 @@ BOOST_AUTO_TEST_CASE(expr_printer_in_test) {
 // same expression: Each test case is parsed, and printing the parsed expression
 // must give back the same text. This is relied upon for saving a view's WHERE
 // clause in the schema, which is parsed again whenever the view is used. So
-// identifiers which need quoting (e.g., case-sensitive names) must be quoted.
+// identifiers which need quoting (e.g., case-sensitive names) must be quoted,
+// and single quotes inside a string must be doubled.
 BOOST_AUTO_TEST_CASE(expr_printer_parse_and_print_test) {
     auto tests = {
         "col = 1234",
@@ -360,6 +361,7 @@ BOOST_AUTO_TEST_CASE(expr_printer_parse_and_print_test) {
         "col CONTAINS KEY 1234",
         "col IS NOT null",
         "col LIKE 'abc'",
+        "col = 'it''s'",
         "token(p1, p2) > -3434",
         "col2 = (1, 2)",
         "col2 = {1, 2}",
