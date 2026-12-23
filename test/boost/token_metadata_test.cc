@@ -426,7 +426,7 @@ SEASTAR_THREAD_TEST_CASE(test_datacenter_token_owners_track_mutations) {
     BOOST_REQUIRE(clone.get_datacenter_racks_token_owners() == tm.get_datacenter_racks_token_owners());
 
     // Removing a token owner.
-    tm.remove_endpoint(e3_id);
+    tm.remove_endpoint(e3_id).get();
     BOOST_REQUIRE(tm.get_datacenter_token_owners() == (dc_owners_map{{"dc2", {e1_id, e2_id}}}));
     BOOST_REQUIRE(tm.get_datacenter_racks_token_owners() == (dc_racks_owners_map{
             {"dc2", {{"rack1", {e1_id}}, {"rack2", {e2_id}}}}}));
@@ -434,6 +434,63 @@ SEASTAR_THREAD_TEST_CASE(test_datacenter_token_owners_track_mutations) {
     // Mutating the original does not affect the clone.
     BOOST_REQUIRE(clone.get_datacenter_token_owners() == (dc_owners_map{{"dc2", {e1_id, e2_id, e3_id}}}));
     clone.clear_gently().get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_topology_change_info_all_tokens) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto e3_id = gen_id(3);
+    auto tokens = [] (std::initializer_list<int64_t> values) {
+        return values | std::views::transform(dht::token::from_int64) | std::ranges::to<std::unordered_set<dht::token>>();
+    };
+    auto sorted_tokens = [] (std::initializer_list<int64_t> values) {
+        return values | std::views::transform(dht::token::from_int64) | std::ranges::to<std::vector<dht::token>>();
+    };
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto token_metadata = stm.make_token_metadata_ptr();
+    token_metadata->update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+    token_metadata->update_topology(e2_id, get_dc_rack(e2_id), node::state::normal);
+    token_metadata->update_topology(e3_id, get_dc_rack(e3_id), node::state::normal);
+    token_metadata->update_normal_tokens(tokens({50, 10, 30}), e1_id).get();
+    token_metadata->update_normal_tokens(tokens({60, 20}), e2_id).get();
+    dc_rack_fn get_dc_rack_fn = get_dc_rack;
+
+    // No topology change
+    token_metadata->update_topology_change_info(get_dc_rack_fn).get();
+    BOOST_REQUIRE(!token_metadata->get_topology_change_info());
+
+    // Bootstrap tokens before, in between, and after the normal tokens
+    token_metadata->add_bootstrap_tokens(tokens({70, 25, 5, 26, -100}), e3_id);
+    token_metadata->update_topology_change_info(get_dc_rack_fn).get();
+    BOOST_REQUIRE(token_metadata->get_topology_change_info());
+    BOOST_REQUIRE(std::ranges::equal(token_metadata->get_topology_change_info()->all_tokens,
+            sorted_tokens({-100, 5, 10, 20, 25, 26, 30, 50, 60, 70})));
+
+    // The tokens of leaving endpoints are preserved
+    token_metadata->add_leaving_endpoint(e2_id);
+    token_metadata->update_topology_change_info(get_dc_rack_fn).get();
+    BOOST_REQUIRE(token_metadata->get_topology_change_info());
+    BOOST_REQUIRE(std::ranges::equal(token_metadata->get_topology_change_info()->all_tokens,
+            sorted_tokens({-100, 5, 10, 20, 25, 26, 30, 50, 60, 70})));
+
+    // No bootstrap tokens
+    token_metadata->update_normal_tokens(tokens({70, 25, 5, 26, -100}), e3_id).get();
+    token_metadata->update_topology_change_info(get_dc_rack_fn).get();
+    BOOST_REQUIRE(token_metadata->get_topology_change_info());
+    BOOST_REQUIRE(token_metadata->get_bootstrap_tokens().empty());
+    BOOST_REQUIRE(std::ranges::equal(token_metadata->get_topology_change_info()->all_tokens,
+            sorted_tokens({-100, 5, 10, 20, 25, 26, 30, 50, 60, 70})));
+
+    // A bootstrap token that is also a normal token of the same node is listed once
+    token_metadata->add_bootstrap_tokens(tokens({50, 7}), e1_id);
+    token_metadata->update_topology_change_info(get_dc_rack_fn).get();
+    BOOST_REQUIRE(token_metadata->get_topology_change_info());
+    BOOST_REQUIRE(std::ranges::equal(token_metadata->get_topology_change_info()->all_tokens,
+            sorted_tokens({-100, 5, 7, 10, 20, 25, 26, 30, 50, 60, 70})));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_clone_keeps_pending_replicas) {

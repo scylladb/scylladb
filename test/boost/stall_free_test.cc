@@ -6,7 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <algorithm>
 #include <compare>
+#include <numeric>
 #include <random>
 #include <set>
 #include <unordered_set>
@@ -1340,4 +1342,251 @@ SEASTAR_THREAD_TEST_CASE(test_reserve_gently_with_chunked_vector) {
         utils::reserve_gently(v, size).get();
         BOOST_REQUIRE_EQUAL(v.capacity(), size);
     }
+}
+
+namespace {
+
+enum class sort_input {
+    random,
+    sorted,
+    reverse_sorted,
+    all_equal,
+    few_distinct,
+    organ_pipe,
+};
+
+constexpr auto all_sort_inputs = {
+    sort_input::random,
+    sort_input::sorted,
+    sort_input::reverse_sorted,
+    sort_input::all_equal,
+    sort_input::few_distinct,
+    sort_input::organ_pipe,
+};
+
+std::vector<uint64_t> make_sort_input(sort_input kind, size_t size) {
+    std::vector<uint64_t> ret;
+    ret.reserve(size);
+    for (size_t i = 0; i < size; ++i) {
+        switch (kind) {
+        case sort_input::random:
+            ret.push_back(tests::random::get_int<uint64_t>());
+            break;
+        case sort_input::sorted:
+            ret.push_back(i);
+            break;
+        case sort_input::reverse_sorted:
+            ret.push_back(size - i);
+            break;
+        case sort_input::all_equal:
+            ret.push_back(42);
+            break;
+        case sort_input::few_distinct:
+            ret.push_back(tests::random::get_int<uint64_t>(0, 7));
+            break;
+        case sort_input::organ_pipe:
+            ret.push_back(std::min(i, size - i));
+            break;
+        }
+    }
+    return ret;
+}
+
+// Sizes around the incremental_sorter leaf size, and larger ones,
+// that span many chunks of a chunked_vector<uint64_t, 512>
+constexpr size_t sort_leaf_size = utils::incremental_sorter<uint64_t*>::leaf_size;
+constexpr auto sort_test_sizes = {size_t(0), size_t(1), size_t(2), size_t(3), size_t(17),
+        sort_leaf_size - 1, sort_leaf_size, sort_leaf_size + 1, 2 * sort_leaf_size + 1, size_t(1000), size_t(10000)};
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(test_incremental_sorter) {
+    using vector_type = utils::chunked_vector<uint64_t, 512>;
+    using sorter_type = utils::incremental_sorter<vector_type::iterator, std::function<bool (uint64_t, uint64_t)>>;
+    const size_t default_budget = sorter_type::default_step_budget;
+    // The work it takes to sort a leaf, by which a step may exceed its budget
+    const size_t leaf_cost = 4 * sort_leaf_size * std::bit_width(sort_leaf_size);
+
+    for (auto kind : all_sort_inputs) {
+        for (auto size : sort_test_sizes) {
+            const auto input = make_sort_input(kind, size);
+            auto expected = input;
+            std::ranges::sort(expected);
+            // Allowing twice the usual depth is the default.
+            // With no allowed depth the whole range is heap-sorted.
+            for (unsigned depth_limit : {2 * unsigned(std::bit_width(size)), 0u, 1u, 3u}) {
+                // Small budgets stop and resume the sorter at every possible point
+                for (size_t budget : {size_t(1), size_t(7), size_t(100), default_budget}) {
+                    if (budget < 100 && size > 1000) {
+                        continue;
+                    }
+                    auto v = vector_type(input.begin(), input.end());
+                    size_t comparisons = 0;
+                    sorter_type sorter(v.begin(), v.end(), [&comparisons] (uint64_t a, uint64_t b) {
+                        ++comparisons;
+                        return a < b;
+                    }, depth_limit);
+                    size_t max_step_comparisons = 0;
+                    bool done = false;
+                    while (!done) {
+                        const auto prev_comparisons = comparisons;
+                        done = sorter.step(budget);
+                        max_step_comparisons = std::max(max_step_comparisons, comparisons - prev_comparisons);
+                    }
+                    BOOST_REQUIRE(std::ranges::equal(v, expected));
+                    // The work done by each step is bounded
+                    BOOST_REQUIRE_LE(max_step_comparisons, budget + leaf_cost);
+                    // and the sort is O(n log n) for all kinds of input
+                    BOOST_REQUIRE_LE(comparisons, 4 * size * std::bit_width(size) + 8);
+                    // Calling step() again does nothing
+                    BOOST_REQUIRE(sorter.step(budget));
+                    BOOST_REQUIRE(std::ranges::equal(v, expected));
+                }
+            }
+        }
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_sort_gently) {
+    for (auto kind : all_sort_inputs) {
+        for (auto size : sort_test_sizes) {
+            const auto input = make_sort_input(kind, size);
+            auto expected = input;
+            std::ranges::sort(expected);
+
+            auto v = input;
+            utils::sort_gently(v).get();
+            BOOST_REQUIRE(v == expected);
+
+            auto cv = utils::chunked_vector<uint64_t, 512>(input.begin(), input.end());
+            utils::sort_gently(cv).get();
+            BOOST_REQUIRE(std::ranges::equal(cv, expected));
+
+            // Custom comparator
+            std::ranges::reverse(expected);
+            utils::sort_gently(cv, std::greater<uint64_t>()).get();
+            BOOST_REQUIRE(std::ranges::equal(cv, expected));
+        }
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_sort_gently_non_trivial_elements) {
+    // Long enough to defeat the small string optimization
+    auto to_string = [] (uint64_t x) {
+        return fmt::format("{:040}", x);
+    };
+    for (auto kind : {sort_input::random, sort_input::few_distinct}) {
+        const auto input = make_sort_input(kind, 5000);
+        std::vector<std::string> expected;
+        utils::chunked_vector<std::string, 512> v;
+        for (auto x : input) {
+            expected.push_back(to_string(x));
+            v.push_back(to_string(x));
+        }
+        std::ranges::sort(expected);
+        utils::sort_gently(v).get();
+        BOOST_REQUIRE(std::ranges::equal(v, expected));
+
+        // Sort by a key, using a comparator that captures state
+        auto key = [] (const std::string& s) {
+            return std::string_view(s).substr(30);
+        };
+        size_t comparisons = 0;
+        std::ranges::shuffle(v, tests::random::gen());
+        utils::sort_gently(v, [&] (const std::string& a, const std::string& b) {
+            ++comparisons;
+            return key(a) < key(b);
+        }).get();
+        BOOST_REQUIRE(std::ranges::is_sorted(v, std::less<>(), key));
+        BOOST_REQUIRE_GT(comparisons, 0);
+    }
+}
+
+// Temporaries and const ranges must not be accepted
+template <typename T>
+concept accepted_by_sort_gently = requires (T&& v) {
+    utils::sort_gently(std::forward<T>(v));
+};
+static_assert(accepted_by_sort_gently<std::vector<int>&>);
+static_assert(!accepted_by_sort_gently<std::vector<int>>);
+static_assert(!accepted_by_sort_gently<const std::vector<int>&>);
+
+SEASTAR_THREAD_TEST_CASE(test_sort_gently_throwing_comparator) {
+    struct injected_failure {};
+    const size_t size = 5000;
+    const auto input = make_sort_input(sort_input::random, size);
+
+    // Fail on the first comparison, while partitioning, and while sorting the leaves
+    for (size_t fail_at : {size_t(0), size_t(1), size / 2, size, 3 * size, 10 * size}) {
+        // Heap-allocated elements, so that losing or double-freeing one is detected
+        utils::chunked_vector<std::string, 512> v;
+        for (auto x : input) {
+            v.push_back(fmt::format("{:040}", x));
+        }
+        size_t comparisons = 0;
+        // The exception is returned in the future
+        auto f = utils::sort_gently(v, [&] (const std::string& a, const std::string& b) {
+            if (comparisons++ == fail_at) {
+                throw injected_failure();
+            }
+            return a < b;
+        });
+        BOOST_REQUIRE_THROW(f.get(), injected_failure);
+        // The range is left in a valid state
+        BOOST_REQUIRE_EQUAL(v.size(), size);
+        // and it can be sorted again
+        for (size_t i = 0; i < size; ++i) {
+            v[i] = fmt::format("{:040}", input[i]);
+        }
+        utils::sort_gently(v).get();
+        BOOST_REQUIRE(std::ranges::is_sorted(v));
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_set_union_gently) {
+    using vector_type = utils::chunked_vector<uint64_t, 512>;
+    auto rnd = std::mt19937_64(tests::random::get_int<uint64_t>());
+
+    // Returns a sorted vector of `size` unique values out of [0, 2 * max_size),
+    // so that two such vectors have many values in common.
+    const size_t max_size = 3000;
+    auto make_input = [&] (size_t size) {
+        std::vector<uint64_t> all(2 * max_size);
+        std::iota(all.begin(), all.end(), 0);
+        std::ranges::shuffle(all, rnd);
+        all.resize(size);
+        std::ranges::sort(all);
+        return all;
+    };
+
+    for (size_t left_size : {size_t(0), size_t(1), size_t(100), max_size}) {
+        for (size_t right_size : {size_t(0), size_t(1), size_t(100), max_size}) {
+            const auto left = make_input(left_size);
+            const auto right = make_input(right_size);
+            std::vector<uint64_t> expected;
+            std::ranges::set_union(left, right, std::back_inserter(expected));
+
+            const auto cleft = vector_type(left.begin(), left.end());
+            // The ranges may be of different types. The result is of the left one.
+            std::same_as<vector_type> auto result = utils::set_union_gently(cleft, right).get();
+            BOOST_REQUIRE(std::ranges::equal(result, expected));
+            BOOST_REQUIRE(std::ranges::adjacent_find(result) == result.end());
+
+            std::same_as<std::vector<uint64_t>> auto result2 = utils::set_union_gently(right, cleft).get();
+            BOOST_REQUIRE(std::ranges::equal(result2, expected));
+
+            // A range united with itself is unchanged
+            BOOST_REQUIRE(std::ranges::equal(utils::set_union_gently(cleft, cleft).get(), left));
+        }
+    }
+
+    // Custom comparator. Equivalent elements are taken from the left range.
+    using pair_type = std::pair<int, char>;
+    const std::vector<pair_type> left = {{5, 'l'}, {3, 'l'}, {1, 'l'}};
+    const std::vector<pair_type> right = {{6, 'r'}, {3, 'r'}, {2, 'r'}};
+    const std::vector<pair_type> expected = {{6, 'r'}, {5, 'l'}, {3, 'l'}, {2, 'r'}, {1, 'l'}};
+    auto result = utils::set_union_gently(left, right, [] (const pair_type& a, const pair_type& b) {
+        return a.first > b.first;
+    }).get();
+    BOOST_REQUIRE(result == expected);
 }

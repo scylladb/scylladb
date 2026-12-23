@@ -1492,8 +1492,7 @@ SEASTAR_THREAD_TEST_CASE(test_topology_tracks_local_node) {
     // Local node cannot be removed
 
     stm.mutate_token_metadata([&] (token_metadata& tm) {
-        tm.remove_endpoint(host1);
-        return make_ready_future<>();
+        return tm.remove_endpoint(host1);
     }).get();
 
     n1 = stm.get()->get_topology().find_node(host1);
@@ -1502,8 +1501,7 @@ SEASTAR_THREAD_TEST_CASE(test_topology_tracks_local_node) {
     // Removing node with no local node
 
     stm.mutate_token_metadata([&] (token_metadata& tm) {
-        tm.remove_endpoint(host2);
-        return make_ready_future<>();
+        return tm.remove_endpoint(host2);
     }).get();
 
     n2 = stm.get()->get_topology().find_node(host2);

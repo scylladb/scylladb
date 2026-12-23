@@ -3781,7 +3781,7 @@ storage_service::get_changed_ranges_for_leaving(const locator::vnode_effective_r
     // endpoint might or might not be 'leaving'. If it was not leaving (that is, removenode
     // command was used), it is still present in temp and must be removed.
     if (temp.is_normal_token_owner(endpoint)) {
-        temp.remove_endpoint(endpoint);
+        co_await temp.remove_endpoint(endpoint);
     }
 
     std::unordered_multimap<dht::token_range, locator::host_id> changed_ranges;

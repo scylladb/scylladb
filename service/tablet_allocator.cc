@@ -1691,7 +1691,7 @@ public:
         // TODO: we could add other factors in addition to the repair time when
         // picking which tablet to repair, e.g., higher repair priority
         // specified by user, tablet with higher purgeable tombstone ratio.
-        std::sort(plans.begin(), plans.end(), [] (const repair_plan& x, const repair_plan& y) {
+        co_await utils::sort_gently(plans, [] (const repair_plan& x, const repair_plan& y) {
             if (x.is_user_request != y.is_user_request) {
                 return x.is_user_request > y.is_user_request;
             }
@@ -5744,6 +5744,10 @@ future<locator::tablet_map> build_tablet_map_for_migration(
     auto pow2_view = std::views::iota(size_t{0}, presplit_pow2)
         | std::views::transform([&] (size_t i) { return dht::raw_token(dht::last_token_of_compaction_group(log2count, i)); });
 
+    // This is linear in the number of tokens and doesn't yield.
+    // utils::set_union_gently() can't be used here as is: it takes two containers
+    // and returns a container of the type of the left one, while here the inputs
+    // are views, that produce raw tokens, a different type than their underlying elements.
     std::ranges::set_union(vnode_view, pow2_view, std::back_inserter(last_tokens));
 
     if (last_tokens.empty() || last_tokens.back() != dht::raw_token(dht::last_token())) {
@@ -5801,7 +5805,9 @@ future<locator::tablet_map> build_tablet_map_for_migration(
         shard_load.emplace(node.host_id(), std::move(shards));
     });
 
-    std::ranges::sort(tablets, std::ranges::greater(), &tablet_desc::token_range_size);
+    co_await utils::sort_gently(tablets, [] (const tablet_desc& a, const tablet_desc& b) {
+        return a.token_range_size > b.token_range_size;
+    });
 
     for (const auto& tablet : tablets) {
         locator::tablet_replica_set tablet_replicas;
