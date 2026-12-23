@@ -167,7 +167,7 @@ def testfunctionInSelection(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectPKRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE k = {functionCall(functionName)}"
@@ -175,7 +175,7 @@ def testfunctionInSelectPKRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectClusteringRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE k = 0 AND v1 = {functionCall(functionName)}"
@@ -183,7 +183,7 @@ def testfunctionInSelectClusteringRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectInRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE k IN ({functionCall(functionName)}, {functionCall(functionName)})"
@@ -191,7 +191,7 @@ def testfunctionInSelectInRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectMultiColumnInRestriction(t):
     with t.setupTable("(k int, v1 int, v2 int, v3 int, PRIMARY KEY (k, v1, v2))"):
         functionName = t.createSimpleFunction()
@@ -200,7 +200,7 @@ def testfunctionInSelectMultiColumnInRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectMultiColumnEQRestriction(t):
     with t.setupTable("(k int, v1 int, v2 int, v3 int, PRIMARY KEY (k, v1, v2))"):
         functionName = t.createSimpleFunction()
@@ -209,7 +209,7 @@ def testfunctionInSelectMultiColumnEQRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectMultiColumnSliceRestriction(t):
     with t.setupTable("(k int, v1 int, v2 int, v3 int, PRIMARY KEY (k, v1, v2))"):
         functionName = t.createSimpleFunction()
@@ -218,7 +218,7 @@ def testfunctionInSelectMultiColumnSliceRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectTokenEQRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE token(k) = token({functionCall(functionName)})"
@@ -226,7 +226,7 @@ def testfunctionInSelectTokenEQRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInSelectTokenSliceRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE token(k) < token({functionCall(functionName)})"
@@ -234,7 +234,7 @@ def testfunctionInSelectTokenSliceRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInPKForInsert(t):
     functionName = t.createSimpleFunction()
     cql = f"INSERT INTO {t.table} (k, v1, v2) VALUES ({functionCall(functionName)}, 0, 0)"
@@ -242,7 +242,7 @@ def testfunctionInPKForInsert(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInClusteringValuesForInsert(t):
     functionName = t.createSimpleFunction()
     cql = f"INSERT INTO {t.table} (k, v1, v2) VALUES (0, {functionCall(functionName)}, 0)"
@@ -250,7 +250,7 @@ def testfunctionInClusteringValuesForInsert(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInPKForDelete(t):
     functionName = t.createSimpleFunction()
     cql = f"DELETE FROM {t.table} WHERE k = {functionCall(functionName)}"
@@ -258,7 +258,7 @@ def testfunctionInPKForDelete(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInClusteringValuesForDelete(t):
     functionName = t.createSimpleFunction()
     cql = f"DELETE FROM {t.table} WHERE k = 0 AND v1 = {functionCall(functionName)}"
@@ -266,7 +266,7 @@ def testfunctionInClusteringValuesForDelete(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testBatchStatement(t):
     statements = []
     functions = []
@@ -300,12 +300,12 @@ def testNestedFunctions(t):
                                          " " + java_or_lua(t.cql, "return Integer.valueOf(0);", "return 0"))
     t.assertPermissionsOnNestedFunctions(innerFunctionName, outerFunctionName)
 
-# Reproduces #13746 (user-defined functions can only be used in SELECT's
-# selection clause). Because the table is empty, the function in the
-# filtering restriction is never evaluated, and Scylla doesn't check the
-# EXECUTE permission on functions in the WHERE clause, so the query succeeds
-# instead of failing with an Unauthorized error.
-@pytest.mark.xfail(reason="#13746")
+# Reproduces SCYLLADB-7733: Scylla doesn't check the EXECUTE permission on
+# functions in the WHERE clause, so the query succeeds instead of failing with
+# an Unauthorized error. Because the table is empty, the function in the
+# filtering restriction is never evaluated, so #13746 (user-defined functions
+# can only be used in SELECT's selection clause) doesn't fail this test.
+@pytest.mark.xfail(reason="SCYLLADB-7733")
 def testfunctionInStaticColumnRestrictionInSelect(t):
     with t.setupTable("(k int, s int STATIC, v1 int, v2 int, PRIMARY KEY(k, v1))"):
         functionName = t.createSimpleFunction()
@@ -314,7 +314,7 @@ def testfunctionInStaticColumnRestrictionInSelect(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInRegularCondition(t):
     functionName = t.createSimpleFunction()
     cql = f"UPDATE {t.table} SET v2 = 0 WHERE k = 0 AND v1 = 0 IF v2 = {functionCall(functionName)}"
@@ -322,7 +322,7 @@ def testfunctionInRegularCondition(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInStaticColumnCondition(t):
     with t.setupTable("(k int, s int STATIC, v1 int, v2 int, PRIMARY KEY(k, v1))"):
         functionName = t.createSimpleFunction()
@@ -331,7 +331,7 @@ def testfunctionInStaticColumnCondition(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInCollectionLiteralCondition(t):
     with t.setupTable("(k int, v1 int, m_val map<int, int>, PRIMARY KEY(k))"):
         functionName = t.createSimpleFunction()
@@ -340,7 +340,7 @@ def testfunctionInCollectionLiteralCondition(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.xfail(reason="#13746")
+@pytest.mark.xfail(reason="#13746, SCYLLADB-7733")
 def testfunctionInCollectionElementCondition(t):
     with t.setupTable("(k int, v1 int, m_val map<int, int>, PRIMARY KEY(k))"):
         functionName = t.createSimpleFunction()
