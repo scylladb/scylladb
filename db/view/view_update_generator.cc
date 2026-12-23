@@ -153,8 +153,9 @@ future<> view_update_generator::start() {
                     // have had other updates.
                     std::move(sstables.begin(), sstables.end(), std::back_inserter(_sstables_with_tables[t]));
                     // Sleep a bit, to avoid a tight loop repeatedly spamming the log with the same message.
-                    seastar::sleep(std::chrono::seconds(1)).get();
-                    break;
+                    seastar::sleep_abortable(std::chrono::seconds(1), _as).handle_exception_type([] (const seastar::sleep_aborted&) {}).get();
+                    // The other tables are only in the local map, so breaking out here would lose them.
+                    continue;
                 }
 
                 try {
