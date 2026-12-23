@@ -1198,7 +1198,7 @@ future<> schema_applier::finalize_tables_and_views() {
         const auto& local = diff.tables_and_views.local();
         for (const auto* created : {&local.cdc.created, &local.tables.created, &local.views.created}) {
             for (const auto& s : *created) {
-                db.find_column_family(s).get_index_manager().reload();
+                db.find_column_family(s).load_indexes();
                 co_await coroutine::maybe_yield();
             }
         }
