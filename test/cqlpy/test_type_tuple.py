@@ -83,3 +83,31 @@ def test_parenthesized_value_is_tuple(cql, test_keyspace):
         cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, (3))")
         assert list(cql.execute(f"SELECT t FROM {table} WHERE p = {p}")) == [((3,),)]
         assert list(cql.execute(f"SELECT p FROM {table} WHERE p = {p} AND t = (3) ALLOW FILTERING")) == [(p,)]
+
+# Scylla has no string form for collections and vectors, so it must reject a
+# string literal for a tuple with such a field. Reproduces SCYLLADB-7539.
+@pytest.mark.parametrize("field_type", [
+    "list<int>",
+    "set<int>",
+    "map<int, int>",
+    "vector<int, 2>",
+    "tuple<list<int>>",
+    "tuple<vector<int, 2>>",
+])
+def test_tuple_string_literal_with_collection_field(cql, test_keyspace, field_type):
+    with new_test_table(cql, test_keyspace, f"p int PRIMARY KEY, t tuple<int, frozen<{field_type}>>") as table:
+        p = unique_key_int()
+        with pytest.raises(InvalidRequest):
+            cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, '1:2')")
+        # A cast converts the literal too, and does it already in PREPARE.
+        with pytest.raises(InvalidRequest):
+            cql.prepare(f"SELECT p FROM {table} WHERE t = (tuple<int, frozen<{field_type}>>)'1:2' ALLOW FILTERING")
+        # A null field needs no conversion, so this literal is valid.
+        cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, '1:@')")
+        assert list(cql.execute(f"SELECT t FROM {table} WHERE p = {p}")) == [((1, None),)]
+
+# A tuple whose fields do have a string form can still be written as a string.
+def test_tuple_string_literal(cql, table1):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table1}(p, t) VALUES ({p}, '1:2')")
+    assert list(cql.execute(f"SELECT t FROM {table1} WHERE p = {p}")) == [((1, 2),)]
