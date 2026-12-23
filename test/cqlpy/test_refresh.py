@@ -12,7 +12,8 @@
 import os
 import re
 import shutil
-from contextlib import nullcontext
+import time
+from contextlib import ExitStack, nullcontext
 
 import pytest
 import requests
@@ -20,8 +21,10 @@ import requests
 from test.pylib.skip_types import skip_env
 
 from . import nodetool
+from .rest_api import get_request, scylla_inject_error, wait_for_injection_enter
+from .test_materialized_view import wait_for_view_built
 from .test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
-from .util import new_test_table, unique_name
+from .util import new_materialized_view, new_test_table, unique_name
 
 # Test that loading sstables from the upload directory fails, with an error
 # message which explains why, when the directory isn't writable, when the
@@ -128,3 +131,39 @@ def test_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, te
 @pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
 def test_refresh_snapshot_into_ics_table_without_truncate(cql, test_keyspace, scylla_data_dir, temp_workdir, scylla_only):
     check_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, temp_workdir, 'IncrementalCompactionStrategy', truncate=False)
+
+# After view updates from the loaded sstables of several tables fail for a while,
+# the views of all the tables should get the rows. Reproduces SCYLLADB-7375.
+def test_refresh_tables_with_views_after_failure(cql, test_keyspace_vnodes, scylla_data_dir, temp_workdir, scylla_only):
+    schema = 'p int, c int, v int, PRIMARY KEY (p, c)'
+    # A single partition with vnodes, so that a single shard handles all the
+    # sstables. With tablets, each table can be on another shard.
+    rows = [(0, c, c + 100) for c in range(10)]
+    injection = 'view_update_generator_consume_staging_sstable'
+    with new_test_table(cql, test_keyspace_vnodes, schema) as source, ExitStack() as stack:
+        for p, c, v in rows:
+            cql.execute(f'INSERT INTO {source} (p, c, v) VALUES ({p}, {c}, {v})')
+        tag = unique_name()
+        snapshot_tables(cql, [source], tag)
+        try:
+            saved = save_snapshot(cql, scylla_data_dir, source, tag, temp_workdir)
+        finally:
+            nodetool.del_snapshot(cql, tag)
+        views = {}
+        for _ in range(3):
+            table = stack.enter_context(new_test_table(cql, test_keyspace_vnodes, schema))
+            views[table] = stack.enter_context(new_materialized_view(cql, table, '*', 'v, p, c',
+                'v IS NOT NULL AND p IS NOT NULL AND c IS NOT NULL'))
+            wait_for_view_built(cql, views[table])
+        with scylla_inject_error(cql, injection):
+            for table in views:
+                restore_with_refresh(cql, scylla_data_dir, saved, table)
+                assert sorted(cql.execute(f'SELECT p, c, v FROM {table}')) == rows
+            # Wait for a failure while the sstables of all the tables are queued.
+            wait_for_injection_enter(cql, injection, count=get_request(cql, f'v2/error_injection/injection/{injection}/enters') + 1)
+        def missing():
+            return [view for view in views.values() if sorted(cql.execute(f'SELECT p, c, v FROM {view}')) != rows]
+        deadline = time.monotonic() + 30
+        while missing() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert missing() == []
