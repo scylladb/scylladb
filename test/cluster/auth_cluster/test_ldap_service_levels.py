@@ -9,8 +9,11 @@ import logging
 import os
 import time
 
+import pytest
 from cassandra import InvalidRequest
 from cassandra.auth import PlainTextAuthProvider
+from cassandra.cluster import NoHostAvailable
+from cassandra.protocol import ServerError
 
 from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
 from test.cluster.util import reconnect_driver
@@ -181,12 +184,16 @@ async def test_ldap_granted_role_service_level(manager: ScyllaClusterManager):
 
 
 class LdapProxy:
-    """Forwards to the LDAP server, and can stop doing so for an outage."""
+    """Forwards to the LDAP server, and can stop doing so for an outage:
+    refuse connections, or go silent while they stay open."""
 
     def __init__(self, upstream_host, upstream_port):
         self.upstream = (upstream_host, upstream_port)
         self.port = 0
         self.connections = set()
+        self.silent_connections = set()
+        self.silent = False
+        self.response_swallowed = asyncio.Event()
 
     async def start(self):
         self.server = await asyncio.start_server(self.serve, self.upstream[0], self.port)
@@ -197,19 +204,32 @@ class LdapProxy:
         for writer in self.connections:
             writer.close()
 
+    def silence_open_connections(self):
+        self.silent_connections |= self.connections
+
     async def serve(self, reader, writer):
         self.connections.add(writer)
         upstream_reader, upstream_writer = await asyncio.open_connection(*self.upstream)
 
+        def is_silent():
+            return self.silent or writer in self.silent_connections
+
         async def forward_responses():
             while data := await upstream_reader.read(65536):
-                writer.write(data)
-            writer.close()
+                if is_silent():
+                    self.response_swallowed.set()
+                else:
+                    writer.write(data)
+            if not is_silent():
+                writer.close()
 
         responses = asyncio.create_task(forward_responses())
         try:
             while data := await reader.read(65536):
                 upstream_writer.write(data)
+            if is_silent():
+                # A frozen server doesn't react to the client's FIN either.
+                await asyncio.Event().wait()
         except ConnectionError:
             pass
         finally:
@@ -228,7 +248,8 @@ async def start_ldap_proxy():
     return proxy, config
 
 
-async def test_ldap_outage_during_service_level_change(manager: ScyllaClusterManager):
+@pytest.mark.parametrize("outage", ["refused", "silent"])
+async def test_ldap_outage_during_service_level_change(manager: ScyllaClusterManager, outage):
     """A node whose LDAP server is down must still apply service level
     changes, using the grants it knows, and must not lose group0. Reproduces SCYLLADB-7740."""
     proxy, config = await start_ldap_proxy()
@@ -254,23 +275,83 @@ async def test_ldap_outage_during_service_level_change(manager: ScyllaClusterMan
     await cql.run_async("ATTACH SERVICE LEVEL sl1 TO role3", host=other_host)
     assert await effective_service_level() == {"sl1"}
 
-    proxy.refuse_connections()
+    if outage == "refused":
+        proxy.refuse_connections()
+    else:
+        proxy.silence_open_connections()
     await cql.run_async("ATTACH SERVICE LEVEL sl2 TO role3", host=other_host)
     assert await effective_service_level() == {"sl2"}
 
-    # The node must also boot without its LDAP server.
-    await manager.server_restart(affected.server_id)
-    cql = await reconnect_driver(manager)
-    affected_host, _ = await wait_for_cql_and_get_hosts(cql, [affected, other], time.time() + 60)
+    if outage == "refused":
+        # The node must also boot without its LDAP server.
+        await manager.server_restart(affected.server_id)
+        cql = await reconnect_driver(manager)
+        affected_host, _ = await wait_for_cql_and_get_hosts(cql, [affected, other], time.time() + 60)
+        # It knows no grants now, and must fetch them when LDAP is back, without another change.
+        assert await effective_service_level() == set()
 
-    # It knows no grants now, and must fetch them when LDAP is back, without another change.
-    assert await effective_service_level() == set()
+        await proxy.start()
 
-    await proxy.start()
+        async def grants_are_fetched():
+            return await effective_service_level() == {"sl2"} or None
+        await wait_for(grants_are_fetched, time.time() + 60)
 
-    async def grants_are_fetched():
-        return await effective_service_level() == {"sl2"} or None
-    await wait_for(grants_are_fetched, time.time() + 60)
+    async def create_role():
+        # May fail once per shard whose connection is still a silent one.
+        await cql.run_async("CREATE ROLE IF NOT EXISTS role1", host=affected_host)
+        return True
+    await wait_for(create_role, time.time() + 60)
 
-    await cql.run_async("CREATE KEYSPACE ks WITH replication = "
-                        "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}", host=affected_host)
+
+async def start_server_behind_proxy(manager: ScyllaClusterManager):
+    proxy, config = await start_ldap_proxy()
+    # Each shard has its own LDAP connection.
+    server = await manager.server_add(config=config, cmdline=["--smp", "1"])
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
+    await cql.run_async("CREATE ROLE role1")
+    # Unlike CREATE, this leaves cached permissions behind, whose periodic reload queries LDAP.
+    await cql.run_async("ALTER ROLE role1 WITH login = true")
+    return proxy, server, cql
+
+
+async def test_ldap_recovers_from_silent_connection(manager: ScyllaClusterManager):
+    """When LDAP connections go silent without being closed, new ones must
+    replace them, and role changes must work again.
+    Reproduces SCYLLADB-7609."""
+    proxy, _, cql = await start_server_behind_proxy(manager)
+    proxy.silence_open_connections()
+
+    # The reload of the cached permissions gets no answer now, and holds up role changes.
+    await asyncio.wait_for(proxy.response_swallowed.wait(), 60)
+
+    async def create_role():
+        await cql.run_async("CREATE ROLE IF NOT EXISTS role2", timeout=30)
+        return True
+    await wait_for(create_role, time.time() + 60)
+
+
+async def test_ldap_role_lookup_with_silent_connection(manager: ScyllaClusterManager):
+    """A role that doesn't exist locally is looked up in LDAP, also when a
+    user logs in. The lookup must end although the server is silent.
+    Reproduces SCYLLADB-7609."""
+    proxy, _, cql = await start_server_behind_proxy(manager)
+    lookup = "LIST EFFECTIVE SERVICE LEVEL OF nobody"
+    with pytest.raises(InvalidRequest, match="doesn't exist"):
+        await cql.run_async(lookup)
+    proxy.silence_open_connections()
+
+    # It fails on the silent connection, unless that one was already replaced.
+    # Older drivers retry a server error and end with NoHostAvailable.
+    with pytest.raises((ServerError, NoHostAvailable, InvalidRequest)):
+        await cql.run_async(lookup, timeout=60)
+
+
+async def test_ldap_shutdown_with_silent_server(manager: ScyllaClusterManager):
+    """A node must shut down although its LDAP server stopped answering.
+    Reproduces SCYLLADB-7609."""
+    proxy, server, _ = await start_server_behind_proxy(manager)
+    proxy.silent = True
+
+    await asyncio.wait_for(proxy.response_swallowed.wait(), 60)
+    await manager.server_stop_gracefully(server.server_id, timeout=60)
