@@ -3565,3 +3565,61 @@ def test_index_restricted_twice(cql, test_keyspace, scylla_only):
         for c0, c1 in [('a', 'b'), ('a', 'b'), ('q', 'b'), ('a', 'e')]:
             cql.execute(f"INSERT INTO {table} (key, c0, c1) VALUES (uuid(), '{c0}', '{c1}')")
         assert list(cql.execute(f"SELECT count(*) FROM {table} WHERE c0 = 'a' AND c0 = 'b'")) == [(0,)]
+
+# The view of an index has columns of its own, like "idx_token". CREATE INDEX
+# gives them names which the base table doesn't use, so a column with such a
+# name can't be added to the base table later: the view code would confuse
+# the two columns. Reproduces SCYLLADB-7754.
+# In Cassandra such a column can be added, so the test is scylla_only.
+@pytest.mark.parametrize('target,column', [
+    ('c', 'idx_token'),
+    ('v', 'idx_token'),
+    ('s', 'idx_token'),
+    ('KEYS(m)', 'idx_token'),
+    ('KEYS(m)', 'coll_value'),
+    ('VALUES(m)', 'coll_value'),
+    ('VALUES(m)', 'keys_for_values_idx'),
+    ('ENTRIES(m)', 'coll_value')])
+@pytest.mark.parametrize('static', ['', ' static'])
+def test_add_column_with_name_used_by_index(cql, test_keyspace, target, column, static, scylla_only):
+    schema = 'p int, c int, v int, s int static, m map<int, int>, PRIMARY KEY (p, c)'
+    with new_test_table(cql, test_keyspace, schema) as table:
+        index = unique_name()
+        cql.execute(f'CREATE INDEX {index} ON {table}({target})')
+        with pytest.raises(InvalidRequest, match='used internally by'):
+            cql.execute(f'ALTER TABLE {table} ADD {column} int{static}')
+        # Another name can be added, and the table is still writable.
+        cql.execute(f'ALTER TABLE {table} ADD {column}_1 int{static}')
+        cql.execute(f'INSERT INTO {table} (p, c, v, s, m, {column}_1) VALUES (1, 2, 3, 4, {{5: 6}}, 7)')
+        assert list(cql.execute(f'SELECT p, c, {column}_1 FROM {table}')) == [(1, 2, 7)]
+        # Without the index the name is free, and a new index avoids it.
+        cql.execute(f'DROP INDEX {test_keyspace}.{index}')
+        cql.execute(f'ALTER TABLE {table} ADD {column} int{static}')
+        cql.execute(f'CREATE INDEX ON {table}({target})')
+        cql.execute(f'INSERT INTO {table} (p, c, v, s, m, {column}) VALUES (1, 3, 3, 4, {{5: 6}}, 8)')
+        assert list(cql.execute(f'SELECT c, {column} FROM {table} WHERE p = 1 AND c = 3')) == [(3, 8)]
+
+# Like the previous test, but for renaming a key column. This was already
+# refused if the view has the renamed column. The view of an index on a static
+# column doesn't have the clustering key, so there renaming c was allowed.
+# Reproduces SCYLLADB-7754.
+@pytest.mark.parametrize('target', ['v', 's'])
+@pytest.mark.parametrize('key', ['p', 'c'])
+def test_rename_column_to_name_used_by_index(cql, test_keyspace, target, key, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c int, v int, s int static, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'CREATE INDEX ON {table}({target})')
+        with pytest.raises(InvalidRequest, match='used internally by'):
+            cql.execute(f'ALTER TABLE {table} RENAME {key} TO idx_token')
+        cql.execute(f'ALTER TABLE {table} RENAME {key} TO idx_token_1')
+        p, c = ('idx_token_1', 'c') if key == 'p' else ('p', 'idx_token_1')
+        cql.execute(f'INSERT INTO {table} ({p}, {c}, v, s) VALUES (1, 2, 3, 4)')
+        assert list(cql.execute(f'SELECT v, s FROM {table}')) == [(3, 4)]
+
+# The view of a local index has only columns of the base table, so any new
+# column name is allowed. A control for the fix of SCYLLADB-7754.
+def test_add_column_named_idx_token_with_local_index(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c int, v int, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'CREATE INDEX ON {table}((p), v)')
+        cql.execute(f'ALTER TABLE {table} ADD idx_token int')
+        cql.execute(f'INSERT INTO {table} (p, c, v, idx_token) VALUES (1, 2, 3, 4)')
+        assert list(cql.execute(f'SELECT idx_token FROM {table} WHERE p = 1 AND v = 3')) == [(4,)]

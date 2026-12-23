@@ -540,6 +540,12 @@ struct view_managed_key_view_and_action {
     }
 };
 
+// Returns true for the token and collection columns of an index's view. If the base table
+// has a column with the same name, it is an unrelated column.
+static bool is_computed_index_column(const column_definition& view_col) {
+    return view_col.is_computed() && !dynamic_cast<const regular_column_transformation*>(&view_col.get_computation());
+}
+
 // value_getter is used to extract values for specific columns during view update.
 struct value_getter {
     // linearized_values hold bytes for values of computed columns, for which we later store references in the form of managed_bytes_view.
@@ -573,7 +579,7 @@ public:
 
         // Note that in the following lines, if the key column exists in the
         // base table, then it will be used and the requested computed column
-        // will be outright ignored.
+        // will be outright ignored, except for the computed columns of an index.
         // I'm not sure why we chose this surprising logic, but it turns out
         // to be useful in Alternator when combining an LSI (which puts its
         // key attribute a real base column) and GSI (which uses a computed
@@ -581,7 +587,7 @@ public:
         // stored by the LSI, which turns out to be the right thing to do
         // (see the test test_gsi.py::test_gsi_and_lsi_same_key).
         auto* base_col = _base.get_column_definition(cdef.name());
-        if (!base_col) {
+        if (!base_col || is_computed_index_column(cdef)) {
             return handle_computed_column(cdef);
         }
         switch (base_col->kind) {
@@ -3491,6 +3497,9 @@ future<> delete_ghost_rows_visitor::do_accept_new_row(partition_key pk, clusteri
     std::vector<bytes> base_exploded_ck(_base_schema->clustering_key_size());
     std::flat_map<const column_definition*, bytes> view_key_cols_not_in_base_key;
     for (const column_definition& view_cdef : _view->all_columns()) {
+        if (is_computed_index_column(view_cdef)) {
+            continue;
+        }
         const column_definition* base_cdef = _base_schema->get_column_definition(view_cdef.name());
         if (base_cdef) {
             std::vector<bytes>& view_exploded_key = view_cdef.is_partition_key() ? view_exploded_pk : view_exploded_ck;

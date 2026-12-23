@@ -172,6 +172,17 @@ static void validate_column_rename(data_dictionary::database db, const schema& s
     }
 }
 
+// The view of an index can have columns which the base table doesn't have, such as "idx_token".
+// The view code matches columns by name, so the base table can't get a column with such a name.
+static void validate_name_not_used_in_views(data_dictionary::table cf, const column_identifier& name) {
+    for (auto&& view : cf.views()) {
+        if (view->get_column_definition(name.name())) {
+            throw exceptions::invalid_request_exception(
+                    format("Invalid column name {} because it conflicts with a column used internally by {}", name, view->cf_name()));
+        }
+    }
+}
+
 void alter_table_statement::add_column(const query_options&, const schema& schema, data_dictionary::table cf, schema_builder& cfm, std::vector<view_ptr>& view_updates, const column_identifier& column_name, const cql3_type validator, const column_definition* def, bool is_static) const {
     if (is_static) {
         if (!schema.is_compound()) {
@@ -189,6 +200,8 @@ void alter_table_statement::add_column(const query_options&, const schema& schem
             throw exceptions::invalid_request_exception(format("Invalid column name {} because it conflicts with an existing column", column_name));
         }
     }
+
+    validate_name_not_used_in_views(cf, column_name);
 
     // Cannot re-add a dropped counter column. See #7831.
     if (schema.is_counter() && schema.dropped_columns().contains(column_name.text())) {
@@ -518,6 +531,7 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
             auto to = entry.second->prepare_column_identifier(*s);
 
             validate_column_rename(db, *s, *from, *to);
+            validate_name_not_used_in_views(cf, *to);
             cfm.rename_column(from->name(), to->name());
         }
         // New view schemas contain the new column names, so we need to base them on the

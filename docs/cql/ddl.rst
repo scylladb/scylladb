@@ -1392,7 +1392,9 @@ The ``ALTER TABLE`` statement can:
 - Add new column(s) to the table (through the ``ADD`` instruction). Note that the primary key of a table cannot be
   changed, and thus newly added column will, by extension, never be part of the primary key. Also, note that :ref:`compact
   tables <compact-tables>` have restrictions regarding column addition. Note that this is constant (in the amount of
-  data the cluster contains) time operation.
+  data the cluster contains) time operation. A name which an index of the table uses internally, such as ``idx_token``,
+  is refused. If such a column was added in a version which allowed it, drop the index and create it again after all
+  nodes are upgraded, because queries which use the index may return a row twice.
 - Remove column(s) from the table. This drops both the column and all its content, but note that while the column
   becomes immediately unavailable, its content is only removed lazily during compaction. Please also note the warnings
   below. Due to lazy removal, the altering itself is a constant (in the amount of data removed or contained in the

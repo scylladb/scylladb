@@ -26,6 +26,8 @@ import json
 import string
 import pytest
 
+from cassandra.protocol import InvalidRequest
+
 from .util import full_query, global_random, new_test_table
 from .test_scylla import this_dc
 
@@ -210,3 +212,39 @@ def test_alternator_tables_respect_speculative_retry_config(dynamodb, cql):
             assert scylla_get_schema(dynamodb, cql_table_for_cdclog(table))['speculative_retry'] == '200.00ms'
     finally:
         cql.execute(f"UPDATE system.config SET value = '{original}' WHERE name = '{option}'")
+
+# If the key of a GSI or LSI is an attribute which isn't a real column of the
+# base table, it is a column only in the index's view. So a real column with
+# that name can't be added to the base table through CQL.
+# Reproduces SCYLLADB-7754.
+@pytest.mark.parametrize('index_type', ['GlobalSecondaryIndexes', 'LocalSecondaryIndexes'])
+def test_cql_add_column_named_like_index_key(dynamodb, cql, index_type):
+    with new_test_table(dynamodb,
+        KeySchema=[
+            { 'AttributeName': 'p', 'KeyType': 'HASH' },
+            { 'AttributeName': 'c', 'KeyType': 'RANGE' }
+        ],
+        AttributeDefinitions=[
+            { 'AttributeName': 'p', 'AttributeType': 'S' },
+            { 'AttributeName': 'c', 'AttributeType': 'S' },
+            { 'AttributeName': 'x', 'AttributeType': 'S' },
+        ],
+        **{index_type: [
+            {   'IndexName': 'index_name',
+                'KeySchema': [
+                    { 'AttributeName': 'p', 'KeyType': 'HASH' },
+                    { 'AttributeName': 'x', 'KeyType': 'RANGE' },
+                ],
+                'Projection': { 'ProjectionType': 'ALL' }
+            }
+        ]}) as table:
+        ks, cf, _ = cql_table_for(table)
+        with pytest.raises(InvalidRequest, match='used internally by'):
+            cql.execute(f'ALTER TABLE "{ks}"."{cf}" ADD x text')
+        # The table and its index still work.
+        item = {'p': 'dog', 'c': 'cat', 'x': 'mouse'}
+        table.put_item(Item=item)
+        assert table.get_item(Key={'p': 'dog', 'c': 'cat'}, ConsistentRead=True)['Item'] == item
+        # Eventually consistent for a GSI, so ask only if the query works.
+        full_query(table, ConsistentRead=False, IndexName='index_name', KeyConditionExpression='p = :p AND x = :x',
+            ExpressionAttributeValues={':p': 'dog', ':x': 'mouse'})
