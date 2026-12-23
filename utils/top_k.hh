@@ -50,7 +50,10 @@
 #include <tuple>
 #include <assert.h>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 
@@ -117,6 +120,8 @@ public:
     }
 
     bool valid() const { return _valid; }
+    // For a failure to produce an item to append, which must be reported like a failed append.
+    void invalidate() noexcept { _valid = false; }
 
     // returns true if item is a new one
     bool append(T item, unsigned inc = 1, unsigned err = 0) {
@@ -154,7 +159,8 @@ public:
                     dropped_item = std::exchange(ctr->item, std::move(item));
                     ctr->error = min_bucket->count + err;
                 }
-                _counters_map[item] = std::move(counter_it);
+                // item may have been moved from above.
+                _counters_map[(*counter_it)->item] = std::move(counter_it);
             } else {
                 counter_it = cmap_it->second;
             }
@@ -236,6 +242,24 @@ public:
             }
         }
         return list;
+    }
+
+    // Like top(), but yields between entries, so *this must not change until it resolves.
+    future<results> top_gently(unsigned k) const {
+        if (!_valid) {
+            co_return seastar::coroutine::exception(std::make_exception_ptr(std::runtime_error("space_saving_top_k state is invalid")));
+        }
+        results list;
+        for (auto b_it = _buckets.rbegin(); b_it != _buckets.rend(); ++b_it) {
+            for (auto& c : b_it->counters) {
+                if (list.size() == k) {
+                    co_return list;
+                }
+                list.emplace_back(result{c->item, c->count, c->error});
+                co_await seastar::coroutine::maybe_yield();
+            }
+        }
+        co_return list;
     }
 
     void append(const results& res) {
