@@ -178,6 +178,7 @@ public:
     virtual std::vector<shared_ptr<functions::function>> used_functions() const { return {}; }
 
     query::partition_slice::option_set get_query_options();
+    bool collects_collection_timestamps() const { return _collect_collection_timestamps; }
 protected:
     // Result of add_column: index in _columns and whether it was added now (or existed already).
     struct add_column_result {
