@@ -5,7 +5,7 @@
 import re
 import uuid
 from cassandra.cluster import ConsistencyLevel
-from cassandra.query import SimpleStatement
+from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
 from .util import new_test_table, unique_name, keyspace_has_tablets
@@ -647,3 +647,43 @@ def test_cdc_tracing(scylla_only, cql, test_keyspace, name, operation, value_typ
                 break
             time.sleep(0.01)
         check_cdc_trace_messages(messages, written_tokens, preimage, postimage, splitting)
+
+# The log of a mutation with many rows is generated in a separate thread, which
+# can yield (SCYLLADB-5991). Check that it has the same contents as the log of
+# a small mutation, which is generated without yielding. The two partitions of
+# the batch also check that their logs don't get mixed up.
+@pytest.mark.parametrize('rows', [10, 1000])
+@pytest.mark.parametrize('images', [False, True])
+@pytest.mark.parametrize('splitting', [False, True])
+def test_cdc_batch_log_contents(scylla_only, cql, test_keyspace, rows, images, splitting):
+    options = "{'enabled': true" + (", 'preimage': true, 'postimage': true" if images else '') + '}'
+    with new_test_table(cql, test_keyspace, 'pk int, ck int, v int, PRIMARY KEY (pk, ck)', f'WITH cdc = {options}') as table:
+        insert = cql.prepare(f'INSERT INTO {table} (pk, ck, v) VALUES (?, ?, ?) USING TIMESTAMP ?')
+        base_ts = int(time.time() * 1000000)
+        def write(ts, offset):
+            batch = BatchStatement(batch_type=BatchType.UNLOGGED)
+            for pk in range(2):
+                for ck in range(rows):
+                    batch.add(insert, (pk, ck, ck + offset, ts + (ck % 2 if splitting else 0)))
+            cql.execute(batch)
+        write(base_ts, 0)
+        write(base_ts + 10, 1)
+        log = list(cql.execute(f'SELECT pk, ck, v, "cdc$time" AS t, "cdc$batch_seq_no" AS seq, "cdc$operation" AS op, "cdc$end_of_batch" AS eob FROM {table}_scylla_cdc_log'))
+        for pk in range(2):
+            records = {}
+            for r in log:
+                if r.pk == pk:
+                    records.setdefault(r.t, []).append(r)
+            records = [sorted(records[t], key=lambda r: r.seq) for t in sorted(records, key=lambda t: t.time)]
+            groups = [range(0, rows, 2), range(1, rows, 2)] if splitting else [range(rows)]
+            assert len(records) == 2 * len(groups)
+            for i, record in enumerate(records):
+                cks = groups[i % len(groups)]
+                offset = i // len(groups)
+                # Operations: 0 is a preimage, 2 an insert and 9 a postimage.
+                expected = [(ck, ck, 0) for ck in cks] if images and offset else []
+                expected += [(ck, ck + offset, 2) for ck in cks]
+                expected += [(ck, ck + offset, 9) for ck in cks] if images else []
+                assert [(r.ck, r.v, r.op) for r in record] == expected
+                assert [r.seq for r in record] == list(range(len(expected)))
+                assert [r.eob for r in record] == [None] * (len(expected) - 1) + [True]
