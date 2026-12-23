@@ -221,6 +221,41 @@ def test_create_table_duplicate_attribute_name(dynamodb):
             ],
         )
 
+# The HASH and RANGE keys of a table must be two different attributes. Reproduces
+# SCYLLADB-7105.
+@pytest.mark.parametrize('index', [None, 'LocalSecondaryIndexes', 'GlobalSecondaryIndexes'])
+def test_create_table_same_hash_and_range_key(dynamodb, index):
+    kwargs = {}
+    attributes = ['p']
+    if index:
+        attributes.append('x')
+        index_key = [{ 'AttributeName': 'x', 'KeyType': 'HASH' }]
+        if index == 'LocalSecondaryIndexes':
+            index_key = [{ 'AttributeName': 'p', 'KeyType': 'HASH' }, { 'AttributeName': 'x', 'KeyType': 'RANGE' }]
+        kwargs[index] = [{ 'IndexName': 'hello', 'KeySchema': index_key, 'Projection': { 'ProjectionType': 'ALL' } }]
+    with pytest.raises(ClientError, match='ValidationException.*KeySchema'):
+        with new_test_table(dynamodb,
+            KeySchema=[
+                { 'AttributeName': 'p', 'KeyType': 'HASH' },
+                { 'AttributeName': 'p', 'KeyType': 'RANGE' },
+            ],
+            AttributeDefinitions=[{ 'AttributeName': a, 'AttributeType': 'S' } for a in attributes],
+            **kwargs):
+            pass
+
+# Attribute names are case-sensitive, so names which differ only in case are
+# different attributes and can be the HASH and RANGE keys of one table.
+def test_create_table_key_names_differ_in_case(dynamodb):
+    key_schema = [{ 'AttributeName': 'p', 'KeyType': 'HASH' },
+                  { 'AttributeName': 'P', 'KeyType': 'RANGE' }]
+    with new_test_table(dynamodb,
+        KeySchema=key_schema,
+        AttributeDefinitions=[{ 'AttributeName': a, 'AttributeType': 'S' } for a in ['p', 'P', 'x']],
+        LocalSecondaryIndexes=[{ 'IndexName': 'hello',
+            'KeySchema': [{ 'AttributeName': 'p', 'KeyType': 'HASH' }, { 'AttributeName': 'x', 'KeyType': 'RANGE' }],
+            'Projection': { 'ProjectionType': 'ALL' } }]) as table:
+        assert table.key_schema == key_schema
+
 # In addition to the specific AttributeDefinitions error reported in
 # issue #13870, there are other ways which AttributeDefinitions can be
 # invalid - let's check they are detected correctly:
