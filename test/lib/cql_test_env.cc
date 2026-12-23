@@ -1149,7 +1149,8 @@ private:
 
             _view_update_generator.invoke_on_all(&db::view::view_update_generator::start).get();
 
-            _paxos_store.start(std::ref(_sys_ks), std::ref(_feature_service), std::ref(_db), std::ref(_mm)).get();
+            _paxos_store.start(std::ref(_sys_ks), std::ref(_feature_service), std::ref(_db), std::ref(_mm),
+                    std::ref(abort_sources)).get();
             auto stop_paxos_store = defer_verbose_shutdown("paxos store", [this] {
                 _paxos_store.stop().get();
             });
@@ -1237,7 +1238,7 @@ private:
             const auto generation_number = gms::generation_type(_sys_ks.local().increment_and_get_generation().get());
 
             try {
-                _ss.local().join_cluster(_proxy, service::start_hint_manager::no, generation_number).get();
+                _ss.local().join_cluster(_proxy, _paxos_store.local(), service::start_hint_manager::no, generation_number).get();
             } catch (std::exception& e) {
                 // if any of the defers crashes too, we'll never see
                 // the error

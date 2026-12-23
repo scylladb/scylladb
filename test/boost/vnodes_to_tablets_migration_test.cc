@@ -1287,4 +1287,24 @@ SEASTAR_TEST_CASE(test_drop_in_migrating_keyspace_drops_tablet_maps) {
     });
 }
 
+// A Paxos state table goes along with its base table, so the base table is still
+// the last table of a migrating keyspace (SCYLLADB-1168).
+SEASTAR_TEST_CASE(test_drop_last_table_with_paxos_state_table_in_migrating_keyspace) {
+    cql_test_config cfg;
+    // LWTs need it.
+    cfg.need_remote_proxy = true;
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE KEYSPACE test_paxos_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'enabled': false}").get();
+        e.execute_cql("CREATE TABLE test_paxos_ks.t (pk int PRIMARY KEY, v int)").get();
+        e.get_storage_service().local().prepare_for_tablets_migration("test_paxos_ks").get();
+        // An LWT during the migration creates the Paxos state table.
+        e.execute_cql("INSERT INTO test_paxos_ks.t (pk, v) VALUES (0, 0) IF NOT EXISTS").get();
+        BOOST_REQUIRE(e.local_db().has_schema("test_paxos_ks", "t$paxos"));
+        BOOST_REQUIRE_EXCEPTION(e.execute_cql("DROP TABLE test_paxos_ks.t").get(),
+                exceptions::invalid_request_exception,
+                exception_predicate::message_contains("last table"));
+    }, std::move(cfg));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

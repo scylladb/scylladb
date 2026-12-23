@@ -215,6 +215,11 @@ private:
 
     /* map where key is the endpoint and value is the state associated with the endpoint */
     std::unordered_map<locator::host_id, endpoint_state_ptr> _endpoint_state_map;
+    // The nodes that are not ready to serve storage proxy RPCs, see application_state::REPLICA_READY.
+    std::unordered_set<locator::host_id> _not_ready_replicas;
+    void set_endpoint_state(locator::host_id id, endpoint_state_ptr eps);
+    void erase_endpoint_state(locator::host_id id);
+    void clear_endpoint_states();
     // Used for serializing changes to _endpoint_state_map and running of associated change listeners.
     endpoint_locks_map _endpoint_locks;
 
@@ -597,6 +602,11 @@ public:
     bool is_shutdown(const endpoint_state& eps) const;
     bool is_normal(const locator::host_id& endpoint) const;
     bool is_cql_ready(const locator::host_id& endpoint) const;
+    // Whether the node serves the storage proxy RPCs for reads, writes, hints and Paxos.
+    // A node this one knows nothing about counts as ready.
+    bool is_replica_ready(const locator::host_id& endpoint) const noexcept {
+        return _not_ready_replicas.empty() || !_not_ready_replicas.contains(endpoint);
+    }
 public:
     sstring get_gossip_status(const endpoint_state& ep_state) const noexcept;
     sstring get_gossip_status(const locator::host_id& endpoint) const noexcept;
