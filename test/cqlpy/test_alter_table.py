@@ -308,6 +308,33 @@ def test_readd_collection_tombstone_newer_than_drop(cql, test_keyspace, scylla_o
         compact(cql, table)
         assert list(cql.execute(select)) == [({3: 3}, 5)]
 
+# Renames in one statement must not repeat an old or a new name. Cassandra
+# doesn't refuse this cleanly, so scylla_only. Reproduces SCYLLADB-7455.
+@pytest.mark.parametrize('renames', [
+    'p TO x AND p TO y',
+    'p TO x AND p TO x',
+    'a TO x AND b TO x',
+    'p TO x AND a TO x',
+    'a TO x AND b TO y AND a TO z',
+    'a TO x AND b TO y AND p TO y'])
+def test_rename_repeated_column(cql, test_keyspace, renames, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, a int, b int, v int, PRIMARY KEY (p, a, b)') as table:
+        cql.execute(f'INSERT INTO {table} (p, a, b, v) VALUES (1, 2, 3, 4)')
+        with pytest.raises(InvalidRequest, match='more than'):
+            cql.execute(f'ALTER TABLE {table} RENAME {renames}')
+        # The table didn't change, and different renames together do work.
+        assert list(cql.execute(f'SELECT p, a, b, v FROM {table}')) == [(1, 2, 3, 4)]
+        cql.execute(f'ALTER TABLE {table} RENAME p TO x AND a TO y AND b TO z')
+        assert list(cql.execute(f'SELECT x, y, z, v FROM {table}')) == [(1, 2, 3, 4)]
+
+# Every new name in a multi-column RENAME is compared to the names which the
+# table had before the statement, so columns can't swap or pass on names.
+@pytest.mark.parametrize('renames', ['a TO b AND b TO a', 'b TO z AND a TO b', 'a TO x AND x TO y'])
+def test_rename_to_name_in_same_statement(cql, test_keyspace, renames):
+    with new_test_table(cql, test_keyspace, 'p int, a int, b int, v int, PRIMARY KEY (p, a, b)') as table:
+        with pytest.raises(InvalidRequest):
+            cql.execute(f'ALTER TABLE {table} RENAME {renames}')
+
 # The following tests were translated from scylla-dtest's schema_test.py.
 
 # Test that a column can't be dropped from a COMPACT STORAGE table.

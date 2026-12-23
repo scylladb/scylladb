@@ -14,6 +14,7 @@
 #include "types/user.hh"
 #include "utils/assert.hh"
 #include <seastar/core/coroutine.hh>
+#include <unordered_set>
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/query_processor.hh"
@@ -513,11 +514,19 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
 
     case alter_table_statement::type::rename:
     {
+        std::unordered_set<bytes> sources, targets;
         for (auto&& entry : _renames) {
             auto from = entry.first->prepare_column_identifier(*s);
             auto to = entry.second->prepare_column_identifier(*s);
 
             validate_column_rename(db, *s, *from, *to);
+            // The check above uses the original schema, so it doesn't see the other renames.
+            if (!sources.insert(from->name()).second) {
+                throw exceptions::invalid_request_exception(format("Cannot rename column {} more than once", *from));
+            }
+            if (!targets.insert(to->name()).second) {
+                throw exceptions::invalid_request_exception(format("Cannot rename more than one column to {}", *to));
+            }
             cfm.rename_column(from->name(), to->name());
         }
         // New view schemas contain the new column names, so we need to base them on the
