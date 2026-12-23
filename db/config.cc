@@ -1891,11 +1891,22 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "\n"
         "\tnone   : No auditing enabled.\n"
         "\tsyslog : Audit messages sent to Syslog.\n"
+        "\trfc5424: Audit messages sent to a syslog server over TCP in the format of RFC 5424, at audit_rfc5424_address.\n"
         "\ttable  : Audit messages written to column family named audit.audit_log.\n")
     , audit_categories(this, "audit_categories", liveness::LiveUpdate, value_status::Used, "DCL,DDL,AUTH,ADMIN", "Comma separated list of operation categories that should be audited.")
     , audit_tables(this, "audit_tables", liveness::LiveUpdate, value_status::Used, "", "Comma separated list of table names (<keyspace>.<table>) that will be audited.")
     , audit_keyspaces(this, "audit_keyspaces", liveness::LiveUpdate, value_status::Used, "", "Comma separated list of keyspaces that will be audited. All tables in those keyspaces will be audited")
     , audit_unix_socket_path(this, "audit_unix_socket_path", value_status::Used, "/dev/log", "The path to the unix socket used for writing to syslog. Only applicable when audit is set to syslog.")
+    , audit_rfc5424_address(this, "audit_rfc5424_address", value_status::Used, "",
+        "The address of a syslog server or log collector, as <host>:<port>, that the rfc5424 audit sink sends its messages to. "
+        "Required when audit includes rfc5424.")
+    , audit_rfc5424_encryption_options(this, "audit_rfc5424_encryption_options", value_status::Used, {},
+        "TLS for the connections of the rfc5424 audit sink. The node reads the files when it starts, and again when they change. The available options are:\n"
+        "* enabled: (Default: false) Whether the connections use TLS. Required when any other option is set.\n"
+        "* truststore: (Default: <not set, use the system truststore>) The path of a PEM file with the certificates trusted to sign the certificate of the server.\n"
+        "* certificate: (Default: <not set>) The path of a PEM file with the certificate that the node presents to the server, for mutual TLS. Requires keyfile.\n"
+        "* keyfile: (Default: <not set>) The path of a PEM file with the private key of the certificate. Requires certificate.\n"
+        "* priority_string: (Default: SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048, i.e. TLS 1.3 only) GnuTLS priority string controlling TLS algorithms used/allowed.")
     , audit_syslog_write_buffer_size(this, "audit_syslog_write_buffer_size", value_status::Unused, 1048576, "The size (in bytes) of a write buffer used when writing to syslog socket.")
      , audit_rules(this, "audit_rules", liveness::LiveUpdate, value_status::Used, {},
         "List of granular audit rules. Each rule has: sinks, categories, qualified_table_names, roles. "
@@ -2008,6 +2019,8 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , _extensions(std::move(exts))
 {
     add_tombstone_gc_extension();
+    // If the lines below this option are not indented, it has no value. Ignoring it then would turn TLS off.
+    audit_rfc5424_encryption_options.reject_null();
 }
 
 db::config::config()

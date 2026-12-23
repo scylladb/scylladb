@@ -179,15 +179,12 @@ db::object_storage_endpoint_param db::object_storage_endpoint_param::decode(cons
             throw std::invalid_argument(fmt::format("Endpoint {} has uri {}, expected an http:// or https:// URL", ep.name, endpoint));
         }
         if (!ep.legacy_format) {
-            // The parser the client uses, so that what is accepted here can be connected to.
-            utils::http::parse_simple_url(endpoint);
-        }
-
-        if (!ep.legacy_format) {
             ep.endpoint = std::move(endpoint);
         } else {
             ep.endpoint = format_url(endpoint, node["port"].as<unsigned>(), node["https"].as<bool>(false));
         }
+        // The parser the client uses, so that what is accepted here can be connected to.
+        utils::http::parse_simple_url(ep.endpoint);
 
         auto aws_region = node["aws_region"];
         if (aws_region) {

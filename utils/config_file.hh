@@ -131,6 +131,7 @@ public:
         std::string_view _name, _alias, _desc;
         const config_type* _type;
         size_t _per_shard_values_offset;
+        bool _rejects_null = false;
     protected:
         virtual const void* current_value() const = 0;
     public:
@@ -165,6 +166,13 @@ public:
             return _cf;
         }
         bool matches(std::string_view name) const;
+        // Makes the option invalid, instead of unset, in a settings file that names it without a value.
+        void reject_null() noexcept {
+            _rejects_null = true;
+        }
+        bool rejects_null() const noexcept {
+            return _rejects_null;
+        }
         virtual void add_command_line_option(bpo::options_description_easy_init&) = 0;
         virtual void set_value(const YAML::Node&, config_source) = 0;
         virtual bool set_value(sstring, config_source) = 0;
