@@ -99,7 +99,8 @@ truncate_statement::execute(query_processor& qp, service::query_state& state, co
         throw exceptions::invalid_request_exception("Cannot TRUNCATE materialized view directly; must truncate base table instead");
     }
     auto timeout_in_ms = std::chrono::duration_cast<std::chrono::milliseconds>(get_timeout(state.get_client_state(), options));
-    return qp.proxy().truncate_blocking(keyspace(), column_family(), timeout_in_ms).handle_exception([](auto ep) {
+    auto* as = state.get_client_state().get_abort_source_ptr();
+    return qp.proxy().truncate_blocking(keyspace(), column_family(), timeout_in_ms, as).handle_exception([](auto ep) {
         throw exceptions::truncate_exception(ep);
     }).then([] {
         return ::shared_ptr<cql_transport::messages::result_message>{};
