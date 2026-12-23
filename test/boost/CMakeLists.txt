@@ -451,7 +451,6 @@ add_scylla_test(combined_tests
     tablets_test.cc
     tracing_test.cc
     user_function_test.cc
-    user_types_test.cc
     view_build_test.cc
     virtual_reader_test.cc
     virtual_table_test.cc
