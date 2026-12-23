@@ -3668,19 +3668,19 @@ future<dht::token_range_vector> database::get_keyspace_local_ranges(locator::sta
     co_return co_await erm->get_ranges(erm->get_topology().my_host_id());
 }
 
-/*!
- * \brief a helper function that gets a table name and returns a prefix
- * of the directory name of the table.
- */
-static sstring get_snapshot_table_dir_prefix(const sstring& table_name) {
-    return table_name + "-";
+static constexpr size_t table_directory_uuid_size = 32;
+
+// Compares the whole name: the "<table_name>-" prefix also matches e.g. "<table_name>-bar-<uuid>".
+static bool is_table_directory_of(std::string_view directory_name, std::string_view table_name) {
+    return directory_name.size() == table_name.size() + 1 + table_directory_uuid_size
+            && directory_name.starts_with(table_name)
+            && directory_name[table_name.size()] == '-';
 }
 
 std::pair<sstring, table_id> parse_table_directory_name(const sstring& directory_name) {
     // cf directory is of the form: 'cf_name-uuid'
     // uuid is assumed to be exactly 32 hex characters wide.
-    constexpr size_t uuid_size = 32;
-    ssize_t pos = directory_name.size() - uuid_size - 1;
+    ssize_t pos = directory_name.size() - table_directory_uuid_size - 1;
     if (pos <= 0 || directory_name[pos] != '-') {
         on_internal_error(dblog, format("table directory entry name '{}' is invalid: no '-' separator found at pos {}", directory_name, pos));
     }
@@ -3725,15 +3725,14 @@ future<std::optional<std::filesystem::path>> database::find_snapshot_dir(sstring
     // snapshot was taken. Its data directory '<keyspace>/<table>-<uuid>' is kept
     // on disk as long as it holds snapshots, so scan for a '<table>-<uuid>'
     // directory that contains 'snapshots/<tag>' and return the first match.
-    auto table_dir_prefix = get_snapshot_table_dir_prefix(table_name);
     for (const auto& datadir : _cfg.data_file_directories()) {
         auto ks_dir = fs::path(datadir) / ks_name;
         if (!co_await file_exists(ks_dir.native())) {
             continue;
         }
         auto table_dir_lister = directory_lister(ks_dir, lister::dir_entry_types::of<directory_entry_type::directory>(),
-                lister::filter_type([&table_dir_prefix] (const fs::path&, const directory_entry& de) {
-                    return de.name.starts_with(table_dir_prefix);
+                lister::filter_type([&table_name] (const fs::path&, const directory_entry& de) {
+                    return is_table_directory_of(de.name, table_name);
                 }));
         auto snapshot_dir = co_await with_closeable(std::move(table_dir_lister), [&] (directory_lister& lister) -> future<std::optional<fs::path>> {
             while (auto table_ent = co_await lister.get()) {
@@ -3769,8 +3768,8 @@ future<> database::clear_snapshot(sstring tag, std::vector<sstring> keyspace_nam
     // if specific table name was given - filter only these table directories
     auto table_filter = table_name.empty()
             ? lister::filter_type([] (const fs::path&, const directory_entry& dir_entry) { return true; })
-            : lister::filter_type([table_name = get_snapshot_table_dir_prefix(table_name)] (const fs::path&, const directory_entry& dir_entry) {
-                return dir_entry.name.find(table_name) == 0;
+            : lister::filter_type([table_name = table_name] (const fs::path&, const directory_entry& dir_entry) {
+                return is_table_directory_of(dir_entry.name, table_name);
             });
 
     co_await coroutine::parallel_for_each(data_dirs, [&, this] (const sstring& parent_dir) {
