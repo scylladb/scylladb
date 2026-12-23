@@ -129,7 +129,7 @@ private:
     // sstables otherwise, see the definition.
     compaction_descriptor with_fragment_size(compaction_descriptor desc) const;
 
-    std::vector<sstables::shared_sstable>
+    future<std::vector<sstables::shared_sstable>>
     get_next_non_expired_sstables(compaction_group_view& table_s, strategy_control& control, std::vector<sstables::frozen_sstable_run> non_expiring_runs,
         gc_clock::time_point compaction_time, time_window_compaction_strategy_state& state);
 
