@@ -316,6 +316,11 @@ public:
     // The information is only relevant for the current_term() only.
     virtual raft::server_id current_leader() const = 0;
 
+    // How long this server has known no leader, in ticks. Zero while it knows one.
+    virtual logical_clock::duration no_leader_for() const = 0;
+
+    virtual bool has_quorum() const = 0;
+
     // Replaces configuration::priority_members, e.g. when the topology changes.
     virtual void set_priority_members(std::vector<server_id> members) = 0;
 
@@ -364,6 +369,10 @@ public:
     // raft::request_aborted
     //     Thrown if abort is requested before the operation finishes.
     virtual future<> wait_for_leader(seastar::abort_source* as, bool reset = false) = 0;
+
+    // Asks the voters seen alive which of them leads the group, without waiting for an
+    // answer. Does nothing while a leader is known.
+    virtual void ping_leader() = 0;
 
     // Manually trigger snapshot creation and log truncation.
     //

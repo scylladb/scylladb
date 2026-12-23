@@ -271,6 +271,8 @@ public:
     void elapse_election() override;
     bool is_leader() override;
     raft::server_id current_leader() const override;
+    logical_clock::duration no_leader_for() const override;
+    bool has_quorum() const override;
     void set_priority_members(std::vector<server_id> members) override;
     void decline_leadership() override;
     void tick() override;
@@ -472,6 +474,7 @@ private:
     void remove_from_rpc_config(const server_address& srv);
 
     future<> wait_for_leader(seastar::abort_source* as, bool reset) override;
+    void ping_leader() override;
 
     future<> wait_for_state_change(seastar::abort_source* as) override;
 
@@ -684,6 +687,12 @@ future<> server_impl::wait_for_leader(seastar::abort_source* as, bool reset) {
         co_await (as ? _leader_promise->get_shared_future(*as) : _leader_promise->get_shared_future());
     } catch (abort_requested_exception&) {
         throw request_aborted(format("Aborted while waiting for leader on server: {}, latest applied entry: {}", _id, _applied_idx));
+    }
+}
+
+void server_impl::ping_leader() {
+    if (!_fsm->current_leader()) {
+        _fsm->ping_leader();
     }
 }
 
@@ -2486,6 +2495,14 @@ bool server_impl::is_leader() {
 
 raft::server_id server_impl::current_leader() const {
     return _fsm->current_leader();
+}
+
+logical_clock::duration server_impl::no_leader_for() const {
+    return _fsm->no_leader_for();
+}
+
+bool server_impl::has_quorum() const {
+    return _fsm->has_quorum();
 }
 
 void server_impl::set_priority_members(std::vector<server_id> members) {

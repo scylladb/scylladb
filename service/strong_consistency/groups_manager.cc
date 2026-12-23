@@ -233,6 +233,10 @@ auto raft_server::begin_read(abort_source& as) -> begin_read_result {
     return ok{};
 }
 
+auto raft_server::no_leader_for() const -> lowres_clock::duration {
+    return _state.server->no_leader_for().count() * get_tick_interval();
+}
+
 // Renewal and the deferred commit are checked once per tick, so a lease under
 // this many ticks would be renewed on every tick.
 static constexpr int64_t min_lease_ticks = 3;
