@@ -14,7 +14,9 @@
 #include "replica/database.hh"
 #include "db/view/view.hh"
 #include "view_update_generator.hh"
+#include "utils/chain_abort_source.hh"
 #include "utils/error_injection.hh"
+#include "utils/exponential_backoff_retry.hh"
 #include "db/view/view_updating_consumer.hh"
 #include "sstables/sstables.hh"
 #include "sstables/progress_monitor.hh"
@@ -75,7 +77,10 @@ private:
 public:
     virtual sstables::read_monitor& operator()(sstables::shared_sstable sst) override {
         auto p = _monitors.try_emplace(sst, sst);
-        _inactive_pending_work -= sst->data_size();
+        // A retry finds the monitor of the failed attempt.
+        if (p.second) {
+            _inactive_pending_work -= sst->data_size();
+        }
         return p.first->second;
     }
 
@@ -122,6 +127,8 @@ future<> view_update_generator::start() {
             _sstables_to_move.clear();
             _sstables_with_tables.clear();
         });
+        // Newly registered sstables of other tables wait for the delay too, so don't let it get too long.
+        exponential_backoff_retry retry_delay(std::chrono::seconds(1), std::chrono::seconds(30));
         while (!_as.abort_requested()) {
             if (_sstables_with_tables.empty()) {
                 _pending_sstables.wait().get();
@@ -130,6 +137,7 @@ future<> view_update_generator::start() {
             // To ensure we don't race with updates, move the entire content
             // into a local variable.
             auto sstables_with_tables = std::exchange(_sstables_with_tables, {});
+            bool failed = false;
 
             // If we got here, we will process all tables we know about so far eventually so there
             // is no starvation
@@ -142,18 +150,20 @@ future<> view_update_generator::start() {
                 uint64_t input_size = 0;
 
                 try {
-                    auto result = generate_updates_from_staging_sstables(t, sstables);
+                    auto result = generate_updates_from_staging_sstables(t, sstables, _as);
                     if (result.first == stop_iteration::yes) {
                         break;
                     }
                     input_size = result.second;
                 } catch (...) {
+                    if (_as.abort_requested()) {
+                        break;
+                    }
                     vug_logger.warn("Processing {} failed for table {}:{:t}. Will retry...", s->ks_name(), s->cf_name(), std::current_exception());
                     // Need to add sstables back to the set so we can retry later. By now it may
                     // have had other updates.
                     std::move(sstables.begin(), sstables.end(), std::back_inserter(_sstables_with_tables[t]));
-                    // Sleep a bit, to avoid a tight loop repeatedly spamming the log with the same message.
-                    seastar::sleep_abortable(std::chrono::seconds(1), _as).handle_exception_type([] (const seastar::sleep_aborted&) {}).get();
+                    failed = true;
                     // The other tables are only in the local map, so breaking out here would lose them.
                     continue;
                 }
@@ -187,13 +197,20 @@ future<> view_update_generator::start() {
                 }
                 it = _sstables_to_move.erase(it);
             }
+            if (failed) {
+                // Each retry starts over and sends the same view updates again.
+                retry_delay.retry(_as).handle_exception_type([](const seastar::sleep_aborted&) {}).get();
+            } else {
+                retry_delay.reset();
+            }
         }
     });
     return make_ready_future<>();
 }
 
 // Must be called in a seastar thread.
-std::pair<stop_iteration, uint64_t> view_update_generator::generate_updates_from_staging_sstables(lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable>& sstables) {
+std::pair<stop_iteration, uint64_t> view_update_generator::generate_updates_from_staging_sstables(
+        lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable>& sstables, abort_source& as) {
     schema_ptr s = table->schema();
     uint64_t input_size = 0;
 
@@ -238,12 +255,17 @@ std::pair<stop_iteration, uint64_t> view_update_generator::generate_updates_from
     auto close_sr = deferred_close(staging_sstable_reader);
 
     inject_failure("view_update_generator_consume_staging_sstable");
-    auto result = staging_sstable_reader.consume_in_thread(view_updating_consumer(*this, s, std::move(permit), *table, sstables, _as, staging_sstable_reader_handle));
+    auto result = staging_sstable_reader.consume_in_thread(view_updating_consumer(*this, s, std::move(permit), *table, sstables, as, staging_sstable_reader_handle));
     return std::make_pair(result, input_size);
 }
 
-future<> view_update_generator::process_staging_sstables(lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable> sstables) {
+future<> view_update_generator::process_staging_sstables(
+        lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable> sstables, abort_source& as) {
     auto holder = _gate.hold();
+    // A caller which aborts waits for the end of the processing, which may be waiting for memory.
+    abort_source combined_as;
+    const auto generator_sub = utils::chain_abort_source(combined_as, _as);
+    const auto caller_sub = utils::chain_abort_source(combined_as, as);
 
     for (auto& sst : sstables) {
         _progress_tracker->on_sstable_registration(sst);
@@ -254,8 +276,8 @@ future<> view_update_generator::process_staging_sstables(lw_shared_ptr<replica::
 
     // Generate view updates from staging sstables
     auto start_time = db_clock::now();
-    auto [result, input_size] = co_await seastar::async([this, table, &sstables] {
-        return generate_updates_from_staging_sstables(table, sstables);
+    auto [result, input_size] = co_await seastar::async([this, table, &sstables, &combined_as] {
+        return generate_updates_from_staging_sstables(table, sstables, combined_as);
     });
     if (result == stop_iteration::yes) {
         throw abort_requested_exception{};
@@ -472,6 +494,7 @@ struct view_update_generation_timeout_exception : public seastar::timed_out_erro
  * obsoleted by the update and should be removed, gather the values for columns that may not be part of the update if
  * a new view entry needs to be created, and compute the minimal updates to be applied if the view entry isn't changed
  * but has simply some updated values.
+ * @param from_staging whether the updates come from staging sstables, and not from a write
  * @return a future resolving to the mutations to apply to the views, which can be empty.
  */
 future<> view_update_generator::generate_and_propagate_view_updates(const replica::table& table,
@@ -482,7 +505,8 @@ future<> view_update_generator::generate_and_propagate_view_updates(const replic
         mutation_reader_opt existings,
         tracing::trace_state_ptr tr_state,
         gc_clock::time_point now,
-        db::timeout_clock::time_point timeout) {
+        db::timeout_clock::time_point timeout,
+        from_staging_sstables from_staging) {
     auto base_token = m.token();
     auto m_schema = m.schema();
     view_update_builder builder = co_await make_view_update_builder(
@@ -508,7 +532,12 @@ future<> view_update_generator::generate_and_propagate_view_updates(const replic
         }
         tracing::trace(tr_state, "Generated {} view update mutations", updates->size());
         auto memory_units = seastar::consume_units(_db.view_update_memory_sem(), memory_usage_of(*updates));
-        if (batch_num == 0 && _db.view_update_memory_sem().current() == 0) {
+        // Staging sstables wait for memory. Don't count the batch itself,
+        // or a batch which is over the limit would wait forever.
+        auto had_memory = [&] {
+            return from_staging && _db.view_update_memory_sem().available_units() + ssize_t(memory_units.count()) > 0;
+        };
+        if (batch_num == 0 && _db.view_update_memory_sem().current() == 0 && !had_memory()) {
             // We don't have resources to propagate view updates for this write. If we reached this point, we failed to
             // throttle the client. The memory queue is already full, waiting on the semaphore would block view updates
             // that we've already started applying, and generating hints would ultimately result in the disk queue being

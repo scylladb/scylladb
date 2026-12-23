@@ -7,8 +7,10 @@
 from cassandra.query import SimpleStatement, ConsistencyLevel
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.util import wait_for, wait_for_view
 from test.pylib.internal_types import ServerInfo
+from test.cluster.mv.tablets.test_mv_tablets import pin_the_only_tablet
 from test.cluster.util import new_materialized_view, new_test_keyspace, new_test_table, wait_for_cql_and_get_hosts
 
 import asyncio
@@ -127,6 +129,154 @@ async def test_staging_backlog_processed_after_restart(manager: ScyllaClusterMan
         await assert_row_count_on_host(cql, hosts[0], ks, "mv", 1000)
         await manager.server_start(servers[1].server_id)
         await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+
+
+@pytest.mark.parametrize("tablets", [False, True])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_staging_view_updates_survive_overload(manager: ScyllaClusterManager, tablets: bool):
+    """
+    Verifies that no view update is lost when the memory for view updates runs
+    out while they are generated from staging sstables.
+    Reproduces SCYLLADB-7378.
+    """
+    # The injection lowers the memory limit of view updates to 250000 bytes.
+    servers = await manager.servers_add(2, cmdline=["--smp", "1"], config={"error_injections_at_startup": ["view_update_limit"]})
+    cql, _ = await manager.get_ready_cql(servers)
+    node = servers[0]
+
+    ks_tablets = "{'initial': 1}" if tablets else "{'enabled': false}"
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          f"AND tablets = {ks_tablets}") as ks, \
+            new_test_table(manager, ks, "key int PRIMARY KEY, c int, v text") as src, \
+            new_test_table(manager, ks, "key int PRIMARY KEY, c int, v text") as tab, \
+            new_materialized_view(manager, tab, "*", "c, key", "key IS NOT NULL AND c IS NOT NULL") as mv:
+        src_name = src.split('.')[1]
+        tab_name = tab.split('.')[1]
+        mv_name = mv.split('.')[1]
+        await wait_for_view(cql, mv_name, len(servers))
+        if tablets:
+            # Only updates sent to another node hold on to memory.
+            await pin_the_only_tablet(manager, ks, src_name, node)
+            await pin_the_only_tablet(manager, ks, tab_name, node)
+            await pin_the_only_tablet(manager, ks, mv_name, servers[1])
+
+        insert = cql.prepare(f"INSERT INTO {src} (key, c, v) VALUES (?, ?, ?)")
+        # The view update of a big row is over the memory limit by itself.
+        await asyncio.gather(*[cql.run_async(insert, [i, i + 10000, "x" * 300000 if i < 10 else ""]) for i in range(2000)])
+        await manager.api.keyspace_flush(node.ip_addr, ks, src_name)
+        src_dir = await get_table_dir(manager, node, ks, src_name)
+        tab_dir = await get_table_dir(manager, node, ks, tab_name)
+        for f in os.scandir(src_dir):
+            if f.is_file():
+                shutil.copy(f.path, os.path.join(tab_dir, "upload"))
+
+        await manager.api.enable_injection(node.ip_addr, "never_finish_remote_view_updates", one_shot=False)
+        await manager.api.load_new_sstables(node.ip_addr, ks, tab_name)
+
+        async def memory_exhausted():
+            metrics = await manager.metrics.query(node.ip_addr)
+            return metrics.get("scylla_database_view_update_backlog") > 240000 or None
+        await wait_for(memory_exhausted, time.time() + 60)
+        await manager.api.disable_injection(node.ip_addr, "never_finish_remote_view_updates")
+
+        async def left_staging():
+            return not os.listdir(os.path.join(tab_dir, "staging")) or None
+        await wait_for(left_staging, time.time() + 60)
+
+        base_rows = set(await cql.run_async(f"SELECT key, c FROM {tab}"))
+        # The node can own a small part of the keys, as tokens are random.
+        assert len(base_rows) > 100
+        async def missing_rows():
+            return base_rows - set(await cql.run_async(f"SELECT key, c FROM {mv}"))
+        async def view_complete():
+            return not await missing_rows() or None
+        try:
+            await wait_for(view_complete, time.time() + 30)
+        except AssertionError:
+            pytest.fail(f"{len(await missing_rows())} of {len(base_rows)} rows are missing from the view")
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_canceled_staging_task_on_overload_does_not_block_others(manager: ScyllaClusterManager):
+    """
+    Verifies that when a tablet starts to migrate, the view building worker stops
+    waiting for view update memory to process the tablet's staging sstables, and
+    works on the other tablets, and that the view gets all the rows in the end.
+    Refs SCYLLADB-7378.
+    """
+    # The injection lowers the memory limit of view updates to 250000 bytes. Without
+    # flow control, using it up doesn't delay the writes to system tables.
+    servers = await manager.servers_add(2, cmdline=["--smp", "1"], config={"error_injections_at_startup": ["view_update_limit"],
+                                                                           "view_flow_control_delay_limit_in_ms": 0})
+    cql, _ = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+    node, other = servers
+    node_id, other_id = [await manager.get_host_id(s.server_id) for s in servers]
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as ks, \
+            new_test_table(manager, ks, "key int PRIMARY KEY, c int") as src, \
+            new_test_table(manager, ks, "key int PRIMARY KEY, c int", "WITH tablets = {'min_tablet_count': 2}") as tab:
+        src_name = src.split('.')[1]
+        tab_name = tab.split('.')[1]
+        await pin_the_only_tablet(manager, ks, src_name, node)
+        tablets = await get_all_tablet_replicas(manager, node, ks, tab_name)
+        assert len(tablets) == 2
+        for tablet in tablets:
+            host, shard = tablet.replicas[0]
+            if host != node_id:
+                await manager.api.move_tablet(node.ip_addr, ks, tab_name, host, shard, node_id, 0, tablet.last_token)
+
+        rows = 1000
+        insert = cql.prepare(f"INSERT INTO {src} (key, c) VALUES (?, ?)")
+        await asyncio.gather(*[cql.run_async(insert, [i, i]) for i in range(rows)])
+        await manager.api.keyspace_flush(node.ip_addr, ks, src_name)
+        src_dir = await get_table_dir(manager, node, ks, src_name)
+        tab_dir = await get_table_dir(manager, node, ks, tab_name)
+        for f in os.scandir(src_dir):
+            if f.is_file():
+                shutil.copy(f.path, os.path.join(tab_dir, "upload"))
+
+        # The worker processes staging sstables only while the view is being built. It
+        # handles the tablets in token order, so this pauses the first one.
+        build_pause = "view_building_worker_pause_build_range_task"
+        await manager.api.enable_injection(node.ip_addr, build_pause, one_shot=True)
+        async with new_materialized_view(manager, tab, "*", "c, key", "key IS NOT NULL AND c IS NOT NULL") as mv:
+            mv_name = mv.split('.')[1]
+            await manager.api.wait_for_injection_enter(node.ip_addr, build_pause)
+            # Only updates sent to another node hold on to memory.
+            await pin_the_only_tablet(manager, ks, mv_name, other)
+            await manager.api.load_new_sstables(node.ip_addr, ks, tab_name)
+            async def staging_tasks_created():
+                tasks = await cql.run_async("SELECT type FROM system.view_building_tasks")
+                return len([t for t in tasks if t.type == "PROCESS_STAGING"]) == 2 or None
+            await wait_for(staging_tasks_created, time.time() + 60)
+
+            never_finish = "never_finish_remote_view_updates"
+            await manager.api.enable_injection(node.ip_addr, never_finish, one_shot=False)
+            log = await manager.server_open_log(node.server_id)
+            await manager.api.message_injection(node.ip_addr, build_pause)
+            await log.wait_for(f"Waiting for view update memory to process staging sstables of {tab}", timeout=60)
+
+            # Once the new replica is used for reads, this node stops generating view
+            # updates, and the wait ends anyway. So don't let the migration get there.
+            streaming_pause = "block_tablet_streaming"
+            await manager.api.enable_injection(other.ip_addr, streaming_pause, one_shot=False, parameters={"keyspace": ks, "table": tab_name})
+            mark = await log.mark()
+            migration = asyncio.create_task(manager.api.move_tablet(node.ip_addr, ks, tab_name, node_id, 0, other_id, 0,
+                                                                    min(t.last_token for t in tablets)))
+            try:
+                await log.wait_for(f"Starting range .* building for base table: {tab}", from_mark=mark, timeout=30)
+            finally:
+                await manager.api.disable_injection(node.ip_addr, never_finish)
+                await manager.api.message_injection(other.ip_addr, streaming_pause)
+                await migration
+
+            await wait_for_view(cql, mv_name, len(servers))
+            assert len(await cql.run_async(f"SELECT key FROM {tab}")) == rows
+            async def view_complete():
+                return len(await cql.run_async(f"SELECT key FROM {mv}")) == rows or None
+            await wait_for(view_complete, time.time() + 60)
 
 
 @pytest.mark.parametrize("drain", [False, True])

@@ -168,6 +168,8 @@ struct snapshot_entries;
 
 namespace view {
 class view_update_generator;
+struct from_staging_sstables_tag;
+using from_staging_sstables = bool_class<from_staging_sstables_tag>;
 }
 
 }
@@ -1539,7 +1541,8 @@ public:
 
 private:
     future<row_locker::lock_holder> do_push_view_replica_updates(shared_ptr<db::view::view_update_generator> gen, schema_ptr s, mutation m, db::timeout_clock::time_point timeout, mutation_source source,
-            tracing::trace_state_ptr tr_state, reader_concurrency_semaphore& sem, query::partition_slice::option_set custom_opts) const;
+            tracing::trace_state_ptr tr_state, reader_concurrency_semaphore& sem, query::partition_slice::option_set custom_opts,
+            db::view::from_staging_sstables from_staging) const;
     std::vector<view_ptr> affected_views(shared_ptr<db::view::view_update_generator> gen, const schema_ptr& base, const mutation& update) const;
 
     mutable row_locker _row_locker;

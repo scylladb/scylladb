@@ -677,11 +677,15 @@ future<> view_building_worker::batch::do_work() {
                 break;
             case view_building_task::task_type::process_staging:
                 co_await log_started_process_staging_tasks();
-                co_await _vbw.local().do_process_staging(base_id, last_token);
+                co_await _vbw.local().do_process_staging(base_id, last_token, as);
                 break;
             }
         } catch (seastar::abort_requested_exception&) {
             vbw_logger.debug("Batch aborted");
+            if (!as.abort_requested()) {
+                // The view update generator was aborted first. Tasks of a batch which ends here would be reported as completed.
+                eptr = std::current_exception();
+            }
         } catch (...) {
             eptr = std::current_exception();
         }
@@ -776,7 +780,7 @@ future<> view_building_worker::do_build_range(table_id base_id, std::vector<tabl
     });
 }
 
-future<> view_building_worker::do_process_staging(table_id table_id, dht::token last_token) {
+future<> view_building_worker::do_process_staging(table_id table_id, dht::token last_token, abort_source& as) {
     auto table = _db.get_tables_metadata().get_table(table_id).shared_from_this();
     auto tablet_range = get_tablet_token_range(table_id, last_token);
 
@@ -786,7 +790,7 @@ future<> view_building_worker::do_process_staging(table_id table_id, dht::token 
     if (sstables_to_process.empty()) {
         co_return;
     }
-    co_await _vug.process_staging_sstables(std::move(table), std::move(sstables_to_process));
+    co_await _vug.process_staging_sstables(std::move(table), std::move(sstables_to_process), as);
 }
 
 future<> view_building_worker::cleanup_staging_sstables(locator::effective_replication_map_ptr erm, table_id table_id, locator::tablet_id tid) {

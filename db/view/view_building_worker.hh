@@ -173,7 +173,7 @@ private:
 
     dht::token_range get_tablet_token_range(table_id table_id, dht::token last_token);
     future<> do_build_range(table_id base_id, std::vector<table_id> views_ids, dht::token last_token, abort_source& as);
-    future<> do_process_staging(table_id base_id, dht::token last_token);
+    future<> do_process_staging(table_id base_id, dht::token last_token, abort_source& as);
 
     future<> run_staging_sstables_registrator();
     // Acquires `_staging_sstables_mutex` internally, so callers must not hold it when invoking it.

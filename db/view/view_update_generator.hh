@@ -58,6 +58,8 @@ class node_update_backlog;
 class stats;
 struct wait_for_all_updates_tag {};
 using wait_for_all_updates = bool_class<wait_for_all_updates_tag>;
+struct from_staging_sstables_tag;
+using from_staging_sstables = bool_class<from_staging_sstables_tag>;
 
 class view_update_generator : public async_sharded_service<view_update_generator> {
 public:
@@ -87,8 +89,9 @@ public:
     future<> drain();
     future<> stop();
     future<> register_staging_sstable(sstables::shared_sstable sst, lw_shared_ptr<replica::table> table);
-    // Generate view updates from staging sstables instantly and move those sstables to table's base directory
-    future<> process_staging_sstables(lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable> sstables);
+    // Generate view updates from staging sstables instantly and move those sstables to table's base directory.
+    // If aborted, fails with abort_requested_exception and leaves the sstables in staging.
+    future<> process_staging_sstables(lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable> sstables, abort_source& as);
 
     replica::database& get_db() noexcept { return _db; }
 
@@ -106,7 +109,8 @@ private:
             service::allow_hints allow_hints,
             wait_for_all_updates wait_for_all);
 
-    std::pair<stop_iteration, uint64_t> generate_updates_from_staging_sstables(lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable>& sstables);
+    std::pair<stop_iteration, uint64_t> generate_updates_from_staging_sstables(
+            lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable>& sstables, abort_source& as);
 public:
     utils::signed_size_t available_register_units() const { return _registration_sem.available_units(); }
     size_t queued_batches_count() const { return _sstables_with_tables.size(); }
@@ -126,7 +130,8 @@ public:
             mutation_reader_opt existings,
             tracing::trace_state_ptr tr_state,
             gc_clock::time_point now,
-            db::timeout_clock::time_point timeout);
+            db::timeout_clock::time_point timeout,
+            from_staging_sstables from_staging);
 
 private:
     bool should_throttle() const;
