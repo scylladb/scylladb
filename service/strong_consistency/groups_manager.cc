@@ -186,7 +186,7 @@ static api::timestamp_type leader_clock_now() {
             + utils::get_local_injector().inject_parameter<int64_t>("sc_leader_timestamp_offset_us").value_or(0);
 }
 
-auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
+auto raft_server::begin_mutate(abort_source& as, std::optional<api::timestamp_type> min_timestamp) -> begin_mutate_result {
     if (const auto stale_leader = injected_stale_leader()) {
         return raft::not_a_leader{*stale_leader};
     }
@@ -214,7 +214,8 @@ auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
         // so callers wait on leader_info_cond until their own deadline fires.
         return need_wait_for_leader{wait_with_abort_source(_state.leader_info_cond, as)};
     }
-    const auto new_ts = std::max(leader_clock_now(), _state.leader_info->last_timestamp + 1);
+    const auto new_ts = std::max({leader_clock_now(), _state.leader_info->last_timestamp + 1,
+            min_timestamp.value_or(api::min_timestamp) + 1});
     _state.leader_info->last_timestamp = new_ts;
     return timestamp_with_term{new_ts, term};
 }
@@ -894,6 +895,12 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             // There's no reason to abort this operation in any other case.
             co_await state.server->read_barrier(nullptr);
 
+            // We load the truncate record before we scan the stored data, so that nothing suspends
+            // between the scan and the seeding of the clock below. A scan which runs before a resize is
+            // finalized may miss writes of the parent. The finalization raises the clock of the leader
+            // of a child only if the clock is already seeded, so the clock seeded from such a scan has
+            // to be in place by then.
+            const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             const auto last_timestamp = schema->table().get_max_timestamp_for_token_range(range);
             if (!last_timestamp) {
                 // storage_service::cleanup_tablet() removes the storage of a tablet only after
@@ -901,7 +908,6 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
                 on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): the range is not stored by this shard",
                         tablet, gid));
             }
-            const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             // The leadership may have changed during the barrier. The next pass re-checks
             // it without yielding, so a stale value is never handed out.
             state.leader_info = leader_info {
@@ -1321,16 +1327,30 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
     // can't be destroyed meanwhile: a deletion runs only after the start that calls this.
     abort_on_expiry aoe(lowres_clock::now() + std::chrono::seconds(60));
     const auto stop_sub = utils::chain_abort_source(aoe.abort_source(), _as);
+    // On the replica which is elected leader, the wait lasts until the leader has applied its log. A
+    // child may apply its log only once its parent applies end_resize, so for a child we wait only
+    // until it knows a leader.
+    const bool is_child = bool(_resize_tracker.get_parent_group(id));
     while (auto holder = g.try_hold()) {
         auto srv = raft_server(state, std::move(*holder));
-        auto res = srv.begin_mutate(aoe.abort_source());
-        auto* w = get_if<raft_server::need_wait_for_leader>(&res);
-        if (!w) {
-            co_return;
+        future<> f = make_ready_future<>();
+        if (is_child) {
+            if (srv.server().current_leader()) {
+                co_return;
+            }
+            logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: no leader is known.",
+                    tablet, id);
+            f = co_await coroutine::as_future(srv.server().wait_for_leader(&aoe.abort_source()));
+        } else {
+            auto res = srv.begin_mutate(aoe.abort_source());
+            auto* w = get_if<raft_server::need_wait_for_leader>(&res);
+            if (!w) {
+                co_return;
+            }
+            logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: {}.", tablet, id,
+                    srv.server().current_leader() ? "its leader state isn't ready yet" : "no leader is known");
+            f = co_await coroutine::as_future(std::move(w->future));
         }
-        logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: {}.", tablet, id,
-                srv.server().current_leader() ? "its leader state isn't ready yet" : "no leader is known");
-        auto f = co_await coroutine::as_future(std::move(w->future));
         if (f.failed()) {
             auto ex = f.get_exception();
             if (_as.abort_requested()) {
@@ -1344,6 +1364,39 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
             }
             co_return;
         }
+    }
+}
+
+future<bool> groups_manager::append_resize_marker(raft::group_id gid, resize_marker_kind kind) {
+    const auto it = _raft_groups.find(gid);
+    if (it == _raft_groups.end()) {
+        co_return false;
+    }
+    // The tracker has children of the group only once this replica has learned of its resize.
+    if (_resize_tracker.get_children(gid).empty()) {
+        throw std::runtime_error(format("raft group {} is not the parent of a resize on this replica", gid));
+    }
+    auto srv = it->second.gate ? try_acquire_server(it->second) : std::nullopt;
+    if (!srv) {
+        throw std::runtime_error(format("the raft server of group {} is not available on this replica", gid));
+    }
+    while (true) {
+        auto disposition = srv->begin_mutate(_as);
+        if (std::holds_alternative<raft::not_a_leader>(disposition)) {
+            throw std::runtime_error(format("raft group {} is not led by this replica", gid));
+        }
+        if (auto* wait_for_leader = std::get_if<raft_server::need_wait_for_leader>(&disposition)) {
+            co_await std::move(wait_for_leader->future);
+            continue;
+        }
+        // Only the parent's leader gives the marker its timestamp, from the clock its writes take
+        // theirs from.
+        const auto& ts_with_term = std::get<raft_server::timestamp_with_term>(disposition);
+        raft::command raft_cmd;
+        ser::serialize(raft_cmd, raft_command{.change = resize_marker{.kind = kind, .timestamp = ts_with_term.timestamp}});
+        logger.info("append_resize_marker: appending {} to raft group {}", kind, gid);
+        co_await srv->server().add_entry(std::move(raft_cmd), raft::wait_type::applied, &_as);
+        co_return true;
     }
 }
 
@@ -1405,9 +1458,21 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             // The group serves a tablet of its own, so if a resize created it, that resize was
             // finalized. We check this on its own rather than with the case below, because a single
             // token metadata change can carry both the finalization of one resize and the start of
-            // another in which this group is the parent. It goes before the group gets its own
-            // priority members below: from then on, the parent's leader_info_updater() finds no
-            // children to give its leader to.
+            // another in which this group is the parent.
+            //
+            // From now on the child takes writes directly, and they have to sort after every write of
+            // its parent to the same partition, so they have to use timestamps higher than
+            // end_resize_ts. A clock which is seeded from now on finds every write of the parent to the
+            // child's range in the stored data, because this replica has applied end_resize, so we
+            // raise only a clock which is already seeded.
+            if (const auto end_resize_ts = _resize_tracker.parent_end_resize_timestamp(id)) {
+                if (const auto it = _raft_groups.find(id); it != _raft_groups.end() && it->second.leader_info) {
+                    auto& clock = it->second.leader_info->last_timestamp;
+                    clock = std::max(clock, *end_resize_ts);
+                }
+            }
+            // This goes before the group gets its own priority members below: from then on, the
+            // parent's leader_info_updater() finds no children to give its leader to.
             _resize_tracker.finalize_resize(id);
 
             // A resize this replica has observed only ever ends by the tablet map being replaced,
@@ -1494,6 +1559,10 @@ future<raft_server> groups_manager::acquire_server(table_id table_id, raft::grou
     return state.server_control_op.get_future(as).then([&state, h = std::move(*h)] mutable {
         return raft_server(state, std::move(h));
     });
+}
+
+bool groups_manager::should_handoff_requests(raft::group_id group_id) const {
+    return _resize_tracker.should_handoff_requests(group_id);
 }
 
 void groups_manager::set_priority_members(raft_group_state& state, raft::group_id gid, std::vector<raft::server_id> members) {

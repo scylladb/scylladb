@@ -23,7 +23,7 @@ future<> raft_resize_tracker::stop() {
 void raft_resize_tracker::set_children(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& child_gids) {
     _resize_states.try_emplace(parent_gid).first->second.children = child_gids;
     for (const auto child_gid : child_gids) {
-        _child_to_parent[child_gid] = parent_gid;
+        _child_to_parent[child_gid].parent = parent_gid;
     }
 }
 
@@ -97,7 +97,7 @@ void raft_resize_tracker::erase_group(raft::group_id gid) {
     }
     // A child drops only its own mapping. Its parent is torn down on its own, together with it or
     // after it, and dropping the state is that teardown's part.
-    logger.debug("group {}: dropped the mapping of its child {}", it->second, gid);
+    logger.debug("group {}: dropped the mapping of its child {}", it->second.parent, gid);
     _child_to_parent.erase(it);
 }
 
@@ -106,12 +106,12 @@ void raft_resize_tracker::finalize_resize(raft::group_id child_gid) {
     if (it == _child_to_parent.end()) {
         return;
     }
-    logger.debug("group {}: the resize of its parent {} is finalized", child_gid, it->second);
+    logger.debug("group {}: the resize of its parent {} is finalized", child_gid, it->second.parent);
     // The parent's teardown, which drops its state, is scheduled only by the update() which
     // finalizes the resize, after this call.
-    const auto state_it = _resize_states.find(it->second);
+    const auto state_it = _resize_states.find(it->second.parent);
     if (state_it == _resize_states.end()) {
-        on_internal_error(logger, format("finalize_resize({}): its parent {} has no resize state", child_gid, it->second));
+        on_internal_error(logger, format("finalize_resize({}): its parent {} has no resize state", child_gid, it->second.parent));
     }
     state_it->second.children.clear();
     _child_to_parent.erase(it);
@@ -120,7 +120,7 @@ void raft_resize_tracker::finalize_resize(raft::group_id child_gid) {
 std::optional<raft::group_id> raft_resize_tracker::get_parent_group(raft::group_id child_gid) const {
     auto it = _child_to_parent.find(child_gid);
     if (it != _child_to_parent.end()) {
-        return it->second;
+        return it->second.parent;
     }
     return std::nullopt;
 }
@@ -131,6 +131,44 @@ utils::small_vector<raft::group_id, 2> raft_resize_tracker::get_children(raft::g
         return it->second.children;
     }
     return {};
+}
+
+bool raft_resize_tracker::should_handoff_requests(raft::group_id parent_gid) const {
+    auto it = _resize_states.find(parent_gid);
+    return it != _resize_states.end() && it->second.start_resize;
+}
+
+std::optional<api::timestamp_type> raft_resize_tracker::parent_end_resize_timestamp(raft::group_id child_gid) const {
+    const auto parent_gid = get_parent_group(child_gid);
+    if (!parent_gid) {
+        return std::nullopt;
+    }
+    const auto it = _resize_states.find(*parent_gid);
+    if (it == _resize_states.end() || !it->second.end_resize) {
+        return std::nullopt;
+    }
+    return it->second.end_resize_timestamp;
+}
+
+bool raft_resize_tracker::is_held_back(raft::group_id child_gid) const {
+    const auto parent_gid = get_parent_group(child_gid);
+    if (!parent_gid) {
+        return false;
+    }
+    const auto it = _resize_states.find(*parent_gid);
+    // If the parent has no state, the node is shutting down or the table was dropped.
+    return it == _resize_states.end() || !it->second.end_resize;
+}
+
+void raft_resize_tracker::set_state_machine(raft::group_id child_gid, state_machine* sm) {
+    if (const auto it = _child_to_parent.find(child_gid); it != _child_to_parent.end()) {
+        it->second.sm = sm;
+    }
+}
+
+state_machine* raft_resize_tracker::get_state_machine(raft::group_id child_gid) const {
+    const auto it = _child_to_parent.find(child_gid);
+    return it != _child_to_parent.end() ? it->second.sm : nullptr;
 }
 
 } // namespace service::strong_consistency
