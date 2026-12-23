@@ -14,7 +14,7 @@ from test.pylib.s3mock_server import create_conf
 from botocore.exceptions import ClientError
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import SimpleStatement, ConsistencyLevel
-from test.pylib.rest_client import ScyllaMetricsClient
+from test.pylib.rest_client import HTTPError, ScyllaMetricsClient
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.pylib.object_storage import format_tuples, keyspace_options
@@ -247,6 +247,30 @@ async def test_populate_from_quarantine(manager: ScyllaClusterManager, object_st
         have_res = {x.name: x.value for x in res}
         # Quarantine entries must have been processed normally
         assert have_res == rows, f'Unexpected table content: {have_res}'
+
+
+async def test_drop_quarantined_sstables_after_drain(manager: ScyllaClusterManager, object_storage):
+    '''A drained node has no sstables registry, so it must refuse to drop sstables, not abort (SCYLLADB-7747)'''
+    server = await manager.server_add(config={'object_storage_endpoints': object_storage.create_endpoint_conf()})
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, keyspace_options(object_storage)) as ks, new_test_table(manager, ks, "pk int PRIMARY KEY") as table:
+        await cql.run_async(f"INSERT INTO {table} (pk) VALUES (0)")
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        entries = list(await cql.run_async("SELECT * FROM system.sstables"))
+        assert entries
+        for e in entries:
+            await cql.run_async("UPDATE system.sstables SET state = 'quarantine'"
+                                f" WHERE table_id = {e.table_id} AND node_owner = {e.node_owner} AND generation = {e.generation}")
+        await manager.server_restart(server.server_id)
+
+        await manager.api.drain(server.ip_addr)
+        with pytest.raises(HTTPError, match="the node is drained"):
+            await manager.api.client.post("/storage_service/drop_quarantined_sstables", host=server.ip_addr,
+                                          params={'keyspace': ks, 'accept_data_resurrection_risk': 'true'})
+
+        await manager.server_restart(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        assert [r.pk for r in await cql.run_async(f"SELECT pk FROM {table}")] == [0]
 
 
 async def test_misconfigured_storage(manager: ScyllaClusterManager, object_storage):
