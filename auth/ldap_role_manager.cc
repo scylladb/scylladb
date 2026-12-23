@@ -318,6 +318,8 @@ future<conn_ptr> ldap_role_manager::reconnect() {
 future<> ldap_role_manager::stop() {
     _as.request_abort();
     return std::move(_cache_pruner).then([this] {
+        return _grants_queries.close();
+    }).then([this] {
         return _std_mgr.stop();
     }).then([this] {
         return _connection_factory.stop();
@@ -382,9 +384,11 @@ future<role_set> ldap_role_manager::query_granted(std::string_view grantee_name,
 
 future<role_to_directly_granted_map>
 ldap_role_manager::query_all_directly_granted(::service::query_state& qs) {
+    const auto holder = _grants_queries.hold();
     role_to_directly_granted_map result;
     auto roles = co_await query_all(qs);
     for (auto& role: roles) {
+        _as.check();
         auto granted_set = co_await query_granted(role, recursive_role_query::no);
         for (auto& granted: granted_set) {
             if (granted != role) {

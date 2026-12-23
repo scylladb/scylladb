@@ -11,6 +11,7 @@
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
+#include <seastar/core/gate.hh>
 #include <stdexcept>
 
 #include "ent/ldap/ldap_connection.hh"
@@ -43,6 +44,7 @@ class ldap_role_manager : public role_manager {
 
     mutable ldap_reuser _connection_factory; // Potentially modified by query_granted().
     seastar::abort_source _as;
+    seastar::named_gate _grants_queries{"ldap_role_manager::grants_queries"}; ///< Their callers may stop waiting for them.
     std::chrono::milliseconds _reconnect_backoff_min;
     std::chrono::milliseconds _reconnect_backoff_max;
     cache& _cache;

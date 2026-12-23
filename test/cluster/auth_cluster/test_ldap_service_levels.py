@@ -9,10 +9,13 @@ import logging
 import os
 import time
 
+from cassandra import InvalidRequest
 from cassandra.auth import PlainTextAuthProvider
 
 from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.cluster.util import reconnect_driver
 from test.pylib.driver_utils import safe_driver_shutdown
+from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.skip_types import skip_env
 from test.pylib.util import unique_name, wait_for, wait_for_cql_and_get_hosts
@@ -175,3 +178,99 @@ async def test_ldap_granted_role_service_level(manager: ScyllaClusterManager):
                                              time.time() + 60)
     finally:
         safe_driver_shutdown(cluster)
+
+
+class LdapProxy:
+    """Forwards to the LDAP server, and can stop doing so for an outage."""
+
+    def __init__(self, upstream_host, upstream_port):
+        self.upstream = (upstream_host, upstream_port)
+        self.port = 0
+        self.connections = set()
+
+    async def start(self):
+        self.server = await asyncio.start_server(self.serve, self.upstream[0], self.port)
+        self.port = self.server.sockets[0].getsockname()[1]
+
+    def refuse_connections(self):
+        self.server.close()
+        for writer in self.connections:
+            writer.close()
+
+    async def serve(self, reader, writer):
+        self.connections.add(writer)
+        upstream_reader, upstream_writer = await asyncio.open_connection(*self.upstream)
+
+        async def forward_responses():
+            while data := await upstream_reader.read(65536):
+                writer.write(data)
+            writer.close()
+
+        responses = asyncio.create_task(forward_responses())
+        try:
+            while data := await reader.read(65536):
+                upstream_writer.write(data)
+        except ConnectionError:
+            pass
+        finally:
+            responses.cancel()
+            upstream_writer.close()
+            writer.close()
+
+
+async def start_ldap_proxy():
+    """Returns a proxy and the configuration of a server which uses it."""
+    config = ldap_config()
+    host, port = os.environ["SEASTAR_LDAP_HOST"], os.environ["SEASTAR_LDAP_PORT"]
+    proxy = LdapProxy(host, int(port))
+    await proxy.start()
+    config["ldap_url_template"] = config["ldap_url_template"].replace(f"{host}:{port}", f"{host}:{proxy.port}")
+    return proxy, config
+
+
+async def test_ldap_outage_during_service_level_change(manager: ScyllaClusterManager):
+    """A node whose LDAP server is down must still apply service level
+    changes, using the grants it knows, and must not lose group0. Reproduces SCYLLADB-7740."""
+    proxy, config = await start_ldap_proxy()
+    # The statements run on the second node, whose own LDAP queries work.
+    affected = await manager.server_add(config=config)
+    other = await manager.server_add(config=ldap_config())
+    cql = manager.get_cql()
+    affected_host, other_host = await wait_for_cql_and_get_hosts(cql, [affected, other], time.time() + 60)
+
+    async def effective_service_level():
+        await read_barrier(manager.api, affected.ip_addr, timeout=100)
+        try:
+            rows = await cql.run_async("LIST EFFECTIVE SERVICE LEVEL OF jdoe", host=affected_host)
+        except InvalidRequest as e:
+            assert "doesn't have assigned any service level" in str(e)
+            return set()
+        return {row.effective_service_level for row in rows}
+
+    await cql.run_async("CREATE ROLE role3", host=other_host)
+    await cql.run_async("CREATE ROLE jdoe", host=other_host)
+    await cql.run_async("CREATE SERVICE LEVEL sl1", host=other_host)
+    await cql.run_async("CREATE SERVICE LEVEL sl2", host=other_host)
+    await cql.run_async("ATTACH SERVICE LEVEL sl1 TO role3", host=other_host)
+    assert await effective_service_level() == {"sl1"}
+
+    proxy.refuse_connections()
+    await cql.run_async("ATTACH SERVICE LEVEL sl2 TO role3", host=other_host)
+    assert await effective_service_level() == {"sl2"}
+
+    # The node must also boot without its LDAP server.
+    await manager.server_restart(affected.server_id)
+    cql = await reconnect_driver(manager)
+    affected_host, _ = await wait_for_cql_and_get_hosts(cql, [affected, other], time.time() + 60)
+
+    # It knows no grants now, and must fetch them when LDAP is back, without another change.
+    assert await effective_service_level() == set()
+
+    await proxy.start()
+
+    async def grants_are_fetched():
+        return await effective_service_level() == {"sl2"} or None
+    await wait_for(grants_are_fetched, time.time() + 60)
+
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = "
+                        "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}", host=affected_host)
