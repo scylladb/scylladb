@@ -1423,7 +1423,9 @@ view_indexed_table_select_statement::actually_do_execute(query_processor& qp,
                     co_return failed_result_to_result_message(std::move(result_results_and_cmd));
                 }
                 auto&& [results, cmd] = result_results_and_cmd.assume_value();
-                stop = consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                stop = co_await builder.with_thread_if_needed([&] {
+                    return consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                });
             } else {
                 tracing::trace(state.get_trace_state(), "Consulting index {} for a list of rows containing keys, aggregation query", _index.metadata().name());
                 auto result_primary_keys_paging_state = co_await find_index_clustering_rows(qp, state, *internal_options);
@@ -1436,11 +1438,15 @@ view_indexed_table_select_statement::actually_do_execute(query_processor& qp,
                     co_return failed_result_to_result_message(std::move(result_results_cmd));
                 }
                 auto&& [results, cmd] = result_results_cmd.assume_value();
-                stop = consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                stop = co_await builder.with_thread_if_needed([&] {
+                    return consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                });
             }
         } while (!stop);
 
-        auto rs = builder.build();
+        auto rs = co_await builder.with_thread_if_needed([&] {
+            return builder.build();
+        });
         update_stats_rows_read(rs->size());
         _stats.filtered_rows_matched_total += needs_post_filtering() ? rs->size() : 0;
         auto msg = ::make_shared<cql_transport::messages::result_message::rows>(result(std::move(rs)));
