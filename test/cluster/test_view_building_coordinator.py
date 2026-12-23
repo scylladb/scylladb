@@ -826,12 +826,16 @@ async def test_file_streaming(manager: ScyllaClusterManager):
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_staging_sstables_with_tablet_merge(manager: ScyllaClusterManager, scale_timeout):
     node_count = 2
+    merge_test_cfg = {
+        'tablet_load_stats_refresh_interval_in_seconds': 1,
+        # Both replicas of the base table in rack r1 must stay on the new node until the merge.
+        # The pressure balancer would move one of them back to node0, to the table's share there.
+        'tablet_load_balancer_algorithm': 'size-based',
+    }
     servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
         {"dc": "dc1", "rack": "r1"},
         {"dc": "dc1", "rack": "r2"},
-    ], config={
-        'tablet_load_stats_refresh_interval_in_seconds': 1,
-    })
+    ], config=merge_test_cfg)
     cql, hosts = await manager.get_ready_cql(servers, timeout=scale_timeout(60),
                                              see_others_interval=scale_timeout(45))
     await manager.disable_tablet_balancing()
@@ -884,9 +888,7 @@ async def test_staging_sstables_with_tablet_merge(manager: ScyllaClusterManager,
 
         # Add node3
         await manager.disable_tablet_balancing()
-        new_server = await manager.server_add(cmdline=cmdline_loggers + ['--logger-log-level', 'view_update_generator=trace'], property_file={"dc": "dc1", "rack": "r1"}, config={
-            'tablet_load_stats_refresh_interval_in_seconds': 1,
-        })
+        new_server = await manager.server_add(cmdline=cmdline_loggers + ['--logger-log-level', 'view_update_generator=trace'], property_file={"dc": "dc1", "rack": "r1"}, config=merge_test_cfg)
 
         await asyncio.gather(*(manager.api.enable_injection(s.ip_addr, "view_building_coordinator_skip_main_loop", one_shot=False) for s in servers + [new_server]))
         s3_log = await manager.server_open_log(new_server.server_id)

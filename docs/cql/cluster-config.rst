@@ -436,3 +436,24 @@ node's own value on every node it applies to:
        ``scylla.yaml`` list of every node as a whole; entries are not merged. See
        :ref:`Configuring Object Storage <admin-object-storage-cql>`. Without a stored value, each
        node uses its ``scylla.yaml`` list.
+   * - ``tablet_load_balancer_algorithm``
+     - text
+     - ``CLUSTER``
+     - The tablet load balancing algorithm: ``size-based`` or ``pressure``, as a quoted string,
+       for example ``ALTER CLUSTER WITH tablet_load_balancer_algorithm = 'pressure'``. The
+       pressure balancer is used only with ``enforce_rack_list``. Without a stored value, each
+       node uses its ``scylla.yaml`` value (default ``size-based``).
+   * - ``tablet_load_balancer_safety_threshold``
+     - float
+     - ``CLUSTER``
+     - Safety threshold of the pressure balancer, as a fraction of the disk: a node above this
+       utilization is relieved. Range: greater than 0, at most 1; values above ``0.99`` count as
+       ``0.99``. Without a stored value, each node uses its ``scylla.yaml`` value (default
+       ``0.90``).
+   * - ``tablet_load_balancer_utilization_tolerance``
+     - float
+     - ``CLUSTER``
+     - Utilization tolerance of the pressure balancer, as a fraction of the disk: how far from
+       the mean a node's utilization may be before bytes are balanced. The tolerance narrows as
+       the cluster fills. Range: greater than 0, less than 1.
+       Without a stored value, each node uses its ``scylla.yaml`` value (default ``0.05``).
