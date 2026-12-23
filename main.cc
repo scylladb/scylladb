@@ -3100,9 +3100,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // failure drain is called and stops controllers
             cql_transport::controller cql_server_ctl(auth_service, mm_notifier, gossiper, qp, cql_processor, service_memory_limiter, sl_controller, lifecycle_notifier, cluster_config_manager, timeout_cfg, *cfg, cql_sg_stats_key, maintenance_socket_enabled::no, dbcfg.statement_scheduling_group);
 
-            api::set_server_service_levels(ctx, cql_server_ctl, qp).get();
-
             alternator::controller alternator_ctl(gossiper, proxy, sst_dicts, mm, sys_dist_ks, sys_ks, cdc_generation_service, service_memory_limiter, auth_service, sl_controller, vector_store_client, timeout_cfg, *cfg, dbcfg.statement_scheduling_group);
+
+            // Set after both controllers, so that it is unset before they are destroyed: it reads system.clients, which uses them.
+            api::set_server_service_levels(ctx, cql_server_ctl, qp).get();
+            auto stop_service_levels_api = defer_verbose_shutdown("service levels API", [&ctx] {
+                api::unset_server_service_levels(ctx).get();
+            });
 
             // Register at_exit last, so that storage_service::drain_on_shutdown will be called first
             auto do_drain = defer_verbose_shutdown("local storage", [&ss] {
