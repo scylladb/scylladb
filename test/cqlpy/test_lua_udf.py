@@ -314,6 +314,50 @@ def test_lua_blob_return(cql, test_keyspace, scylla_only):
         assert call_lua(cql, test_keyspace, table, "(val int) CALLED ON NULL INPUT RETURNS blob", 'return "foó"') == [
             "foó".encode()]
 
+# A returned string must not be reformatted as a number ("007" to "7"), at any
+# depth. Reproduces SCYLLADB-7589.
+numeric_strings = ["foo", "", "7", "-1.5", "007", "1.50", "1e2", "0x10", "+5", "-0", " 7", "7 ", "5.0", "1e400"]
+
+@pytest.mark.parametrize("cql_type", ["text", "ascii", "blob"])
+def test_lua_return_numeric_string(cql, test_keyspace, scylla_only, cql_type):
+    values = [s.encode() for s in numeric_strings] if cql_type == "blob" else numeric_strings
+    with new_test_table(cql, test_keyspace, f"p int PRIMARY KEY, v {cql_type}, s set<{cql_type}>, m map<{cql_type}, {cql_type}>") as table:
+        insert = cql.prepare(f"INSERT INTO {table} (p, v, s, m) VALUES (?, ?, ?, ?)")
+        for i, v in enumerate(values):
+            cql.execute(insert, [i, v, set(values), {x: x for x in values}])
+        def identity(col, typ):
+            with new_function(cql, test_keyspace, f"(val {typ}) CALLED ON NULL INPUT RETURNS {typ} LANGUAGE lua AS 'return val'") as f:
+                return {row[0]: row[1] for row in cql.execute(f"SELECT p, {test_keyspace}.{f}({col}) FROM {table}")}
+        assert identity("v", cql_type) == dict(enumerate(values))
+        assert set(identity("s", f"set<{cql_type}>")[0]) == set(values)
+        assert dict(identity("m", f"map<{cql_type}, {cql_type}>")[0]) == {x: x for x in values}
+
+# UDT field names which look like numbers are matched as is, but a number still
+# matches the field with that name. Reproduces SCYLLADB-7589.
+def test_lua_return_udt_numeric_field_name(cql, test_keyspace, scylla_only):
+    with new_type(cql, test_keyspace, '("007" int, "7" int)') as udt:
+        with new_test_table(cql, test_keyspace, "p int PRIMARY KEY") as table:
+            cql.execute(f"INSERT INTO {table} (p) VALUES (1)")
+            sig = f"(val int) CALLED ON NULL INPUT RETURNS {udt}"
+            for body in ['return {["007"] = 1, ["7"] = 2}', 'return {["007"] = 1, [7] = 2}']:
+                [res] = call_lua(cql, test_keyspace, table, sig, body, args="p")
+                assert tuple(res) == (1, 2)
+
+# Only strings are returned as is: a number returned as a string is formatted
+# by Scylla, and a string returned as a number is parsed.
+def test_lua_return_number_as_string_and_back(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY") as table:
+        cql.execute(f"INSERT INTO {table} (p) VALUES (1)")
+        def call(typ, body):
+            return call_lua(cql, test_keyspace, table, f"(val int) CALLED ON NULL INPUT RETURNS {typ}", body, args="p")
+        assert call("text", "return 7") == ["7"]
+        assert call("text", "return 5.0") == ["5"]
+        assert call("text", "return 1.5") == ["1.5"]
+        assert call("blob", "return 7") == [b"7"]
+        assert call("int", 'return "007"') == [7]
+        assert call("varint", 'return "1e2"') == [100]
+        assert call("double", 'return "1.50"') == [1.5]
+
 def test_lua_counter_return(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val int") as table:
         cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 3)")
