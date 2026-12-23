@@ -51,9 +51,14 @@ void set_system(routes& r) {
     });
 
     hm::set_metrics_config.set(r, [](std::unique_ptr<http::request> req) -> future<json::json_return_type> {
-        rapidjson::Document doc;
         auto content = co_await util::read_entire_stream_contiguous(*req->content_stream);
-        doc.Parse(content.c_str());
+        // rjson::parse() limits nesting, so a deep body cannot exhaust the stack.
+        rjson::value doc;
+        try {
+            doc = rjson::parse(content);
+        } catch (const rjson::error& e) {
+            throw bad_param_exception(e.what());
+        }
         if (!doc.IsArray()) {
             throw bad_param_exception("Expected a json array");
         }
