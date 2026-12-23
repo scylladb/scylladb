@@ -120,6 +120,24 @@ def test_cdc_taken_log_name(scylla_only, cql, test_keyspace):
     finally:
         cql.execute(f"DROP TABLE {name}_scylla_cdc_log")
 
+# If the topology coordinator can't create the log of one table, here because
+# CDC doesn't support counters, it must still create the logs of other tables.
+# It used to fail and retry forever, which also blocked all tablet operations.
+# Related to SCYLLADB-7753.
+@pytest.mark.parametrize("test_keyspace", ["tablets"], indirect=True)
+def test_cdc_enable_requested_failure_affects_one_table(scylla_only, cql, test_keyspace):
+    requested = "WITH cdc = {'enable_requested': 'true'}"
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, c counter", requested) as bad:
+        with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v int", requested) as good:
+            def has_log(table):
+                ks, cf = table.split('.')
+                return bool(list(cql.execute(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{cf}_scylla_cdc_log'")))
+            deadline = time.time() + 60
+            while not has_log(good):
+                assert time.time() < deadline, "Timed out waiting for the CDC log"
+                time.sleep(0.1)
+            assert not has_log(bad)
+
 # Secondary indexes are implemented as materialized views, and materialized
 # views cannot be created on CDC log tables, so creating a secondary index
 # - global or local - on a CDC log table must fail too.
