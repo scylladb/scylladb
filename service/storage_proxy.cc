@@ -5118,10 +5118,10 @@ struct digest_read_result {
 
 class digest_read_resolver : public abstract_read_resolver {
     struct digest_and_last_pos {
-        query::result_digest digest;
+        std::optional<query::result_digest> digest;
         std::optional<full_position> last_pos;
 
-        digest_and_last_pos(query::result_digest digest, std::optional<full_position> last_pos)
+        digest_and_last_pos(std::optional<query::result_digest> digest, std::optional<full_position> last_pos)
             : digest(std::move(digest)), last_pos(std::move(last_pos))
         { }
     };
@@ -5160,8 +5160,8 @@ public:
     }
     void add_data(foreign_ptr<lw_shared_ptr<query::result>> result) {
         if (!_stopped) {
-            // if only one target was queried digest_check() will be skipped so we can also skip digest calculation
-            _digest_results.emplace_back(_targets_count == 1 ? query::result_digest() : *result->digest(), result->last_position());
+            // The digest is absent if only one target was queried, or if the replica could not compute it.
+            _digest_results.emplace_back(result->digest(), result->last_position());
             _last_modified = std::max(_last_modified, result->last_modified());
             if (!_data_result) {
                 _data_result = std::move(result);
@@ -5183,7 +5183,8 @@ public:
         }
         auto it = std::ranges::begin(_digest_results);
         const auto& first_digest = it->digest;
-        return std::ranges::all_of(std::ranges::subrange(++it, std::ranges::end(_digest_results)),
+        // An absent digest matches nothing, not even another absent one.
+        return first_digest && std::ranges::all_of(std::ranges::subrange(++it, std::ranges::end(_digest_results)),
                                    [&first_digest] (const digest_and_last_pos& digest) {
                                        return digest.digest == first_digest;
                                    });
@@ -6505,7 +6506,9 @@ future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, 
 storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, query::digest_algorithm da, db::per_partition_rate_limit::info rate_limit_info) {
     return query_result_local(std::move(erm), std::move(query_schema), std::move(cmd), pr, query::result_options::only_digest(da), std::move(trace_state), timeout, rate_limit_info).then([] (rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature> result_and_hit_rate) {
         auto&& [result, hit_rate] = result_and_hit_rate;
-        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(*result->digest(), result->last_modified(), hit_rate, result->last_position()));
+        // A result merged from several shards has no digest. Send one that matches nothing, so that the coordinator reconciles.
+        auto digest = result->digest().value_or(std::bit_cast<query::result_digest::type>(utils::make_random_uuid()));
+        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(std::move(digest), result->last_modified(), hit_rate, result->last_position()));
     });
 }
 
