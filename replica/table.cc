@@ -3630,10 +3630,18 @@ future<> table::drop_quarantined_sstables() {
         }
     };
 
+    if (std::ranges::none_of(*get_sstables(), [] (const sstables::shared_sstable& sst) { return sst->is_quarantined(); })) {
+        co_return;
+    }
 
     _stats.pending_sstable_deletions++;
     auto undo_stats = defer([this] noexcept {
         _stats.pending_sstable_deletions--;
+    });
+
+    std::vector<compaction::compaction_reenabler> cres;
+    co_await parallel_foreach_compaction_group_view([this, &cres] (compaction::compaction_group_view& view) -> future<> {
+        cres.emplace_back(co_await _compaction_manager.stop_and_disable_compaction("drop quarantined sstables", view));
     });
 
     auto permit = co_await get_sstable_list_permit();
