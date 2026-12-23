@@ -3650,7 +3650,7 @@ future<> storage_service::raft_check_and_repair_cdc_streams() {
         std::optional<global_topology_request> curr_req;
         if (_topology_state_machine._topology.global_request) {
             curr_req = *_topology_state_machine._topology.global_request;
-            request_id = _topology_state_machine._topology.global_request_id.value();
+            request_id = _topology_state_machine._topology.global_request_id.value_or(utils::UUID{});
         } else if (!_topology_state_machine._topology.global_requests_queue.empty()) {
             request_id = _topology_state_machine._topology.global_requests_queue[0];
             auto req_entry = co_await _sys_ks.local().get_topology_request_entry(request_id);
@@ -3682,7 +3682,8 @@ future<> storage_service::raft_check_and_repair_cdc_streams() {
 
         // With global request queue coalescing requests should not be needed, but test_cdc_generation_publishing assumes that multiple new_cdc_generation
         // commands will be coalesced here, so do that until the test is fixed.
-        if (!request_id) {
+        // A pending request without an ID was made before the queue was enabled; wait for it below.
+        if (!request_id && curr_req != global_topology_request::new_cdc_generation) {
             topology_mutation_builder builder(guard.write_timestamp());
             utils::chunked_vector<canonical_mutation> muts;
             if (_feature_service.topology_global_request_queue) {
@@ -3728,13 +3729,19 @@ future<> storage_service::raft_check_and_repair_cdc_streams() {
             on_internal_error(rtlogger, "Wrong generation after completion of check and repair cdc stream");
         }
     } else {
-        // Wait until we commit a new CDC generation.
-        co_await _topology_state_machine.event.when([this, &last_committed_gen] {
+        // Wait until we commit a new CDC generation, or the coordinator drops the request because it failed.
+        auto new_gen_committed = [this, &last_committed_gen] {
             auto gen = _topology_state_machine._topology.committed_cdc_generations.empty()
                     ? std::nullopt
                     : std::optional(_topology_state_machine._topology.committed_cdc_generations.back());
             return last_committed_gen != gen;
+        };
+        co_await _topology_state_machine.event.when([this, &new_gen_committed] {
+            return new_gen_committed() || _topology_state_machine._topology.global_request != global_topology_request::new_cdc_generation;
         });
+        if (!new_gen_committed()) {
+            throw std::runtime_error("Check and repair cdc stream failed. See earlier errors on the topology coordinator");
+        }
     }
 }
 

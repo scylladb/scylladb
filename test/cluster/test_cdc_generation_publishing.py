@@ -123,11 +123,14 @@ async def test_multiple_unpublished_cdc_generations(request, manager: ScyllaClus
         assert len(gen_timestamps) == 4
 
 
+@pytest.mark.parametrize("request_queue_enabled", [True, False])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_check_and_repair_with_failed_barrier(manager: ScyllaClusterManager) -> None:
+async def test_check_and_repair_with_failed_barrier(manager: ScyllaClusterManager, request_queue_enabled: bool) -> None:
     """If the barrier before committing the new generation fails, cdc_streams_check_and_repair must fail
-       and a later one must succeed. The failure used to crash the topology coordinator."""
-    servers = [await manager.server_add() for _ in range(3)]
+       and a later one must succeed. The failure used to crash the topology coordinator (SCYLLADB-7742).
+       Without TOPOLOGY_GLOBAL_REQUEST_QUEUE, the request has no ID and used to hang (SCYLLADB-7613)."""
+    suppress = [] if request_queue_enabled else [{'name': 'suppress_features', 'value': 'TOPOLOGY_GLOBAL_REQUEST_QUEUE'}]
+    servers = [await manager.server_add(config={'error_injections_at_startup': suppress}) for _ in range(3)]
     cql = manager.get_cql()
 
     async def check_and_repair(server: ServerInfo) -> None:
