@@ -68,7 +68,7 @@ seastar::future<seastar::tls::credentials_builder> truststore::create_builder() 
     builder.set_session_resume_mode(seastar::tls::session_resume_mode::TLS13_SESSION_TICKET);
     const auto& opts = _options.get();
     auto prio = opts.find("priority_string");
-    builder.set_priority_string(prio != opts.end() ? prio->second : db::config::default_tls_priority);
+    builder.set_priority_string(prio != opts.end() && !prio->second.empty() ? prio->second : db::config::default_outbound_tls_priority);
     co_return builder;
 }
 
