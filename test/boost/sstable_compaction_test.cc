@@ -17,6 +17,7 @@
 #include <seastar/util/closeable.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/util/file.hh>
+#include <seastar/util/later.hh>
 #include <seastar/core/coroutine.hh>
 
 #include "sstables/generation_type.hh"
@@ -3172,6 +3173,142 @@ void sstable_expired_data_ratio(test_env& env) {
         auto descriptor = get_sstables_for_compaction(cs, stcs_table.as_compaction_group_view(), { sst }).get();
         BOOST_REQUIRE(descriptor.sstables.size() == 1);
     }
+}
+
+// Offers the same sstable as a candidate many times, to get a long candidate list cheaply.
+class repeated_candidate_strategy_control : public compaction::strategy_control {
+    shared_sstable _sst;
+    size_t _count;
+public:
+    repeated_candidate_strategy_control(shared_sstable sst, size_t count) : _sst(std::move(sst)), _count(count) {}
+
+    bool has_ongoing_compaction(compaction::compaction_group_view&) const noexcept override {
+        return false;
+    }
+
+    future<std::vector<sstables::shared_sstable>> candidates(compaction::compaction_group_view&) const override {
+        co_return std::vector<sstables::shared_sstable>(_count, _sst);
+    }
+
+    future<std::vector<sstables::frozen_sstable_run>> candidates_as_runs(compaction::compaction_group_view&) const override {
+        co_return std::vector<sstables::frozen_sstable_run>(_count, make_lw_shared<const sstables::sstable_run>(_sst));
+    }
+};
+
+// Reproduces SCYLLADB-5990
+static void tombstone_compaction_search_yields(test_env& env, compaction::compaction_strategy_type type, uint32_t level) {
+#ifdef SEASTAR_DEBUG
+    constexpr size_t candidate_count = 1000;
+#else
+    constexpr size_t candidate_count = 100000;
+#endif
+    auto builder = schema_builder(this_smp_shard_count(), "tests", "tombstone_compaction_search")
+            .with_column("id", utf8_type, column_kind::partition_key)
+            .with_column("value", int32_type);
+    builder.set_compaction_strategy(type);
+    // Keeps TWCS from compacting the window of the candidates before it searches for tombstones.
+    builder.set_min_compaction_threshold(candidate_count + 1);
+    auto s = builder.build();
+
+    mutation m(s, partition_key::from_exploded(*s, {to_bytes("key")}));
+    m.set_clustered_cell(clustering_key::make_empty(), bytes("value"), data_value(int32_t(1)), 1);
+    auto sst = make_sstable_containing(env.make_sstable(s), {std::move(m)}).get();
+    sstables::test(sst).set_data_file_write_time(db_clock::time_point::min());
+    sst->set_sstable_level(level);
+
+    auto cf = env.make_table_for_tests(s);
+    auto close_cf = deferred_stop(cf);
+    // The check for expired sstables would log a line per candidate, so make TWCS skip it.
+    auto cs = compaction::make_compaction_strategy(type, {{"tombstone_threshold", "1.0"}, {"expired_sstable_check_frequency_seconds", "3000000000"}});
+    repeated_candidate_strategy_control control(sst, candidate_count);
+
+    // Counts how many times the search lets another task run.
+    bool done = false;
+    size_t turns = 0;
+    auto count_turns = [&] () -> future<> {
+        while (!done) {
+            ++turns;
+            co_await seastar::yield();
+        }
+    };
+    auto counter = count_turns();
+    auto stop_counter = defer([&] noexcept {
+        done = true;
+        counter.get();
+    });
+    auto descriptor = cs.get_sstables_for_compaction(cf.as_compaction_group_view(), control).get();
+    BOOST_REQUIRE(descriptor.sstables.empty());
+    // A search which doesn't yield gives only a few turns, around the calls that get the candidates.
+    BOOST_REQUIRE_GE(turns, 10u);
+}
+
+SEASTAR_TEST_CASE(twcs_tombstone_compaction_search_yields_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        tombstone_compaction_search_yields(env, compaction::compaction_strategy_type::time_window, 0);
+    });
+}
+
+SEASTAR_TEST_CASE(lcs_tombstone_compaction_search_yields_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        tombstone_compaction_search_yields(env, compaction::compaction_strategy_type::leveled, 1);
+    });
+}
+
+// Among the sstables worth a tombstone compaction, TWCS picks the oldest and LCS the one with
+// the highest droppable ratio.
+SEASTAR_TEST_CASE(tombstone_compaction_candidate_choice_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto make_schema = [] (compaction::compaction_strategy_type type) {
+            auto builder = schema_builder(this_smp_shard_count(), "tests", "tombstone_compaction_choice")
+                    .with_column("id", utf8_type, column_kind::partition_key)
+                    .with_column("value", int32_type);
+            builder.set_compaction_strategy(type);
+            builder.set_gc_grace_seconds(0);
+            return builder.build();
+        };
+        gc_clock::time_point expired = gc_clock::now() - std::chrono::hours(1);
+        // Each sstable has 4 cells, all live but the given number of expired ones.
+        auto make_sst = [&] (schema_ptr s, int id, int expired_cells, api::timestamp_type ts) {
+            utils::chunked_vector<mutation> muts;
+            for (int i = 0; i < 4; i++) {
+                mutation m(s, partition_key::from_exploded(*s, {to_bytes(format("key{}_{}", id, i))}));
+                auto value = int32_type->decompose(int32_t(1));
+                auto cell = i < expired_cells
+                        ? atomic_cell::make_live(*int32_type, ts, value, expired, gc_clock::duration(1))
+                        : atomic_cell::make_live(*int32_type, ts, value);
+                m.set_clustered_cell(clustering_key::make_empty(), *s->get_column_definition("value"), std::move(cell));
+                muts.push_back(std::move(m));
+            }
+            auto sst = make_sstable_containing(env.make_sstable(s), std::move(muts)).get();
+            sstables::test(sst).set_data_file_write_time(db_clock::time_point::min());
+            return sst;
+        };
+        auto check = [&] (schema_ptr s, std::vector<shared_sstable> candidates, shared_sstable expected) {
+            auto cf = env.make_table_for_tests(s);
+            auto close_cf = deferred_stop(cf);
+            auto cs = compaction::make_compaction_strategy(s->compaction_strategy(), {{"tombstone_threshold", "0.2"}});
+            for (int i = 0; i < 2; i++) {
+                auto descriptor = get_sstables_for_compaction(cs, cf.as_compaction_group_view(), candidates).get();
+                BOOST_REQUIRE_EQUAL(descriptor.sstables.size(), 1);
+                BOOST_REQUIRE(descriptor.sstables.front() == expected);
+                std::ranges::reverse(candidates);
+            }
+        };
+
+        // The oldest sstable has nothing to drop, and the newest has the most.
+        const api::timestamp_type day = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::days(1)).count();
+        auto twcs = make_schema(compaction::compaction_strategy_type::time_window);
+        auto second_oldest = make_sst(twcs, 1, 2, 2 * day);
+        check(twcs, {make_sst(twcs, 0, 0, day), second_oldest, make_sst(twcs, 2, 3, 3 * day)}, second_oldest);
+
+        auto lcs = make_schema(compaction::compaction_strategy_type::leveled);
+        std::vector<shared_sstable> ssts;
+        for (int expired_cells : {0, 3, 2}) {
+            ssts.push_back(make_sst(lcs, expired_cells, expired_cells, 1));
+            ssts.back()->set_sstable_level(1);
+        }
+        check(lcs, ssts, ssts[1]);
+    });
 }
 
 SEASTAR_TEST_CASE(sstable_expired_data_ratio_test, *boost::unit_test::precondition(tests::has_scylla_test_env)) {

@@ -17,6 +17,8 @@
 
 #include <ranges>
 
+#include <seastar/coroutine/maybe_yield.hh>
+
 namespace compaction {
 
 extern logging::logger clogger;
@@ -377,7 +379,7 @@ time_window_compaction_strategy::get_sstables_for_compaction(compaction_group_vi
 
     co_await utils::get_local_injector().inject("twcs_get_sstables_for_compaction", utils::wait_for_message(30s));
 
-    auto compaction_candidates = get_next_non_expired_sstables(table_s, control, std::move(candidates), compaction_time, *state);
+    auto compaction_candidates = co_await get_next_non_expired_sstables(table_s, control, std::move(candidates), compaction_time, *state);
     clogger.debug("[{}] Going to compact {} non-expired sstables", fmt::ptr(this), compaction_candidates.size());
     co_return with_fragment_size(compaction_descriptor(std::move(compaction_candidates)));
 }
@@ -431,34 +433,38 @@ time_window_compaction_strategy::compaction_mode(const time_window_compaction_st
     return bucket_compaction_mode::none;
 }
 
-std::vector<sstables::shared_sstable>
+future<std::vector<sstables::shared_sstable>>
 time_window_compaction_strategy::get_next_non_expired_sstables(compaction_group_view& table_s, strategy_control& control,
         std::vector<sstables::frozen_sstable_run> non_expiring_runs, gc_clock::time_point compaction_time, time_window_compaction_strategy_state& state) {
     auto most_interesting = get_compaction_candidates(table_s, control, non_expiring_runs, state);
 
     if (!most_interesting.empty()) {
-        return most_interesting;
+        co_return most_interesting;
     }
 
     if (!table_s.tombstone_gc_enabled()) {
-        return {};
+        co_return std::vector<sstables::shared_sstable>();
     }
 
     // if there is no sstable to compact in standard way, try compacting a single run whose droppable
     // tombstone ratio is greater than threshold.
-    std::erase_if(non_expiring_runs, [this, compaction_time, &table_s] (const sstables::frozen_sstable_run& run) -> bool {
-        return !worth_dropping_tombstones(*run, compaction_time, table_s);
-    });
-    if (non_expiring_runs.empty()) {
-        return {};
-    }
     auto min_timestamp = [] (const sstables::frozen_sstable_run& run) {
         return std::ranges::min(run->all() | std::views::transform([] (const sstables::shared_sstable& sst) {
             return sst->get_stats_metadata().min_timestamp;
         }));
     };
-    auto it = std::ranges::min_element(non_expiring_runs, std::ranges::less(), min_timestamp);
-    return incremental_compaction_strategy::runs_to_sstables({*it});
+    sstables::frozen_sstable_run oldest;
+    for (const auto& run : non_expiring_runs) {
+        // There can be thousands of runs, and each estimate walks the histograms of its sstables.
+        co_await coroutine::maybe_yield();
+        if (worth_dropping_tombstones(*run, compaction_time, table_s) && (!oldest || min_timestamp(run) < min_timestamp(oldest))) {
+            oldest = run;
+        }
+    }
+    if (!oldest) {
+        co_return std::vector<sstables::shared_sstable>();
+    }
+    co_return incremental_compaction_strategy::runs_to_sstables({std::move(oldest)});
 }
 
 std::vector<sstables::shared_sstable>
