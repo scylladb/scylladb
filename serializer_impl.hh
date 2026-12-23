@@ -54,6 +54,11 @@ constexpr bool can_serialize_fast() {
     return !std::is_same<T, bool>::value && std::is_integral<T>::value && (sizeof(T) == 1 || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__);
 }
 
+// The fast path copies the elements at once; other containers, like chunked_vector,
+// go element by element, with the same encoding.
+template<typename Container>
+concept is_contiguous_container = requires(const Container& c) { c.data(); };
+
 template<bool Fast, typename T>
 struct serialize_array_helper;
 
@@ -77,7 +82,7 @@ struct serialize_array_helper<false, T> {
 
 template<typename T, typename Container, typename Output>
 inline void serialize_array(Output& out, const Container& v) {
-    serialize_array_helper<can_serialize_fast<T>(), T>::doit(out, v);
+    serialize_array_helper<can_serialize_fast<T>() && is_contiguous_container<Container>, T>::doit(out, v);
 }
 
 template<typename Container>
@@ -210,7 +215,7 @@ struct deserialize_array_helper<false, T> {
 
 template<typename T, typename Input, typename Container>
 inline void deserialize_array(Input& in, Container& v, size_t sz) {
-    deserialize_array_helper<can_serialize_fast<T>(), T>::doit(in, v, sz);
+    deserialize_array_helper<can_serialize_fast<T>() && is_contiguous_container<Container>, T>::doit(in, v, sz);
 }
 
 template<typename T, typename Input>
