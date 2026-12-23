@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <unordered_set>
 #include <boost/range/irange.hpp>
+#include <seastar/core/semaphore.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/metrics.hh>
 
@@ -1063,6 +1064,9 @@ class log_mutation_builder {
     // The mutation under construction
     mutation& _log_mut;
 
+    // Set only when running in a seastar thread
+    const bool _may_yield;
+
     // The cells of the log row being written, added to _log_mut a block at a time
     // by flush(). Log rows are written one after another, but the cells of a
     // row not in column order.
@@ -1086,7 +1090,7 @@ class log_mutation_builder {
 
 public:
     log_mutation_builder(mutation& log_mut, api::timestamp_type ts,
-                         const partition_key& base_pk, const schema& base_schema)
+                         const partition_key& base_pk, const schema& base_schema, bool may_yield)
         : _base_schema(base_schema), _log_schema(*log_mut.schema()),
           _op_col(*_log_schema.get_column_definition(log_meta_column_name_bytes("operation"))),
           _ttl_col(*_log_schema.get_column_definition(log_meta_column_name_bytes("ttl"))),
@@ -1095,7 +1099,8 @@ public:
           _ts(ts),
           _ttl(_base_schema.cdc_options().ttl()
                   ? std::optional{std::chrono::seconds(_base_schema.cdc_options().ttl())} : std::nullopt),
-          _log_mut(log_mut)
+          _log_mut(log_mut),
+          _may_yield(may_yield)
     {}
 
     const schema& base_schema() const {
@@ -1109,6 +1114,9 @@ public:
     // Creates a new clustering row in the mutation, assigning it the next `cdc$batch_seq_no`.
     // The numbering of batch sequence numbers starts from 0.
     clustering_key allocate_new_log_row() {
+        if (_may_yield) {
+            seastar::thread::maybe_yield();
+        }
         auto log_ck = create_ck(_batch_no++);
         set_key_columns(log_ck, _base_schema.partition_key_columns(), _base_pk);
         return log_ck;
@@ -1801,6 +1809,9 @@ private:
 
     const bool _uses_tablets;
 
+    // Set only if the transformer is used in a seastar thread
+    const bool _may_yield;
+
     utils::chunked_vector<mutation> _result_mutations;
     std::optional<log_mutation_builder> _builder;
 
@@ -1851,7 +1862,7 @@ private:
         return after_mut;
     }
 public:
-    transformer(db_context ctx, schema_ptr s, dht::decorated_key dk, const per_request_options& options)
+    transformer(db_context ctx, schema_ptr s, dht::decorated_key dk, const per_request_options& options, bool may_yield)
         : _ctx(ctx)
         , _schema(std::move(s))
         , _dk(std::move(dk))
@@ -1859,6 +1870,7 @@ public:
         , _options(options)
         , _clustering_row_states(0, clustering_key::hashing(*_schema), clustering_key::equality(*_schema))
         , _uses_tablets(ctx._proxy.get_db().local().find_keyspace(_schema->ks_name()).uses_tablets())
+        , _may_yield(may_yield)
         , _alternator_clustering_keys_to_ignore()
     {
         if (_options.alternator) {
@@ -1882,7 +1894,7 @@ public:
             _builder->flush();
         }
         _result_mutations.emplace_back(_log_schema, stream_id.to_partition_key(*_log_schema));
-        _builder.emplace(_result_mutations.back(), ts, _dk.key(), *_schema);
+        _builder.emplace(_result_mutations.back(), ts, _dk.key(), *_schema, _may_yield);
         // alternator_streams_increased_compatibility set to true reads preimage, but we need to set
         // _enable_updating_state to true to keep track of changes and produce correct pre/post images even
         // if upper layer didn't request them explicitly.
@@ -2145,6 +2157,9 @@ public:
 
         // clustering rows
         for (const auto& row : *preimage_set) {
+            if (_may_yield) {
+                seastar::thread::maybe_yield();
+            }
             // Construct the clustering key for this row
             std::vector<managed_bytes> ck_parts;
             ck_parts.reserve(_schema->clustering_key_size());
@@ -2188,6 +2203,13 @@ public:
     }
 };
 
+// Whether generating the log of `m` can take long enough to stall the reactor.
+static bool has_many_changes(const mutation& m) {
+    constexpr size_t max_changes_without_yielding = 64;
+    const auto& p = m.partition();
+    return p.clustered_rows().calculate_size() + p.row_tombstones().size() > max_changes_without_yielding;
+}
+
 template <typename Func>
 future<utils::chunked_vector<mutation>>
 transform_mutations(utils::chunked_vector<mutation>& muts, decltype(muts.size()) batch_size, Func&& f) {
@@ -2214,9 +2236,9 @@ cdc::cdc_service::impl::augment_mutation_call(lowres_clock::time_point timeout, 
     tracing::trace(tr_state, "CDC: Started generating mutations for log rows");
     mutations.reserve(2 * mutations.size());
 
-    return do_with(std::move(mutations), service::query_state(service::client_state::for_internal_calls(), empty_service_permit()), operation_details{}, std::move(options),
-            [this, tr_state = std::move(tr_state), write_cl] (utils::chunked_vector<mutation>& mutations, service::query_state& qs, operation_details& details, per_request_options& options) {
-        return transform_mutations(mutations, 1, [this, &mutations, &qs, tr_state = tr_state, &details, write_cl, &options] (int idx) mutable {
+    return do_with(std::move(mutations), service::query_state(service::client_state::for_internal_calls(), empty_service_permit()), operation_details{}, std::move(options), semaphore(1),
+            [this, tr_state = std::move(tr_state), write_cl] (utils::chunked_vector<mutation>& mutations, service::query_state& qs, operation_details& details, per_request_options& options, semaphore& thread_limit) {
+        return transform_mutations(mutations, 1, [this, &mutations, &qs, tr_state = tr_state, &details, write_cl, &options, &thread_limit] (int idx) mutable {
             auto& m = mutations[idx];
             auto s = m.schema();
 
@@ -2225,7 +2247,8 @@ cdc::cdc_service::impl::augment_mutation_call(lowres_clock::time_point timeout, 
             }
 
             const bool alternator_increased_compatibility = options.alternator && options.alternator_streams_increased_compatibility;
-            transformer trans(_ctxt, s, m.decorated_key(), options);
+            const bool use_thread = has_many_changes(m);
+            transformer trans(_ctxt, s, m.decorated_key(), options, use_thread);
 
             auto f = make_ready_future<lw_shared_ptr<cql3::untyped_result_set>>(nullptr);
             if (options.preimage && !options.preimage->empty()) {
@@ -2249,8 +2272,10 @@ cdc::cdc_service::impl::augment_mutation_call(lowres_clock::time_point timeout, 
                 tracing::trace(tr_state, "CDC: Preimage not enabled for the table, not querying current value of {}", m.decorated_key());
             }
 
-            return f.then([trans = std::move(trans), &mutations, idx, tr_state, &details, &options] (lw_shared_ptr<cql3::untyped_result_set> rs) mutable {
-                auto& m = mutations[idx];
+            auto generate = [trans = std::move(trans), &mutations, idx, tr_state, &details, &options] (lw_shared_ptr<cql3::untyped_result_set> rs) mutable {
+                // If this yields, other mutations of the batch can append to the vector and
+                // invalidate references into it, so take ours out until we are done.
+                auto m = std::move(mutations[idx]);
                 auto& s = m.schema();
 
                 if (rs) {
@@ -2274,11 +2299,20 @@ cdc::cdc_service::impl::augment_mutation_call(lowres_clock::time_point timeout, 
                 }
                 auto [log_mut, touched_parts] = std::move(trans).finish();
                 const int generated_count = log_mut.size();
+                mutations[idx] = std::move(m);
                 mutations.insert(mutations.end(), std::make_move_iterator(log_mut.begin()), std::make_move_iterator(log_mut.end()));
 
-                // `m` might be invalidated at this point because of the push_back to the vector
                 tracing::trace(tr_state, "CDC: Generated {} log mutations from {}", generated_count, mutations[idx].decorated_key());
                 details.touched_parts.add(touched_parts);
+            };
+            if (!use_thread) {
+                return f.then(std::move(generate));
+            }
+            return f.then([generate = std::move(generate), &thread_limit] (lw_shared_ptr<cql3::untyped_result_set> rs) mutable {
+                // One thread at a time, so that a batch doesn't allocate a stack for each partition.
+                return with_semaphore(thread_limit, 1, [generate = std::move(generate), rs = std::move(rs)] () mutable {
+                    return seastar::async(std::move(generate), std::move(rs));
+                });
             });
         }).then([this, tr_state, &details](utils::chunked_vector<mutation> mutations) {
             tracing::trace(tr_state, "CDC: Finished generating all log mutations");
