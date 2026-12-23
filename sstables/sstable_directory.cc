@@ -17,6 +17,7 @@
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
+#include "sstables/sstable_version.hh"
 #include "sstables/exceptions.hh"
 #include "compaction/compaction_manager.hh"
 #include "utils/log.hh"
@@ -562,10 +563,23 @@ future<> sstable_directory::commit_directory_changes() {
 
 future<> sstable_directory::filesystem_components_lister::commit() {
     // Remove all files scheduled for removal
-    return parallel_for_each(std::exchange(_state->files_for_removal, {}), [] (sstring path) {
+    utils::chunked_vector<sstring> temp_tocs;
+    utils::chunked_vector<sstring> others;
+    for (auto& path : std::exchange(_state->files_for_removal, {})) {
+        auto is_temp_toc = path.ends_with(sstable_version_constants::TEMPORARY_TOC_SUFFIX);
+        (is_temp_toc ? temp_tocs : others).push_back(path);
+    }
+
+    auto remove = [] (sstring path) {
         dirlog.info("Removing file {}", path);
         return remove_file(std::move(path));
-    });
+    };
+    co_await coroutine::parallel_for_each(others, remove);
+    // A temporary TOC goes last, or a crash leaves components without any TOC, which fail the next boot.
+    if (!temp_tocs.empty()) {
+        co_await sync_directory(_directory.native());
+        co_await coroutine::parallel_for_each(temp_tocs, remove);
+    }
 }
 
 future<> sstable_directory::sstables_registry_components_lister::commit() {
