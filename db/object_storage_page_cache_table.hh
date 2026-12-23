@@ -13,10 +13,18 @@
 
 #pragma once
 
+#include <optional>
+#include <unordered_map>
+#include <vector>
+#include <seastar/core/condition-variable.hh>
+#include <seastar/core/gate.hh>
+#include <seastar/core/scheduling.hh>
+#include <seastar/core/shared_mutex.hh>
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
 #include "sstables/component_type.hh"
 #include "sstables/object_storage_page_cache.hh"
+#include "utils/UUID.hh"
 
 class column_definition;
 class mutation;
@@ -24,6 +32,10 @@ class reader_permit;
 
 namespace cql3 {
 class query_processor;
+}
+
+namespace query {
+class result_memory_limiter;
 }
 
 namespace replica {
@@ -43,8 +55,11 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // The reader of the pages which a cursor reads from the table.
     class cached_pages_reader;
     // The database, which holds the cache's tables: reads and writes of
-    // pages go to it directly. The query processor executes the cache's
-    // internal queries.
+    // pages go to it directly. The query processor executes the internal
+    // queries of the count of the cache's pages, and of the operations on
+    // whole sstables, which drain() waits for and disables - because the
+    // query processor stops before the database, and before the readers
+    // which use the cache are gone (see drain()).
     replica::database& _db;
     cql3::query_processor& _qp;
     // The table of the pages, its schema and reversed schema, and its page
@@ -57,6 +72,62 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
         const column_definition& page_column;
     };
     std::optional<pages_table_info> _pages_table;
+    // The number of bytes in this shard's cache: the sum of the sizes of its
+    // pages. It is counted in memory, as pages are cached and evicted, and
+    // recounted when the node starts (see recount_cache()) - because caching
+    // a page which was already cached counts it again.
+    uint64_t _bytes = 0;
+    // Held by recount_cache(), exclusively, and by evict_sstable(), which
+    // subtracts the pages it evicts from _bytes, shared: a page which the
+    // count found, and which was evicted before the count ended, would stay
+    // counted.
+    shared_mutex _count_lock;
+
+    // The cached pages of each user sstable, and their bytes, whose sum is
+    // _bytes - so that evicting an sstable doesn't need to read its pages to
+    // find out how many bytes it evicts. An sstable takes some tens of bytes
+    // here, however many pages it has.
+    struct page_count {
+        uint64_t bytes = 0;
+        uint64_t pages = 0;
+        void add(const page_count& c) noexcept {
+            bytes += c.bytes;
+            pages += c.pages;
+        }
+    };
+    using page_counts = std::unordered_map<utils::UUID, page_count>;
+    page_counts _counts;
+    // While recount_cache() counts the pages, those cached since it started,
+    // which are added to its count when it ends.
+    std::optional<page_counts> _counts_added;
+
+    // The background fiber, which counts the cache's bytes when the node
+    // starts, and flushes pagecache_hits as needed (see flush_if_needed()).
+    condition_variable _background_wakeup;
+    std::optional<future<>> _background_fiber;
+    bool _stopping = false;
+    // Whether the background fiber should recount the cache (see
+    // recount_cache()), because evict_other_sstables() deleted pages without
+    // counting them, or because evict_sstable() failed to delete pages after
+    // it subtracted them from the count.
+    bool _recount_needed = false;
+    // The writes of pages and hits, and the operations on whole sstables,
+    // which drain() waits for - and after which they do nothing.
+    gate _operations;
+    // The memory of the results of get_page_hits()'s queries. A read which
+    // populates the cache holds memory of the database's result memory
+    // limiter while it asks which pages are cached, so if these queries
+    // waited for the same memory, such reads could wait for each other
+    // forever.
+    std::unique_ptr<query::result_memory_limiter> _page_hits_result_memory;
+
+    // Whether pages were written since the background fiber last flushed
+    // pagecache_hits (see flush_if_needed()), when it last checked whether to
+    // flush it, and how many times pagecache's memtable was sealed before the
+    // first of those pages was written.
+    bool _pages_written = false;
+    lowres_clock::time_point _last_flush = lowres_clock::now();
+    int64_t _pages_memtable_switches = 0;
 public:
     // A node-local keyspace for caches. Unlike the system keyspace, writes
     // to it skip the commitlog, and it may grow very large.
@@ -84,11 +155,47 @@ public:
     // the clock is set back). So this returns timestamps which increase on
     // each shard - which writes only its own partitions.
     static api::timestamp_type next_timestamp() noexcept;
+    // Makes next_timestamp() return timestamps after all of those in the
+    // sstables of the cache's tables. When the clock went back since they
+    // were written, timestamps from the clock would be before theirs, and a
+    // deletion with such a timestamp, as by eviction, wouldn't delete them.
+    // Called by the background fiber once the tables are loaded, and by
+    // tests.
+    void skip_timestamps_past_tables();
+    // For tests which skipped timestamps: lets next_timestamp() return the
+    // clock's timestamps again, for the tests after them.
+    static void reset_timestamps() noexcept;
+    // How often the background fiber checks whether to flush pagecache_hits
+    // (see flush_if_needed()).
+    static constexpr auto flush_period = std::chrono::minutes(1);
 
-    object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp) : _db(db), _qp(qp) {}
+    object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp);
+    ~object_storage_page_cache_table();
+
+    // The cache's life cycle: start() starts the background fiber, which
+    // counts the bytes in this shard's cache when the node starts, and
+    // flushes pagecache_hits as needed, in the given scheduling group. It is
+    // called before the cache is given to any sstable.
+    //
+    // On shutdown, drain() is called before the query processor stops. It
+    // stops the background fiber, waits for the writes of pages and hits
+    // and for the operations on whole sstables which are in progress, and
+    // disables them: after it, the cache doesn't cache pages, record hits,
+    // evict sstables or copy them between shards. But readers which still
+    // hold the cache - the sstables are released only later - can read the
+    // pages already in it, from the database.
+    //
+    // stop() is called after all the sstables, and so all their readers,
+    // were released, and before the database stops - and before the cache
+    // is destroyed. It drains the cache, if it wasn't drained.
+    void start(scheduling_group sg);
+    future<> drain() noexcept;
+    future<> stop() noexcept;
 
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override;
+    virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
+            uint64_t from, uint64_t to, size_t max_pages) override;
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit = nullptr) override;
     virtual std::unique_ptr<backward_page_cursor> read_pages_backwards(sstables::sstable_id sst, sstables::component_type component,
@@ -102,6 +209,25 @@ public:
     virtual future<> evict_sstable(sstables::sstable_id sst) override;
     virtual future<> evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) override;
     virtual future<> copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) override;
+
+    // The number of bytes in this shard's cache.
+    uint64_t cached_bytes() const noexcept {
+        return _bytes;
+    }
+    // Recounts the bytes in this shard's cache, by scanning all of the
+    // shard's rows of pagecache_hits - which may take minutes in a large
+    // cache. The background fiber does it when the node starts, and when
+    // requested (see _recount_needed).
+    future<> recount_cache();
+    // Flushes this shard's memtable of pagecache_hits, if pages were written
+    // since it was last flushed, and pagecache's memtable was sealed - to be
+    // flushed - after the first of them was written (see the comment in the
+    // .cc file). Called by the background fiber, at most once per
+    // flush_period - unless "now" - and by tests.
+    future<> flush_if_needed(bool now = false);
+    // Called before a page is written to pagecache's memtable (see
+    // flush_if_needed()).
+    void note_page_written();
 private:
     const pages_table_info& pages_table();
     // The permit with which a lookup reads the table: that of the read which
@@ -109,6 +235,14 @@ private:
     // database::object_storage_page_cache_semaphore() (see
     // cached_pages_reader).
     reader_permit lookup_permit(const std::optional<reader_permit>& read_permit, const char* op_name);
+    // Counts a page of an sstable which was added to the cache.
+    void add_page_bytes(utils::UUID sstable, uint64_t size);
+    // Replaces the count of the cache's pages by the given count, and the
+    // pages which were cached since it started.
+    void replace_counts(page_counts counts);
+    // Stops counting an sstable's pages, and returns how many there were.
+    page_count forget_sstable(utils::UUID sstable);
+    future<> run_in_background();
     // Records that the given pages of an sstable's component were hit. The
     // writes may wait for memory until the timeout - that of the read which
     // hit the pages - after which the hits aren't recorded.

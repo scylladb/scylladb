@@ -1959,9 +1959,11 @@ private:
 
     std::unique_ptr<sstables::sstables_manager> _user_sstables_manager;
     // The object storage page cache, which the user sstables manager uses. It
-    // is created when the system keyspace is plugged, before any user sstable
-    // is loaded, and destroyed in stop(), after the user sstables manager was
-    // closed - so after all user sstables, and their readers, were released.
+    // is created and started when the system keyspace is plugged, before any
+    // user sstable is loaded; drained when it is unplugged, before the query
+    // processor stops; and stopped and destroyed in stop(), after the user
+    // sstables manager was closed - so after all user sstables, and their
+    // readers, were released.
     std::unique_ptr<db::object_storage_page_cache_table> _object_storage_page_cache;
     std::unique_ptr<sstables::sstables_manager> _system_sstables_manager;
 
