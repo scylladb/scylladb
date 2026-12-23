@@ -165,6 +165,62 @@ big_versions = ["me"]
 bti_versions = ["ms"]
 versions = big_versions + bti_versions + [None]
 
+# A truncated uncompressed Data.db can end in a place that looks valid. A read
+# must report it, not return fewer rows. Reproduces SCYLLADB-7737.
+@pytest.mark.parametrize("cut,where", [
+    ("row", "pk = 1"),
+    ("row", "pk = 1 AND ck IN (0, 126)"),
+    ("row", "pk = 0"),
+    ("row", ""),
+    ("row", "ck < 10 ALLOW FILTERING"),
+    ("partition", "pk = 0"),
+    ("key of last partition", ""),
+    ("row of last partition", "ck >= 126 ALLOW FILTERING"),
+])
+@pytest.mark.parametrize("version", ["me", "ms", "mt", "mu"])
+def test_read_of_truncated_uncompressed_data(scylla_path, temp_workdir, large_rows, version, cut, where):
+    schema_file = os.path.join(temp_workdir, "schema.cql")
+    with open(schema_file, "w") as f:
+        f.write("CREATE TABLE ks.tbl (pk int, ck int, v text, PRIMARY KEY (pk, ck)) WITH compression = {'sstable_compression': ''}")
+    input_file = os.path.join(temp_workdir, "input.json")
+    with open(input_file, "w") as f:
+        # In token order. Only the large partition has an index of its rows.
+        rows = [large_rows, large_rows[:1]]
+        if cut == "row of last partition":
+            rows.reverse()
+        json.dump([make_large_partition(0, rows[0]), make_large_partition(1, rows[1])], f)
+    generation = subprocess.check_output([scylla_path, "sstable", "write", "--sstable-version", version, "--schema-file", schema_file,
+                                          "--output-dir", temp_workdir, "--input-file", input_file, "--input-format", "json"], text=True).strip()
+    data_file = find_component(generation, "Data", temp_workdir)
+    query_file = os.path.join(temp_workdir, "query.cql")
+    with open(query_file, "w") as f:
+        f.write(f"SELECT pk, ck FROM scylla_sstable.tbl {'WHERE ' if where else ''}{where}")
+    def query():
+        return subprocess.run([scylla_path, "sstable", "query", "--schema-file", schema_file, "--output-format", "json",
+                               "--query-file", query_file, data_file], text=True, capture_output=True)
+
+    expected = {"pk = 1": 128, "pk = 1 AND ck IN (0, 126)": 2, "pk = 0": 1, "": 129,
+                "ck < 10 ALLOW FILTERING": 11, "ck >= 126 ALLOW FILTERING": 2}
+    res = query()
+    assert res.returncode == 0, res.stderr
+    assert len(json.loads(res.stdout)) == expected[where]
+
+    with open(data_file, "rb") as f:
+        data = f.read()
+    value = b"v" * 1024
+    end = 0
+    for _ in range(128 if cut in ("partition", "key of last partition") else 64):
+        end = data.index(value, end) + len(value)
+    if cut == "partition":
+        end += 1 # The end-of-partition marker
+    if cut == "key of last partition":
+        end += 1 + 2 # The end-of-partition marker and the length of the key
+    os.truncate(data_file, end)
+
+    res = query()
+    assert res.returncode > 0, res.stdout
+    assert "malformed_sstable_exception" in res.stderr
+
 @pytest.mark.parametrize("version", versions)
 def test_scylla_sstable_validate_ok1(cql, scylla_path, temp_workdir, schema1_file, sstable_cache, version):
     validate_mixed_sstable_pair(

@@ -1219,6 +1219,8 @@ public:
     }
 
     void verify_end_state() {
+        verify_not_truncated();
+
         // If reading a partial row (i.e., when we have a clustering row
         // filter and using a promoted index), we may be in FLAGS
         // state instead of PARTITION_START.
@@ -1230,9 +1232,24 @@ public:
         // We may end up in state::DELETION_TIME after consuming last partition's end marker
         // and proceeding to attempt to parse the next partition, since state::DELETION_TIME
         // is the first state corresponding to the contents of a new partition.
-        if (_state != state::DELETION_TIME
+        // In a truncated file, the key of that partition can be incomplete.
+        if ((_state != state::DELETION_TIME || data_consumer::primitive_consumer::started_short_length_bytes())
                 && (_state != state::PARTITION_START || data_consumer::primitive_consumer::active())) {
             throw_malformed_sstable_exception("end of input, but not end of partition");
+        }
+    }
+
+    // The readers of compressed data detect a truncated file, but a plain file
+    // just ends, and that can look like the end of the range.
+    void verify_not_truncated() const {
+        const auto end = this->end_position();
+        if (!end || end->is_physical()) {
+            return;
+        }
+        // Only a range that ends inside a partition can end in state FLAGS.
+        if (this->position() < *end || (_state == state::FLAGS && *end >= _sst->end_position())) {
+            throw_malformed_sstable_exception(
+                    format("premature end of data at position {}, the range that is read ends at {}", this->position(), *end), _sst->get_filename());
         }
     }
 
@@ -1368,6 +1385,7 @@ private:
         .then([this] {
             _index_in_current_partition = true;
             auto [start, end] = _index_reader->sstable_positions();
+            verify_range(start, end.value_or(start));
             if (end && start > *end) {
                 _read_enabled = false;
                 return make_ready_future<>();
@@ -1514,6 +1532,7 @@ private:
                     if (index_position.start <= _context->position()) {
                         return make_ready_future<>();
                     }
+                    verify_range_start(index_position.start, false);
                     if (auto end = _context->end_position(); end && index_position.start > *end) {
                         // The data file range read was determined from the slice upper bound (or the
                         // partition end), so this can only happen if the clustering ranges of the
@@ -1537,6 +1556,22 @@ private:
     }
     bool is_initialized() const {
         return bool(_context);
+    }
+    // Without this, a range that starts after the end of a truncated file looks empty,
+    // and a skip in a range that ends after it can cross the end of the stream.
+    void verify_range(sstable_position start, sstable_position end) const {
+        verify_range_start(start, false);
+        if (end > _sst->end_position()) {
+            throw_malformed_sstable_exception(
+                    format("the index has data up to {}, but the data ends at {}", end, _sst->end_position()), _sst->get_filename());
+        }
+    }
+    // If the index returned a partition for the start, it can't be at the end either.
+    void verify_range_start(sstable_position start, bool at_partition) const {
+        if (start > _sst->end_position() || (at_partition && start == _sst->end_position())) {
+            throw_malformed_sstable_exception(
+                    format("index position {} is not before the end of the data at {}", start, _sst->end_position()), _sst->get_filename());
+        }
     }
     // Returns true if reader is initialized, by either a previous or current request
     future<bool> maybe_initialize() {
@@ -1591,6 +1626,8 @@ private:
 
         auto [begin, end] = _index_reader->sstable_positions();
         parse_assert(bool(end), _sst->get_filename());
+        verify_range(begin, *end);
+        verify_range_start(begin, _single_partition_read);
 
         sstlog.trace("sstable_reader: {}: data file range [{}, {})", fmt::ptr(this), begin, *end);
 
@@ -1682,6 +1719,7 @@ public:
                 return f1.then([this] {
                     auto [start, end] = _index_reader->sstable_positions();
                     parse_assert(bool(end), _sst->get_filename());
+                    verify_range(start, *end);
                     sstlog.trace("mp_row_consumer_reader_mx {}: fast_forward_to({}), index returned range [{}, {}), parser currently at {}", fmt::ptr(this), _pr.get(), start, *end, _context->position());
                     if (start < _context->position()) {
                         sstlog.trace("mp_row_consumer_reader_mx {}: _saved_partition_tombstone={}", fmt::ptr(this), _saved_partition_tombstone);
@@ -1720,6 +1758,7 @@ public:
                             // Case 2 from the comment above.
                             return advance_index_until_unseen_partition().then([this] {
                                 auto [start, end] = _index_reader->sstable_positions();
+                                verify_range(start, *end);
                                 _read_enabled = true;
                                 _context->reset(indexable_element::partition);
                                 return _context->fast_forward_to(start, *end);
@@ -2007,7 +2046,8 @@ public:
         }
         if (_context->eof()) {
             _end_of_stream = true;
-            return make_ready_future<>();
+            // Not checked yet if a full buffer stopped the parser at the end.
+            return futurize_invoke([this] { _context->verify_end_state(); });
         }
         return _context->consume_input();
     }
