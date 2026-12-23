@@ -8883,7 +8883,7 @@ static shard_id shard_of(cql_test_env& e, locator::tablet_id tid) {
 // Truncates one tablet of ks.cf on the shard holding it.
 static future<> truncate_tablet_locally(cql_test_env& e, locator::tablet_id tid) {
     return e.db().invoke_on(shard_of(e, tid), [tid] (replica::database& db) {
-        return db.find_column_family("ks", "cf").truncate_tablet_locally(db, tid);
+        return column_family_test::truncate_tablet_locally(db.find_column_family("ks", "cf"), db, tid);
     });
 }
 

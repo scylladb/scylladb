@@ -58,6 +58,13 @@ public:
     static bool has_reads_parked_for_tablet_truncate(replica::column_family& cf) {
         return cf._tablet_truncate_done.has_waiters();
     }
+
+    // Drops all data of one tablet, as table::truncate_tablet_locally() does. That one finds
+    // the tablet by its raft group, which only a strongly consistent table has, so this lets
+    // a test truncate a tablet of any table.
+    static future<> truncate_tablet_locally(replica::column_family& cf, replica::database& db, locator::tablet_id tid) {
+        return cf.truncate_locally(db, tid);
+    }
 };
 
 namespace sstables {

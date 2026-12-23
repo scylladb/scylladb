@@ -5138,7 +5138,7 @@ async def test_truncate_replays_entry_when_record_not_flushed(manager: ScyllaClu
 
         await manager.api.enable_injection(server.ip_addr, 'truncate_apply_before_record', one_shot=True)
         trunc_future = cql.run_async(f"TRUNCATE TABLE {ks}.test")
-        await log.wait_for('truncating tablet')
+        await log.wait_for('truncating its data in table')
 
         # The TRUNCATE may still be waiting for the entry's apply; the kill ends it either way.
         await manager.server_stop(server.server_id, convict=False)

@@ -27,6 +27,7 @@
 
 #include "test/lib/cql_test_env.hh"
 #include "cql3/query_processor.hh"
+#include "transport/messages/result_message.hh"
 #include "cql3/untyped_result_set.hh"
 #include "replica/database.hh"
 #include "db/system_keyspace.hh"
@@ -1955,38 +1956,37 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_the_same_entry_from_a_retry)
     cql_test_config cfg(std::move(db_cfg_ptr));
     // One tablet, so that the whole table is the tablet being truncated.
     cfg.initial_tablets = 1;
+    // The truncate finds the tablet by its raft group.
+    cfg.strongly_consistent_tables = true;
 
     return do_with_cql_env([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         co_await env.execute_cql("CREATE TABLE ks.sc_truncated (pk int PRIMARY KEY, v int)");
         const auto schema = env.local_db().find_schema("ks", "sc_truncated");
-        const locator::global_tablet_id tablet{.table = schema->id(), .tablet = locator::tablet_id(0)};
+        const auto table = schema->id();
         // The tablet's data is on the shard hosting the tablet, and the truncate record
         // goes to the group's row of that shard.
-        const auto owner = env.local_db().get_token_metadata().tablets().get_tablet_map(schema->id())
-                .get_tablet_info(tablet.tablet).replicas.front().shard;
-
-        // As bootstrap() does: a group applies entries only after it has its row, and a
-        // row without a descriptor reads as no row at all.
-        co_await raft_groups_storage::store_descriptor(qp, gid, owner, raft::index_t(0), raft::term_t(0),
-                raft::configuration{});
+        const auto& tmap = env.local_db().get_token_metadata().tablets().get_tablet_map(table);
+        const auto owner = tmap.get_tablet_info(locator::tablet_id(0)).replicas.front().shard;
+        const auto gid = tmap.get_tablet_raft_info(locator::tablet_id(0)).group_id;
+        // The first tablet goes to shard 0, so the queries below can run here.
+        BOOST_REQUIRE_EQUAL(owner, this_shard_id());
 
         truncate_record record;
         const auto apply_at = [&] (raft::index_t idx, const truncate_command& tc) -> future<> {
             co_await env.db().invoke_on(owner, [&] (replica::database& db) {
                 // No segment reference: the entry is not in the commitlog here.
-                return apply_truncate_command(db, tablet, gid, idx, tc, record, db::rp_handle());
+                return apply_truncate_command(db, table, gid, idx, tc, record, db::rp_handle());
             });
         };
         const auto write_row = [&] () -> future<> {
-            co_await env.execute_cql("INSERT INTO ks.sc_truncated (pk, v) VALUES (1, 1)");
+            co_await env.execute_cql("INSERT INTO ks.sc_truncated (pk, v) VALUES (1, 1)",
+                    std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>{}));
         };
         const auto count_rows = [&] () -> future<size_t> {
-            auto rs = co_await qp.execute_internal("SELECT pk FROM ks.sc_truncated",
-                    cql3::query_processor::cache_internal::no);
-            co_return rs->size();
+            auto msg = co_await env.execute_cql("SELECT pk FROM ks.sc_truncated WHERE pk = 1");
+            co_return dynamic_pointer_cast<cql_transport::messages::result_message::rows>(msg)->rs().result_set().size();
         };
 
         const truncate_command request{.truncated_at = api::new_timestamp(), .request_id = utils::make_random_uuid()};
