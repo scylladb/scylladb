@@ -5,10 +5,11 @@
 # Tests for alter table statement
 
 import re
+import struct
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import is_scylla, new_test_table, unique_name
+from .util import is_scylla, new_test_table, new_type, unique_name
 from . import nodetool
 from .nodetool import flush, compact
 
@@ -296,3 +297,42 @@ def test_drop_and_readd_column(cql, test_keyspace):
         check()
         nodetool.compact(cql, table)
         check()
+
+# A non-frozen collection or UDT is stored as separate cells, so its type can't
+# be changed to a type stored as a single value. Reproduces SCYLLADB-7599.
+@pytest.mark.parametrize('column_type,value,serialized', [
+    ('list<int>', '[7]', struct.pack('>iii', 1, 4, 7)),
+    ('set<int>', '{7}', struct.pack('>iii', 1, 4, 7)),
+    ('map<int, int>', '{7: 8}', struct.pack('>iiiii', 1, 4, 7, 4, 8)),
+    ('udt', '{a: 7}', struct.pack('>ii', 4, 7))], ids=['list', 'set', 'map', 'udt'])
+def test_alter_non_frozen_type_to_atomic(cql, test_keyspace, column_type, value, serialized, scylla_only):
+    with new_type(cql, test_keyspace, '(a int)') as udt:
+        atomic_types = ['blob']
+        if column_type == 'udt':
+            column_type = udt
+            atomic_types.append('tuple<int>')
+        with new_test_table(cql, test_keyspace, f'p int PRIMARY KEY, v {column_type}, f frozen<{column_type}>') as table:
+            cql.execute(f'INSERT INTO {table} (p, v, f) VALUES (1, {value}, {value})')
+            before = list(cql.execute(f'SELECT v FROM {table}'))
+            for atomic_type in atomic_types:
+                with pytest.raises(ConfigurationException, match='types are incompatible'):
+                    cql.execute(f'ALTER TABLE {table} ALTER v TYPE {atomic_type}')
+            assert list(cql.execute(f'SELECT v FROM {table}')) == before
+            # The frozen variant is a single value, so changing it is allowed
+            cql.execute(f'ALTER TABLE {table} ALTER f TYPE blob')
+            assert list(cql.execute(f'SELECT f FROM {table}')) == [(serialized,)]
+
+# When a dropped non-frozen column is re-added with an atomic type, its old cells
+# must not be read as that type, even if newer than the drop. Reproduces SCYLLADB-7599.
+@pytest.mark.parametrize('column_type,value,readd_type', [
+    ('list<int>', '[1, 2]', 'blob'),
+    ('udt', '{a: 7}', 'tuple<int>')], ids=['blob', 'tuple'])
+def test_readd_non_frozen_type_as_atomic(cql, test_keyspace, column_type, value, readd_type, scylla_only):
+    with new_type(cql, test_keyspace, '(a int)') as udt:
+        if column_type == 'udt':
+            column_type = udt
+        with new_test_table(cql, test_keyspace, f'p int PRIMARY KEY, v {column_type}, w int') as table:
+            cql.execute(f'INSERT INTO {table} (p, v, w) VALUES (1, {value}, 3) USING TIMESTAMP 100')
+            cql.execute(f'ALTER TABLE {table} DROP v USING TIMESTAMP 1')
+            cql.execute(f'ALTER TABLE {table} ADD v {readd_type}')
+            assert list(cql.execute(f'SELECT p, v, w FROM {table}')) == [(1, None, 3)]
