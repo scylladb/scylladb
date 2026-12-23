@@ -448,3 +448,25 @@ def test_writetime_mixed_map_and_map_element(cql, table1):
     cql.execute(f'UPDATE {table1} USING TIMESTAMP {timestamp1} SET m = m + {{1:10}}  WHERE p={p}')
     cql.execute(f'UPDATE {table1} USING TIMESTAMP {timestamp2} SET m = m + {{2:20}} WHERE p={p}')
     assert list(cql.execute(f"SELECT m, m[1], m[2], WRITETIME(m[2]), WRITETIME(m[1]) FROM {table1} WHERE p={p}")) == [({1: 10, 2: 20}, 10, 20, timestamp2, timestamp1)]
+
+# WRITETIME() or TTL() of an element must not affect how a non-frozen list is
+# read. [0, 1, 2, 3] was returned malformed. Reproduces SCYLLADB-7577.
+def test_writetime_element_with_list(cql, test_keyspace):
+    with new_type(cql, test_keyspace, '(a int)') as typ:
+        schema = f'p int, c int, sl list<int> static, l list<int>, m map<int, int>, s set<int>, u {typ}, PRIMARY KEY (p, c)'
+        with new_test_table(cql, test_keyspace, schema) as table:
+            p = unique_key_int()
+            lists = [[7], [1, 2, 3], [0, 1, 2, 3]]
+            # Written once: overwriting a list with the same timestamp may append to it
+            cql.execute(f'INSERT INTO {table}(p, sl) VALUES ({p}, [5])')
+            for c, l in enumerate(lists):
+                cql.execute(f'INSERT INTO {table}(p, c, l, m, s, u) VALUES ({p}, {c}, {l}, {{1: 10}}, {{1}}, {{a: 1}}) USING TIMESTAMP 100')
+            # A null list
+            cql.execute(f'INSERT INTO {table}(p, c, m) VALUES ({p}, {len(lists)}, {{1: 10}}) USING TIMESTAMP 100')
+            for l in lists + [None]:
+                c = lists.index(l) if l else len(lists)
+                assert list(cql.execute(f'SELECT sl, l, m, WRITETIME(m[1]), TTL(m[1]) FROM {table} WHERE p={p} AND c={c}')) == [([5], l, {1: 10}, 100, None)]
+            for element in ['s[1]', 'u.a']:
+                assert list(cql.execute(f'SELECT l, WRITETIME({element}) FROM {table} WHERE p={p} AND c=1')) == [([1, 2, 3], 100)]
+            # The list is read, but not returned
+            assert list(cql.execute(f'SELECT c, WRITETIME(m[1]) FROM {table} WHERE p={p} AND l CONTAINS 7 ALLOW FILTERING')) == [(0, 100)]
