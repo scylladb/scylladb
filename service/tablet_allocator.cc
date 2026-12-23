@@ -2635,7 +2635,7 @@ public:
 
         for (auto&& [dc, shards_in_dc] : shards_per_dc) {
             auto rf_in_dc = rs.get_replication_factor_data(dc);
-            if (!rf_in_dc) {
+            if (!rf_in_dc || !rf_in_dc->count()) {
                 continue;
             }
             if (rf_in_dc->is_numeric()) {
@@ -3026,6 +3026,7 @@ public:
             endpoint_dc_rack source;
         };
         std::unordered_map<table_id, scale_info> table_scaling;
+        std::unordered_set<table_id> tables_with_replicas;
 
         for (auto&& [rack, shard_count] : shards_per_rack) {
             double cur_avg_tablets_per_shard = 0;
@@ -3055,6 +3056,9 @@ public:
 
                 auto new_tablets_per_shard = get_avg_tablets_per_shard(table_plan.target_tablet_count_for_scaling);
                 new_avg_tablets_per_shard += new_tablets_per_shard;
+                if (new_tablets_per_shard > 0) {
+                    tables_with_replicas.insert(table);
+                }
                 lblogger.debug("new_avg_tablets_per_shard [dc={}, rack={}, table={}]: {:.3f}", rack.dc, rack.rack, table, new_tablets_per_shard);
             }
 
@@ -3104,6 +3108,19 @@ public:
                                                            scale.factor, scale.source.dc, scale.source.rack);
         }
 
+        // Tables without replicas don't count towards the goal, so the scaling above doesn't limit them.
+        // Don't grow them past the goal of one shard.
+        for (auto&& [table, table_plan] : plan.tables) {
+            if (table_plan.converging_to_pow2() || tables_with_replicas.contains(table)) {
+                continue;
+            }
+            auto limit = std::max<size_t>({table_plan.current_tablet_count, _tablets_per_shard_goal, 1});
+            if (table_plan.target_tablet_count > limit) {
+                table_plan.target_tablet_count = limit;
+                table_plan.target_tablet_count_reason = format("{} limited because the table has no replicas", table_plan.target_tablet_count_reason);
+            }
+        }
+
         // Generate:
         //   table_plan.target_tablet_count_aligned
         //   table_plan.resize_decision
@@ -3119,6 +3136,10 @@ public:
                 table_plan.target_tablet_count_aligned = table_plan.target_tablet_count;
             } else {
                 table_plan.target_tablet_count_aligned = 1u << log2ceil(table_plan.target_tablet_count);
+                // Rounding up must not split a table without replicas which is already at the goal.
+                if (!tables_with_replicas.contains(table) && table_plan.current_tablet_count >= std::max<size_t>(_tablets_per_shard_goal, 1)) {
+                    table_plan.target_tablet_count_aligned = std::min(table_plan.target_tablet_count_aligned, table_plan.current_tablet_count);
+                }
             }
 
             if (table_plan.target_tablet_count_aligned > table_plan.current_tablet_count) {

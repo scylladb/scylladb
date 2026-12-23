@@ -1297,7 +1297,7 @@ if its data size, or performance requirements are known in advance.
                                                 of cluster size.
                                                 Note that ``min_per_shard_tablet_count`` supports floating point values and can be set to
                                                 a value less than 1.  This is useful for clusters with large number of shards where the
-                                                average number of tablet replicas owned by each shard is less than 1.
+                                                average number of tablet replicas owned by each shard is less than 1. The largest accepted value is 10000.
  ``min_tablet_count``           0               Determines the minimum number of tablets to allocate for the table.
                                                 The hint is based on the deprecated keyspace ``initial`` tablets option.
                                                 Note that the actual number of tablet replicas that are owned by each shard is a
