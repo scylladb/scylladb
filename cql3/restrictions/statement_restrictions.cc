@@ -3032,6 +3032,10 @@ void select_restrictions::add_clustering_restrictions_to_idx_ck_prefix(const sch
             break;
         }
         const auto col = on_col->column;
+        // The index already applies it, and a second copy would shift the columns which follow.
+        if (col->name_as_text() == _idx_opt->target_column()) {
+            continue;
+        }
         auto col_in_index = idx_tbl_schema.get_column_definition(col->name());
         if (!col_in_index) {
             // The view of an index on a static column has no base clustering

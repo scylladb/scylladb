@@ -652,3 +652,19 @@ def test_indexed_filtering_with_partition_key_not_eq(cql, test_keyspace, scylla_
         assert select(f"p = 1 AND {c}") == [(1, 2)]
         if index == 'c2':
             assert select("p IN (1, 2)") == [(1, 1), (1, 2), (2, 1), (2, 2)]
+
+# The indexed column is part of the clustering prefix, and must not be added
+# twice to the index read's clustering range. Refs SCYLLADB-7576.
+@pytest.mark.parametrize('index', ['(c2)', '((p), c2)', '((p), c4)'])
+def test_indexed_filtering_on_clustering_prefix_with_indexed_column(cql, test_keyspace, scylla_only, index):
+    schema = 'p int, c1 int, c2 int, c3 int, c4 int, PRIMARY KEY (p, c1, c2, c3, c4)'
+    with new_test_table(cql, test_keyspace, schema) as table:
+        cql.execute(f"CREATE INDEX ON {table}{index}")
+        for c3 in range(1, 3):
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, c3, c4) VALUES (1, 1, 2, {c3}, 1)")
+        def select(where):
+            return list(cql.execute(f"SELECT c3 FROM {table} WHERE {where} ALLOW FILTERING"))
+        # c4 needs filtering, which makes the query use the index.
+        assert select('p = 1 AND c1 = 1 AND c2 = 2 AND c3 > 1 AND c4 = 1') == [(2,)]
+        # token() uses the index, here with every clustering column restricted.
+        assert select('token(p) = token(1) AND c1 = 1 AND c2 = 2 AND c3 = 2 AND c4 = 1') == [(2,)]
