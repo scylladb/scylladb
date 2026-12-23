@@ -603,3 +603,32 @@ def test_multi_column_slice_with_filtering_on_indexed_column(cql, test_keyspace)
             cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (1, {i}, {i}, {i % 2})")
         assert set(cql.execute(f"SELECT c1, c2 FROM {table} WHERE (c1, c2) < (4, 4) AND v = 1 ALLOW FILTERING")) == {(3, 3), (1, 1)}
         assert set(cql.execute(f"SELECT c1, c2 FROM {table} WHERE (c1, c2) > (2, 2) AND v = 1 ALLOW FILTERING")) == {(5, 5), (3, 3)}
+
+# Filtering on a clustering column needs that column even if it isn't selected.
+# Reproduces SCYLLADB-7576
+@pytest.mark.parametrize('where', ['p = 1 AND (c1, c2) < (2, 2)', 'p = 1 AND (c1, c2) IN ((1, 1))', 'token(p) = token(1) AND c1 = 1'])
+def test_indexed_filtering_on_unselected_clustering_columns(cql, test_keyspace, where):
+    with new_test_table(cql, test_keyspace, 'p int, c1 int, c2 int, v int, PRIMARY KEY (p, c1, c2)') as table:
+        cql.execute(f"CREATE INDEX ON {table}(v)")
+        for i in range(1, 3):
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (1, {i}, {i}, 1)")
+        def select(columns):
+            query = f"SELECT {columns} FROM {table} WHERE {where} AND v = 1 ALLOW FILTERING"
+            return list(cql.execute(SimpleStatement(query, fetch_size=None)))
+        assert select('c1, c2') == [(1, 1)]
+        assert select('v') == [(1,)]
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE {where} AND v = 1 LIMIT 1 ALLOW FILTERING")) == [(1,)]
+
+# With token(), a global index read applies no clustering prefix, so all of it must be filtered.
+# Reproduces SCYLLADB-7576
+@pytest.mark.parametrize('token', ['token(p) = token(1)', 'token(p) >= token(1) AND token(p) <= token(1)'])
+def test_indexed_token_filtering_on_clustering_prefix(cql, test_keyspace, token):
+    with new_test_table(cql, test_keyspace, 'p int, c1 int, c2 int, v int, PRIMARY KEY (p, c1, c2)') as table:
+        cql.execute(f"CREATE INDEX ON {table}(v)")
+        for i in range(2):
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (1, {i}, 2, 1)")
+        def select(columns):
+            query = f"SELECT {columns} FROM {table} WHERE {token} AND c1 > 0 AND c2 = 2 AND v = 1 ALLOW FILTERING"
+            return list(cql.execute(SimpleStatement(query, fetch_size=None)))
+        assert select('c1, c2') == [(1, 2)]
+        assert select('v') == [(1,)]

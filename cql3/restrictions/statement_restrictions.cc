@@ -1876,9 +1876,11 @@ void select_restrictions::calculate_column_defs_for_filtering_and_erase_restrict
                 }
             }
         }
-        const bool pk_has_unrestricted_components = _analysis.has_partition_key_unrestricted_components();
-        if (pk_has_unrestricted_components || _analysis.clustering_key_restrictions_need_filtering()) {
-            column_id first_filtering_id = pk_has_unrestricted_components ? 0 : _analysis.schema->clustering_key_columns().begin()->id +
+        // Fetch what build_filters() evaluates. A token() read of a global index doesn't apply the clustering prefix.
+        const bool filter_all_ck = _analysis.has_partition_key_unrestricted_components()
+                || (_uses_secondary_indexing && _analysis.has_token_restrictions());
+        if (_analysis.has_multi_column || ck_restrictions_need_filtering()) {
+            column_id first_filtering_id = filter_all_ck ? 0 : _analysis.schema->clustering_key_columns().begin()->id +
                     _analysis.num_clustering_prefix_columns_that_need_not_be_filtered();
             for (auto&& cdef : expr::get_sorted_column_defs(_analysis.clustering_columns_restrictions)) {
                 auto it = _analysis.single_column_clustering_key_restrictions.find(cdef);
