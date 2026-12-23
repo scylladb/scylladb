@@ -1904,6 +1904,7 @@ static std::optional<std::vector<std::string>> validate_projection(const rjson::
             "NonKeyAttributes for vector index {} must be a non-empty array.", index_name));
     }
     std::vector<std::string> non_key_attributes;
+    std::unordered_set<std::string_view> seen_attributes;
     for (const rjson::value& attr : non_key_attributes_v->GetArray()) {
         if (!attr.IsString()) {
             throw api_error::validation(fmt::format(
@@ -1911,7 +1912,7 @@ static std::optional<std::vector<std::string>> validate_projection(const rjson::
         }
         std::string_view attr_name = rjson::to_string_view(attr);
         validate_attr_name_length("NonKeyAttributes", attr_name.size(), /*is_key=*/false);
-        if (std::ranges::contains(non_key_attributes, attr_name)) {
+        if (!seen_attributes.insert(attr_name).second) {
             throw api_error::validation(fmt::format(
                 "Duplicate NonKeyAttributes attribute '{}' for vector index {}.", attr_name, index_name));
         }
@@ -1920,12 +1921,23 @@ static std::optional<std::vector<std::string>> validate_projection(const rjson::
     return non_key_attributes;
 }
 
+// Maps the names in AttributeDefinitions to their types. None of the lists in a
+// request has a limited length, so don't scan one for each element of another.
+using declared_types_map = std::unordered_map<std::string_view, std::string_view>;
+static declared_types_map get_declared_types(const rjson::value& attribute_definitions) {
+    declared_types_map ret;
+    for (const rjson::value& def : attribute_definitions.GetArray()) {
+        ret.emplace(rjson::to_string_view(def["AttributeName"]), rjson::to_string_view(def["AttributeType"]));
+    }
+    return ret;
+}
+
 // Validates the optional "SearchSchema" field of a VectorIndexes
 // (CreateTable) or VectorIndexUpdates Create (UpdateTable) entry.
 // If present, SearchSchema must be a non-empty array (an empty array is
 // rejected - it is NOT equivalent to omitting SearchSchema entirely). Each
 // element must have a legal AttributeName, declared in
-// attribute_definitions - just like a GSI or LSI's key attributes - and a
+// AttributeDefinitions - just like a GSI or LSI's key attributes - and a
 // SearchSchemaElementType which must be exactly "HASH" or "INLINE_FILTER"
 // (case-sensitive). There can be at most one "HASH" element (there can also
 // be none), and any number of "INLINE_FILTER" elements.
@@ -1936,7 +1948,7 @@ static std::optional<std::vector<std::string>> validate_projection(const rjson::
 static search_schema_info validate_search_schema(
         const rjson::value& v,
         std::string_view index_name,
-        const rjson::value& attribute_definitions,
+        const declared_types_map& declared_types,
         std::unordered_set<std::string>& unused_attribute_definitions) {
     search_schema_info info;
     const rjson::value* search_schema_v = rjson::find(v, "SearchSchema");
@@ -1987,21 +1999,14 @@ static search_schema_info validate_search_schema(
         // declared in AttributeDefinitions, with one of the three types
         // allowed for a key attribute (S, N or B). Return that type in
         // info.attribute_types.
-        bool found = false;
-        for (auto it = attribute_definitions.Begin(); it != attribute_definitions.End(); ++it) {
-            if (rjson::to_string_view((*it)["AttributeName"]) == attribute_name) {
-                found = true;
-                std::string_view attribute_type = rjson::to_string_view((*it)["AttributeType"]);
-                parse_key_type(attribute_type);
-                info.attribute_types[std::string(attribute_name)] = std::string(attribute_type);
-                break;
-            }
-        }
-        if (!found) {
+        auto declared = declared_types.find(attribute_name);
+        if (declared == declared_types.end()) {
             throw api_error::validation(fmt::format(
                 "SearchSchema attribute '{}' for vector index {} missing in attribute definitions.",
                 attribute_name, index_name));
         }
+        parse_key_type(declared->second);
+        info.attribute_types[std::string(attribute_name)] = std::string(declared->second);
         unused_attribute_definitions.erase(std::string(attribute_name));
     }
     return info;
@@ -2094,10 +2099,8 @@ static std::vector<std::string> compute_extra_fc_attributes(
             // (see test_vectorindexes_projection_skips_vector_attribute).
             continue;
         }
-        if (ss_info.hash_attribute && *ss_info.hash_attribute == attr) {
-            continue;
-        }
-        if (std::ranges::contains(ss_info.inline_filter_attributes, attr)) {
+        // attribute_types has all the SearchSchema attributes, of both kinds.
+        if (ss_info.attribute_types.contains(attr)) {
             continue;
         }
         extra.push_back(attr);
@@ -2385,6 +2388,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
         // the same attribute are fine (e.g., with different DistanceFunction),
         // as long as they all agree on Dimensions.
         std::unordered_map<std::string, int> attribute_dimensions;
+        const auto declared_types = get_declared_types(*attribute_definitions);
         for (const rjson::value& v : vector_indexes->GetArray()) {
             const rjson::value* index_name_v = rjson::find(v, "IndexName");
             if (!index_name_v || !index_name_v->IsString()) {
@@ -2415,11 +2419,9 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             // Everything listed there has a mandatory type (S, N or B) which a
             // vector value can never have, so such an attribute could never be
             // written at all.
-            for (auto it = attribute_definitions->Begin(); it != attribute_definitions->End(); ++it) {
-                if (rjson::to_string_view((*it)["AttributeName"]) == attribute_name) {
-                    throw api_error::validation(fmt::format(
-                        "VectorIndexes AttributeName '{}' is declared in AttributeDefinitions with type {} so cannot be used as a vector index target.", attribute_name, rjson::to_string_view((*it)["AttributeType"])));
-                }
+            if (auto it = declared_types.find(attribute_name); it != declared_types.end()) {
+                throw api_error::validation(fmt::format(
+                    "VectorIndexes AttributeName '{}' is declared in AttributeDefinitions with type {} so cannot be used as a vector index target.", attribute_name, it->second));
             }
             int dimensions = get_dimensions(v, index_name);
             auto [dimensions_it, inserted] = attribute_dimensions.emplace(attribute_name, dimensions);
@@ -2430,7 +2432,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             }
             std::string distance_function = get_distance_function(v, index_name);
             std::optional<std::vector<std::string>> projection = validate_projection(v, index_name);
-            search_schema_info ss_info = validate_search_schema(v, index_name, *attribute_definitions, unused_attribute_definitions);
+            search_schema_info ss_info = validate_search_schema(v, index_name, declared_types, unused_attribute_definitions);
             std::vector<std::string> extra_fc_attributes = compute_extra_fc_attributes(projection, ss_info, hash_key, range_key, attribute_name);
             // Add a vector index metadata entry to the base table schema.
             index_options_map index_options;
@@ -3135,18 +3137,17 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                         // there (S, N or B) are never a vector, so a write to
                         // this attribute could not satisfy both requirements
                         // and the attribute could never be set at all.
-                        for (auto ad = attribute_definitions->Begin(); ad != attribute_definitions->End(); ++ad) {
-                            if (rjson::to_string_view((*ad)["AttributeName"]) == attribute_name) {
-                                co_return api_error::validation(fmt::format(
-                                    "VectorIndexUpdates AttributeName '{}' is declared in AttributeDefinitions with type {} so cannot be used as a vector index target.",
-                                    attribute_name, rjson::to_string_view((*ad)["AttributeType"])));
-                            }
+                        const auto declared_types = get_declared_types(*attribute_definitions);
+                        if (auto ad = declared_types.find(attribute_name); ad != declared_types.end()) {
+                            co_return api_error::validation(fmt::format(
+                                "VectorIndexUpdates AttributeName '{}' is declared in AttributeDefinitions with type {} so cannot be used as a vector index target.",
+                                attribute_name, ad->second));
                         }
                         check_attribute_definitions_conflicts(*attribute_definitions, *tab);
                         for (auto& view : p.local().data_dictionary().find_column_family(tab).views()) {
                             check_attribute_definitions_conflicts(*attribute_definitions, *view);
                         }
-                        ss_info = validate_search_schema(it->value, index_name, *attribute_definitions, unused_attribute_definitions);
+                        ss_info = validate_search_schema(it->value, index_name, declared_types, unused_attribute_definitions);
                         if (!unused_attribute_definitions.empty()) {
                             co_return api_error::validation(fmt::format(
                                 "AttributeDefinitions defines spurious attributes not used by any KeySchema: {}",

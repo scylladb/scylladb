@@ -6323,6 +6323,48 @@ def test_vectorindexes_projection_nonkeyattributes_duplicate(dynamodb):
                 }]) as table:
             pass
 
+# Alternator does not limit the number of attributes in NonKeyAttributes or in
+# SearchSchema, so the time to validate them must stay proportional to the
+# length of these lists. Each request below has an error which is only found
+# after everything else was checked, so no table is created.
+# Reproduces SCYLLADB-7565.
+@pytest.mark.parametrize('lists', ['projection', 'search_schema', 'both'])
+def test_vectorindexes_long_attribute_lists(dynamodb, scylla_only, lists):
+    names = [f'a{i:06}' for i in range(100000 if lists == 'projection' else 30000)]
+    attribute_definitions = [{'AttributeName': 'p', 'AttributeType': 'S'}]
+    vector_index = {
+        'IndexName': 'vind',
+        'VectorAttribute': {'AttributeName': 'v'},
+        'Dimensions': 3,
+        'DistanceFunction': 'COSINE',
+        'Projection': {'ProjectionType': 'KEYS_ONLY'},
+    }
+    if lists != 'search_schema':
+        vector_index['Projection'] = {'ProjectionType': 'INCLUDE', 'NonKeyAttributes': list(names)}
+    if lists != 'projection':
+        attribute_definitions += [{'AttributeName': name, 'AttributeType': 'S'} for name in names]
+        vector_index['SearchSchema'] = [
+            {'AttributeName': name, 'SearchSchemaElementType': 'INLINE_FILTER'} for name in names]
+    if lists == 'projection':
+        vector_index['Projection']['NonKeyAttributes'].append(names[0])
+        error = 'Duplicate NonKeyAttributes'
+    elif lists == 'search_schema':
+        vector_index['SearchSchema'].append(vector_index['SearchSchema'][0])
+        error = 'Duplicate SearchSchema'
+    else:
+        attribute_definitions.append({'AttributeName': 'unused', 'AttributeType': 'S'})
+        error = 'spurious.*unused'
+    start = time.monotonic()
+    with pytest.raises(ClientError, match=f'ValidationException.*{error}'):
+        with new_test_table(dynamodb,
+                KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                AttributeDefinitions=attribute_definitions,
+                VectorIndexes=[vector_index]):
+            pass
+    # Should take well below a second. The limit is high to avoid flakiness on
+    # slow builds and machines.
+    assert time.monotonic() - start < 10
+
 # Test that a CreateTable request may define 5 vector indexes at once. 5 is
 # DynamoDB's documented limit, so Alternator must support at least that many.
 def test_createtable_vectorindexes_five(dynamodb):
