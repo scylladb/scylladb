@@ -5906,6 +5906,7 @@ SEASTAR_TEST_CASE(test_compression_premature_eof) {
             BOOST_REQUIRE(
                 what.find("compressed reader hit premature end-of-file") != std::string::npos
                 || what.find("compressed cursor hit premature end-of-file") != std::string::npos
+                || what.find("compressed reader found an invalid chunk length") != std::string::npos
             );
         }
     });

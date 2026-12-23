@@ -463,6 +463,11 @@ inline uint64_t compressed_chunk_length_limit(uint64_t uncompressed_chunk_length
     return uncompressed_chunk_length + uncompressed_chunk_length / 2;
 }
 
+// The most a chunk and its checksum can take, so a corrupt offset can't size a huge read.
+inline uint64_t max_chunk_len(const compression& c) {
+    return std::min(c.compressed_file_length(), compressed_chunk_length_limit(c.uncompressed_chunk_length()) + 4);
+}
+
 // In a physically indexed (`mu`) Data.db, each compressed chunk starts with a
 // header and ends with a footer. Both hold the length of the chunk's compressed
 // data, as a variable-size integer. See framed_chunk_codec for the encoding.

@@ -16,7 +16,9 @@ import glob
 import json
 import os
 import pytest
+import random
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -373,3 +375,84 @@ def test_scylla_sstable_validate_large_rows_end_of_rows_not_end_of_pi(cql, scyll
             schema_file = schema1_file,
             version = version,
             error_message = "mismatching index/data: promoted index has no more blocks, but partition")
+
+
+@pytest.fixture
+def compressed_sstable(scylla_path, temp_workdir):
+    """Returns a function which writes an sstable of one partition with 270
+    rows, in many compressed chunks, and optionally a second, smaller one. The
+    function returns the schema file, the data file and the generation."""
+    def write(version, second_partition=False):
+        schema_file = os.path.join(temp_workdir, "schema.cql")
+        with open(schema_file, "w") as f:
+            f.write("CREATE TABLE ks.tbl (pk int, ck int, v text, PRIMARY KEY (pk, ck))"
+                    " WITH compression = {'sstable_compression': 'LZ4Compressor', 'chunk_length_in_kb': 4}")
+        # Random values, so that they don't compress to almost nothing
+        rng = random.Random(0)
+        rows = [make_partition(0, ck, rng.randbytes(500).hex())["clustering_elements"][0] for ck in range(270)]
+        input_file = os.path.join(temp_workdir, "input.json")
+        with open(input_file, "w") as f:
+            json.dump([make_large_partition(0, rows)] + ([make_large_partition(1, rows[:30])] if second_partition else []), f)
+        generation = subprocess.check_output([scylla_path, "sstable", "write", "--sstable-version", version, "--schema-file", schema_file,
+                                              "--output-dir", temp_workdir, "--input-file", input_file, "--input-format", "json"], text=True).strip()
+        return schema_file, find_component(generation, "Data", temp_workdir), generation
+    return write
+
+def run_sstable_tool(scylla_path, operation, schema_file, *args):
+    return subprocess.run([scylla_path, "sstable", operation, "--schema-file", schema_file, *args], text=True, capture_output=True)
+
+def query_rows(scylla_path, schema_file, data_file, temp_workdir):
+    """Read the first row and one near the end, skipping the data between them"""
+    query_file = os.path.join(temp_workdir, "query.cql")
+    with open(query_file, "w") as f:
+        f.write("SELECT ck FROM scylla_sstable.tbl WHERE pk = 1 AND ck IN (0, 268)")
+    return run_sstable_tool(scylla_path, "query", schema_file, "--output-format", "json", "--query-file", query_file, data_file)
+
+# The position of each compressed chunk of Data.db is stored in
+# CompressionInfo.db. Check that if the positions don't increase, so a chunk
+# would have a negative length, readers and the checksum validation report
+# a malformed sstable, like for any other corruption.
+# The "mu" format isn't tested, it doesn't read chunks by these positions.
+# Reproduces SCYLLADB-6118.
+@pytest.mark.parametrize("version", ["me", "ms", "mt"])
+def test_compressed_chunk_positions_not_increasing(scylla_path, temp_workdir, compressed_sstable, version):
+    schema_file, data_file, generation = compressed_sstable(version)
+    # Scylla.db has a digest of CompressionInfo.db. Older versions didn't write it.
+    rewrite_without_scylla(generation, temp_workdir)
+    def validate_checksums():
+        res = run_sstable_tool(scylla_path, "validate-checksums", schema_file, data_file)
+        assert res.returncode == 0, res.stderr
+        return next(iter(json.loads(res.stdout)["sstables"].values()))["valid"]
+    assert validate_checksums()
+
+    # The file ends with the array of 64-bit positions
+    with open(find_component(generation, "CompressionInfo", temp_workdir), "r+b") as f:
+        f.seek(-3 * 8, os.SEEK_END)
+        a, b, _ = struct.unpack(">3Q", f.read())
+        assert a < b
+        f.seek(-3 * 8, os.SEEK_END)
+        f.write(struct.pack(">3Q", a, b, a))
+
+    assert not validate_checksums()
+    res = run_sstable_tool(scylla_path, "dump-data", schema_file, data_file)
+    assert res.returncode > 0
+    assert "malformed_sstable_exception" in res.stderr
+
+# Check that reading only some of the rows of a partition, from an sstable
+# whose compressed Data.db is truncated, reports a malformed sstable.
+# With a second partition, the read range ends before the last chunk. The file
+# then ends inside the first buffer read, and the target of the skip is near the
+# end of the range, so a check against the range alone isn't enough.
+# Reproduces SCYLLADB-6118.
+@pytest.mark.parametrize("second_partition", [False, True])
+@pytest.mark.parametrize("version", ["me", "ms", "mt", "mu"])
+def test_slice_of_truncated_compressed_data(scylla_path, temp_workdir, compressed_sstable, version, second_partition):
+    schema_file, data_file, _ = compressed_sstable(version, second_partition)
+    res = query_rows(scylla_path, schema_file, data_file, temp_workdir)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout) == [{"ck": 0}, {"ck": 268}]
+
+    os.truncate(data_file, 10000 if second_partition else os.path.getsize(data_file) // 2)
+    res = query_rows(scylla_path, schema_file, data_file, temp_workdir)
+    assert res.returncode > 0, f"terminated by signal {-res.returncode}: {res.stderr}"
+    assert "malformed_sstable_exception" in res.stderr

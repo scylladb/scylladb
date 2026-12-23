@@ -617,6 +617,7 @@ class compressed_file_data_source_impl : public data_source_impl {
     [[no_unique_address]] sstables::digest_members<check_digest> _digests;
     reader_permit _permit;
     uint64_t _underlying_pos;
+    uint64_t _underlying_end;
     uint64_t _pos;
     uint64_t _beg_pos;
     uint64_t _end_pos;
@@ -668,10 +669,12 @@ public:
         // and open a file_input_stream to read that range.
         auto start = _compression_metadata->locate(_beg_pos, _offsets);
         auto end = _compression_metadata->locate(_end_pos - 1, _offsets);
-        _stream_creator = [stream_creator{std::move(stream_creator)}, start = start.chunk_start, length = end.chunk_start + end.chunk_len - start.chunk_start, options] mutable {
+        _underlying_pos = start.chunk_start;
+        // A truncated file ends before its offsets say, and skip() must not go past the real end.
+        _underlying_end = std::max(start.chunk_start, std::min(end.chunk_start + end.chunk_len, _compression_metadata->compressed_file_length()));
+        _stream_creator = [stream_creator{std::move(stream_creator)}, start = _underlying_pos, length = _underlying_end - _underlying_pos, options] mutable {
             return stream_creator(start, length, std::move(options));
         };
-        _underlying_pos = start.chunk_start;
     }
     virtual future<temporary_buffer<char>> get() override {
         if (_pos >= _end_pos) {
@@ -689,6 +692,11 @@ public:
         }
         if (!addr.chunk_len) {
             sstables::throw_malformed_sstable_exception(format("compressed chunk_len must be greater than zero, chunk_start={}", addr.chunk_start));
+        }
+        // Check before reading: the read allocates chunk_len bytes, and aborts if a corrupt offset made it negative.
+        if (addr.chunk_len > max_chunk_len(*_compression_metadata)) {
+            sstables::throw_malformed_sstable_exception(format("compressed reader found an invalid chunk length at file offset {}: chunk_len={}, file length={}",
+                    _underlying_pos, static_cast<int64_t>(addr.chunk_len), _compression_metadata->compressed_file_length()));
         }
         auto buf = co_await _input_stream->read_exactly(addr.chunk_len);
         if (buf.size() != addr.chunk_len) {
@@ -744,6 +752,11 @@ public:
             co_return temporary_buffer<char>();
         }
         auto addr = _compression_metadata->locate(_pos, _offsets);
+        // The underlying stream aborts if it is asked to skip past its end.
+        if (addr.chunk_start < _underlying_pos || addr.chunk_start > _underlying_end) {
+            sstables::throw_malformed_sstable_exception(format("compressed reader can't skip from file offset {} to chunk at {}, end of data is at {}",
+                    _underlying_pos, addr.chunk_start, _underlying_end));
+        }
         auto underlying_n = addr.chunk_start - _underlying_pos;
         _underlying_pos = addr.chunk_start;
         _beg_pos = _pos;
@@ -826,6 +839,11 @@ public:
             chunk_len = get_chunk_len(_current_chunk_index);
             if (!chunk_len) {
                 sstables::throw_malformed_sstable_exception(format("compressed raw reader chunk_len must be greater than zero, pos={}", _pos));
+            }
+            // Check before reserving memory: a corrupt offset can make chunk_len negative.
+            if (chunk_len > max_chunk_len(*_compression_metadata)) {
+                sstables::throw_malformed_sstable_exception(format("compressed raw reader found an invalid chunk length at file offset {}: chunk_len={}, file length={}",
+                        _pos, static_cast<int64_t>(chunk_len), _compression_metadata->compressed_file_length()));
             }
             res_units = co_await _permit.request_memory(chunk_len);
             buf = co_await _input_stream->read_exactly(chunk_len);

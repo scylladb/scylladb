@@ -4220,6 +4220,12 @@ static future<bool> do_validate_compressed(input_stream<char>& stream, const sst
             auto current_pos = accessor.at(i);
             auto next_pos = i + 1 == n_chunks ? c.compressed_file_length() : accessor.at(i + 1);
             chunk_len = next_pos - current_pos;
+            // Check before reading: a corrupt offset can make chunk_len negative.
+            if (chunk_len > max_chunk_len(c)) {
+                sstlog.error("Invalid chunk length {} at offset {}, file length={}", static_cast<int64_t>(chunk_len), offset, c.compressed_file_length());
+                valid = false;
+                break;
+            }
             buf = co_await stream.read_exactly(chunk_len);
 
             if (!chunk_len) {
