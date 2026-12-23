@@ -14,6 +14,7 @@ from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import SimpleStatement
 from .util import new_test_table, new_materialized_view, new_secondary_index
 from . import nodetool
+from . import rest_api
 
 # All tests in this file are Scylla-only (logstor is not available on Cassandra).
 @pytest.fixture(scope="module", autouse=True)
@@ -528,3 +529,65 @@ def test_logstor_large_values(cql, test_keyspace):
             row = cql.execute(f"SELECT pk, v FROM {table} WHERE pk = {i}").one()
             assert row.pk == i
             assert row.v == f"{i}-{large_value}"
+
+# Test that the column_family API reports the partition count and the
+# partition sizes of a logstor table. nodetool cfstats and nodetool
+# tablehistograms read this API.
+# The index of a logstor table has one entry for each key, so the count is
+# exact at any time, without a flush and without a compaction. The test runs
+# on one node, so the node holds all the keys of the table.
+def test_logstor_partition_estimates(cql, test_keyspace):
+    key_count = 100
+    value_size = 1000
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v text",
+                        " WITH storage_engine = 'logstor'") as table:
+        def get_metric(name):
+            return rest_api.get_column_family_metric(cql, name, table)
+
+        # Returns the partition count of the table and its mean partition
+        # size.
+        def get_estimates():
+            return (get_metric('estimated_row_count'), get_metric('mean_row_size'))
+
+        # Returns the minimum and the maximum partition size of the table,
+        # and the count of its partition size histogram.
+        def get_size_range():
+            histogram = get_metric('estimated_row_size_histogram')
+            return (get_metric('min_row_size'), get_metric('max_row_size'), sum(histogram['buckets']))
+
+        assert get_estimates() == (0, 0)
+        assert get_size_range() == (0, 0, 0)
+
+        insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+        for pk in range(key_count):
+            cql.execute(insert, [pk, 'x' * value_size])
+
+        count, mean_size = get_estimates()
+        assert count == key_count
+        # The size of a partition adds the size of its key and of its
+        # metadata to the size of its value.
+        assert value_size < mean_size < 2 * value_size
+        # The histogram counts the sizes in buckets, so the minimum and the
+        # maximum are the bounds of buckets, and the mean is between them.
+        min_size, max_size, histogram_count = get_size_range()
+        assert 0 < min_size <= mean_size <= max_size
+        assert histogram_count == key_count
+
+        # An overwrite replaces the index entry of its key, so the count does
+        # not change. The new values are short, so the mean size drops.
+        for pk in range(key_count // 2):
+            cql.execute(insert, [pk, 'x'])
+        count, mean_size_after_overwrites = get_estimates()
+        assert count == key_count
+        assert mean_size_after_overwrites < mean_size
+        # The histogram moves each overwritten key to the smaller bucket of
+        # its new size, so the minimum drops and the histogram still counts
+        # each key once.
+        min_size_after_overwrites, max_size_after_overwrites, histogram_count = get_size_range()
+        assert min_size_after_overwrites < min_size
+        assert min_size_after_overwrites <= mean_size_after_overwrites <= max_size_after_overwrites
+        assert histogram_count == key_count
+
+        cql.execute(f"TRUNCATE {table}")
+        assert get_estimates() == (0, 0)
+        assert get_size_range() == (0, 0, 0)
