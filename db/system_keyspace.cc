@@ -1485,7 +1485,7 @@ namespace db {
 // Read system.truncate table and cache last truncation time in `table` object for each table on every shard
 future<std::unordered_map<table_id, db_clock::time_point>> system_keyspace::load_truncation_times() {
     std::unordered_map<table_id, db_clock::time_point> result;
-    if (!_db.get_config().ignore_truncation_record.is_set()) {
+    if (!_db.get_config().ignore_truncation_record()) {
         sstring req = format("SELECT DISTINCT table_uuid, truncated_at from system.{}", TRUNCATED);
         auto result_set = co_await execute_cql(req);
         for (const auto& row: *result_set) {
@@ -1559,7 +1559,7 @@ future<> system_keyspace::save_truncation_record(const replica::column_family& c
 
 future<replay_positions> system_keyspace::get_truncated_positions(table_id cf_id) {
     replay_positions result;
-    if (_db.get_config().ignore_truncation_record.is_set()) {
+    if (_db.get_config().ignore_truncation_record()) {
         co_return result;
     }
     const auto req = format("SELECT * from system.{} WHERE table_uuid = ?", TRUNCATED);
