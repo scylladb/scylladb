@@ -274,6 +274,9 @@ public:
 
 private:
     build_step& get_or_create_build_step(table_id);
+    // Returns null if the view was dropped since its event was queued, even if
+    // a table has its name now.
+    view_ptr try_resolve_view(const sstring& ks_name, const sstring& view_name) const;
     future<> initialize_reader_at_current_token(build_step&);
     void load_view_status(view_build_init_status, std::unordered_set<table_id>&);
     void reshard(std::vector<std::vector<view_build_init_status>>, std::unordered_set<table_id>&);
