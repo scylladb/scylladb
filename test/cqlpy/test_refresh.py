@@ -163,7 +163,34 @@ def test_refresh_tables_with_views_after_failure(cql, test_keyspace_vnodes, scyl
             wait_for_injection_enter(cql, injection, count=get_request(cql, f'v2/error_injection/injection/{injection}/enters') + 1)
         def missing():
             return [view for view in views.values() if sorted(cql.execute(f'SELECT p, c, v FROM {view}')) != rows]
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 90  # retries start up to 61 s after the first failure
         while missing() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert missing() == []
+
+# A loaded row whose view key is just over the limit of 64 KB must not hold up the
+# rows of other partitions, or keep the sstables in the staging directory.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_refresh_table_with_view_and_too_large_key(cql, test_keyspace, scylla_data_dir, temp_workdir, scylla_only):
+    schema = 'p int PRIMARY KEY, v text'
+    with new_test_table(cql, test_keyspace, schema) as source, new_test_table(cql, test_keyspace, schema) as table:
+        insert = cql.prepare(f'INSERT INTO {source} (p, v) VALUES (?, ?)')
+        for p in range(30):
+            cql.execute(insert, [p, str(p)])
+        cql.execute(insert, [30, 'x' * 65535])
+        tag = unique_name()
+        snapshot_tables(cql, [source], tag)
+        try:
+            saved = save_snapshot(cql, scylla_data_dir, source, tag, temp_workdir)
+        finally:
+            nodetool.del_snapshot(cql, tag)
+        with new_materialized_view(cql, table, '*', 'v, p', 'v IS NOT NULL AND p IS NOT NULL') as view:
+            wait_for_view_built(cql, view)
+            restore_with_refresh(cql, scylla_data_dir, saved, table)
+            assert len(list(cql.execute(f'SELECT p FROM {table}'))) == 31
+            staging = os.path.join(table_dir(cql, scylla_data_dir, table), 'staging')
+            deadline = time.monotonic() + 90  # retries start up to 61 s after the first failure
+            while (os.listdir(staging) or len(list(cql.execute(f'SELECT p FROM {view}'))) < 30) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert sorted(cql.execute(f'SELECT p FROM {view}')) == [(p,) for p in range(30)]
+            assert os.listdir(staging) == []
