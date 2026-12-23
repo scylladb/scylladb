@@ -448,7 +448,9 @@ public:
     data_consumer::proceed consume_complex_column_start(const sstables::column_translation::column_info& column_info,
                                                  tombstone tomb) {
         sstlog.trace("mp_row_consumer_m {}: consume_complex_column_start({}, {})", fmt::ptr(this), column_info.id, tomb);
-        _cm.emplace(tomb);
+        // Skip a tombstone which is not newer than the drop, like consume_column() does with cells.
+        const bool dropped = column_info.id && tomb.timestamp <= get_column_definition(column_info.id).dropped_at();
+        _cm.emplace(dropped ? tombstone{} : tomb);
         return data_consumer::proceed::yes;
     }
 
@@ -458,12 +460,10 @@ public:
         if (_cm->tombstone()) {
             check_column_missing_in_current_schema(column_info, _cm->tombstone().timestamp);
         }
-        if (column_id) {
+        if (column_id && !_cm->empty()) {
             const column_definition& column_def = get_column_definition(column_id);
-            if (!_cm->empty() || (_cm->tombstone() && _cm->tombstone().timestamp > column_def.dropped_at())) {
-                check_schema_mismatch(column_info, column_def);
-                cells().set_with_append_hint(column_def.id, std::move(*_cm).finish());
-            }
+            check_schema_mismatch(column_info, column_def);
+            cells().set_with_append_hint(column_def.id, std::move(*_cm).finish());
         }
         _cm.reset();
         return data_consumer::proceed::yes;

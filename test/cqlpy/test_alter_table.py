@@ -8,7 +8,7 @@ import re
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import is_scylla, new_test_table, unique_name
+from .util import is_scylla, new_test_table, new_type, unique_name
 from . import nodetool
 from .nodetool import flush, compact
 
@@ -261,6 +261,52 @@ def test_rename_key_column_to_dropped_column(cql, test_keyspace, key, scylla_onl
         flush(cql, table)
         compact(cql, table)
         assert sorted(cql.execute(f'SELECT v2 FROM {table} BYPASS CACHE')) == [(9,), (80,)]
+
+# An sstable written before a non-frozen collection was dropped must stay readable after
+# the column is re-added with another type. The row cache hides a failure, so bypass it.
+# Reproduces SCYLLADB-7741.
+@pytest.mark.parametrize('static', ['', 'static'])
+@pytest.mark.parametrize('old_type, old_value, readd_type, new_value', [
+    ('list<int>', [1, 2], 'text', 'x'),
+    ('set<text>', {'a'}, 'int', 7),
+    ('map<int, int>', {1: 2}, 'blob', b'x'),
+    ('list<int>', [1, 2], 'frozen<list<int>>', [3]),
+    ('list<int>', [1, 2], 'list<int>', [3]),
+    ('udt', (1,), 'text', 'x'),
+    ('int', 1, 'text', 'x'), # not a collection, for comparison
+])
+def test_readd_collection_with_other_type(cql, test_keyspace, scylla_only, static, old_type, old_value, readd_type, new_value):
+    with new_type(cql, test_keyspace, '(a int)') as udt:
+        with new_test_table(cql, test_keyspace, f'p int, c int, m {udt if old_type == "udt" else old_type} {static}, v int, PRIMARY KEY (p, c)') as table:
+            cql.execute(cql.prepare(f'INSERT INTO {table} (p, c, m, v) VALUES (1, 1, ?, 5)'), [old_value])
+            flush(cql, table)
+            cql.execute(f'ALTER TABLE {table} DROP m')
+            cql.execute(f'ALTER TABLE {table} ADD m {readd_type} {static}')
+            select = f'SELECT p, m, v FROM {table} WHERE p IN (1, 2) BYPASS CACHE'
+            assert list(cql.execute(select)) == [(1, None, 5)]
+            cql.execute(cql.prepare(f'INSERT INTO {table} (p, c, m, v) VALUES (2, 1, ?, 6)'), [new_value])
+            compact(cql, table)
+            assert sorted(cql.execute(select)) == [(1, None, 5), (2, new_value, 6)]
+
+# A collection tombstone newer than the drop must still delete older cells after
+# the column is re-added with the same type.
+def test_readd_collection_tombstone_newer_than_drop(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, m map<int, int>, v int') as table:
+        cql.execute(f'INSERT INTO {table} (p, v) VALUES (1, 5)')
+        # A tombstone older than the drop must not take the newer cells with it
+        cql.execute(f'DELETE m FROM {table} USING TIMESTAMP 4 WHERE p = 1')
+        cql.execute(f'UPDATE {table} USING TIMESTAMP 5 SET m = m + {{1: 1}} WHERE p = 1')
+        cql.execute(f'UPDATE {table} USING TIMESTAMP 15 SET m = m + {{2: 2}} WHERE p = 1')
+        cql.execute(f'UPDATE {table} USING TIMESTAMP 25 SET m = m + {{3: 3}} WHERE p = 1')
+        flush(cql, table)
+        cql.execute(f'DELETE m FROM {table} USING TIMESTAMP 20 WHERE p = 1')
+        flush(cql, table)
+        cql.execute(f'ALTER TABLE {table} DROP m USING TIMESTAMP 10')
+        cql.execute(f'ALTER TABLE {table} ADD m map<int, int>')
+        select = f'SELECT m, v FROM {table} WHERE p = 1 BYPASS CACHE'
+        assert list(cql.execute(select)) == [({3: 3}, 5)]
+        compact(cql, table)
+        assert list(cql.execute(select)) == [({3: 3}, 5)]
 
 # The following tests were translated from scylla-dtest's schema_test.py.
 
