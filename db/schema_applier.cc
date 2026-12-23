@@ -448,6 +448,23 @@ static aggregate_diff diff_aggregates_rows(const schema_result& aggr_before, con
 future<> schema_applier::merge_types()
 {
     auto diff = diff_rows(_before.types, _after.types);
+
+    // One merge may carry several statements, so a created type may use an altered one
+    // and the other way round. Build them together, in the order of their dependencies.
+    auto changed = diff.created;
+    changed.insert(changed.end(), diff.altered.begin(), diff.altered.end());
+    // create_types() needs the rows of a keyspace to be adjacent.
+    std::ranges::stable_sort(changed, {}, [] (const query::result_set_row* row) { return row->get_nonnull<sstring>("keyspace_name"); });
+    auto names_of = [] (const auto& rows) {
+        std::set<std::pair<sstring, sstring>> names;
+        for (const auto* row : rows) {
+            names.emplace(row->template get_nonnull<sstring>("keyspace_name"), row->template get_nonnull<sstring>("type_name"));
+        }
+        return names;
+    };
+    const auto created_names = names_of(diff.created);
+    const auto dropped_names = names_of(diff.dropped);
+
     co_await _affected_user_types.start();
     co_await _affected_user_types.invoke_on_all([&] (affected_user_types_per_shard& af) mutable -> future<> {
         auto& db = _proxy.local().get_db().local();
@@ -458,9 +475,21 @@ future<> schema_applier::merge_types()
             new_keyspaces_per_shard.emplace(ks->metadata()->name(), std::ref(*ks));
         }
 
-        af.created = co_await create_types(db, diff.created, new_keyspaces_per_shard, "schema merge: created types");
-        af.altered = co_await create_types(db, diff.altered, new_keyspaces_per_shard, "schema merge: altered types");
-        af.dropped = co_await create_types(db, diff.dropped, new_keyspaces_per_shard, "schema merge: dropped types");
+        for (auto& type : co_await create_types(db, changed, new_keyspaces_per_shard, "schema merge: created and altered types")) {
+            const auto name = std::pair(type->_keyspace, type->get_name_as_string());
+            // create_types() also returns the types that use the given ones, even if they are dropped.
+            if (!dropped_names.contains(name)) {
+                (created_names.contains(name) ? af.created : af.altered).push_back(std::move(type));
+            }
+        }
+        // Not from create_types(): a type that used a dropped one may have been created again.
+        for (const auto* row : diff.dropped) {
+            const auto& types = db.find_keyspace(row->get_nonnull<sstring>("keyspace_name")).metadata()->user_types();
+            auto name = to_bytes(row->get_nonnull<sstring>("type_name"));
+            if (types.has_type(name)) {
+                af.dropped.push_back(types.get_type(name));
+            }
+        }
     });
 
     co_await _types_storage.init(_proxy.local().get_db(), _affected_keyspaces, _affected_user_types);
@@ -572,7 +601,11 @@ in_progress_types_storage_per_shard& in_progress_types_storage::local() {
 // as well, without any deferring in-between.
 future<> schema_applier::merge_tables_and_views()
 {
-    auto& user_types = _types_storage.local();
+    // An old schema may use types which this merge drops or replaces.
+    auto user_types = [this] (schema_diff_side side) -> const data_dictionary::user_types_storage& {
+        auto& types = _types_storage.local();
+        return side == schema_diff_side::left ? *types.committed_storage() : types;
+    };
     auto ctxt = _proxy.local().local_db().get_schema_ctxt();
     co_await _affected_tables_and_views.tables_and_views.start();
 
@@ -583,8 +616,8 @@ future<> schema_applier::merge_tables_and_views()
 
     // Create CDC tables before non-CDC base tables, because we want the base tables with CDC enabled
     // to point to their CDC tables.
-    local_cdc = diff_table_or_view(_proxy, _before.cdc, _after.cdc, [&] (schema_mutations sm, schema_diff_side) {
-        return create_table_from_mutations(ctxt, std::move(sm), user_types, nullptr);
+    local_cdc = diff_table_or_view(_proxy, _before.cdc, _after.cdc, [&] (schema_mutations sm, schema_diff_side side) {
+        return create_table_from_mutations(ctxt, std::move(sm), user_types(side), nullptr);
     });
     local_tables = diff_table_or_view(_proxy, _before.tables, _after.tables, [&] (schema_mutations sm, schema_diff_side side) {
         // If the table has CDC enabled, find the CDC schema version and set it in the table schema.
@@ -620,7 +653,7 @@ future<> schema_applier::merge_tables_and_views()
             }
         }
 
-        return create_table_from_mutations(ctxt, std::move(sm), user_types, cdc_schema);
+        return create_table_from_mutations(ctxt, std::move(sm), user_types(side), cdc_schema);
     });
     local_views = diff_table_or_view(_proxy, _before.views, _after.views, [&] (schema_mutations sm, schema_diff_side side) {
         // The view schema mutation should be created with reference to the base table schema because we definitely know it by now.
@@ -656,7 +689,7 @@ future<> schema_applier::merge_tables_and_views()
         if (!base_schema) {
             base_schema = _proxy.local().local_db().find_schema(ks_name, base_name);
         }
-        view_ptr vp = create_view_from_mutations(ctxt, std::move(sm), user_types, base_schema);
+        view_ptr vp = create_view_from_mutations(ctxt, std::move(sm), user_types(side), base_schema);
 
         // Now when we have a referenced base - sanity check that we're not registering an old view
         // (this could happen when we skip multiple major versions in upgrade, which is unsupported.)

@@ -25,10 +25,10 @@ public:
     const std::unordered_map<bytes, user_type>& get_all_types() const {
         return _user_types;
     }
+    // The new type may be incompatible with the one it replaces: a node that applies
+    // a drop and a create of the same name together sees only the final definition.
     void add_type(user_type type) {
-        auto i = _user_types.find(type->_name);
-        SCYLLA_ASSERT(i == _user_types.end() || type->is_compatible_with(*i->second));
-        _user_types.insert_or_assign(i, type->_name, type);
+        _user_types.insert_or_assign(type->_name, type);
     }
     void remove_type(user_type type) {
         _user_types.erase(type->_name);
