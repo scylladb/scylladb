@@ -1018,10 +1018,9 @@ and only loses performance:
 - entries are appended without an interval;
 - a new leader discharges the deferred commit on elapsed time alone: it waits Δ + Δ/8 of
   `CLOCK_MONOTONIC_RAW` time since its election, which needs no synchronized clock;
-- a leader whose clock stays unusable for 2Δ (plus a per-group jitter of up to Δ) hands
+- a leader whose clock stays unusable for 2Δ hands
   leadership to an up-to-date voter whose clock works. Followers report their clock health
-  in `append_reply::clock_ok`. The jitter spreads out the transfers of the many groups a node
-  leads, so they do not all move at the same moment.
+  in `append_reply::clock_ok`.
 
 ## Clock backends
 
