@@ -303,6 +303,9 @@ size_t memory_usage_of(const frozen_mutation_and_schema& mut);
  */
  void create_virtual_column(schema_builder& builder, const bytes& name, const data_type& type);
 
+/// The type of the virtual column for an unselected base column of the given type.
+data_type virtual_column_type(const bytes& name, const data_type& type);
+
 struct endpoints_to_update {
     std::optional<locator::host_id> natural_endpoint;
     std::optional<locator::host_id> endpoint_with_no_pairing;
