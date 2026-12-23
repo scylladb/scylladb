@@ -64,6 +64,8 @@ public:
     std::vector<session_info> get_peer_session_info(locator::host_id peer) const;
 
     void abort_all_stream_sessions();
+
+    void drop_all_stream_sessions();
 };
 
 } // namespace streaming

@@ -73,9 +73,13 @@ void stream_coordinator::abort_all_stream_sessions() {
     }
 }
 
+void stream_coordinator::drop_all_stream_sessions() {
+    _peer_sessions.clear();
+}
+
 void stream_coordinator::connect_all_stream_sessions() {
-    for (auto& x : _peer_sessions) {
-        auto& session = x.second;
+    // Starting a session with no tasks completes it, which can drop all the sessions.
+    for (auto& session : get_all_stream_sessions()) {
         session->start();
         sslog.debug("[Stream #{}] Beginning stream session with {}", session->plan_id(), session->peer);
     }

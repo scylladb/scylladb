@@ -23,12 +23,12 @@ class stream_session;
  */
 class stream_task {
 public:
-    /** StreamSession that this task belongs */
-    shared_ptr<stream_session> session;
+    /** StreamSession that this task belongs. It owns the task, so an owning pointer here would be a cycle. */
+    stream_session* session;
 
     table_id cf_id;
 
-    stream_task(shared_ptr<stream_session> _session, table_id _cf_id);
+    stream_task(stream_session* _session, table_id _cf_id);
     virtual ~stream_task();
 
 public:
