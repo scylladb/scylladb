@@ -1212,6 +1212,12 @@ entries unapplied there, and the parent lets them apply when it applies `end_res
 restart, the parent might not apply `end_resize` again, so the children do not wait if the parent
 had applied `end_resize` before the restart.
 
+The start of a Raft server which is the sole voter of its group, i.e. with RF=1, normally waits
+until the server has applied its whole log. A child which has to leave its entries unapplied starts
+without that wait. Otherwise a restarted child with handed-off writes in its log could not finish
+its start before the parent applies `end_resize`, and could not be deleted before that either, e.g.,
+when the table is dropped or the node shuts down.
+
 ## Handing the token range over without a gap
 
 **A write either lands in the parent's log or is handed off.** The request coordinator decides

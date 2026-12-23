@@ -368,6 +368,11 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
     auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
         *commitlog, tablet.table, std::move(recovered));
 
+    // A child which is held back applies nothing until its parent applies end_resize. The parent may
+    // never do that, e.g., because the table is dropped, and we can delete a server only once it has
+    // started, so the start of the child must not wait until the child has applied its log. We check
+    // it without suspending before the creation of the state machine, which makes the same check.
+    const bool held_back = _resize_tracker.is_held_back(group_id);
     auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
 
     auto& state_machine_ref = *state_machine;
@@ -438,7 +443,8 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
         // smallest-id node (which would concentrate load on one node when a
         // table starts with many tablets).
         .fast_bootstrap_seed = std::hash<raft::group_id>()(group_id),
-        .priority_members = std::move(priority_members)
+        .priority_members = std::move(priority_members),
+        .apply_sole_voter_log_on_start = !held_back
     };
 
     // LeaseGuard leader leases. Off by default: leases require synchronized
