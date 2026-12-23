@@ -57,6 +57,12 @@ for every tier: every flushed byte goes through each tier on its way up. That is
 while the data is only being ingested. Overwrites and deletes leave less for the upper
 tiers, which then ask for more than they receive.
 
+TWCS compacts each time window with ICS, so the target of a TWCS table is the sum of the
+ICS targets of its windows. The inflow of a window's tiers is the rate data is flushed
+into that window over the last 30 minutes: flushes are split by window, so data lands
+mostly in the active window, and for a while in the previous one after it closes. Once a
+window closes, its rate decays over the 30 minutes, while the rate of the next one grows.
+
 ### The shares
 
 The shares are scaled by the ratio of the target to the achieved rate:
@@ -109,15 +115,19 @@ The windows apply to the compaction groups created after they change.
 
 ## Known limitations
 
-- Only ICS computes a target. For LCS and TWCS tables, the target is just the flush
-  rate. But compaction rewrites each byte several times, so these tables need to compact
-  several times faster than they flush. Their target is too low, so their compaction gets
-  fewer shares than it needs, and can fall behind. This matters less for LCS, which is
-  meant for tables with a low write rate: compaction may keep up with the writes even with
-  few shares. New clusters use this controller by default. If compaction falls behind on a
-  cluster with LCS or TWCS tables, set `compaction_controller` to `backlog_proportional`.
-  LCS support is tracked by [SCYLLADB-7152](https://scylladb.atlassian.net/browse/SCYLLADB-7152),
-  TWCS support by [SCYLLADB-7123](https://scylladb.atlassian.net/browse/SCYLLADB-7123).
+- LCS doesn't compute a target. For LCS tables, the target is just the flush rate. But
+  compaction rewrites each byte several times, so these tables need to compact several
+  times faster than they flush. Their target is too low, so their compaction gets fewer
+  shares than it needs, and can fall behind. This matters less for LCS, which is meant
+  for tables with a low write rate: compaction may keep up with the writes even with few
+  shares. New clusters use this controller by default. If compaction falls behind on a
+  cluster with LCS tables, set `compaction_controller` to `backlog_proportional`. LCS
+  support is tracked by [SCYLLADB-7152](https://scylladb.atlassian.net/browse/SCYLLADB-7152).
+- A TWCS window that just closed keeps asking for its tiers at its flush rate, which
+  decays to zero over the 30 minutes after its last flush. The major compaction TWCS runs
+  on it is covered only that way: what is left of it after those 30 minutes gets no target.
+- When a table switches to TWCS, or its TWCS options change, the flush rates of its
+  windows start empty, until they cover the 30 minutes again.
 - When compaction is limited by the disk rather than the CPU, more shares don't make it
   faster, and the shares may climb without effect.
 - After a restart, or when a tablet moves to another node, a compaction group's rates
