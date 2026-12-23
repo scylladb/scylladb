@@ -246,3 +246,38 @@ async def test_maintenance_mode_without_tablet_metadata_keeps_the_commitlog(mana
     for table in tables:
         rows = await cql.run_async(f"SELECT v FROM {table} WHERE k = 1")
         assert len(rows) == 1 and rows[0].v == 1, f"the row of {table} is lost"
+
+
+async def test_audited_statement_in_maintenance_mode(manager: ScyllaClusterManager):
+    """
+    The audit storage is not started in maintenance mode. An audited statement must still run,
+    and leave its record in the node's log, without an internal error, which aborts the node here.
+    Reproduces SCYLLADB-7721.
+    """
+    server = await manager.server_add(config={"audit": "table", "audit_categories": "DCL"})
+    cql, _ = await manager.get_ready_cql([server])
+    log = await manager.server_open_log(server.server_id)
+    stmt = "LIST ALL PERMISSIONS"
+    dropped = rf"Audit log dropped \(maintenance mode\): .* category DCL .* query '{stmt}'"
+
+    socket_endpoint = UnixSocketEndPoint(await manager.server_get_maintenance_socket_path(server.server_id))
+
+    async def run_on_maintenance_socket():
+        cluster = manager.con_gen([socket_endpoint], load_balancing_policy=WhiteListRoundRobinPolicy([socket_endpoint]))
+        await cluster.connect().run_async(stmt)
+        safe_driver_shutdown(cluster)
+
+    # In normal mode the statement is audited to the table.
+    await run_on_maintenance_socket()
+    rows = await cql.run_async(SimpleStatement("SELECT operation FROM audit.audit_log", consistency_level=ConsistencyLevel.ONE))
+    assert [row.operation for row in rows] == [stmt]
+    assert not await log.grep(dropped)
+
+    await manager.server_stop_gracefully(server.server_id)
+    await manager.server_update_config(server.server_id, "maintenance_mode", True)
+    mark = await log.mark()
+    await manager.server_start(server.server_id)
+    await log.wait_for(r"initialization completed \(maintenance mode\)", from_mark=mark)
+
+    await run_on_maintenance_socket()
+    assert len(await log.grep(dropped, from_mark=mark)) == 1
