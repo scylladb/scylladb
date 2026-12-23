@@ -410,6 +410,39 @@ async def test_remove_last_node_in_dc_violating_rf_rack(manager: ScyllaClusterMa
         await manager.decommission_node(target_server.server_id)
 
 
+@pytest.mark.parametrize("next_step", ["restart", "add_node"])
+async def test_cluster_usable_after_removing_last_node_in_replicated_dc(manager: ScyllaClusterManager, next_step: str):
+    """
+    Test that nodes can restart, and new nodes can join, after the removal of
+    the last node of a datacenter to which a tablet keyspace still replicates.
+
+    The removal is allowed because the keyspace isn't required to be
+    RF-rack-valid, and has no tables, so the node has no tablets to drain.
+
+    Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-7595.
+    """
+    cfg = {'rf_rack_valid_keyspaces': False}
+    servers = await manager.servers_add(2, config=cfg, property_file=[
+        {"dc": "dc1", "rack": "r1"},
+        {"dc": "dc2", "rack": "r1"},
+    ])
+    cql = manager.get_cql()
+    replication = "{'class': 'NetworkTopologyStrategy', 'dc1': 1, 'dc2': 1}"
+    await cql.run_async(f"CREATE KEYSPACE ks WITH replication = {replication} AND tablets = {{'enabled': true}}")
+    # A vnode keyspace is always RF-rack-valid, so it must not be reported.
+    await cql.run_async(f"CREATE KEYSPACE ks_vnodes WITH replication = {replication} AND tablets = {{'enabled': false}}")
+
+    await manager.decommission_node(servers[1].server_id)
+
+    if next_step == "restart":
+        log = await manager.server_open_log(servers[0].server_id)
+        mark = await log.mark()
+        await manager.server_restart(servers[0].server_id)
+        await log.wait_for(r"Some existing keyspaces are not RF-rack-valid.*Those keyspaces are: ks$", from_mark=mark)
+    else:
+        await manager.server_add(config=cfg, property_file={"dc": "dc2", "rack": "r1"})
+
+
 async def test_remove_last_node_in_listed_rack_without_rf_rack_valid_keyspaces(manager: ScyllaClusterManager):
     """
     Test that removing the last node of a rack listed by a keyspace is rejected
