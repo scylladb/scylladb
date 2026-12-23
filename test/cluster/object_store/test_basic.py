@@ -463,13 +463,13 @@ async def test_create_keyspace_after_config_update(manager: ScyllaClusterManager
     assert written > 0, f'No bytes counted for {object_storage.type} after the flush'
 
     # Now that a live object_storage_client exists for this endpoint, push a
-    # config update that modifies the endpoint parameters.  This exercises the
+    # config update that changes its credentials.  This exercises the
     # update_config_sync path on an already-instantiated client
-    print('Push a config update to reconfigure the live object_storage_client')
+    print('Push a config update that changes the credentials of the live object_storage_client')
     updated_objconf = object_storage.create_endpoint_conf()
     updated_ep = updated_objconf[0]
     if updated_ep['type'] == 's3':
-        updated_ep['aws_region'] = 'updated-region'
+        updated_ep['iam_role_arn'] = 'arn:aws:iam::123456789012:role/updated'
         updated_expected_conf = f'{{ "type": "s3", "aws_region": "{updated_ep["aws_region"]}", "iam_role_arn": "{updated_ep["iam_role_arn"]}" }}'
     else:
         updated_ep['credentials_file'] = ''
@@ -478,9 +478,19 @@ async def test_create_keyspace_after_config_update(manager: ScyllaClusterManager
     await manager.server_update_config(server.server_id, 'object_storage_endpoints', updated_objconf)
     await wait_for_config(manager, server, 'object_storage_endpoints', {updated_ep['name']: updated_expected_conf})
 
-    # versitygw signs the region into every request, so a flush through the S3
-    # configuration above would fail and abort the node; put the original one
-    # back first.  (Runs for GCS too, where the restore is merely harmless.)
+    # Open sstables and uploads keep the client of an address, and S3 signs
+    # requests for the region of the bucket, so the reload refuses a change of
+    # either and keeps the current value.
+    print('A config update that changes the region or the address of the endpoint is refused')
+    refused = {**updated_ep, 'aws_region': 'updated-region'} if updated_ep['type'] == 's3' else {**updated_ep, 'uri': 'http://127.0.0.1:1'}
+    log = await manager.server_open_log(server.server_id)
+    mark = await log.mark()
+    await manager.server_update_config(server.server_id, 'object_storage_endpoints', [refused])
+    await log.wait_for('changes its type, address or region', from_mark=mark, timeout=60)
+    await wait_for_config(manager, server, 'object_storage_endpoints', {updated_ep['name']: updated_expected_conf})
+
+    # The credentials above cannot reach versitygw or fake-gcs-server, so put
+    # the original ones back before the flush below.
     print('Restore the configuration, which reconfigures the live client once more')
     await manager.server_update_config(server.server_id, 'object_storage_endpoints', objconf)
     await wait_for_config(manager, server, 'object_storage_endpoints', {ep['name']: expected_conf})
