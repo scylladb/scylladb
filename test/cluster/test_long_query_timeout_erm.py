@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 from cassandra import ConsistencyLevel
-from cassandra.policies import WhiteListRoundRobinPolicy
+from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
+from cassandra.protocol import ServerError
 from cassandra.query import SimpleStatement
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.random_tables import RandomTables, Column, IntType
@@ -186,6 +187,31 @@ async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaCl
 
     res = await query_future
     assert res[0][0] == num_rows
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_mapreduce_of_table_dropped_before_dispatch(manager: ScyllaClusterManager):
+    """
+    Test verifies that a mapreduce query fails cleanly when its table is
+    dropped before the query's ranges are dispatched.
+
+    The coordinator of the query used to keep a reference to the table, and
+    used it after the table was destroyed (SCYLLADB-7342).
+    """
+    server = await manager.server_add()
+    cql, _ = await manager.get_ready_cql([server])
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+
+    logger.info("Pause the query before it dispatches its ranges and drop the table")
+    pause = await inject_error_one_shot(manager.api, server.ip_addr, "mapreduce_pause_parallel_dispatch")
+    query_future = cql.run_async(SimpleStatement("SELECT count(*) FROM ks.t", retry_policy=FallthroughRetryPolicy()))
+    await manager.api.wait_for_injection_enter(server.ip_addr, "mapreduce_pause_parallel_dispatch")
+    await cql.run_async("DROP TABLE ks.t")
+
+    logger.info("Unblock the query")
+    await pause.message()
+    with pytest.raises(ServerError, match="Can't find a column family"):
+        await query_future
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_read_with_failed_extra_target_releases_erm(manager: ScyllaClusterManager):

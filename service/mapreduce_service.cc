@@ -642,10 +642,9 @@ class mapreduce_tablet_algorithm {
 private:
     class ranges_per_tablet_replica_t;
 public:
-    mapreduce_tablet_algorithm(mapreduce_service& mapreducer, schema_ptr schema, replica::column_family& cf,  query::mapreduce_request& req, query::mapreduce_result& result, tracing::trace_state_ptr tr_state)
+    mapreduce_tablet_algorithm(mapreduce_service& mapreducer, schema_ptr schema, query::mapreduce_request& req, query::mapreduce_result& result, tracing::trace_state_ptr tr_state)
         : _mapreducer(mapreducer),
         _schema(schema),
-        _cf(cf),
         _req(req),
         _result(result),
         _tr_state(tr_state),
@@ -654,7 +653,7 @@ public:
     {}
 
     future<> initialize_ranges_left() {
-        auto erm = _cf.get_effective_replication_map();
+        auto erm = table().get_effective_replication_map();
         auto generator = query_ranges_to_vnodes_generator(erm->make_splitter(), _schema, _req.pr);
         while (std::optional<dht::partition_range> range = get_next_partition_range(generator)) {
             _ranges_left.insert(std::move(*range));
@@ -667,7 +666,7 @@ public:
     }
 
     future<> prepare_ranges_per_replica() {
-        auto erm = _cf.get_effective_replication_map();
+        auto erm = table().get_effective_replication_map();
         const auto& topo = erm->get_topology();
         auto& tablets = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_schema->id());
 
@@ -717,7 +716,7 @@ public:
                     [&] (locator::tablet_replica replica) -> future<> {
                 auto& ranges = _ranges_per_replica.get_map().find(replica)->second;
                 for (const auto& range : ranges) {
-                    auto erm = _cf.get_effective_replication_map();
+                    auto erm = table().get_effective_replication_map();
                     if (!_ranges_per_replica.is_up_to_date(erm->get_token_metadata_ptr())) {
                         co_return;
                     }
@@ -764,9 +763,15 @@ private:
         std::map<locator::tablet_replica, dht::partition_range_vector> _map;
     };
 
+    // The table may be dropped while the query is suspended, so it is looked
+    // up by id each time instead of keeping a reference to it. Once it is
+    // gone, the lookup throws no_such_column_family.
+    replica::table& table() const {
+        return _mapreducer._db.local().find_column_family(_schema->id());
+    }
+
     mapreduce_service& _mapreducer;
     schema_ptr _schema;
-    replica::column_family& _cf;
     query::mapreduce_request& _req;
     query::mapreduce_result& _result;
     tracing::trace_state_ptr _tr_state;
@@ -783,8 +788,8 @@ private:
     ranges_per_tablet_replica_t _ranges_per_replica;
 };
 
-future<> mapreduce_service::dispatch_to_tablets(schema_ptr schema, replica::column_family& cf, query::mapreduce_request& req, query::mapreduce_result& result, tracing::trace_state_ptr tr_state) {
-    mapreduce_tablet_algorithm algorithm(*this, schema, cf, req, result, tr_state);
+future<> mapreduce_service::dispatch_to_tablets(schema_ptr schema, query::mapreduce_request& req, query::mapreduce_result& result, tracing::trace_state_ptr tr_state) {
+    mapreduce_tablet_algorithm algorithm(*this, schema, req, result, tr_state);
     co_await algorithm.initialize_ranges_left();
     co_await algorithm.dispatch_work_and_wait_to_finish();
 }
@@ -795,7 +800,7 @@ future<query::mapreduce_result> mapreduce_service::dispatch(query::mapreduce_req
     
     query::mapreduce_result result;
     if (cf.uses_tablets()) {
-        co_await dispatch_to_tablets(schema, cf, req, result, tr_state);
+        co_await dispatch_to_tablets(schema, req, result, tr_state);
     } else {
         co_await dispatch_to_vnodes(schema, cf, req, result, tr_state);
     }
