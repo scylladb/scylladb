@@ -79,7 +79,7 @@ uint32_t truncate_statement::get_bound_terms() const
 
 bool truncate_statement::depends_on(std::string_view ks_name, std::optional<std::string_view> cf_name) const
 {
-    return false;
+    return keyspace() == ks_name && (!cf_name || column_family() == *cf_name);
 }
 
 future<> truncate_statement::check_access(query_processor& qp, const service::client_state& state) const

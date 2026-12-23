@@ -1076,6 +1076,31 @@ def test_prepared_statement_after_name_is_reused(cql, test_keyspace, scylla_only
         finally:
             cql.execute(f'DROP {object_type} IF EXISTS {object_name}')
 
+# TRUNCATE takes no group0 guard, so instead dropping its table must evict the
+# prepared statement. Reproduces SCYLLADB-7592.
+def test_prepared_truncate_after_table_is_recreated(cql, test_keyspace, scylla_only):
+    table = f'{test_keyspace}.{unique_name()}'
+    create = f'CREATE TABLE {table} (p int PRIMARY KEY)'
+    with long_authorized_statements_cache(cql), new_user(cql) as creator:
+        cql.execute(f'GRANT CREATE ON KEYSPACE {test_keyspace} TO {creator}')
+        ensure_updated_permissions(cql)
+        try:
+            with new_session(cql, creator) as creator_session:
+                creator_session.execute(create)
+                statement = creator_session.prepare(f'TRUNCATE TABLE {table}')
+                # Unlike a guarded statement, it is cached on the shard which got it.
+                for _ in range(20):
+                    creator_session.execute(statement)
+                creator_session.execute(f'DROP TABLE {table}')
+                cql.execute(create)
+                cql.execute(f'INSERT INTO {table} (p) VALUES (1)')
+                for _ in range(20):
+                    with pytest.raises(Unauthorized):
+                        creator_session.execute(statement)
+                assert list(cql.execute(f'SELECT p FROM {table}')) == [(1,)]
+        finally:
+            cql.execute(f'DROP TABLE IF EXISTS {table}')
+
 # ============================================================================
 # UDF permission tests (migrated from scylla-dtest auth_roles_test.py DTEST-12)
 # These test the authorization system around user-defined functions and
