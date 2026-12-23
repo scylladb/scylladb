@@ -41,6 +41,9 @@ struct forward_cql_execute_request {
     std::unordered_map<uint8_t, bytes_opt> cached_fn_calls;
     // The request's deadline by the forwarding node's wall clock.
     std::optional<db_clock::time_point> deadline [[version 2027.1]];
+    // The rest of the cached PK function call values, whose keys don't fit in
+    // cached_fn_calls: those of the later statements of a BATCH.
+    std::unordered_map<uint32_t, bytes_opt> batch_cached_fn_calls [[version 2027.1]];
 };
 
 enum class forward_cql_status : uint8_t {
