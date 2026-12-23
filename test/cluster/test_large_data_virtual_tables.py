@@ -97,9 +97,9 @@ async def test_group0_does_not_wait_for_legacy_tables_drop(manager: ScyllaCluste
 async def test_failed_start_during_compaction_with_large_rows(manager: ScyllaClusterManager):
     """
     Reproduces SCYLLADB-7585. A start that fails after compactions were enabled
-    must stop them before it unplugs the system keyspace. A stopped compaction
-    deletes its large-data sstables, which aborts the node without the system
-    keyspace while the legacy system.large_* tables are in use.
+    must not abort. A stopped compaction deletes its large-data sstables, which
+    needs the system keyspace while the legacy system.large_* tables are in use.
+    test_failed_startup_flushes_object_storage_tables checks the shutdown order.
     """
     suppress = {'name': 'suppress_features', 'value': 'LARGE_DATA_VIRTUAL_TABLES'}
     server = await manager.server_add(config={
@@ -141,3 +141,40 @@ async def test_failed_start_during_compaction_with_large_rows(manager: ScyllaClu
     await start
     assert await log.grep(r"Compact ks\.t .*Deleting sstable\(s\) .* never attached", from_mark=mark), \
         "The compaction was not stopped by the failed start"
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_drop_quarantined_large_data_sstable_after_drain(manager: ScyllaClusterManager):
+    """
+    A drained node still serves the REST API, but its system keyspace is
+    unplugged. Dropping a quarantined sstable that has a large row must not
+    abort the node while the legacy system.large_* tables are in use.
+    """
+    server = await manager.server_add(config={
+        'compaction_large_row_warning_threshold_mb': 1,
+        'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'LARGE_DATA_VIRTUAL_TABLES'}],
+    })
+    cql = manager.get_cql()
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v blob)")
+    await cql.run_async(cql.prepare("INSERT INTO ks.t (pk, v) VALUES (?, ?)"), [0, bytes(1200 * 1024)])
+    await manager.server_stop_gracefully(server.server_id)
+
+    workdir = await manager.server_get_workdir(server.server_id)
+    [table_dir] = glob.glob(os.path.join(workdir, "data", "ks", "t-*"))
+    quarantine = os.path.join(table_dir, "quarantine")
+    os.makedirs(quarantine, exist_ok=True)
+    components = glob.glob(os.path.join(table_dir, "*-big-*"))
+    assert components
+    for path in components:
+        os.rename(path, os.path.join(quarantine, os.path.basename(path)))
+    await manager.server_start(server.server_id)
+
+    await manager.api.drain(server.ip_addr)
+    await manager.api.client.post("/storage_service/drop_quarantined_sstables", host=server.ip_addr,
+                                  params={'keyspace': 'ks', 'accept_data_resurrection_risk': 'true'})
+    # The files are removed when the last reference to the sstable is dropped, maybe after the request.
+    async def deleted():
+        return True if not glob.glob(os.path.join(quarantine, "*-big-Data.db")) else None
+    await wait_for(deleted, time.time() + 60)
+    await manager.server_stop_gracefully(server.server_id)

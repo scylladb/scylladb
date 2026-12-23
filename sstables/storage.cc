@@ -1375,6 +1375,10 @@ public:
     }
 
     future<> commit(const std::vector<shared_sstable>& ssts) override {
+        // A drained node still serves REST requests that delete sstables.
+        if (!ssts.front()->manager().has_sstables_registry()) {
+            throw std::runtime_error("Cannot delete sstables on object storage: the node is drained or shutting down");
+        }
         _generations.reserve(ssts.size());
         for (auto& sst : ssts) {
             _generations.push_back(sst->generation());
