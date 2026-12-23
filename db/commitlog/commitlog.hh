@@ -422,7 +422,7 @@ public:
     // segment with nothing left to flush leaves the segment list at once, while its
     // file is deleted in the background, so the list can end below the newest entry
     // that is still on disk. And an entry spread over several segments counts only
-    // once all of it is written, since a failed one is rolled back.
+    // once all of it is written, or once the write has failed.
     replay_position last_written_position() const;
 
     // For testing only. Returns the active segments current position
