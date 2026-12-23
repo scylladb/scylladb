@@ -36,8 +36,12 @@ public:
 
     future<> check_access(query_processor& qp, const service::client_state& state) const override;
 
+    // Called at prepare time: the prepared statement is shared, so execution must not choose the keyspace.
+    virtual void prepare_keyspace(const service::client_state&) {}
+
 protected:
-    static void maybe_correct_resource(auth::resource&, const service::client_state&, query_processor&);
+    static void qualify_table_resource(auth::resource&, const service::client_state&);
+    static void maybe_correct_resource(auth::resource&, query_processor&);
     virtual audit::statement_category category() const override;
     virtual audit::audit_info_ptr audit_info() const override {
         return audit::create_audit_info(category(), sstring(), sstring());
