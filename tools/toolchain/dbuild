@@ -160,6 +160,75 @@ docker_common_args+=("${SCYLLADB_DBUILD[@]}")
 nested_runroot=/run/containers/storage
 nested_graphroot=/var/lib/containers/storage
 
+# Destinations of the bind mounts requested so far, by the user or by us.
+bind_mount_destinations=()
+
+# Record the destination of a mount given in -v syntax: [source:]destination[:options]
+record_volume_destination() {
+    local first second rest
+    IFS=: read -r first second rest <<< "$1"
+    bind_mount_destinations+=("${second:-$first}")
+}
+
+# Record the destination of a mount given in --mount syntax: key=value[,key=value...]
+record_mount_destination() {
+    local fields field
+    IFS=, read -r -a fields <<< "$1"
+    for field in "${fields[@]}"; do
+        case "$field" in
+            dst=*|destination=*|target=*)
+                bind_mount_destinations+=("${field#*=}")
+                ;;
+        esac
+    done
+}
+
+# Record the destinations of all mounts in a list of docker options
+record_user_mounts() {
+    while [[ $# != 0 ]]; do
+        case "$1" in
+            -v|--volume)
+                record_volume_destination "$2"
+                shift
+                ;;
+            --mount)
+                record_mount_destination "$2"
+                shift
+                ;;
+            --volume=*)
+                record_volume_destination "${1#*=}"
+                ;;
+            --mount=*)
+                record_mount_destination "${1#*=}"
+                ;;
+            -v*)
+                local volume="${1#-v}"
+                record_volume_destination "${volume#=}"
+                ;;
+        esac
+        shift
+    done
+}
+
+# Usage: add_bind_mount SOURCE [DESTINATION [OPTIONS]]
+#
+# DESTINATION defaults to SOURCE. docker and podman refuse to start a container
+# with two different mounts on one destination, so do nothing if the destination
+# is already in use. User-provided mounts are recorded first and so take
+# precedence over ours.
+add_bind_mount() {
+    local source="$1" destination="${2:-$1}" options="$3" existing
+    for existing in "${bind_mount_destinations[@]}"; do
+        if [[ "${existing%/}" = "${destination%/}" ]]; then
+            return
+        fi
+    done
+    bind_mount_destinations+=("$destination")
+    docker_common_args+=(-v "$source:$destination${options:+:$options}")
+}
+
+record_user_mounts "${SCYLLADB_DBUILD[@]}" "${docker_args[@]}"
+
 if [ -z "$is_podman" ]; then
     unset TMP_PASSWD
     uid="$(id -u)"
@@ -167,12 +236,12 @@ if [ -z "$is_podman" ]; then
     groups_csv="$(id -G | tr ' ' ',')"
     docker_common_args+=(
        "${group_args[@]}"
-       -v /etc/passwd:/etc/passwd:ro
-       -v /etc/group:/etc/group:ro
-       -v /var/run/docker.sock:/var/run/docker.sock
        --tmpfs "/run/user/$uid:rw,exec,nosuid,nodev,mode=700,uid=$uid,gid=$gid"
        --pids-limit -1
        )
+    add_bind_mount /etc/passwd /etc/passwd ro
+    add_bind_mount /etc/group /etc/group ro
+    add_bind_mount /var/run/docker.sock
     # Propagate the host's subuid/subgid ranges so nested rootless podman
     # (used e.g. by test/pylib/dockerized_service.py to run mock services
     # such as local-kms) has enough sub-IDs to unpack container images.
@@ -180,10 +249,10 @@ if [ -z "$is_podman" ]; then
     # /etc/subgid are used instead, causing failures like:
     #   "potentially insufficient UIDs or GIDs available in user namespace"
     if [[ -r /etc/subuid ]]; then
-        docker_common_args+=(-v /etc/subuid:/etc/subuid:ro)
+        add_bind_mount /etc/subuid /etc/subuid ro
     fi
     if [[ -r /etc/subgid ]]; then
-        docker_common_args+=(-v /etc/subgid:/etc/subgid:ro)
+        add_bind_mount /etc/subgid /etc/subgid ro
     fi
     # We used to start the container directly as the host uid:gid via
     # "docker run -u uid:gid". However, the toolchain image ships
@@ -268,9 +337,9 @@ imagestore = "$nested_imagestore"
 EOF
 
 if grep -q 'cgroup2.*/sys/fs/cgroup ' /proc/mounts; then
+    add_bind_mount "$containers_conf" /etc/containers/containers.conf.d/nested.conf
+    add_bind_mount "$storage_conf" /etc/containers/storage.conf
     docker_common_args+=(
-        -v "$containers_conf:/etc/containers/containers.conf.d/nested.conf"
-        -v "$storage_conf:/etc/containers/storage.conf"
         # Under docker, the nested engine runs rootless, and a rootless engine
         # ignores the runroot, graphroot and imagestore of the system
         # storage.conf, unless CONTAINERS_STORAGE_CONF names it.
@@ -291,14 +360,13 @@ fi
 # Forward authentication, to avoid docker hub unauthenticated rate limits.
 for auth_json in "${XDG_RUNTIME_DIR}/containers/auth.json" "${HOME}/.config/containers/auth.json"; do
     if [[ -f "$auth_json" ]]; then
-        docker_common_args+=(-v "${auth_json}:${HOME}/.config/containers/auth.json")
+        add_bind_mount "$auth_json" "$HOME/.config/containers/auth.json"
         break
     fi
 done
 
-if [ "$PWD" != "$toplevel" ]; then
-     docker_common_args+=(-v "$toplevel:$toplevel")
-fi
+add_bind_mount "$PWD"
+add_bind_mount "$toplevel"
 
 # podman cannot relabel system directories like /tmp, but it can
 # relable directories we own, so we map a temporary directory to /tmp
@@ -306,7 +374,7 @@ fi
 tmpdir=$(mktemp -d)
 
 if [ -e ~/.gdbinit ]; then
-    docker_common_args+=(-v "$HOME/.gdbinit:$HOME/.gdbinit:ro")
+    add_bind_mount "$HOME/.gdbinit" "$HOME/.gdbinit" ro
 fi
 
 # By default use "unlimited" as the hard limit
@@ -320,24 +388,24 @@ if [[ -n "$interactive" || -t 0 ]]; then
     docker_common_args+=("--tty")
 fi
 
+add_bind_mount "$tmpdir" /tmp
+add_bind_mount "$MAVEN_LOCAL_REPO"
+add_bind_mount /etc/localtime /etc/localtime ro
+add_bind_mount "$CARGO_HOME"
+add_bind_mount "$XDG_CACHE_HOME"
+add_bind_mount "$XDG_CONFIG_HOME"
+add_bind_mount "$CONAN2_REPO"
+
 docker_common_args+=(
        --security-opt seccomp=unconfined \
        --security-opt label=disable \
        --privileged \
        --network host \
        --ulimit nofile=$(ulimit -Sn):$hard_limit \
-       -v "$PWD:$PWD" \
-       -v "$tmpdir:/tmp" \
-       -v "$MAVEN_LOCAL_REPO:$MAVEN_LOCAL_REPO" \
-       -v /etc/localtime:/etc/localtime:ro \
        --env CARGO_HOME \
-       -v "${CARGO_HOME}:${CARGO_HOME}" \
        --env XDG_CACHE_HOME \
-       -v "${XDG_CACHE_HOME}:${XDG_CACHE_HOME}" \
        --env XDG_CONFIG_HOME \
-       -v "${XDG_CONFIG_HOME}:${XDG_CONFIG_HOME}" \
        --env CONAN_HOME \
-       -v "${CONAN2_REPO}:${CONAN2_REPO}" \
        -w "$PWD" \
        -e HOME="$HOME" \
        "${docker_args[@]}" \
