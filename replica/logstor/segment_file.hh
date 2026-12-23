@@ -123,10 +123,16 @@ public:
     enum class component : uint8_t {
         // A data file holds segments and has a file id.
         data,
+        // The erased ranges of the shard.
+        erase,
     };
 
     static file_name data(unsigned shard, file_id_t file_id) noexcept {
         return file_name(shard, component::data, file_id, false);
+    }
+
+    static file_name erase(unsigned shard) noexcept {
+        return file_name(shard, component::erase, std::nullopt, false);
     }
 
     // Returns the parsed `name`, or nullopt when `name` is not a logstor file name.
@@ -264,6 +270,8 @@ public:
     // failed and the retry interval has passed, this starts the format again. The caller must have
     // finished the recovery, and must not ask for a file after the next one.
     bool check_file_ready_for_new_segment(file_id_t);
+
+    unsigned shard() const noexcept { return _cfg.shard; }
 
     uint64_t allocated_file_count() const noexcept { return _allocated_file_count; }
 

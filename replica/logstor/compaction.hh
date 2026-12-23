@@ -8,12 +8,14 @@
 #pragma once
 
 #include "types.hh"
+#include "dht/i_partitioner_fwd.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/chunked_vector.hh"
 #include "write_buffer.hh"
 #include "utils/log_heap.hh"
 #include "segment_stats.hh"
 #include "segment_ref.hh"
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/format.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/semaphore.hh>
@@ -375,12 +377,10 @@ struct separator_buffer {
         return buf ? buf->close() : make_ready_future<>();
     }
 
-    // Gives the write buffer back to the pool and drops what belonged to it, which releases the
-    // source segments it was holding. The buffer is expected to have been flushed, or aborted,
-    // before this.
+    // Fails the writes that the buffer still holds, and gives the write buffer back to the pool.
+    // The guards in `held_segments` keep their segments, so the caller must cancel or move a guard
+    // first when its segment must not be kept.
     future<> release();
-
-    future<> abort(std::exception_ptr);
 
     // Cancels the guards of the source segments, so that the segments can be freed.
     // The caller must call release_held_segments() only after a flush wrote the records.
@@ -390,6 +390,23 @@ struct separator_buffer {
         }
         held_segments.clear();
     }
+
+    // Moves the guards of the source segments to the end of `to`, so that the release of the buffer
+    // does not keep the segments.
+    void move_held_segments(utils::chunked_vector<segment_keep_guard>& to) {
+        for (auto& guard : held_segments) {
+            to.push_back(std::move(guard));
+        }
+        held_segments.clear();
+    }
+};
+
+// The state that a discard of the separator buffers of a group shares with the flushes of the group.
+struct separator_discard {
+    // The discard requests the abort, which ends the wait of a flush for a segment.
+    abort_source abort;
+    // The guards of the source segments of each buffer whose flush failed during the discard.
+    utils::chunked_vector<segment_keep_guard> segments;
 };
 
 class compaction_reenabler {
@@ -418,7 +435,11 @@ class compaction_manager {
 public:
     virtual ~compaction_manager() = default;
 
-    virtual future<> flush_separator_buffer(separator_buffer&, logstor_group&) = 0;
+    // Writes the records of the buffer to a new segment of the group, and gives the buffer back to
+    // the pool on each outcome.
+    // When the flush fails after `discard` requested its abort, the flush moves the guards of the
+    // source segments to `discard`. Otherwise a failed flush keeps the source segments.
+    virtual future<> flush_separator_buffer(separator_buffer&, logstor_group&, separator_discard& discard) = 0;
 
     virtual future<owned_write_buffer> allocate_separator_buffer() = 0;
 
@@ -453,9 +474,12 @@ class logstor_group {
     separator_buffer _active_buffer;
     separator_buffer _flushing_buffer;
     uint64_t _separator_generation{1};
+    // The flush in flight, or the discard_separator() call in flight. A switch of the buffers waits
+    // for it.
     shared_future<> _separator_flush{make_ready_future<>()};
     shared_future<> _active_buffer_allocation{make_ready_future<>()};
     seastar::gate _separator_flush_calls;
+    separator_discard _separator_discard;
     // Whether the separator may write to this group. The group must be registered with the compaction
     // manager in order for it to be enabled.
     bool _separator_enabled{false};
@@ -486,6 +510,8 @@ public:
     virtual bool automatic_compaction_disabled() const noexcept {
         return false;
     }
+
+    virtual const dht::token_range& token_range() const noexcept = 0;
 
     virtual primary_index& logstor_index() noexcept = 0;
     virtual const primary_index& logstor_index() const noexcept = 0;
@@ -518,9 +544,19 @@ public:
         _separator_enabled = true;
     }
 
-    // Stops the separator writes to the group, waits for the flush_separator() calls, discards the
-    // records that the separator buffers still hold, and gives the buffers back to the pool.
-    // The index still points at the discarded records, so the discard keeps their source segments.
+    // Discards the records that the separator buffers of the group hold, and gives the buffers back
+    // to the pool. The discard ends a flush that waits for a segment, and it waits for a flush that
+    // has its segment.
+    // Returns the guards of the source segments of the discarded records. The index still points
+    // at these records, so the caller must cancel a guard only after it erased the records of the
+    // group from the index. A guard that the caller destroys keeps its segment.
+    // The caller must hold the erase semaphore of the index of the group, so that the discard runs
+    // with no other discard and no close of the separator of the group.
+    future<utils::chunked_vector<segment_keep_guard>> discard_separator();
+
+    // Stops the separator writes to the group, waits for the flush_separator() calls, and gives the
+    // separator buffers back to the pool with the records that they still hold.
+    // The index still points at these records, so the release keeps their source segments.
     // The caller should flush the group first, and must call close_separator() at most one time.
     future<> close_separator();
 
