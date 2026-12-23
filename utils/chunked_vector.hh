@@ -178,6 +178,21 @@ public:
     }
 
     void clear();
+    /// Clear some of the elements and free their memory.
+    ///
+    /// Allows clearing the vector and freeing its memory chunk-by-chunk,
+    /// avoiding stalls when a lot of chunks are freed.
+    /// Destroys the elements in the last chunk, if any, and frees that chunk,
+    /// whether it holds elements or it is only reserved.
+    /// So calling it repeatedly until capacity() drops to zero clears the vector
+    /// and frees all of its chunks.
+    /// Does nothing if the vector has no capacity.
+    ///
+    /// The recommended way to use this method is by calling utils::clear_gently() from stall_free.hh
+    /// instead of looping with this method directly. utils::clear_gently() will repeatedly call this
+    /// method, yielding between calls when necessary, if the elements are trivially destructible,
+    /// and it clears the elements one by one otherwise.
+    void clear_partial() noexcept;
     void shrink_to_fit();
     void resize(size_t n);
     void reserve(size_t n) {
@@ -207,6 +222,23 @@ public:
             make_room(n, true);
         }
     }
+
+    /// Copy some of the elements of another vector.
+    ///
+    /// Allows copying a vector chunk-by-chunk, avoiding stalls when it is large.
+    /// Appends copies of the elements of `src` that follow the first size()
+    /// elements, up to the end of the chunk they are in, allocating the memory
+    /// they need. So when called on an empty vector, repeatedly, until size()
+    /// reaches src.size(), each call allocates and fills a single chunk,
+    /// and the vector ends up being a copy of `src`.
+    /// Does nothing if size() >= src.size().
+    ///
+    /// If copying an element throws, the vector is left as it was before the call.
+    ///
+    /// The recommended way to use this method is by calling utils::clone_gently() from stall_free.hh
+    /// instead of looping with this method directly. utils::clone_gently() will repeatedly call this
+    /// method, yielding between calls when necessary.
+    void clone_partial(const chunked_vector& src);
 
     size_t memory_size() const {
         return _capacity * sizeof(T);
@@ -358,6 +390,20 @@ chunked_vector<T, max_contiguous_allocation>::chunked_vector(const chunked_vecto
         // know how much data to destroy on exception
         _size += now;
     }
+}
+
+template <typename T, size_t max_contiguous_allocation>
+void
+chunked_vector<T, max_contiguous_allocation>::clone_partial(const chunked_vector& src) {
+    if (_size >= src._size) {
+        return;
+    }
+    // Makes room up to the end of the chunk that holds
+    // the element at _size, or up to src._size, if lower.
+    reserve_partial(src._size);
+    auto now = std::min(src._size - _size, max_chunk_capacity() - _size % max_chunk_capacity());
+    std::uninitialized_copy_n(src.addr(_size), now, addr(_size));
+    _size += now;
 }
 
 template <typename T, size_t max_contiguous_allocation>
@@ -620,6 +666,21 @@ chunked_vector<T, max_contiguous_allocation>::clear() {
         pop_back();
     }
     shrink_to_fit();
+}
+
+template <typename T, size_t max_contiguous_allocation>
+void
+chunked_vector<T, max_contiguous_allocation>::clear_partial() noexcept {
+    if (_chunks.empty()) {
+        return;
+    }
+    auto last_chunk_start = (_chunks.size() - 1) * max_chunk_capacity();
+    if (_size > last_chunk_start) {
+        std::destroy_n(_chunks.back().get(), _size - last_chunk_start);
+        _size = last_chunk_start;
+    }
+    _chunks.pop_back();
+    _capacity = last_chunk_start;
 }
 
 template <typename T, size_t max_contiguous_allocation>
