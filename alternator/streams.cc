@@ -169,6 +169,12 @@ static schema_ptr get_schema_from_arn(service::storage_proxy& proxy, const strea
     }
 }
 
+// Returns null if the table is not a CDC log. The name alone doesn't tell:
+// users can create their own table `X_scylla_cdc_log` next to a table `X`.
+static schema_ptr get_stream_base_table(data_dictionary::database db, const schema& log_schema) {
+    return cdc::is_log_schema(log_schema) ? cdc::get_base_table(db.real_database(), log_schema) : nullptr;
+}
+
 } // namespace alternator
 
 template<typename ValueType>
@@ -270,14 +276,13 @@ future<alternator::executor::request_return_type> alternator::executor::list_str
     for (;limit > 0 && i != e; ++i) {
         auto s = i->schema();
         auto& ks_name = s->ks_name();
-        auto& cf_name = s->cf_name();
         if (!is_alternator_keyspace(ks_name)) {
             continue;
         }
-        // Use get_base_table instead of is_log_for_some_table because the
+        // Use get_stream_base_table instead of is_log_for_some_table because the
         // latter requires CDC to be enabled, but we want to list streams
         // that have been disabled but whose log table still exists (#7239).
-        auto bs = cdc::get_base_table(db.real_database(), ks_name, cf_name);
+        auto bs = get_stream_base_table(db, *s);
         if (bs) {
             // CDC may be enabled solely for a vector index, which is not a
             // user-facing stream. Use cdc_is_not_stream() to detect this
@@ -849,7 +854,7 @@ future<executor::request_return_type> executor::describe_stream(client_state& cl
     auto schema = get_schema_from_arn(_proxy, stream_arn);
 
     try {
-        bs = cdc::get_base_table(db.real_database(), *schema);
+        bs = get_stream_base_table(db, *schema);
     } catch (...) {        
     }
  
@@ -1171,7 +1176,7 @@ future<executor::request_return_type> executor::get_shard_iterator(client_state&
     auto schema = get_schema_from_arn(_proxy, stream_arn);
     schema_ptr base_schema = nullptr;
     try {
-        base_schema = cdc::get_base_table(db.real_database(), *schema);
+        base_schema = get_stream_base_table(db, *schema);
         sid = rjson::get<shard_id>(request, "ShardId");
     } catch (...) {
     }
@@ -1276,7 +1281,7 @@ future<executor::request_return_type> executor::get_records(client_state& client
     try {
         auto log_table = db.find_column_family(table_id(iter.table));
         schema = log_table.schema();
-        base = cdc::get_base_table(db.real_database(), *schema);
+        base = get_stream_base_table(db, *schema);
     } catch (...) {        
     }
 
@@ -1629,7 +1634,7 @@ void executor::supplement_table_stream_info(rjson::value& descr, const schema& s
     auto db = sp.data_dictionary();
     auto log_name = cdc::log_name(schema.cf_name());
     auto log_cf = db.try_find_table(schema.ks_name(), log_name);
-    if (log_cf) {
+    if (log_cf && cdc::is_log_schema(*log_cf->schema())) {
         auto log_schema = log_cf->schema();
         stream_arn arn(log_schema, cdc::get_base_table(db.real_database(), *log_schema));
         rjson::add(descr, "LatestStreamArn", arn);

@@ -2402,6 +2402,36 @@ def test_list_tables_user_table_named_like_cdc_log(dynamodb):
     ) as table:
         assert table.name in list_tables(dynamodb)
 
+# A table that a CQL user created under the name of table X's CDC log is not
+# X's stream. The Streams API and DescribeTable must not treat it as one.
+# Reproduces SCYLLADB-7761.
+@pytest.mark.parametrize('make_id', [uuid.uuid4, uuid.uuid1], ids=['random id', 'time id'])
+def test_user_table_named_like_cdc_log_is_not_a_stream(dynamodb, dynamodbstreams, cql, make_id):
+    table_id = make_id()
+    with new_test_table(dynamodb,
+        Tags=TAGS,
+        KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
+        AttributeDefinitions=[ { 'AttributeName': 'p', 'AttributeType': 'S' }, ]
+    ) as table:
+        ks = f'alternator_{table.name}'
+        log = f'{table.name}_scylla_cdc_log'
+        cql.execute(f'CREATE TABLE "{ks}"."{log}" (p blob, c timeuuid, v int, PRIMARY KEY (p, c)) WITH id = {table_id}')
+        # GetRecords below reports an unknown id with the same error.
+        assert cql.execute(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{log}'").one().id == table_id
+        # Add a row, so that the table isn't empty.
+        stream_id = '00' * 16
+        cql.execute(f'INSERT INTO "{ks}"."{log}" (p, c, v) VALUES (0x{stream_id}, 13814000-1dd2-11b2-8080-808080808080, 1)')
+
+        assert dynamodbstreams.list_streams(TableName=table.name)['Streams'] == []
+        assert 'LatestStreamArn' not in table.meta.client.describe_table(TableName=table.name)['Table']
+        arn = f'arn:aws:dynamodb:us-east-1:000000000000:table/{ks}@{log}/stream/2026-01-01T00:00:00'
+        with pytest.raises(ClientError, match='ResourceNotFoundException.*Invalid StreamArn'):
+            dynamodbstreams.describe_stream(StreamArn=arn)
+        with pytest.raises(ClientError, match='ResourceNotFoundException.*Invalid StreamArn'):
+            dynamodbstreams.get_shard_iterator(StreamArn=arn, ShardId=f'H 0:{stream_id}', ShardIteratorType='TRIM_HORIZON')
+        with pytest.raises(ClientError, match='ResourceNotFoundException'):
+            dynamodbstreams.get_records(ShardIterator=f'I{table_id}:{uuid.UUID(int=0)}:H 0:{stream_id}')
+
 # The DynamoDB documentation for GetRecords says that "GetRecords can retrieve
 # a maximum of 1 MB of data or 1000 stream records, whichever comes first.",
 # and that for Limit, "the upper limit is 1000". Indeed, if we try Limit=1001,
