@@ -5229,6 +5229,7 @@ void compaction_group::on_memtable_flushed(const std::vector<sstables::shared_ss
     for (const auto& sst : ssts) {
         _flushed_bytes.add(sst->data_size());
     }
+    get_backlog_tracker().memtable_flushed(*this, ssts);
 }
 
 compaction::rate_stats compaction_group::rates() const {
@@ -5238,6 +5239,10 @@ compaction::rate_stats compaction_group::rates() const {
         .compacted_bytes = _compacted_bytes.rate(now),
         .compacted_bytes_long = _compacted_bytes_long.rate(now),
     };
+}
+
+compaction::flushed_bytes_window_params compaction_group::flushed_bytes_params() const noexcept {
+    return {.start = _rates_start, .window = _rate_window};
 }
 
 size_t compaction_group::memtable_count() const noexcept {

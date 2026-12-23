@@ -41,6 +41,7 @@
 #include "compaction/time_window_compaction_strategy.hh"
 #include "compaction/leveled_compaction_strategy.hh"
 #include "compaction/incremental_backlog_tracker.hh"
+#include "compaction/time_window_backlog_tracker.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_reader_assertions.hh"
@@ -5664,6 +5665,7 @@ struct dummy_backlog_source : public compaction::compaction_backlog_source {
     const schema_ptr& schema() const noexcept override { return _s; }
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override { return nullptr; }
     compaction::rate_stats rates() const override { return {}; }
+    compaction::flushed_bytes_window_params flushed_bytes_params() const noexcept override { return {}; }
     unsigned effective_compaction_min_threshold() const noexcept override { return 2; }
 };
 
@@ -5672,6 +5674,7 @@ struct throwing_backlog_tracker_impl : public compaction::compaction_backlog_tra
     std::shared_ptr<int> calls;
     explicit throwing_backlog_tracker_impl(std::shared_ptr<int> c) : calls(std::move(c)) {}
     void replace_sstables(const std::vector<sstables::shared_sstable>&, const std::vector<sstables::shared_sstable>&) override {}
+    void memtable_flushed(const compaction::compaction_backlog_source&, const std::vector<sstables::shared_sstable>&) override {}
     double backlog(const compaction::compaction_backlog_source&, const compaction::compaction_backlog_tracker::ongoing_writes&, const compaction::compaction_backlog_tracker::ongoing_compactions&) const override {
         (*calls)++;
         throw std::runtime_error("injected backlog computation failure");
@@ -5705,6 +5708,7 @@ struct fixed_rates_backlog_tracker_impl : public compaction::compaction_backlog_
     std::optional<compaction::compaction_rates> fixed;
     explicit fixed_rates_backlog_tracker_impl(std::optional<compaction::compaction_rates> r) : fixed(r) {}
     void replace_sstables(const std::vector<sstables::shared_sstable>&, const std::vector<sstables::shared_sstable>&) override {}
+    void memtable_flushed(const compaction::compaction_backlog_source&, const std::vector<sstables::shared_sstable>&) override {}
     double backlog(const compaction::compaction_backlog_source&, const compaction::compaction_backlog_tracker::ongoing_writes&, const compaction::compaction_backlog_tracker::ongoing_compactions&) const override {
         return 0;
     }
@@ -5756,10 +5760,12 @@ struct fixed_backlog_source : public compaction::compaction_backlog_source {
     schema_ptr s;
     lw_shared_ptr<sstables::sstable_set> set;
     compaction::rate_stats group_rates;
+    compaction::flushed_bytes_window_params flushed_params;
     bool enforce_min_threshold = true;
     const schema_ptr& schema() const noexcept override { return s; }
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override { return set; }
     compaction::rate_stats rates() const override { return group_rates; }
+    compaction::flushed_bytes_window_params flushed_bytes_params() const noexcept override { return flushed_params; }
     unsigned effective_compaction_min_threshold() const noexcept override {
         return compaction::effective_min_threshold(s->min_compaction_threshold(), enforce_min_threshold);
     }
@@ -5874,6 +5880,128 @@ SEASTAR_TEST_CASE(incremental_backlog_tracker_rates_test) {
         BOOST_REQUIRE_CLOSE(tracker.rates(pair).target.per_second(), 10 * MB, 1e-6);
         pair.enforce_min_threshold = true;
         BOOST_REQUIRE_EQUAL(tracker.rates(pair).target.per_second(), 0);
+    });
+}
+
+// The TWCS target is the sum of the ICS targets of the windows, each with the bytes flushed
+// into it within the rate window as the inflow of its tiers. Once a window closes, its rate
+// decays as its flushes leave the rate window, and a late flush into it is measured as the
+// group measures its flushed rate, from the group's start.
+SEASTAR_TEST_CASE(time_window_backlog_tracker_rates_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        using rate = utils::rate<utils::units::bytes>;
+        using namespace std::chrono_literals;
+        constexpr double MB = 1 << 20;
+        auto s = schema_builder(this_smp_shard_count(), "tests", "time_window_backlog_tracker_rates")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .set_min_compaction_threshold(4)
+                .build();
+        auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::incremental, {});
+        compaction::time_window_backlog_tracker tracker(compaction::time_window_compaction_strategy_options({
+                {compaction::time_window_compaction_strategy_options::COMPACTION_WINDOW_UNIT_KEY, "HOURS"},
+                {compaction::time_window_compaction_strategy_options::COMPACTION_WINDOW_SIZE_KEY, "1"},
+        }), {});
+        auto keys = tests::generate_partition_keys(2, s, local_shard_only::yes);
+        auto window = [] (int hour) {
+            return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(hour)).count() + 1;
+        };
+        const auto w1 = window(1000);
+        const auto w2 = window(1001);
+        auto make_sstables = [&] (size_t count, double size, api::timestamp_type ts) {
+            std::vector<sstables::shared_sstable> ssts;
+            for (size_t i = 0; i < count; ++i) {
+                auto sst = env.make_sstable(s);
+                sstables::test(sst).set_values_for_leveled_strategy(size, 0, ts, keys[0].key(), keys[1].key());
+                ssts.push_back(std::move(sst));
+            }
+            return ssts;
+        };
+
+        // The group averages its flushed bytes over 30 minutes from start.
+        const auto start = seastar::lowres_clock::time_point(1h);
+        fixed_backlog_source src;
+        src.s = s;
+        src.set = make_lw_shared<sstables::sstable_set>(env.make_sstable_set(cs, s));
+        src.group_rates = {.compacted_bytes = rate(5 * MB * 600, 600s), .compacted_bytes_long = rate(5 * MB * 1800, 1800s)};
+        src.flushed_params = {.start = start, .window = std::chrono::duration_cast<seastar::lowres_clock::duration>(30min)};
+        seastar::lowres_clock::time_point now;
+        auto at = [&] (seastar::lowres_clock::duration t) {
+            now = start + t;
+        };
+        auto rates = [&] {
+            return tracker.rates_at(src, now);
+        };
+        auto add = [&] (const std::vector<sstables::shared_sstable>& ssts) {
+            for (auto& sst : ssts) {
+                src.set->insert(sst);
+            }
+            tracker.replace_sstables({}, ssts);
+        };
+        auto flush = [&] (const std::vector<sstables::shared_sstable>& ssts) {
+            add(ssts);
+            tracker.memtable_flushed_at(src, ssts, now);
+        };
+        // The ICS target of the given sstables, given the bytes flushed into them.
+        auto ics_target = [&] (const std::vector<std::vector<sstables::shared_sstable>>& groups, double flushed) {
+            fixed_backlog_source window_src;
+            window_src.s = s;
+            window_src.set = make_lw_shared<sstables::sstable_set>(env.make_sstable_set(cs, s));
+            for (auto& ssts : groups) {
+                for (auto& sst : ssts) {
+                    window_src.set->insert(sst);
+                }
+            }
+            window_src.group_rates = {.flushed_bytes = rate(flushed, 1800s)};
+            return compaction::incremental_backlog_tracker({}).rates(window_src).target.per_second();
+        };
+
+        // A pending tier in the active window, but nothing flushed yet: nothing comes in, so
+        // the target is 0. Achieved is the group's.
+        auto w1_tier = make_sstables(4, 100 * MB, w1);
+        at(1min);
+        add(w1_tier);
+        auto idle = rates();
+        BOOST_REQUIRE_EQUAL(idle.target.per_second(), 0);
+        BOOST_REQUIRE_EQUAL(idle.achieved.per_second(), 5 * MB);
+        BOOST_REQUIRE_EQUAL(idle.achieved_long.per_second(), 5 * MB);
+
+        // 400 MB flushed into the active window: its tier asks for the ICS target of that
+        // inflow, about the inflow itself.
+        auto w1_flush = make_sstables(1, 400 * MB, w1);
+        at(25min + 30s);
+        flush(w1_flush);
+        at(30min);
+        auto active = rates().target.per_second();
+        BOOST_REQUIRE_CLOSE(active, ics_target({w1_tier, w1_flush}, 400 * MB), 1e-6);
+
+        // The window closes, and 400 MB is flushed into the next one. Both windows' flushes are
+        // within the rate window, so each window asks for the ICS target of its own inflow.
+        auto w2_tier = make_sstables(4, 100 * MB, w2);
+        add(w2_tier);
+        auto w2_flush = make_sstables(1, 400 * MB, w2);
+        at(45min + 30s);
+        flush(w2_flush);
+        at(50min);
+        BOOST_REQUIRE_CLOSE(rates().target.per_second(),
+                ics_target({w1_tier, w1_flush}, 400 * MB) + ics_target({w2_tier, w2_flush}, 400 * MB), 1e-6);
+
+        // The closed window's flush left the rate window: only the active window asks.
+        at(60min);
+        BOOST_REQUIRE_CLOSE(rates().target.per_second(), ics_target({w2_tier, w2_flush}, 400 * MB), 1e-6);
+
+        // A late flush into the closed window is measured over the rate window, as the group's
+        // flushed rate is, not over the time since it arrived.
+        auto late = make_sstables(1, 30 * MB, w1);
+        at(70min + 30s);
+        flush(late);
+        at(71min);
+        BOOST_REQUIRE_CLOSE(rates().target.per_second(),
+                ics_target({w1_tier, w1_flush, late}, 30 * MB) + ics_target({w2_tier, w2_flush}, 400 * MB), 1e-6);
+
+        // Nothing flushed within the rate window: the target is 0, whatever is pending.
+        at(120min);
+        BOOST_REQUIRE_EQUAL(rates().target.per_second(), 0);
     });
 }
 

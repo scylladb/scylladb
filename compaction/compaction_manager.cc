@@ -332,6 +332,7 @@ private:
         return achieved_compaction_rates(src);
     }
     virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override {}
+    virtual void memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) override {}
 };
 
 compaction::compaction_state& compaction_manager::get_compaction_state(compaction_group_view* t) {
@@ -3655,6 +3656,19 @@ void compaction_backlog_tracker::replace_sstables(const std::vector<sstables::sh
         cmlog.error("Disabling backlog tracker due to exception {:t}", std::current_exception());
         // FIXME: tracker should be able to recover from a failure, e.g. OOM, by having its state reset. More details on https://github.com/scylladb/scylla/issues/10297.
         disable();
+    }
+}
+
+void compaction_backlog_tracker::memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) noexcept {
+    if (disabled()) {
+        return;
+    }
+    try {
+        _impl->memtable_flushed(src, ssts);
+    } catch (...) {
+        // Only the flushes are missed, which the rates recover from as they leave the
+        // window. Disabling the tracker would also lose its backlog.
+        cmlog.warn("backlog tracker couldn't account for flushed sstables due to exception {:t}", std::current_exception());
     }
 }
 

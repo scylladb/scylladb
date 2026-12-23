@@ -149,6 +149,9 @@ public:
     // The replaced sstables are already reflected in the group's sstable set, so this
     // only invalidates the cached backlog contribution.
     virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override;
+
+    // The flushes are counted in the group's flushed rate, which is the inflow of every tier.
+    virtual void memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) override {}
 };
 
 }

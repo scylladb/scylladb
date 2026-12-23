@@ -262,6 +262,11 @@ double sstable_subset_backlog::backlog(const compaction_backlog_tracker::ongoing
     return _tracker.backlog(*this, ow, oc);
 }
 
+utils::rate<utils::units::bytes> sstable_subset_backlog::target(utils::rate<utils::units::bytes> flushed) {
+    _flushed = flushed;
+    return _tracker.rates(*this).target;
+}
+
 const schema_ptr& sstable_subset_backlog::schema() const noexcept {
     return _schema;
 }
@@ -271,6 +276,10 @@ lw_shared_ptr<const sstables::sstable_set> sstable_subset_backlog::sstables_for_
 }
 
 rate_stats sstable_subset_backlog::rates() const {
+    return {.flushed_bytes = _flushed};
+}
+
+flushed_bytes_window_params sstable_subset_backlog::flushed_bytes_params() const noexcept {
     return {};
 }
 
@@ -288,11 +297,7 @@ api::timestamp_type time_window_backlog_tracker::lower_bound_of(api::timestamp_t
     return time_window_compaction_strategy::get_window_lower_bound(_twcs_options.sstable_window_size, ts);
 }
 
-compaction_rates time_window_backlog_tracker::rates(const compaction_backlog_source& src) const {
-    return achieved_compaction_rates(src);
-}
-
-double time_window_backlog_tracker::backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const {
+std::unordered_map<api::timestamp_type, sstable_subset_backlog>& time_window_backlog_tracker::windows(const compaction_backlog_source& src) const {
     if (!_windows) {
         std::unordered_map<api::timestamp_type, sstable_subset_backlog> windows;
         src.sstables_for_backlog()->for_each_sstable([&] (const sstables::shared_sstable& sst) {
@@ -301,14 +306,49 @@ double time_window_backlog_tracker::backlog(const compaction_backlog_source& src
         });
         _windows = std::move(windows);
     }
+    return *_windows;
+}
 
+void time_window_backlog_tracker::drop_idle_windows(seastar::lowres_clock::time_point now) const {
+    if (_flushed.empty()) {
+        return;
+    }
+    auto active = std::prev(_flushed.end());
+    std::erase_if(_flushed, [&] (const auto& w) {
+        return w.first != active->first && w.second.rate(now).amount() == 0;
+    });
+}
+
+compaction_rates time_window_backlog_tracker::rates(const compaction_backlog_source& src) const {
+    return rates_at(src, seastar::lowres_clock::now());
+}
+
+compaction_rates time_window_backlog_tracker::rates_at(const compaction_backlog_source& src, seastar::lowres_clock::time_point now) const {
+    auto group = src.rates();
+    drop_idle_windows(now);
+    utils::rate<utils::units::bytes> target;
+    auto& ws = windows(src);
+    for (auto& [bound, flushed] : _flushed) {
+        auto it = ws.find(bound);
+        if (it != ws.end()) {
+            target = target + it->second.target(flushed.rate(now));
+        }
+    }
+    return compaction_rates{
+        .target = target,
+        .achieved = group.compacted_bytes,
+        .achieved_long = group.compacted_bytes_long,
+    };
+}
+
+double time_window_backlog_tracker::backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const {
     std::unordered_map<api::timestamp_type, compaction_backlog_tracker::ongoing_compactions> oc_per_window;
     for (auto& cp : oc) {
         oc_per_window[lower_bound_of(cp.first->get_stats_metadata().max_timestamp)].insert(cp);
     }
     static const compaction_backlog_tracker::ongoing_compactions no_compactions;
     double b = 0;
-    for (auto& [bound, w] : *_windows) {
+    for (auto& [bound, w] : windows(src)) {
         auto it = oc_per_window.find(bound);
         b += w.backlog(ow, it != oc_per_window.end() ? it->second : no_compactions);
     }
@@ -317,6 +357,24 @@ double time_window_backlog_tracker::backlog(const compaction_backlog_source& src
 
 void time_window_backlog_tracker::replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) {
     _windows.reset();
+}
+
+void time_window_backlog_tracker::memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) {
+    memtable_flushed_at(src, ssts, seastar::lowres_clock::now());
+}
+
+void time_window_backlog_tracker::memtable_flushed_at(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts,
+        seastar::lowres_clock::time_point now) {
+    auto params = src.flushed_bytes_params();
+    if (params.window <= seastar::lowres_clock::duration::zero()) {
+        return;
+    }
+    for (auto& sst : ssts) {
+        auto bound = lower_bound_of(sst->get_stats_metadata().max_timestamp);
+        auto it = _flushed.try_emplace(bound, params.window, params.start).first;
+        it->second.add(sst->data_size(), now);
+    }
+    drop_idle_windows(now);
 }
 
 class leveled_compaction_backlog_tracker final : public compaction_backlog_tracker::impl {
@@ -447,6 +505,9 @@ public:
             }
         });
     }
+
+    // The target is the group's flushed rate.
+    virtual void memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) override {}
 };
 
 struct unimplemented_backlog_tracker final : public compaction_backlog_tracker::impl {
@@ -457,6 +518,7 @@ struct unimplemented_backlog_tracker final : public compaction_backlog_tracker::
         return compaction_controller::disable_backlog;
     }
     virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override {}
+    virtual void memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) override {}
 };
 
 struct null_backlog_tracker final : public compaction_backlog_tracker::impl {
@@ -469,6 +531,7 @@ struct null_backlog_tracker final : public compaction_backlog_tracker::impl {
         return 0;
     }
     virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override {}
+    virtual void memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) override {}
 };
 
 //
