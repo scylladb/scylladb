@@ -22,7 +22,8 @@ More options will be added over time.
    You can set a cluster configuration option only when all nodes in the cluster run a ScyllaDB
    version that supports it. During a rolling upgrade, attempts to set an option that is not
    supported by every node are rejected. Retry the statement when every node supports the
-   option. Existing option values continue to apply during the upgrade.
+   option. Existing option values continue to apply during the upgrade,
+   except a value the new version rejects, which counts as not set.
 
 .. _cql-cluster-config-scopes:
 
@@ -156,6 +157,9 @@ A value inherited from a broader scope is shown as a commented-out property, so 
 
 Removing the leading ``--`` marker and running the statement pins the inherited value at that
 scope as an explicit setting. An option that no scope stores is not shown at all.
+A stored value that this node rejects (for example after an upgrade narrowed the option's range)
+counts as not set; plain ``DESCRIBE`` lists it only as an ``-- ignored invalid stored value for config ...``
+comment, while ``WITH INTERNALS`` keeps it as stored.
 
 ``DESCRIBE SCHEMA`` lists the cluster-scope values first, before any keyspace, as
 ``ALTER CLUSTER WITH ...`` statements, so a schema dump carries them.
