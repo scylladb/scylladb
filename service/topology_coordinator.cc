@@ -4378,7 +4378,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     }
                     try {
                         committed |= co_await ser::groups_manager_rpc_verbs::send_truncate_strongly_consistent_tablet(&_messaging, host,
-                                _as, raft::server_id(host.uuid()), tablet, gid, request_id, frozen_guard);
+                                _as, raft::server_id(host.uuid()), table, gid, replica.shard, request_id, frozen_guard);
                     } catch (...) {
                         rtlogger.warn("truncate_strongly_consistent_tablet of {} (group {}) failed on {}: {}",
                                 tablet, gid, host, std::current_exception());

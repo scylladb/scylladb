@@ -49,6 +49,7 @@ therefore no clustering key, so each group is one ordinary row.
 | `snapshot_idx`, `snapshot_term`, `snapshot_config` | the snapshot descriptor: where the group's log starts on this shard | by CQL when the group is bootstrapped and at the end of commitlog replay; by a mutation applied to the memtable only at every release |
 | `start_resize`, `end_resize` | the resize markers a parent group has applied (see Tablet split). `start_resize` is a flag, `end_resize` holds the timestamp its marker entry carries | by a mutation applied to the memtable only, when the marker entry is applied |
 | `truncated_at`, `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied |
+| `seals`, `promoted_seal` | the seals the group has applied and not promoted yet, and the last promoted one (see Seals below) | by a mutation applied to the memtable only, when the seal or promote entry is applied |
 
 - **A set `snapshot_idx` marks that this shard has bootstrapped the group.** A group
   without it is bootstrapped when it starts.
@@ -133,6 +134,7 @@ persists is its row in `system.raft_groups`.
 │   raft metadata)        │  truncated_at /               │
 │                         │  last_truncate_request_id /   │
 │                         │  truncate_index               │
+│                         │  seals / promoted_seal        │
 └─────────────────────────┴───────────────────────────────┘
 ```
 
@@ -320,13 +322,16 @@ state_machine::apply(), for the entry at index N:
         with pin_raft_groups_for_apply(N)      // ref.clone(the system.raft_groups id)
     a truncate:
         apply_truncate_command(..., pin_raft_groups_for_apply(N))   // see Truncate
+    a seal or a promote:
+        apply the seals' cells to the system.raft_groups memtable,
+        with pin_raft_groups_for_apply(N)      // see Seals
     note_applied(N)                            // may release segment records
 ```
 
 - **A clone is counted under the table whose memtable gets it,** because a memtable flush
   drops its references under its own table id.
-- **A cell derived from a log entry travels with that entry's segment.** A resize marker
-  and the truncate record are cells of the group's row. They are written to the
+- **A cell derived from a log entry travels with that entry's segment.** A resize marker,
+  the truncate record, the seals and the promoted seal are cells of the group's row. They are written to the
   `system.raft_groups` memtable only, not through the commitlog, with a clone of the
   reference of the entry's segment. The entry therefore stays on disk until its cell is
   in an sstable. After a crash either the cell is durable, or the entry is on disk and is
@@ -481,6 +486,7 @@ keep the timestamp the leader gave them.
 | snapshot index, term, configuration | this replica's Raft | `bootstrap()`, `write_snapshot_descriptor()` at a release, `store_descriptor()` at the end of commitlog replay |
 | resize markers | a marker entry of the group's log | `make_resize_marker_mutation()`, when the entry is applied |
 | truncate record | a truncate entry of the group's log | `make_truncate_record_mutation()`, when the entry is applied |
+| seals, promoted seal | a seal or a promote entry of the group's log | `make_seals_mutation()`, `make_promote_seal_mutation()`, when the entry is applied |
 | the row's tombstone | the group leaves the shard for good | `erase_persisted_state()` |
 
 - **What the timestamps are for.** They order the writes that meet in one row. All of
@@ -594,7 +600,8 @@ disk, every later batch is on disk too, and all of them are applied again, in lo
 with no gaps. A cell that later entries set or delete ends in the right state. The one
 thing to watch is an apply that decides by reading the row, because the row on disk can
 already hold the effect of a later entry. The truncate is the only such apply, which is
-why its record holds the index.
+why its record holds the index. A seal and a promote read the row only to skip what it
+already holds, and the memtables are cut at a seal either way (see Seals).
 
 #### Why the record travels with the entry's segment
 
@@ -755,6 +762,47 @@ tablet, not only strongly consistent ones:
   batch whose entries are not applied yet, so replay could skip a batch that is still
   needed. Nothing refuses such a repair yet, see the FIXME in `serving_replicas()`.
 
+### Seals
+
+A seal is a `seal_command` in a tablet's Raft log, the point at which every replica cuts the
+tablet's data. Applying it rotates the memtables holding the group's data, so the writes
+before and after the seal never share an sstable, and records the seal in the `seals` map
+of the group's row in `system.raft_groups`. The memtables are only switched on the apply path
+and flushed in the background, because waiting for a flush would stall the group's writes.
+Replay cuts the memtables at the seals the row holds and at the seals it reads from the log,
+before the first entry above each one, or when it finishes for a seal that ends the log.
+
+A seal is promoted once every replica of the group has applied it. Everything below the
+promoted seal is then the same on all replicas. A `promote_command` moves the seal to the
+`promoted_seal` column and drops it, and every older seal, from `seals`.
+
+The leader runs both steps in the seal proposer, once a minute per shard, and also
+seals as soon as a group reaches 32 MB of unsealed writes. It seals a group that
+has written 32 MB since its last seal, or whose oldest unsealed write is an hour old. It skips
+a group with four seals waiting for promotion, or a tablet being resized. It asks the members of
+each group it leads for the newest seal they have applied (`get_local_applied_seals`), and
+promotes the newest pending seal at or below their minimum. A new leader seeds its timestamps
+from the newest seal, so a write after a seal always gets a timestamp above it.
+
+Compaction reads the seals through the table's seal boundaries provider. An sstable's max
+timestamp tells which side of the seals it lies on:
+
+- below the promoted seal: repaired,
+- below the newest seal: repairing, never compacted,
+- at or above it: unrepaired.
+
+A seal's own timestamp counts as above it. Clearing a collection writes a tombstone one
+below the write's timestamp, so the first write after a seal may leave one stamped exactly
+the seal's timestamp.
+
+While the seals are not known, every sstable is repairing.
+
+The promoted seal is the tablet's repair time for tombstone GC in `repair` mode. As the
+memtables rotated by a seal are flushed in the background, a replica waits for these flushes
+before it records the promoted seal. The repair history isn't persisted, so the promoted seal
+is recorded again when the group starts. The `timeout` and `immediate` modes purge on time
+alone, so they're refused for strongly consistent tables.
+
 ### Crash recovery (commitlog replay)
 
 After a crash a group's state is in two places: its row, and the batches in the segments
@@ -816,6 +864,7 @@ add_batch(g, batch):
 finalize(), after the pass, for each group:
     S = max(st.c, st.row.snapshot_idx)
     apply and drop the buffered entries with idx <= S
+    cut the memtables at the group's newest seal, unless already cut there   // see Seals
     accounted = max(st.row.snapshot_idx, the last entry applied)
     next = st.buf.front().idx, or st.top + 1 if st.buf is empty
     hole unless next == accounted + 1               // then accounted == S
@@ -833,9 +882,11 @@ yet when the node shuts down is detached, never released.
 
 "Apply" an entry (`apply_committed()`): it must be at or below
 `max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a write goes to the
-memtable of its table; a resize marker goes to the group's row; a truncate runs
+memtable of its table; a resize marker goes to the group's row; a seal or a promote goes
+to the group's row, unless the row already holds it; a truncate runs
 `apply_truncate_command()`; a configuration is remembered for the row that
-`finalize()` writes. No write made by replay carries a segment reference: all
+`finalize()` writes. Before a command is applied, the memtables are cut at the newest seal
+below it (see Seals). No write made by replay carries a segment reference: all
 memtables are flushed before any replayed segment is deleted.
 
 The checks and rules, one by one:
@@ -862,6 +913,7 @@ The checks and rules, one by one:
   | release | no, memtable only | No. Replay takes the commit index from batch headers. |
   | resize marker | no, memtable only | No. Replay writes it again when it applies the marker entry. |
   | truncate record | no, memtable only | No. Either it is in an sstable, or the truncate entry is on disk and replay applies it again. |
+  | seals, promoted seal | no, memtable only | No. Replay writes them again when it applies the seal or promote entry. |
   | the row written by `finalize()` | yes, in the new commitlog | No. A later replay computes the same value from the same segments. |
 
 - **A hosted group with a batch that is not skipped always has a row.** The bootstrap row
@@ -1186,8 +1238,8 @@ The markers are ordinary entries in the parent's log, so they are replicated and
 log order like any write. They are *not* carried as mutations, though: each marker is recorded
 as a column of the group's own row in `system.raft_groups`, whose partition key contains
 the shard hosting the group, and replicas may host the same group on different shards. A single
-mutation could therefore not serve all of them, so `raft_command` is a variant
-(`write_mutation`, `resize_marker`) and every replica builds its own mutation when it applies
+mutation could therefore not serve all of them, so a marker is an alternative of the
+`raft_command` variant, and every replica builds its own mutation when it applies
 the entry. The marker carries a timestamp taken by the leader which appended it. For `end_resize`
 every replica stores that timestamp as the value of the cell, so every replica and every replay
 records the same number. The cell itself is written at the replica's own local timestamp (see

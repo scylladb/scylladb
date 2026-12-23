@@ -27,6 +27,9 @@
 #include "test/lib/tmpdir.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
+#include "cql3/query_processor.hh"
+#include "cql3/untyped_result_set.hh"
+#include "sstables/sstables.hh"
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "utils/UUID_gen.hh"
@@ -1597,6 +1600,12 @@ cql_test_config sc_replay_config_starting_on_damage() {
     return cfg;
 }
 
+// The same, with the tables of `ks` strongly consistent, so that each has a raft group.
+cql_test_config sc_replay_config_with_sc_tables() {
+    auto cfg = sc_replay_config();
+    cfg.strongly_consistent_tables = true;
+    return cfg;
+}
 
 // A COMMAND entry carrying one real mutation, encoded as the coordinator does: a
 // raft_command holding a frozen_mutation in raft::command. Dummies do not work
@@ -1701,9 +1710,10 @@ struct replayed_writes_fixture {
     cql_test_env& env;
     schema_ptr schema;
     table_id group_table;
-    // The one tablet of `d`, and the last token of that tablet.
-    locator::global_tablet_id data_tablet{table_id{}, locator::tablet_id(0)};
+    // The last token of the one tablet of `d`.
     dht::token data_tablet_last_token;
+    // The raft group of that tablet. Set only if `ks` is strongly consistent.
+    raft::group_id data_group;
 
     explicit replayed_writes_fixture(cql_test_env& env_)
         : env(env_)
@@ -1722,8 +1732,16 @@ struct replayed_writes_fixture {
         const auto tablet = *tablets.tablet_ids().begin();
         BOOST_REQUIRE(tablets.has_replica(tablet,
                 locator::tablet_replica{.host = token_metadata->get_my_id(), .shard = this_shard_id()}));
-        data_tablet = locator::global_tablet_id{.table = schema->id(), .tablet = tablet};
         data_tablet_last_token = tablets.get_last_token(tablet);
+        if (tablets.has_raft_info()) {
+            data_group = tablets.get_tablet_raft_info(tablet).group_id;
+        }
+    }
+
+    // Writes a row of a strongly consistent `d` through its raft group.
+    void insert(int32_t pk, int32_t v) const {
+        env.execute_cql(format("insert into ks.d (pk, v) values ({}, {})", pk, v),
+                std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>{})).get();
     }
 
     // The entry at `idx`, writing v = `v` at pk = `pk`.
@@ -1740,6 +1758,19 @@ struct replayed_writes_fixture {
         }
         assert_that(env.execute_cql("select pk, v from ks.d").get())
                 .is_rows().with_rows_ignore_order(expected);
+    }
+
+    // Of the keys `pks`, `d` holds exactly these (pk, v) rows. For a strongly consistent `d`,
+    // which can be read only by key.
+    void require_rows_among(const std::vector<int32_t>& pks, const std::map<int32_t, int32_t>& rows) const {
+        for (const auto pk : pks) {
+            const auto msg = env.execute_cql(format("select v from ks.d where pk = {}", pk)).get();
+            if (const auto it = rows.find(pk); it != rows.end()) {
+                assert_that(msg).is_rows().with_rows({{int32_type->decompose(it->second)}});
+            } else {
+                assert_that(msg).is_rows().is_empty();
+            }
+        }
     }
 };
 
@@ -2141,7 +2172,7 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
         auto owned_buffer = make_replay_buffer(env);
         const auto* hosted = owned_buffer.find_hosted_group(gid);
         BOOST_REQUIRE(hosted);
-        BOOST_CHECK(hosted->tablet == (locator::global_tablet_id{table, locator::tablet_id(0)}));
+        BOOST_CHECK(hosted->table == table);
         owned_buffer.add_batch(raft_commitlog_batch{gid, raft::index_t(0), batch}, *hosted).get();
         auto owned_logs = finalize(owned_buffer);
 
@@ -2770,10 +2801,7 @@ SEASTAR_TEST_CASE(test_finalize_rewrites_the_tail_as_one_batch) {
 SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_a_retry) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         replayed_writes_fixture fx(env);
-        const auto gid = make_group_id();
-        service::strong_consistency::raft_groups_storage::store_descriptor(
-                env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
-                raft::configuration{}).get();
+        const auto gid = fx.data_group;
 
         const service::strong_consistency::truncate_command request{
                 .truncated_at = 1000, .request_id = utils::UUID_gen::get_time_UUID()};
@@ -2781,7 +2809,7 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         service::strong_consistency::truncate_record record;
         const auto apply_at = [&](raft::index_t idx, const service::strong_consistency::truncate_command& tc) {
             // No segment reference, as in commitlog replay.
-            service::strong_consistency::apply_truncate_command(env.local_db(), fx.data_tablet, gid,
+            service::strong_consistency::apply_truncate_command(env.local_db(), fx.schema->id(), gid,
                     idx, tc, record, db::rp_handle()).get();
         };
         const auto persisted = [&] {
@@ -2790,9 +2818,9 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         };
 
         // A request seen for the first time: the entry at 7 truncates and is recorded.
-        env.execute_cql("insert into ks.d (pk, v) values (1, 1)").get();
+        fx.insert(1, 1);
         apply_at(raft::index_t(7), request);
-        fx.require_rows({});
+        fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE(record.last_truncate_request_id == request.request_id);
         BOOST_REQUIRE_EQUAL(record.truncate_index, raft::index_t(7));
         BOOST_REQUIRE_EQUAL(record.truncated_at, request.truncated_at);
@@ -2802,27 +2830,27 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
 
         // A write made after the truncate, then the retry of the request at 9: skipped,
         // and the record still names the entry at 7.
-        env.execute_cql("insert into ks.d (pk, v) values (2, 2)").get();
+        fx.insert(2, 2);
         apply_at(raft::index_t(9), request);
-        fx.require_rows({{2, 2}});
+        fx.require_rows_among({1, 2, 3}, {{2, 2}});
         BOOST_REQUIRE_EQUAL(record.truncate_index, raft::index_t(7));
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(7));
 
         // The entry at 7 applied a second time: it truncates again.
         apply_at(raft::index_t(7), request);
-        fx.require_rows({});
+        fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(7));
 
         // Another request is a new truncate, at any index.
-        env.execute_cql("insert into ks.d (pk, v) values (3, 3)").get();
+        fx.insert(3, 3);
         const service::strong_consistency::truncate_command other_request{
                 .truncated_at = 2000, .request_id = utils::UUID_gen::get_time_UUID()};
         apply_at(raft::index_t(9), other_request);
-        fx.require_rows({});
+        fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE(persisted().last_truncate_request_id == other_request.request_id);
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(9));
         BOOST_REQUIRE_EQUAL(persisted().truncated_at, other_request.truncated_at);
-    }, sc_replay_config());
+    }, sc_replay_config_with_sc_tables());
 }
 
 // Test: replay applies a truncate entry by the same rule as the state machine, against
@@ -2843,16 +2871,15 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
 SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         replayed_writes_fixture fx(env);
-        const auto gid = make_group_id();
+        const auto gid = fx.data_group;
+        // A row from before the crash, which the truncate at 7 has to drop. The group has its
+        // row in system.raft_groups once the write is done, so the test can replace it.
+        fx.insert(100, 100);
         service::strong_consistency::raft_groups_storage::store_descriptor(
                 env.local_qp(), gid, this_shard_id(), raft::index_t(4), raft::term_t(1),
                 raft::configuration{}).get();
-        // The group serves the tablet of `d`, so that its truncate drops the rows the test
-        // reads. The tablet is handed to add_batch() directly: find_hosted_group() would
-        // need `d`'s tablet map replaced by one with raft info, and the fixture keeps
-        // that map as CQL made it.
         const service::strong_consistency::raft_replay_consumer::hosted_group hosted{
-                .tablet = fx.data_tablet, .last_token = fx.data_tablet_last_token};
+                .table = fx.schema->id(), .last_token = fx.data_tablet_last_token};
 
         const auto term = raft::term_t(1);
         constexpr api::timestamp_type ts = 1000;
@@ -2886,11 +2913,8 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
                     env.local_qp(), gid, this_shard_id()).get();
         };
 
-        // A row from before the crash, which the truncate at 7 has to drop.
-        env.execute_cql("insert into ks.d (pk, v) values (100, 100)").get();
-
         const auto first = replay();
-        fx.require_rows({{8, 8}});
+        fx.require_rows_among({5, 6, 8, 100}, {{8, 8}});
         BOOST_REQUIRE_EQUAL(log_shape(first.entries), "1:10");
         BOOST_REQUIRE_EQUAL(persisted()->idx, raft::index_t(9));
         BOOST_REQUIRE(persisted()->truncate.last_truncate_request_id == request_id);
@@ -2898,12 +2922,12 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
 
         // The second pass, with the record in the row.
         const auto second = replay();
-        fx.require_rows({{8, 8}});
+        fx.require_rows_among({5, 6, 8, 100}, {{8, 8}});
         BOOST_REQUIRE_EQUAL(log_shape(second.entries), "1:10");
         BOOST_REQUIRE_EQUAL(persisted()->idx, raft::index_t(9));
         BOOST_REQUIRE(persisted()->truncate.last_truncate_request_id == request_id);
         BOOST_REQUIRE_EQUAL(persisted()->truncate.truncate_index, raft::index_t(7));
-    }, sc_replay_config());
+    }, sc_replay_config_with_sc_tables());
 }
 
 // Test that state_machine::apply() doesn't let the commitlog reclaim
@@ -2962,7 +2986,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
 
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
-                        locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, gid, db,
+                        schema->id(), gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
@@ -3132,7 +3156,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 // The tablet's state machine, with no raft server around it.
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
-                        locator::global_tablet_id{table, locator::tablet_id(0)}, gid, db,
+                        table, gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
@@ -3197,6 +3221,379 @@ SEASTAR_TEST_CASE(test_flush_request_for_dropped_table_keeps_live_handles) {
         auto cloned = handle.clone(make_table_id());
         BOOST_REQUIRE(bool(cloned));
     }, std::move(db_cfg_ptr));
+}
+
+// An entry writing partition `pk` of `s`, with timestamp `ts`.
+static raft::log_entry_ptr make_write_entry(const schema_ptr& s, raft::index_t idx, int pk, api::timestamp_type ts) {
+    mutation m(s, partition_key::from_singular(*s, pk));
+    m.set_cell(clustering_key::make_empty(), "c", data_value(pk), ts);
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::write_mutation{.mutation = freeze(m)}});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = raft::term_t(1), .idx = idx, .data = std::move(cmd)});
+}
+
+static raft::log_entry_ptr make_seal_entry(raft::index_t idx, api::timestamp_type ts) {
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::seal_command{.timestamp = ts}});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = raft::term_t(1), .idx = idx, .data = std::move(cmd)});
+}
+
+// Writes at timestamp 1 at indexes 1 and 2, a seal at timestamp 2 at index 3, and a
+// write at timestamp 3 at index 4.
+static raft::log_entry_ptr_list make_entries_around_a_seal(const schema_ptr& s) {
+    return {
+        make_write_entry(s, raft::index_t(1), 1, 1),
+        make_write_entry(s, raft::index_t(2), 2, 1),
+        make_seal_entry(raft::index_t(3), 2),
+        make_write_entry(s, raft::index_t(4), 3, 3),
+    };
+}
+
+// Checks, on the shard of the tablet, that once the table is flushed, the data written
+// at timestamps 1 and 3 is cut at a seal with timestamp 2.
+static void check_cut_at_the_seal(replica::database& db, table_id table) {
+    const auto ssts = db.find_column_family(table).get_sstables();
+    for (const auto& sst : *ssts) {
+        const auto& stats = sst->get_stats_metadata();
+        BOOST_REQUIRE(stats.max_timestamp < 2 || stats.min_timestamp > 2);
+    }
+    BOOST_REQUIRE_EQUAL(ssts->size(), 2);
+}
+
+// Replays writes at timestamp 1 at indexes 1 and 2 and at timestamp 3 at index 4,
+// with a seal at index 3 and timestamp 2 recorded only in the group's row, by the
+// mutation `record` builds, and checks that the data is cut at the seal.
+static future<> check_replay_cuts_at_a_seal_of_the_row(
+        std::function<mutation(raft::group_id, const service::strong_consistency::raft_seal&)> record) {
+    return do_with_cql_env_thread([record = std::move(record)] (cql_test_env& env) {
+        env.get_storage_service().local().set_tablet_balancing_enabled(false).get();
+        env.execute_cql("CREATE TABLE ks.tbl (pk int PRIMARY KEY, c int) "
+                "WITH compaction = {'class': 'NullCompactionStrategy'}").get();
+        const auto table = env.local_db().find_schema("ks", "tbl")->id();
+
+        // The table finds the data a seal cuts by the raft group of its tablet, so the
+        // test replays entries of that group.
+        const auto tm = env.local_token_metadata_ptr();
+        const auto& tmap = tm->tablets().get_tablet_map(table);
+        const auto replica = tmap.get_tablet_info(locator::tablet_id(0)).replicas.front();
+        const auto gid = tmap.get_tablet_raft_info(locator::tablet_id(0)).group_id;
+
+        env.db().invoke_on(replica.shard, [&env, &record, table, gid] (replica::database& db) {
+            return seastar::async([&env, &record, &db, table, gid] {
+                service::strong_consistency::raft_groups_storage::store_descriptor(
+                        env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
+                        raft::configuration{}).get();
+                const auto seal = record(gid, {.idx = raft::index_t(3), .ts = 2});
+                db.apply_in_memory(seal, seal.schema()->table(), db::rp_handle(), db::no_timeout).get();
+                // No seal entry, so that only the row tells replay where to cut.
+                auto entries = make_entries_around_a_seal(db.find_schema(table));
+                entries[2] = make_dummy_entry(raft::term_t(1), raft::index_t(3));
+
+                auto buffer = make_replay_buffer(env);
+                replay_batch(buffer, gid, raft::index_t(0), entries);
+                // Its header commits the entries above.
+                replay_batch(buffer, gid, raft::index_t(4), {make_dummy_entry(raft::term_t(1), raft::index_t(5))});
+                finalize(buffer);
+
+                replica::database::flush_table_on_all_shards(env.db(), table).get();
+                check_cut_at_the_seal(db, table);
+            });
+        }).get();
+    }, sc_replay_config_with_sc_tables());
+}
+
+// Test that replay cuts the tablet's data at a seal of the group's row.
+SEASTAR_TEST_CASE(test_replay_cuts_the_tablet_at_a_seal_of_the_row) {
+    return check_replay_cuts_at_a_seal_of_the_row([] (raft::group_id gid, const service::strong_consistency::raft_seal& seal) {
+        return service::strong_consistency::make_seals_mutation(gid, this_shard_id(), std::span(&seal, 1));
+    });
+}
+
+// Test that replay cuts the tablet's data at the promoted seal of the group's row.
+SEASTAR_TEST_CASE(test_replay_cuts_the_tablet_at_the_promoted_seal_of_the_row) {
+    return check_replay_cuts_at_a_seal_of_the_row([] (raft::group_id gid, const service::strong_consistency::raft_seal& seal) {
+        return service::strong_consistency::make_promote_seal_mutation(gid, this_shard_id(), seal, {});
+    });
+}
+
+// Checks, on the shard of the tablet, that the group's row holds just the seal at
+// index 3 with timestamp 2.
+static void check_seal_in_the_row(cql_test_env& env, raft::group_id gid) {
+    const auto rows = env.local_qp().execute_internal(
+            format("SELECT seals FROM system.{} WHERE shard = ? AND group_id = ?", db::system_keyspace::RAFT_GROUPS),
+            {int16_t(this_shard_id()), gid.id}, cql3::query_processor::cache_internal::no).get();
+    BOOST_REQUIRE(!rows->empty());
+    const auto seals = rows->one().get_map<int64_t, int64_t>("seals");
+    BOOST_REQUIRE(seals == (std::unordered_map<int64_t, int64_t>{{3, 2}}));
+}
+
+// Test that applying a seal cuts the tablet's data at the seal and records the seal.
+SEASTAR_TEST_CASE(test_apply_cuts_the_tablet_at_a_seal) {
+    return do_with_cql_env([] (cql_test_env& env) -> future<> {
+        co_await env.get_storage_service().local().set_tablet_balancing_enabled(false);
+        co_await env.execute_cql("CREATE TABLE ks.tbl (pk int PRIMARY KEY, c int) "
+                "WITH compaction = {'class': 'NullCompactionStrategy'}");
+
+        const auto table = env.local_db().find_schema("ks", "tbl")->id();
+        const auto replicas = env.local_token_metadata_ptr()->tablets()
+                .get_tablet_map(table)
+                .get_tablet_info(locator::tablet_id(0))
+                .replicas;
+        BOOST_REQUIRE_EQUAL(replicas.size(), 1);
+
+        // The table finds the data a seal cuts by the raft group of its tablet. That group
+        // stays idle: the test applies the entries through a state machine of its own.
+        const auto gid = env.local_token_metadata_ptr()->tablets()
+                .get_tablet_map(table)
+                .get_tablet_raft_info(locator::tablet_id(0))
+                .group_id;
+
+        co_await env.db().invoke_on(replicas.front().shard, [&env, table, gid] (replica::database& db) {
+            return seastar::async([&env, &db, table, gid] {
+                const auto entries = make_entries_around_a_seal(db.find_schema(table));
+                service::strong_consistency::raft_groups_storage storage(
+                        env.qp().local(), db, gid, raft::server_id::create_random_id(),
+                        this_shard_id(), *db.commitlog(), table,
+                        service::strong_consistency::recovered_raft_log{});
+                auto stop_storage = defer([&] noexcept { storage.abort().get(); });
+                storage.store_log_entries(entries).get();
+
+                service::strong_consistency::raft_resize_tracker resize_tracker;
+                auto state_machine = service::strong_consistency::make_state_machine(
+                        table, gid, db,
+                        env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        make_lw_shared<service::strong_consistency::state_machine_stats>());
+                auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
+
+                state_machine->apply(entries).get();
+                BOOST_REQUIRE(storage.seals() == (std::vector<service::strong_consistency::raft_seal>{
+                        {.idx = raft::index_t(3), .ts = 2}}));
+
+                replica::database::flush_table_on_all_shards(env.db(), table).get();
+                check_cut_at_the_seal(db, table);
+                check_seal_in_the_row(env, gid);
+            });
+        });
+    }, sc_replay_config_with_sc_tables());
+}
+
+// Test that replay cuts the tablet's data at a committed seal and records the seal,
+// as applying it does.
+SEASTAR_TEST_CASE(test_replay_cuts_the_tablet_at_a_seal) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.get_storage_service().local().set_tablet_balancing_enabled(false).get();
+        env.execute_cql("CREATE TABLE ks.tbl (pk int PRIMARY KEY, c int) "
+                "WITH compaction = {'class': 'NullCompactionStrategy'}").get();
+        const auto table = env.local_db().find_schema("ks", "tbl")->id();
+
+        // The table finds the data a seal cuts by the raft group of its tablet, so the
+        // test replays entries of that group.
+        const auto tm = env.local_token_metadata_ptr();
+        const auto& tmap = tm->tablets().get_tablet_map(table);
+        const auto replica = tmap.get_tablet_info(locator::tablet_id(0)).replicas.front();
+        const auto gid = tmap.get_tablet_raft_info(locator::tablet_id(0)).group_id;
+
+        env.db().invoke_on(replica.shard, [&env, table, gid] (replica::database& db) {
+            return seastar::async([&env, &db, table, gid] {
+                service::strong_consistency::raft_groups_storage::store_descriptor(
+                        env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
+                        raft::configuration{}).get();
+                const auto entries = make_entries_around_a_seal(db.find_schema(table));
+
+                auto buffer = make_replay_buffer(env);
+                replay_batch(buffer, gid, raft::index_t(0), entries);
+                // Its header commits the entries above.
+                replay_batch(buffer, gid, raft::index_t(4), {make_dummy_entry(raft::term_t(1), raft::index_t(5))});
+                finalize(buffer);
+
+                replica::database::flush_table_on_all_shards(env.db(), table).get();
+                check_cut_at_the_seal(db, table);
+                check_seal_in_the_row(env, gid);
+            });
+        }).get();
+    }, sc_replay_config_with_sc_tables());
+}
+
+// Test that replay cuts the tablet's data at a seal which ends the log: no entry
+// follows it, so the cut is made when replay finishes, before the data written after it.
+SEASTAR_TEST_CASE(test_replay_cuts_the_tablet_at_a_seal_ending_the_log) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.get_storage_service().local().set_tablet_balancing_enabled(false).get();
+        env.execute_cql("CREATE TABLE ks.tbl (pk int PRIMARY KEY, c int) "
+                "WITH compaction = {'class': 'NullCompactionStrategy'}").get();
+        const auto table = env.local_db().find_schema("ks", "tbl")->id();
+
+        // The table finds the data a seal cuts by the raft group of its tablet, so the
+        // test replays entries of that group.
+        const auto tm = env.local_token_metadata_ptr();
+        const auto& tmap = tm->tablets().get_tablet_map(table);
+        const auto replica = tmap.get_tablet_info(locator::tablet_id(0)).replicas.front();
+        const auto gid = tmap.get_tablet_raft_info(locator::tablet_id(0)).group_id;
+
+        env.db().invoke_on(replica.shard, [&env, table, gid] (replica::database& db) {
+            return seastar::async([&env, &db, table, gid] {
+                service::strong_consistency::raft_groups_storage::store_descriptor(
+                        env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
+                        raft::configuration{}).get();
+                auto entries = make_entries_around_a_seal(db.find_schema(table));
+                entries.pop_back();
+
+                auto buffer = make_replay_buffer(env);
+                replay_batch(buffer, gid, raft::index_t(0), entries);
+                // Its header commits the seal. The entry itself stays uncommitted.
+                replay_batch(buffer, gid, raft::index_t(3), {make_dummy_entry(raft::term_t(1), raft::index_t(4))});
+                finalize(buffer);
+
+                const auto s = db.find_schema(table);
+                mutation m(s, partition_key::from_singular(*s, 3));
+                m.set_cell(clustering_key::make_empty(), "c", data_value(3), 3);
+                db.apply(s, freeze(m), tracing::trace_state_ptr(), db::commitlog::force_sync::no, db::no_timeout).get();
+
+                replica::database::flush_table_on_all_shards(env.db(), table).get();
+                check_cut_at_the_seal(db, table);
+                check_seal_in_the_row(env, gid);
+            });
+        }).get();
+    }, sc_replay_config_with_sc_tables());
+}
+
+static raft::log_entry_ptr make_promote_entry(raft::index_t idx, raft::index_t seal_idx) {
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::promote_command{.seal_idx = seal_idx}});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = raft::term_t(1), .idx = idx, .data = std::move(cmd)});
+}
+
+// make_entries_around_a_seal(), then a seal at timestamp 4 at index 5, and the promotion
+// of the seal at index 3 at index 6 and again at index 7.
+static raft::log_entry_ptr_list make_entries_around_a_promote(const schema_ptr& s) {
+    auto entries = make_entries_around_a_seal(s);
+    entries.push_back(make_seal_entry(raft::index_t(5), 4));
+    entries.push_back(make_promote_entry(raft::index_t(6), raft::index_t(3)));
+    entries.push_back(make_promote_entry(raft::index_t(7), raft::index_t(3)));
+    return entries;
+}
+
+// Checks, on the shard of the tablet, that the group's row holds the seal at index 5
+// as the only pending one and the seal at index 3 as the promoted one.
+static void check_promote_in_the_row(cql_test_env& env, raft::group_id gid) {
+    const auto row = service::strong_consistency::raft_groups_storage::load_descriptor(
+            env.local_qp(), gid, this_shard_id()).get();
+    BOOST_REQUIRE(row->ledger.seals() == (std::vector<service::strong_consistency::raft_seal>{
+            {.idx = raft::index_t(5), .ts = 4}}));
+    BOOST_REQUIRE(row->ledger.promoted_seal() == (service::strong_consistency::raft_seal{.idx = raft::index_t(3), .ts = 2}));
+}
+
+// Test that applying a promote makes its seal the promoted one, drops it from the
+// pending seals, and that promoting it again changes nothing.
+SEASTAR_TEST_CASE(test_apply_promotes_a_seal) {
+    auto db_cfg_ptr = make_shared<db::config>();
+    db_cfg_ptr->experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES});
+
+    return do_with_cql_env([] (cql_test_env& env) -> future<> {
+        co_await env.get_storage_service().local().set_tablet_balancing_enabled(false);
+        co_await env.execute_cql("CREATE KEYSPACE test_ks WITH replication = {'class': 'NetworkTopologyStrategy', "
+                "'replication_factor': 1} AND tablets = {'initial': 1} AND consistency = 'global'");
+        co_await env.execute_cql("CREATE TABLE test_ks.tbl (pk int PRIMARY KEY, c int)");
+
+        const auto table = env.local_db().find_schema("test_ks", "tbl")->id();
+        const auto& replicas = env.local_token_metadata_ptr()->tablets()
+                .get_tablet_map(table)
+                .get_tablet_info(locator::tablet_id(0))
+                .replicas;
+        BOOST_REQUIRE_EQUAL(replicas.size(), 1);
+
+        co_await env.db().invoke_on(replicas.front().shard, [&env, table] (replica::database& db) {
+            return seastar::async([&env, &db, table] {
+                const auto entries = make_entries_around_a_promote(db.find_schema(table));
+                const auto gid = make_group_id();
+                service::strong_consistency::raft_groups_storage storage(
+                        env.qp().local(), db, gid, raft::server_id::create_random_id(),
+                        this_shard_id(), *db.commitlog(), table,
+                        service::strong_consistency::recovered_raft_log{});
+                auto stop_storage = defer([&] noexcept { storage.abort().get(); });
+                // check_promote_in_the_row() reads the row as a bootstrapped group's.
+                storage.bootstrap(raft::configuration{}, false).get();
+                storage.store_log_entries(entries).get();
+
+                service::strong_consistency::raft_resize_tracker resize_tracker;
+                auto state_machine = service::strong_consistency::make_state_machine(
+                        table, gid, db,
+                        env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        make_lw_shared<service::strong_consistency::state_machine_stats>());
+                auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
+
+                state_machine->apply(entries).get();
+                BOOST_REQUIRE(storage.seals() == (std::vector<service::strong_consistency::raft_seal>{
+                        {.idx = raft::index_t(5), .ts = 4}}));
+                BOOST_REQUIRE(storage.promoted_seal() == (service::strong_consistency::raft_seal{.idx = raft::index_t(3), .ts = 2}));
+                check_promote_in_the_row(env, gid);
+            });
+        });
+    }, std::move(db_cfg_ptr));
+}
+
+// Replays `entries` up to `commit_idx` for a group whose row has the floor at `floor`
+// and holds `row_seals`, and checks that the row ends up as check_promote_in_the_row()
+// expects.
+static future<> check_replay_promotes(raft::index_t floor, std::vector<service::strong_consistency::raft_seal> row_seals,
+        raft::index_t commit_idx, std::function<raft::log_entry_ptr_list(const schema_ptr&)> make_entries) {
+    return do_with_cql_env_thread([=] (cql_test_env& env) {
+        env.get_storage_service().local().set_tablet_balancing_enabled(false).get();
+        env.execute_cql("CREATE TABLE ks.tbl (pk int PRIMARY KEY, c int)").get();
+        const auto table = env.local_db().find_schema("ks", "tbl")->id();
+
+        // Replay acts only on the groups of strongly consistent tablets, so give the
+        // table's only tablet a group, on the replica it already has.
+        const auto tm = env.local_token_metadata_ptr();
+        const auto& tmap = tm->tablets().get_tablet_map(table);
+        const auto original = tmap.clone_gently().get();
+        const auto replica = tmap.get_tablet_info(locator::tablet_id(0)).replicas.front();
+        const auto gid = make_group_id();
+        set_sc_tablet_metadata(env, table, gid, locator::tablet_replica_set{replica}).get();
+
+        env.db().invoke_on(replica.shard, [&] (replica::database& db) {
+            return seastar::async([&] {
+                service::strong_consistency::raft_groups_storage::store_descriptor(
+                        env.local_qp(), gid, this_shard_id(), floor, floor == raft::index_t(0) ? raft::term_t(0) : raft::term_t(1),
+                        raft::configuration{}).get();
+                const auto m = service::strong_consistency::make_seals_mutation(gid, this_shard_id(), row_seals);
+                db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout).get();
+                const auto entries = make_entries(db.find_schema(table));
+
+                auto buffer = make_replay_buffer(env);
+                replay_batch(buffer, gid, floor, entries);
+                // Its header commits the entries above.
+                replay_batch(buffer, gid, commit_idx, {make_dummy_entry(raft::term_t(1), commit_idx + raft::index_t(1))});
+                finalize(buffer);
+
+                check_promote_in_the_row(env, gid);
+            });
+        }).get();
+
+        locator::shared_token_metadata::mutate_on_all_shards(env.shared_token_metadata(),
+                [table, &original] (locator::token_metadata& tm) -> future<> {
+            locator::tablet_metadata tmeta = co_await tm.tablets().copy();
+            tmeta.set_tablet_map(table, co_await original.clone_gently());
+            tm.set_tablets(std::move(tmeta));
+        }).get();
+    }, sc_replay_config());
+}
+
+// Test that replay records a committed promote in the group's row, as applying it does.
+SEASTAR_TEST_CASE(test_replay_promotes_a_seal) {
+    return check_replay_promotes(raft::index_t(0), {}, raft::index_t(7), make_entries_around_a_promote);
+}
+
+// Test that replay promotes a seal known only from the group's row.
+SEASTAR_TEST_CASE(test_replay_promotes_a_seal_of_the_row) {
+    return check_replay_promotes(raft::index_t(5),
+            {{.idx = raft::index_t(3), .ts = 2}, {.idx = raft::index_t(5), .ts = 4}},
+            raft::index_t(6), [] (const schema_ptr&) {
+        return raft::log_entry_ptr_list{make_promote_entry(raft::index_t(6), raft::index_t(3))};
+    });
 }
 
 BOOST_AUTO_TEST_SUITE_END()

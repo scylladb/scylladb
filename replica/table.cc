@@ -569,6 +569,14 @@ api::timestamp_type table::min_memtable_timestamp() const {
         | std::views::transform(std::mem_fn(&storage_group::min_memtable_timestamp)));
 }
 
+api::timestamp_type table::get_max_timestamp() const {
+    auto max_timestamp = api::missing_timestamp;
+    for_each_compaction_group([&] (const compaction_group& cg) {
+        max_timestamp = std::max({max_timestamp, cg.max_seen_timestamp(), cg.max_memtable_timestamp()});
+    });
+    return max_timestamp;
+}
+
 api::timestamp_type table::min_memtable_live_timestamp() const {
     return std::ranges::min(storage_groups() | std::views::values
         | std::views::transform(std::mem_fn(&storage_group::min_memtable_live_timestamp)));
@@ -845,6 +853,9 @@ public:
     compaction_group& compaction_group_for_token(dht::token token) const override {
         return get_compaction_group();
     }
+    std::optional<raft_group_extent> find_raft_group(raft::group_id) const override {
+        return std::nullopt;
+    }
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_range(dht::token_range tr) const override {
         utils::chunked_vector<storage_group_ptr> ret;
         ret.push_back(_single_sg);
@@ -924,6 +935,9 @@ class tablet_storage_group_manager final : public storage_group_manager {
     // potentially causing an ABBA deadlock.
     utils::phased_barrier _merge_fiber_barrier;
     std::optional<utils::phased_barrier::operation> _pending_merge_fiber_work;
+    // For a strongly consistent table: the extent of every tablet raft group whose tablets have
+    // storage groups on this shard, the children of a resize in progress included.
+    std::unordered_map<raft::group_id, raft_group_extent> _raft_group_extents;
     // Holds compaction reenabler which disables compaction temporarily during tablet merge
     std::vector<background_merge_guard> _compaction_reenablers_for_merging;
     std::vector<logstor::compaction_reenabler> _compaction_reenablers_for_logstor_merging;
@@ -951,6 +965,10 @@ private:
     // Called when coordinator executes tablet merge.
     void handle_tablet_merge_completion(locator::effective_replication_map_ptr old_erm,
                                         const locator::tablet_map& old_tmap, const locator::tablet_map& new_tmap);
+
+    // Rebuilds _raft_group_extents from _tablet_map and _storage_groups. Called in every step
+    // which changes either of them in a way that affects the extents, so they always agree.
+    void rebuild_raft_group_extents();
 
     // When merge completes, compaction groups of sibling tablets are added to same storage
     // group, but they're not merged yet into one, since the merge completion handler happens
@@ -1031,6 +1049,27 @@ private:
         };
     }
 
+    // No sstable spans a seal, so the max timestamp says which seal interval it is in.
+    // A seal's own timestamp is above it: the write right after the seal may leave a
+    // collection tombstone stamped one below its own timestamp.
+    repair_classifier_func make_seal_sstable_classifier_func() const {
+        return [this] (const sstables::shared_sstable& sst, int64_t) {
+            const auto boundaries = _t.seal_boundaries_for(compaction_group_for_sstable(sst).token_range());
+            // Seals unknown, e.g. right after a restart: nothing may be compacted meanwhile.
+            if (!boundaries) {
+                return repair_sstable_classification::repairing;
+            }
+            const auto max_timestamp = sst->get_stats_metadata().max_timestamp;
+            if (max_timestamp < boundaries->promoted) {
+                return repair_sstable_classification::repaired;
+            }
+            if (max_timestamp < boundaries->newest) {
+                return repair_sstable_classification::repairing;
+            }
+            return repair_sstable_classification::unrepaired;
+        };
+    }
+
     // Until a restored tablet is repaired, a tombstone may shadow data held by another replica.
     static bool is_being_restored(const locator::tablet_map& tmap, locator::tablet_id tid) {
         const auto* trinfo = tmap.get_tablet_transition_info(tid);
@@ -1038,7 +1077,8 @@ private:
     }
 
     storage_group_ptr allocate_storage_group(const locator::tablet_map& tmap, locator::tablet_id tid, dht::token_range range) const {
-        auto cg = make_lw_shared<compaction_group>(_t, tid.value(), std::move(range), make_repair_sstable_classifier_func());
+        auto classifier = tmap.has_raft_info() ? make_seal_sstable_classifier_func() : make_repair_sstable_classifier_func();
+        auto cg = make_lw_shared<compaction_group>(_t, tid.value(), std::move(range), std::move(classifier));
         // Also on a restart, before any update_effective_replication_map() sweep.
         cg->set_tombstone_gc_enabled(!is_being_restored(tmap, tid));
         auto sg = make_lw_shared<storage_group>(std::move(cg));
@@ -1071,6 +1111,7 @@ public:
             ret[tid.value()] = allocate_storage_group(tmap, tid, std::move(range));
         }
         _storage_groups = std::move(ret);
+        rebuild_raft_group_extents();
     }
 
     future<> stop() override {
@@ -1084,6 +1125,7 @@ public:
                                           noncopyable_function<void()> refresh_mutation_source) override;
 
     compaction_group& compaction_group_for_token(dht::token token) const override;
+    std::optional<raft_group_extent> find_raft_group(raft::group_id) const override;
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_range(dht::token_range tr) const override;
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_ranges(noncopyable_function<std::optional<dht::token_range>()> next_token_range) const override;
     compaction_group& compaction_group_for_key(partition_key_view key, const schema_ptr& s) const override;
@@ -1225,6 +1267,10 @@ utils::small_vector<compaction_group_ptr, 3> storage_group::split_unready_groups
     cgs.push_back(_main_cg);
     std::copy(_merging_groups.begin(), _merging_groups.end(), std::back_inserter(cgs));
     return cgs;
+}
+
+compaction_group_ptr storage_group::split_ready_group(locator::tablet_range_side side) const {
+    return splitting_mode() ? _split_ready_groups[to_idx(side)] : nullptr;
 }
 
 bool storage_group::split_unready_groups_are_empty() const {
@@ -1672,6 +1718,55 @@ compaction_group& tablet_storage_group_manager::compaction_group_for_token(dht::
 
 compaction_group& table::compaction_group_for_token(dht::token token) const {
     return _sg_manager->compaction_group_for_token(token);
+}
+
+void tablet_storage_group_manager::rebuild_raft_group_extents() {
+    _raft_group_extents.clear();
+    const auto& tmap = tablet_map();
+    if (!tmap.has_raft_info()) {
+        return;
+    }
+    // A raft group has one extent, so no group is inserted twice.
+    const auto insert = [&] (raft::group_id gid, locator::tablet_id tid, raft_group_extent::kind covers) {
+        const auto [it, inserted] = _raft_group_extents.emplace(gid, raft_group_extent{tid, covers});
+        if (!inserted) {
+            on_internal_error(tlogger, format("Table {}.{}: raft group {} is named by tablet {} and by tablet {}",
+                    schema()->ks_name(), schema()->cf_name(), gid, it->second.tablet, tid));
+        }
+    };
+    using kind = raft_group_extent::kind;
+    for (const auto id : _storage_groups | std::views::keys) {
+        const auto tid = locator::tablet_id(id);
+        insert(tmap.get_tablet_raft_info(tid).group_id, tid, kind::whole);
+        if (!tmap.has_raft_resize_info(tid)) {
+            continue;
+        }
+        // The children of the resize which replaces the group of this tablet. They run before
+        // the tablet map names them as the groups of tablets of their own.
+        const auto& children = tmap.get_raft_resize_info(tid).new_gids;
+        if (tmap.resize_decision().is_split() && children.size() == 2) {
+            insert(children[0], tid, kind::split_left);
+            insert(children[1], tid, kind::split_right);
+        } else if (tmap.resize_decision().is_merge() && children.size() == 1) {
+            // Both tablets of the pair name the same child. Its extent is named by the left one.
+            const auto [left, right] = tmap.sibling_tablets(tid);
+            if (!right) {
+                on_internal_error(tlogger, format("Tablet {} of table {}.{} is being merged into raft group {}, but it has no sibling",
+                        tid, schema()->ks_name(), schema()->cf_name(), children[0]));
+            }
+            if (tid == left) {
+                insert(children[0], tid, kind::merge_pair);
+            }
+        } else {
+            on_internal_error(tlogger, format("Tablet {} of table {}.{} is being resized by a {} into {} raft groups",
+                    tid, schema()->ks_name(), schema()->cf_name(), tmap.resize_decision().type_name(), children.size()));
+        }
+    }
+}
+
+std::optional<raft_group_extent> tablet_storage_group_manager::find_raft_group(raft::group_id gid) const {
+    const auto it = _raft_group_extents.find(gid);
+    return it == _raft_group_extents.end() ? std::nullopt : std::optional(it->second);
 }
 
 utils::chunked_vector<storage_group_ptr> tablet_storage_group_manager::storage_groups_for_token_range(dht::token_range tr) const {
@@ -2270,6 +2365,80 @@ public:
     }
 };
 
+future<> table::with_flush_retry(std::function<future<>()> func) {
+    auto r = exponential_backoff_retry(100ms, 10s);
+    // Try flushing for around half an hour (30 minutes every 10 seconds)
+    int default_retries = 30 * 60 / 10;
+    int allowed_retries = default_retries;
+
+    for (;;) {
+        std::exception_ptr ex;
+        try {
+            co_return co_await func();
+        } catch (...) {
+            ex = std::current_exception();
+            _config.cf_stats->failed_memtables_flushes_count++;
+
+            auto should_retry = [](auto* ep) {
+                int ec = ep->code().value();
+                return ec == ENOSPC || ec == EDQUOT || ec == EPERM || ec == EACCES;
+            };
+            if (try_catch<std::bad_alloc>(ex)) {
+                // There is a chance something else will free the memory, so we can try again
+                allowed_retries--;
+            } else if (auto ep = try_catch<std::system_error>(ex)) {
+                allowed_retries = should_retry(ep) ? default_retries : 0;
+            } else if (auto ep = try_catch<storage_io_error>(ex)) {
+                allowed_retries = should_retry(ep) ? default_retries : 0;
+            } else if (try_catch<db::extension_storage_exception>(ex)) {
+                allowed_retries = default_retries;
+            } else {
+                allowed_retries = 0;
+            }
+
+            if (allowed_retries <= 0) {
+                // At this point we don't know what has happened and it's better to potentially
+                // take the node down and rely on commitlog to replay.
+                //
+                // FIXME: enter maintenance mode when available.
+                // since replaying the commitlog with a corrupt mutation
+                // may end up in an infinite crash loop.
+                tlogger.error("Memtable flush failed due to: {}. Aborting, at {}", ex, current_backtrace());
+                std::abort();
+            }
+        }
+        if (_async_gate.is_closed()) {
+            tlogger.warn("Memtable flush failed due to: {}. Dropped due to shutdown", ex);
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+        tlogger.warn("Memtable flush failed due to: {}. Will retry in {}ms", ex, r.sleep_time().count());
+        co_await r.retry();
+    }
+}
+
+size_t table::account_memtable_switch(memtable& old) noexcept {
+    _highest_flushed_rp = std::max(_highest_flushed_rp, old.replay_position());
+    _stats.memtable_switch_count++;
+    // This will set evictable occupancy of the old memtable region to zero, so that
+    // this region is considered last for flushing by dirty_memory_manager::flush_when_needed().
+    // If we don't do that, the flusher may keep picking up this memtable list for flushing after
+    // the permit is released even though there is not much to flush in the active memtable of this list.
+    old.region().ground_evictable_occupancy();
+    return old.occupancy().total_space();
+}
+
+void table::add_pending_flush(size_t memtable_size) noexcept {
+    _stats.pending_flushes++;
+    _config.cf_stats->pending_memtables_flushes_count++;
+    _config.cf_stats->pending_memtables_flushes_bytes += memtable_size;
+}
+
+void table::remove_pending_flush(size_t memtable_size) noexcept {
+    _stats.pending_flushes--;
+    _config.cf_stats->pending_memtables_flushes_count--;
+    _config.cf_stats->pending_memtables_flushes_bytes -= memtable_size;
+}
+
 // The function never fails.
 // It either succeeds eventually after retrying or aborts.
 future<>
@@ -2291,104 +2460,47 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
 
     // An optional, so that it can be released before waiting for earlier flushes (see below)
     auto permit = std::make_optional(std::move(flush_permit));
-    auto r = exponential_backoff_retry(100ms, 10s);
-    // Try flushing for around half an hour (30 minutes every 10 seconds)
-    int default_retries = 30 * 60 / 10;
-    int allowed_retries = default_retries;
     std::optional<utils::phased_barrier::operation> op;
     size_t memtable_size;
     future<> previous_flush = make_ready_future<>();
+    bool rotated = false;
 
-    auto with_retry = [&] (std::function<future<>()> func) -> future<> {
-        for (;;) {
-            std::exception_ptr ex;
-            try {
-                co_return co_await func();
-            } catch (...) {
-                ex = std::current_exception();
-                _config.cf_stats->failed_memtables_flushes_count++;
-
-                auto should_retry = [](auto* ep) {
-                    int ec = ep->code().value();
-                    return ec == ENOSPC || ec == EDQUOT || ec == EPERM || ec == EACCES;
-                };
-                if (try_catch<std::bad_alloc>(ex)) {
-                    // There is a chance something else will free the memory, so we can try again
-                    allowed_retries--;
-                } else if (auto ep = try_catch<std::system_error>(ex)) {
-                    allowed_retries = should_retry(ep) ? default_retries : 0;
-                } else if (auto ep = try_catch<storage_io_error>(ex)) {
-                    allowed_retries = should_retry(ep) ? default_retries : 0;
-                } else if (try_catch<db::extension_storage_exception>(ex)) {
-                    allowed_retries = default_retries;
-                } else {
-                    allowed_retries = 0;
-                }
-
-                if (allowed_retries <= 0) {
-                    // At this point we don't know what has happened and it's better to potentially
-                    // take the node down and rely on commitlog to replay.
-                    //
-                    // FIXME: enter maintenance mode when available.
-                    // since replaying the commitlog with a corrupt mutation
-                    // may end up in an infinite crash loop.
-                    tlogger.error("Memtable flush failed due to: {}. Aborting, at {}", ex, current_backtrace());
-                    std::abort();
-                }
-            }
-            if (_async_gate.is_closed()) {
-                tlogger.warn("Memtable flush failed due to: {}. Dropped due to shutdown", ex);
-                co_await std::move(previous_flush);
-                co_await coroutine::return_exception_ptr(std::move(ex));
-            }
-            tlogger.warn("Memtable flush failed due to: {}. Will retry in {}ms", ex, r.sleep_time().count());
-            co_await r.retry();
-        }
-    };
-
-    co_await with_retry([&] {
+    co_await with_flush_retry([&] {
         tlogger.debug("seal_active_memtable: adding memtable");
         utils::get_local_injector().inject("table_seal_active_memtable_add_memtable", []() {
             throw std::bad_alloc();
         });
 
-        cg.memtables()->add_memtable();
-        _highest_flushed_rp = std::max(_highest_flushed_rp, old->replay_position());
-
-        // no exceptions allowed (nor expected) from this point on
-        _stats.memtable_switch_count++;
-        [&] () noexcept {
-            // This will set evictable occupancy of the old memtable region to zero, so that
-            // this region is considered last for flushing by dirty_memory_manager::flush_when_needed().
-            // If we don't do that, the flusher may keep picking up this memtable list for flushing after
-            // the permit is released even though there is not much to flush in the active memtable of this list.
-            old->region().ground_evictable_occupancy();
-            memtable_size = old->occupancy().total_space();
-        }();
-        return make_ready_future<>();
-    });
-
-    co_await with_retry([&] {
-        previous_flush = _flush_barrier.advance_and_await();
+        // While a failed attempt waits to be retried, rotate_memtables() may switch
+        // the memtable, and then it flushes the memtable itself.
+        if (cg.memtables()->back() != old) {
+            rotated = true;
+            return make_ready_future<>();
+        }
         utils::get_local_injector().inject("table_seal_active_memtable_start_op", []() {
             throw std::bad_alloc();
         });
-        op = _flush_barrier.start();
+        cg.memtables()->add_memtable();
 
         // no exceptions allowed (nor expected) from this point on
-        _stats.pending_flushes++;
-        _config.cf_stats->pending_memtables_flushes_count++;
-        _config.cf_stats->pending_memtables_flushes_bytes += memtable_size;
+        // Joined in the step of the switch, so that the flush order is the switch order:
+        // a rotation may switch the memtable in a yield between steps.
+        previous_flush = _flush_barrier.advance_and_await();
+        op = _flush_barrier.start();
+        memtable_size = account_memtable_switch(*old);
+        add_pending_flush(memtable_size);
         return make_ready_future<>();
     });
+    if (rotated) {
+        permit.reset();
+        co_return co_await _flush_barrier.advance_and_await();
+    }
 
     auto undo_stats = std::make_optional(deferred_action([this, memtable_size] () noexcept {
-        _stats.pending_flushes--;
-        _config.cf_stats->pending_memtables_flushes_count--;
-        _config.cf_stats->pending_memtables_flushes_bytes -= memtable_size;
+        remove_pending_flush(memtable_size);
     }));
 
-    co_await with_retry([&] () -> future<> {
+    auto written = co_await coroutine::as_future(with_flush_retry([&] () -> future<> {
         if (!cg.async_gate().is_closed()) {
             // Computing the next compaction of the group may take a while,
             // so do it in the memtable scheduling group, like the flush itself.
@@ -2420,7 +2532,13 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
         co_await this->try_flush_memtable_to_sstable(cg, old, std::move(write_permit));
         // signal a memtable was sealed
         utils::get_local_injector().receive_message("table_seal_post_flush_waiters");
-    });
+    }));
+    if (written.failed()) {
+        // An earlier rotated flush may still be waiting for a permit.
+        permit.reset();
+        co_await std::move(previous_flush);
+        co_await coroutine::return_exception_ptr(written.get_exception());
+    }
 
     undo_stats.reset();
 
@@ -2444,6 +2562,131 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
 
     // FIXME: release commit log
     // FIXME: provide back-pressure to upper layers
+}
+
+std::optional<seal_boundaries> table::seal_boundaries_for(const dht::token_range& range) const {
+    if (!_seal_boundaries_provider) {
+        return std::nullopt;
+    }
+    const auto& tmap = _erm->get_token_metadata().tablets().get_tablet_map(_schema->id());
+    // The range is a tablet's, or a part of one during a split; the map names the parent
+    // until the split is finalized.
+    const auto tid = tmap.get_tablet_id(range.end() ? range.end()->value() : dht::maximum_token());
+    const auto boundaries = _seal_boundaries_provider(tmap.get_tablet_raft_info(tid).group_id);
+    if (!boundaries || !tmap.has_raft_resize_info(tid)) {
+        return boundaries;
+    }
+    // During a resize the children's writes land in the parent's storage, and the children
+    // seal them. The promoted seal stays the parent's: a child is promoted only once the map
+    // names it, and the children's writes are all above the parent's seals. The newest seal
+    // is the newest of the three groups, so nothing is ever merged across a child's seal.
+    auto combined = *boundaries;
+    for (const auto child : tmap.get_raft_resize_info(tid).new_gids) {
+        const auto child_boundaries = _seal_boundaries_provider(child);
+        if (!child_boundaries) {
+            return std::nullopt;
+        }
+        combined.newest = std::max(combined.newest, child_boundaries->newest);
+    }
+    return combined;
+}
+
+utils::chunked_vector<storage_group_ptr> table::storage_groups_for_raft_group(raft::group_id gid) const {
+    utils::chunked_vector<storage_group_ptr> ret;
+    if (const auto extent = _sg_manager->find_raft_group(gid)) {
+        ret.push_back(storage_groups().at(extent->tablet.value()));
+        if (extent->covers == raft_group_extent::kind::merge_pair) {
+            ret.push_back(storage_groups().at(extent->tablet.value() + 1));
+        }
+    }
+    return ret;
+}
+
+void table::rotate_memtables(raft::group_id gid) {
+    rotate_memtables(storage_groups_for_raft_group(gid));
+}
+
+void table::rotate_memtables(const utils::chunked_vector<storage_group_ptr>& sgs) {
+    struct rotation {
+        compaction_group_ptr cg;
+        gate::holder flush_gate_holder;
+        shared_memtable new_memtable;
+    };
+    utils::small_vector<rotation, 3> rotations;
+    for (const auto& sg : sgs) {
+        for (auto& cg : sg->compaction_groups_immediate()) {
+            if (cg->memtables()->back()->empty()) {
+                continue;
+            }
+            // A group whose flush gate is closed is being stopped, and its stop() has
+            // already flushed it.
+            auto flush_gate_holder = cg->flush_gate().try_hold();
+            if (!flush_gate_holder) {
+                continue;
+            }
+            rotations.push_back(rotation{cg, std::move(*flush_gate_holder), cg->memtables()->prepare_memtable()});
+        }
+    }
+
+    // no exceptions allowed (nor expected) from this point on
+    [&] () noexcept {
+        for (auto& [cg, flush_gate_holder, new_memtable] : rotations) {
+            auto old = cg->memtables()->back();
+            cg->_lowest_rp = db::replay_position::max;
+            cg->memtables()->add_memtable(std::move(new_memtable));
+            // Joins the flush order at the switch like seal_active_memtable(); the permit
+            // comes later. _flush_barrier is never closed, so start() doesn't throw.
+            auto previous_flush = _flush_barrier.advance_and_await();
+            // Not waited for: it is noexcept, the group's stop() waits for it through the
+            // flush gate, and the next flush of the table through _flush_barrier.
+            (void)flush_rotated_memtable(*cg, std::move(flush_gate_holder), std::move(old), std::move(previous_flush), _flush_barrier.start());
+        }
+    }();
+}
+
+future<> table::flush_rotated_memtable(compaction_group& cg, gate::holder flush_gate_holder, lw_shared_ptr<memtable> old,
+        future<> previous_flush, utils::phased_barrier::operation op) noexcept {
+    auto memtable_size = account_memtable_switch(*old);
+    add_pending_flush(memtable_size);
+    auto undo_stats = deferred_action([this, memtable_size] () noexcept {
+        remove_pending_flush(memtable_size);
+    });
+    std::exception_ptr ex;
+    try {
+        co_await utils::get_local_injector().inject("rotated_memtable_flush_wait", utils::wait_for_message(std::chrono::minutes(5)));
+        auto permit = co_await _config.dirty_memory_manager->get_flush_permit();
+        // Truncate and clear() drop memtables without flushing them, while holding all flush
+        // permits. Writing out a memtable which was dropped while its flush waited for a permit
+        // would bring its data back.
+        if (cg.memtables()->contains(old)) {
+            co_await with_flush_retry([&] () -> future<> {
+                if (!permit.has_sstable_write_permit()) {
+                    permit = co_await std::move(permit).reacquire_sstable_write_permit();
+                }
+                co_await try_flush_memtable_to_sstable(cg, old, permit.release_sstable_write_permit());
+            });
+            if (_commitlog) {
+                _commitlog->discard_completed_segments(_schema->id(), old->get_and_discard_rp_set());
+            }
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    if (ex) {
+        // Nothing flushes a memtable left behind but rotated, so like seal_active_memtable(),
+        // give up only on shutdown, and otherwise rely on the commitlog to replay it.
+        if (!_async_gate.is_closed() && !try_catch<gate_closed_exception>(ex)) {
+            tlogger.error("Failed to flush rotated memtable of {}.{}: {}. Aborting, at {}",
+                    _schema->ks_name(), _schema->cf_name(), ex, current_backtrace());
+            std::abort();
+        }
+        tlogger.warn("Failed to flush rotated memtable of {}.{}: {}. Dropped due to shutdown", _schema->ks_name(), _schema->cf_name(), ex);
+    }
+    co_await std::move(previous_flush);
+    if (!ex) {
+        // As in seal_active_memtable(): every memtable sealed before this one is in sstables too.
+        cg._highest_flushed_rp = std::max(cg._highest_flushed_rp, old->replay_position());
+    }
 }
 
 future<>
@@ -3323,6 +3566,14 @@ void table::trigger_compaction() {
     for_each_compaction_group([] (compaction_group& cg) {
         cg.trigger_compaction();
     });
+}
+
+void table::trigger_compaction(raft::group_id gid) {
+    for (const auto& sg : storage_groups_for_raft_group(gid)) {
+        for (auto& cg : sg->compaction_groups_immediate()) {
+            try_trigger_compaction(*cg);
+        }
+    }
 }
 
 void table::trigger_logstor_compaction() {
@@ -4376,6 +4627,15 @@ void tablet_storage_group_manager::handle_tablet_split_completion(const locator:
 
         tlogger.debug("Remapping tablet {} of table {} into new tablets [{}].",
                       id, table_id, fmt::join(std::views::iota(first_new_id, first_new_id+split_size), ", "));
+
+        // Keeps the replaced storage group alive until the operations which hold its gate are done
+        // with it. Cannot wait for them here, since they can be long-running, and old erm is still
+        // held at this point.
+        (void) with_gate(_t.async_gate(), [sg] {
+            return sg->close().handle_exception([sg] (std::exception_ptr ex) {
+                tlogger.warn("Failed to close storage group: {}. Ignored", std::move(ex));
+            });
+        });
     }
 
     _storage_groups = std::move(new_storage_groups);
@@ -4560,6 +4820,7 @@ void tablet_storage_group_manager::update_effective_replication_map(
         .shard = this_shard_id()
     };
     bool tablet_migrating_in = false;
+    bool tablet_migrated_out = false;
     for (auto& transition : new_tablet_map->transitions()) {
         auto tid = transition.first;
         auto transition_info = transition.second;
@@ -4576,6 +4837,7 @@ void tablet_storage_group_manager::update_effective_replication_map(
             auto sg = _storage_groups[tid.value()];
 
             remove_storage_group(tid.value());
+            tablet_migrated_out = true;
 
             (void) with_gate(_t.async_gate(), [sg] {
                 return sg->stop("tablet post-cleanup").then([sg] {});
@@ -4605,6 +4867,14 @@ void tablet_storage_group_manager::update_effective_replication_map(
             cg_ptr->set_counter_id(my_counter_id);
         });
     });
+
+    // Runs for every change of the token metadata, most of which cannot change the extents. The
+    // tablets get new raft groups only when their count changes, and the tablet map names the
+    // children of a resize only while the resize is being finalized.
+    if (tablet_migrating_in || tablet_migrated_out || old_tablet_count != new_tablet_count
+            || old_tablet_map->has_raft_resizes() || new_tablet_map->has_raft_resizes()) {
+        rebuild_raft_group_extents();
+    }
 
     // TODO: possibly use row_cache::invalidate(external_updater) instead on all ranges of new replicas,
     //  as underlying source will be refreshed and external_updater::execute can refresh the sstable set.
@@ -4675,11 +4945,24 @@ void table::update_effective_replication_map(locator::effective_replication_map_
 
 void table::update_tombstone_gc_rf_one() {
     auto& st = _compaction_manager.get_shared_tombstone_gc_state();
-    if (_erm && _erm->get_replication_factor() == 1) {
+    // The raft group of a strongly consistent tablet may have more members than the RF,
+    // e.g. during a migration, so only the promoted seal tells what can be purged.
+    if (_erm && _erm->get_replication_factor() == 1 && !uses_strong_consistency()) {
         st.set_table_rf_one(_schema->id());
     } else {
         st.set_table_rf_n(_schema->id());
     }
+}
+
+void table::update_tablet_repair_time(raft::group_id gid, gc_clock::time_point time) {
+    const auto extent = _sg_manager->find_raft_group(gid);
+    if (!extent || extent->covers != raft_group_extent::kind::whole) {
+        return;
+    }
+    // Unlike a repair, no replay position: raft replay re-applies the committed entries of every
+    // live commitlog segment, flushed or not, so all of them must keep holding gc_before down.
+    _compaction_manager.get_shared_tombstone_gc_state().update_repair_time(_schema->id(),
+            storage_group_for_id(extent->tablet.value()).token_range(), time);
 }
 
 void table::recalculate_tablet_count_stats() {
@@ -5855,17 +6138,44 @@ void table::do_apply(compaction_group& cg, db::rp_handle&& h, Args&&... args) {
     _stats.writes.mark(lc);
 }
 
-std::optional<api::timestamp_type> table::get_max_timestamp_for_token_range(dht::token_range range) const {
-    const auto sgs = storage_groups_for_token_range(std::move(range));
-    if (sgs.empty()) {
-        return std::nullopt;
+api::timestamp_type table::get_max_timestamp_for_tablet(raft::group_id gid) const {
+    const auto extent = _sg_manager->find_raft_group(gid);
+    if (!extent) {
+        on_internal_error(tlogger, format("get_max_timestamp_for_tablet(): {}.{}: this shard holds no data of raft group {}",
+                schema()->ks_name(), schema()->cf_name(), gid));
     }
-    return std::ranges::max(sgs | std::views::transform([](const storage_group_ptr& sg) {
-        return std::ranges::max(sg->compaction_groups_immediate()
-            | std::views::transform([](const compaction_group_ptr& cg_ptr) {
-                return std::max(cg_ptr->max_seen_timestamp(), cg_ptr->max_memtable_timestamp());
-            }));
-    }));
+    const auto& sg = storage_group_for_id(extent->tablet.value());
+    auto max_timestamp = api::missing_timestamp;
+    const auto add = [&] (const compaction_group_ptr& cg) {
+        max_timestamp = std::max({max_timestamp, cg->max_seen_timestamp(), cg->max_memtable_timestamp()});
+    };
+    using kind = raft_group_extent::kind;
+    switch (extent->covers) {
+    case kind::whole:
+        sg.for_each_compaction_group(add);
+        break;
+    case kind::split_left:
+    case kind::split_right: {
+        // The children of a split are recorded in the tablet map when the split starts being
+        // finalized, which needs every replica to have split the table's storage. So the data
+        // of a child is the split-ready group of its half, and no data is left unsplit: that
+        // data would belong to both children.
+        const auto cg = sg.split_ready_group(extent->covers == kind::split_left
+                ? locator::tablet_range_side::left : locator::tablet_range_side::right);
+        if (!cg || !sg.split_unready_groups_are_empty()) {
+            on_internal_error(tlogger, format("{}.{}: raft group {} is a child of the split of tablet {}, but the storage "
+                    "of the tablet is not split on this shard", _schema->ks_name(), _schema->cf_name(), gid, extent->tablet));
+        }
+        add(cg);
+        break;
+    }
+    case kind::merge_pair:
+        sg.for_each_compaction_group(add);
+        // The tablets of a pair being merged are co-located.
+        storage_group_for_id(extent->tablet.value() + 1).for_each_compaction_group(add);
+        break;
+    }
+    return max_timestamp;
 }
 
 // Runs func, which applies a write to the memtable of a compaction group, once
@@ -6482,7 +6792,7 @@ lw_shared_ptr<sstables::sstable_set> compaction_group::make_repaired_sstable_set
     auto set = make_lw_shared<sstables::sstable_set>(make_main_sstable_set());
     auto sstables_repaired_at = get_sstables_repaired_at();
     for (auto& sst : *_main_sstables->all()) {
-        if (repair::is_repaired(sstables_repaired_at, sst)) {
+        if (_repair_sstable_classifier(sst, sstables_repaired_at) == repair_sstable_classification::repaired) {
             set->insert(sst);
         }
     }
@@ -6780,7 +7090,27 @@ future<> table::wait_for_tablet_truncate(const dht::partition_range& range) {
     });
 }
 
-future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
+future<> table::truncate_tablet_locally(database& db, raft::group_id gid) {
+    const auto extent = _sg_manager->find_raft_group(gid);
+    if (!extent) {
+        on_internal_error(tlogger, format("truncate_tablet_locally(): {}.{}: this shard holds no data of raft group {}",
+                schema()->ks_name(), schema()->cf_name(), gid));
+    }
+    // A truncate and the finalization of a resize are separate topology transitions and do not
+    // overlap, and the children of a resize exist only from the start of its finalization. So
+    // the entry of a truncate is appended to the log of a group which serves a tablet. The
+    // finalization which replaces that group later has to wait until every replica has applied
+    // the whole log of the group, so the entry is also applied while the group serves the tablet.
+    if (extent->covers != raft_group_extent::kind::whole) {
+        on_internal_error(tlogger, format("truncate_tablet_locally(): {}.{}: raft group {} is a child of a resize of tablet {} "
+                "which is not finalized", schema()->ks_name(), schema()->cf_name(), gid, extent->tablet));
+    }
+    return truncate_locally(db, extent->tablet);
+}
+
+// Nothing suspends between the caller finding the tablet and the gate of its storage group
+// being held here.
+future<> table::truncate_locally(database& db, locator::tablet_id tid) {
     auto holder = async_gate().hold();
     auto& sg = storage_group_for_id(tid.value());
     auto sg_holder = sg.async_gate().hold();
@@ -6944,6 +7274,7 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
         rebuild_statistics();
     }
 
+    co_await utils::get_local_injector().inject("truncate_tablet_locally_before_clear", utils::wait_for_message(std::chrono::minutes(5)));
     // Safe under a read still using one of these: iterator_reader re-derives its iterators,
     // and invalidate() left the cache with nothing pre-truncate to pair them with. A read
     // bypassing the cache can still see a shadowed value, as on the regular truncate path.

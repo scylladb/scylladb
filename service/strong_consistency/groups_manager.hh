@@ -160,6 +160,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // resets `server` without yielding in between.
     struct raft_group_state : public boost::intrusive::list_base_hook<boost::intrusive::link_mode<boost::intrusive::auto_unlink>> {
         bool has_tablet = false;
+        // Set by update(). A resize child gets its parent's tablet.
+        locator::global_tablet_id tablet{table_id{}, locator::tablet_id(0)};
         lw_shared_ptr<gate> gate = nullptr;
         raft::server* server = nullptr;
         // Of the table of this tablet; expires when the table is dropped.
@@ -186,6 +188,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         std::optional<leader_info> leader_info = std::nullopt;
         condition_variable leader_info_cond = condition_variable();
         future<> leader_info_updater = make_ready_future<>();
+
+        // The seal proposer appends one command at a time, so that the unsealed writes and the
+        // pending seals it decides by are up to date.
+        bool seal_command_in_flight = false;
 
         // Aborts the migration RPC running on the group. The next one aborts it: the
         // coordinator retries a failed attempt on every replica, and the retry supersedes
@@ -219,6 +225,35 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     abort_source _as;
 
     tablet_group_leader_cache _leader_cache;
+
+    // Seals the data of the groups this shard leads, and promotes the seals: a seal is appended
+    // to a group's log once enough has been written since the last one, or the oldest unsealed
+    // write is old enough, while fewer than max_pending_seals wait for their promotion. The
+    // newest seal every replica has applied is promoted.
+    class seal_proposer {
+        groups_manager& _gm;
+        future<> _fiber = make_ready_future<>();
+        condition_variable _seal_due;
+        gate _gate;
+
+        future<> run();
+        // `applied_seal` is set only when it is time to promote.
+        future<> promote_and_seal(raft::group_id gid, raft_group_state& state, std::optional<api::timestamp_type> applied_seal);
+        future<> maybe_seal(raft::group_id gid, raft_group_state& state);
+        // `applied_seal` is the newest seal every replica of the group has applied.
+        future<> maybe_promote(raft::group_id gid, raft_group_state& state, api::timestamp_type applied_seal);
+        // Appends the command and waits until this replica applied it. Logs a failure
+        // instead of throwing.
+        future<> append(raft_server& srv, raft::group_id gid,
+                noncopyable_function<raft_command(api::timestamp_type, raft::term_t)> make_command);
+    public:
+        explicit seal_proposer(groups_manager& gm) : _gm(gm) {}
+        void start();
+        void request_seal() noexcept { _seal_due.signal(); }
+        // The manager's abort source must be requested first.
+        future<> stop();
+    };
+    seal_proposer _seal_proposer{*this};
 
     // Keeps the flush handler registered. The handler forwards each round's
     // position to every group; see raft_commitlog::mark_segment_closed().
@@ -264,6 +299,23 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // Creates them if the table does not have any yet.
     table_metrics& get_table_metrics(const schema& s);
 
+    void register_seal_boundaries_provider(replica::table& t);
+
+    // Read from the group's storage; nothing while the group does not run on this shard.
+    std::optional<replica::seal_boundaries> seal_boundaries_for(raft::group_id id) const;
+
+    // Groups named by id, with the tablet each one serves to locate it by.
+    using tablet_per_group = std::unordered_map<raft::group_id, locator::global_tablet_id>;
+    using applied_seal_per_group = std::unordered_map<raft::group_id, api::timestamp_type>;
+    // The newest seal this shard has applied for each of `groups`, which it must host. A group
+    // that does not run here is left out.
+    future<applied_seal_per_group> get_applied_seals(const tablet_per_group& groups) const;
+
+    // For every group this shard leads with a seal to promote, the newest seal all of its
+    // members have applied: the newest one which may be promoted. Groups a member did not
+    // answer for are left out.
+    future<std::unordered_map<raft::group_id, api::timestamp_type>> min_applied_seals();
+
     // A table keeps its metrics until it is dropped, even once its last tablet
     // has left this shard, or the sum over the shards would go backwards.
     void drop_dropped_tables_metrics();
@@ -307,18 +359,15 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // or (re)started. Unlike acquire_server(), doesn't wait for a start.
     static std::optional<raft_server> try_acquire_server(raft_group_state& state);
 
-    // The shard hosting the raft group `expected_gid` of `tablet`,
-    // nullopt if this node holds no replica of the tablet or the table is gone.
-    std::optional<shard_id> find_shard_for_tablet(locator::global_tablet_id tablet, raft::group_id expected_gid) const;
-
-    // Appends a truncate of the group's tablet to the log of the group `gid` if this replica
-    // leads it, and tells whether the entry is committed. Runs on the shard hosting the group.
-    // Waits until the entry commits or the topology session of `frozen_guard` closes.
-    future<bool> truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
+    // Appends a truncate of the group's data to the log of the group `gid` of `table` if this
+    // replica leads it, and tells whether the entry is committed. Runs on the shard which the
+    // topology coordinator names as the one hosting the group. Waits until the entry commits,
+    // the topology session of `frozen_guard` closes, or the manager stops. Answers "not
+    // committed" if the manager is stopping when the call arrives or stops during it.
+    future<bool> truncate_tablet_group(table_id table, raft::group_id gid, utils::UUID request_id,
             service::frozen_topology_guard frozen_guard);
 
-    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid,
-        dht::token_range range);
+    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid);
 
     // Guards against a ping-pong of the leadership: withdraws the priority members of a
     // group for a while once this replica has gained its leadership too often.

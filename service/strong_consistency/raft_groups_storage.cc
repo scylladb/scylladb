@@ -10,8 +10,11 @@
 #include "cql3/untyped_result_set.hh"
 #include "cql3/untyped_result_set_idl_utils.hh"
 #include "db/system_keyspace.hh"
+#include "types/map.hh"
+#include "types/tuple.hh"
 #include "raft/raft.hh"
 #include "replica/database.hh"
+#include "mutation/mutation.hh"
 #include "utils/UUID.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/log.hh"
@@ -24,6 +27,8 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/coroutine.hh>
+
+#include <ranges>
 
 namespace service::strong_consistency {
 
@@ -38,10 +43,7 @@ api::timestamp_type next_raft_groups_row_timestamp() {
 
 void seed_raft_groups_row_timestamp(const replica::database& db) {
     const auto& table = db.find_column_family(db::system_keyspace::raft_groups()->id());
-    const auto stored = table.get_max_timestamp_for_token_range(dht::token_range::make_open_ended_both_sides());
-    if (stored) {
-        last_raft_groups_row_timestamp = std::max(last_raft_groups_row_timestamp, *stored);
-    }
+    last_raft_groups_row_timestamp = std::max(last_raft_groups_row_timestamp, table.get_max_timestamp());
 }
 
 namespace {
@@ -62,15 +64,125 @@ partition_key make_row_key(raft::group_id gid, shard_id shard) {
 
 } // namespace
 
+namespace {
+
+std::vector<raft_seal> read_seals(const cql3::untyped_result_set_row& row) {
+    if (!row.has("seals")) {
+        return {};
+    }
+    // The map is ordered by the index, so the seals come oldest first.
+    std::vector<std::pair<int64_t, int64_t>> seals;
+    row.get_map_data<int64_t, int64_t>("seals", std::back_inserter(seals));
+    return seals | std::views::transform([] (const auto& seal) {
+        return raft_seal{.idx = raft::index_t(seal.first), .ts = api::timestamp_type(seal.second)};
+    }) | std::ranges::to<std::vector>();
+}
+
+std::optional<raft_seal> read_promoted_seal(const cql3::untyped_result_set_row& row) {
+    if (!row.has("promoted_seal")) {
+        return std::nullopt;
+    }
+    const auto type = db::system_keyspace::raft_groups()->get_column_definition("promoted_seal")->type;
+    const auto fields = value_cast<tuple_type_impl::native_type>(type->deserialize(row.get_view("promoted_seal")));
+    return raft_seal{.idx = raft::index_t(value_cast<int64_t>(fields[0])),
+            .ts = api::timestamp_type(value_cast<int64_t>(fields[1]))};
+}
+
+} // namespace
+
+mutation make_seals_mutation(raft::group_id gid, shard_id shard, std::span<const raft_seal> seals) {
+    auto s = db::system_keyspace::raft_groups();
+    auto pk = partition_key::from_exploded(*s, {
+        short_type->decompose(int16_t(shard)),
+        timeuuid_type->decompose(gid.id),
+    });
+    mutation m(s, std::move(pk));
+    const auto& def = *s->get_column_definition("seals");
+    map_type_impl::native_type values;
+    values.reserve(seals.size());
+    for (const auto& seal : seals) {
+        values.emplace_back(data_value(int64_t(seal.idx.value())), data_value(int64_t(seal.ts)));
+    }
+    m.set_clustered_cell(clustering_key::make_empty(), def,
+            atomic_cell::make_live(*def.type, next_raft_groups_row_timestamp(),
+                    def.type->decompose(make_map_value(def.type, std::move(values)))));
+    return m;
+}
+
+mutation make_promote_seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal,
+        std::span<const raft_seal> seals) {
+    // The seals are ordered by index.
+    const auto newer = std::ranges::upper_bound(seals, seal.idx, {}, &raft_seal::idx);
+    auto m = make_seals_mutation(gid, shard, std::span(newer, seals.end()));
+    const auto& def = *m.schema()->get_column_definition("promoted_seal");
+    const auto value = make_tuple_value(def.type, tuple_type_impl::native_type{
+            data_value(int64_t(seal.idx.value())), data_value(int64_t(seal.ts))});
+    m.set_clustered_cell(clustering_key::make_empty(), def,
+            atomic_cell::make_live(*def.type, next_raft_groups_row_timestamp(), def.type->decompose(value)));
+    return m;
+}
+
+void seal_ledger::seed_seals(const cql3::untyped_result_set_row& row) {
+    _promoted_seal = read_promoted_seal(row);
+    _seals = read_seals(row);
+}
+
+std::optional<mutation> seal_ledger::seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal) {
+    if ((_promoted_seal && seal.idx <= _promoted_seal->idx) || (!_seals.empty() && seal.idx <= _seals.back().idx)) {
+        return std::nullopt;
+    }
+    auto seals = _seals;
+    seals.push_back(seal);
+    return make_seals_mutation(gid, shard, seals);
+}
+
+std::optional<mutation> seal_ledger::promote_mutation(raft::group_id gid, shard_id shard, raft::index_t idx) {
+    const auto it = std::ranges::find(_seals, idx, &raft_seal::idx);
+    if (it == _seals.end()) {
+        return std::nullopt;
+    }
+    return make_promote_seal_mutation(gid, shard, *it, _seals);
+}
+
+void seal_ledger::add_seal(raft_seal seal) {
+    if (_promoted_seal && seal.idx <= _promoted_seal->idx) {
+        return;
+    }
+    if (_seals.empty() || seal.idx > _seals.back().idx) {
+        _seals.push_back(seal);
+    }
+}
+
+raft::index_t seal_ledger::newest_seal_before(raft::index_t idx) const {
+    raft::index_t newest{0};
+    if (const auto it = std::ranges::lower_bound(_seals, idx, {}, &raft_seal::idx); it != _seals.begin()) {
+        newest = std::prev(it)->idx;
+    }
+    if (_promoted_seal && _promoted_seal->idx < idx) {
+        newest = std::max(newest, _promoted_seal->idx);
+    }
+    return newest;
+}
+
+void seal_ledger::promote_seal(raft::index_t idx) {
+    const auto it = std::ranges::find(_seals, idx, &raft_seal::idx);
+    if (it == _seals.end()) {
+        return;
+    }
+    _promoted_seal = *it;
+    _seals.erase(_seals.begin(), std::next(it));
+}
+
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
-        recovered_raft_log recovered)
+        recovered_raft_log recovered, std::function<void()> request_seal)
     : _group_id(std::move(gid))
     , _server_id(std::move(server_id))
     , _row_key(make_row_key(_group_id, shard))
     , _qp(qp)
     , _db(db)
     , _raft_groups_table_id(db::system_keyspace::raft_groups()->id())
+    , _request_seal(std::move(request_seal))
     , _raft_commitlog(_group_id, commit_log, target_table_id, _raft_groups_table_id, std::move(recovered))
 {
     rgslog.trace("Creating raft_groups_storage for group_id={}, server_id={}, shard={}", _group_id, _server_id, shard);
@@ -79,6 +191,14 @@ raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::dat
         on_internal_error(rgslog, fmt::format("Shard value {} exceeds maximum allowed {}", shard, std::numeric_limits<int16_t>::max()));
     }
     _shard = static_cast<uint16_t>(shard);
+}
+
+std::optional<mutation> raft_groups_storage::seal_mutation(const raft_seal& seal) {
+    return _ledger.seal_mutation(_group_id, _shard, seal);
+}
+
+std::optional<mutation> raft_groups_storage::promote_mutation(raft::index_t idx) {
+    return _ledger.promote_mutation(_group_id, _shard, idx);
 }
 
 future<> raft_groups_storage::store_term_and_vote(raft::term_t term, raft::server_id vote) {
@@ -193,6 +313,7 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
     // to decide whether to bootstrap, raft::server reads it again as it starts.
     // The seeding below must stay idempotent.
     _snapshot_config = snap.config;
+    _ledger = std::move(row->ledger);
     _commit_index = std::max(_commit_index, snap.idx);
     _apply_index = std::max(_apply_index, snap.idx);
     rgslog.debug("loaded descriptor for group_id={}: idx={}, term={}", _group_id, snap.idx, snap.term);
@@ -232,6 +353,17 @@ void raft_groups_storage::note_applied(raft::index_t idx) {
 
 void raft_groups_storage::release_all() {
     _raft_commitlog.release_all();
+}
+
+void raft_groups_storage::note_write(uint64_t bytes) {
+    const bool was_due = _unsealed.bytes >= seal_bytes;
+    _unsealed.bytes += bytes;
+    if (_request_seal && !was_due && _unsealed.bytes >= seal_bytes) {
+        _request_seal();
+    }
+    if (!_unsealed.first_applied_at) {
+        _unsealed.first_applied_at = lowres_clock::now();
+    }
 }
 
 void raft_groups_storage::mark_segment_closed(db::replay_position pos) noexcept {
@@ -276,7 +408,7 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
 future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_storage::load_descriptor(
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     static const auto load_cql = format(
-            "SELECT snapshot_idx, snapshot_term, snapshot_config, "
+            "SELECT snapshot_idx, snapshot_term, snapshot_config, seals, promoted_seal, "
             "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
@@ -296,6 +428,7 @@ future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_sto
     ret.truncate.truncated_at = row.get_or<int64_t>("truncated_at", ret.truncate.truncated_at);
     ret.truncate.last_truncate_request_id = row.get_or<utils::UUID>("last_truncate_request_id", ret.truncate.last_truncate_request_id);
     ret.truncate.truncate_index = raft::index_t(row.get_or<int64_t>("truncate_index", ret.truncate.truncate_index.value()));
+    ret.ledger.seed_seals(row);
     co_return ret;
 }
 

@@ -287,9 +287,9 @@ future<> db::commitlog_replayer::impl::process(
                 // batch at or below it was written by a replica of the tablet that
                 // has left this shard, not by the one hosted now. Tablet cleanup is the
                 // only writer of such a record for a strongly consistent table.
-                if (rp <= token_min_pos(hosted->tablet.table, rp.shard_id(), hosted->last_token)) {
-                    rlogger.debug("raft batch at {}: group {} wrote it before tablet {} was last cleaned up. skipping",
-                            rp, group_id, hosted->tablet);
+                if (rp <= token_min_pos(hosted->table, rp.shard_id(), hosted->last_token)) {
+                    rlogger.debug("raft batch at {}: group {} of table {} wrote it before its tablet was last cleaned up. skipping",
+                            rp, group_id, hosted->table);
                     co_return;
                 }
                 co_await consumer.add_batch(std::move(batch), *hosted);
