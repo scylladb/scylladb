@@ -150,6 +150,19 @@ SEASTAR_THREAD_TEST_CASE(ok_response_wrong_length) {
     BOOST_REQUIRE(!authorize_against_this_response(make_saslauthd_response("OK", 1), tmpfile("3")));
 }
 
+SEASTAR_THREAD_TEST_CASE(too_long_credentials) {
+    const auto path = "/a/nonexistent/path";
+    const sstring longest(65535, 'x'), too_long(65536, 'x');
+    for (const auto& creds : std::vector<auth::saslauthd_credentials>{
+            {too_long, "p", "", ""}, {"u", too_long, "", ""}, {"u", "p", too_long, ""}, {"u", "p", "", too_long}}) {
+        BOOST_REQUIRE_EXCEPTION(auth::authenticate_with_saslauthd(path, creds).get(),
+                authentication_exception, message_contains("longer than 65535 bytes"));
+    }
+    // This length passes the check, so the connection is tried.
+    BOOST_REQUIRE_EXCEPTION(auth::authenticate_with_saslauthd(path, {longest, longest, longest, longest}).get(),
+            authentication_exception, message_contains("socket connection error"));
+}
+
 // Reproduces SCYLLADB-7759.
 SEASTAR_THREAD_TEST_CASE(silent_saslauthd) {
     const auto path = tmpfile("silent");

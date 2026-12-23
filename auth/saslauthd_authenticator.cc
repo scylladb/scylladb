@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <fmt/chrono.h>
+#include <limits>
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/lowres_clock.hh>
 #include <seastar/core/reactor.hh>
@@ -101,6 +102,12 @@ future<bool> as_authentication_exception(std::exception_ptr ex) {
 
 future<bool> authenticate_with_saslauthd(sstring saslauthd_socket_path, const saslauthd_credentials& creds, std::chrono::milliseconds timeout,
         abort_source* as) {
+    // The protocol has 16 bits for each length.
+    constexpr size_t max_size = std::numeric_limits<uint16_t>::max();
+    if (creds.username.size() > max_size || creds.password.size() > max_size || creds.service.size() > max_size || creds.realm.size() > max_size) {
+        return make_exception_future<bool>(
+                exceptions::authentication_exception(format("saslauthd credentials are longer than {} bytes", max_size)));
+    }
     socket_address addr((unix_domain_addr(saslauthd_socket_path)));
     // TODO: switch to seastar::connect() when it supports Unix domain sockets.
     return engine().net().connect(addr).then([creds = std::move(creds), timeout, as] (connected_socket s) {
