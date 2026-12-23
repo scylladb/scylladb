@@ -1860,12 +1860,9 @@ deserialize_vector(const vector_type_impl& t, View v){
     return visit(*t.get_elements_type(), deserialize_vector_visitor<View>{t, v});
 }
 
-static size_t vector_serialized_size(const vector_type_impl::native_type* v) {
-    if (v->empty()) {
-        return 0;
-    }
-
-    auto type = v->front().type();
+static size_t vector_serialized_size(const vector_type_impl& t, const vector_type_impl::native_type* v) {
+    // Not the type of the values: a counter is deserialized to a bigint, which has a fixed length.
+    const auto& type = t.get_elements_type();
 
     size_t len = 0;
 
@@ -3006,7 +3003,7 @@ struct serialized_size_visitor {
             const std::vector<data_value>* v) {
         return listlike_serialized_size(v);
     }
-    size_t operator()(const vector_type_impl& t, const vector_type_impl::native_type* v) { return vector_serialized_size(v); }
+    size_t operator()(const vector_type_impl& t, const vector_type_impl::native_type* v) { return vector_serialized_size(t, v); }
 };
 }
 

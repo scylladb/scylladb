@@ -702,6 +702,17 @@ BOOST_AUTO_TEST_CASE(test_vector_rejects_truncated_variable_element_length) {
     BOOST_REQUIRE_THROW(t->validate(from_hex("80")), exceptions::invalid_request_exception);
 }
 
+// Counters deserialize to bigints, which made the size computed for the vector too small. Reproduces SCYLLADB-7535.
+BOOST_AUTO_TEST_CASE(test_vector_of_counters_round_trip) {
+    auto t = db::marshal::type_parser("org.apache.cassandra.db.marshal.VectorType("
+            "org.apache.cassandra.db.marshal.VectorType(org.apache.cassandra.db.marshal.CounterColumnType, 2), 2)").parse();
+
+    auto inner = from_hex("08" "0000000000000001" "08" "0000000000000002");
+    auto outer = from_hex("12") + inner + from_hex("12") + inner;
+    BOOST_REQUIRE_EQUAL(t->deserialize(outer).serialized_size(), outer.size());
+    BOOST_REQUIRE_EQUAL(t->decompose(t->deserialize(outer)), outer);
+}
+
 void test_validation_fails(const shared_ptr<const abstract_type>& type, bytes_view v)
 {
     try {
