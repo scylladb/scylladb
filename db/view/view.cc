@@ -2671,7 +2671,7 @@ future<> view_builder::mark_view_build_success(view_ptr view) {
 // remove may be the new view's. So check again under the group0 guard.
 future<> view_builder::remove_view_build_status(sstring ks_name, sstring view_name) {
     co_await announce_with_raft(_qp, _group0_client, _as, [this, ks_name = std::move(ks_name), view_name = std::move(view_name)] (auto ts) -> future<std::optional<mutation>> {
-                if (_db.has_schema(ks_name, view_name) && _db.find_schema(ks_name, view_name)->is_view()) {
+                if (try_resolve_view(ks_name, view_name)) {
                     co_return std::nullopt;
                 }
                 co_return co_await _sys_ks.make_remove_view_build_status_mutation(ts, {ks_name, view_name});
@@ -2742,7 +2742,13 @@ future<> view_builder::dispatch_create_view(sstring ks_name, sstring view_name) 
     }
 
     auto units = co_await get_or_adopt_view_builder_lock(std::nullopt);
-    co_await handle_seed_view_build_progress(ks_name, view_name);
+    // Without the seed, no shard may start building a newer view with this name.
+    auto view = try_resolve_view(ks_name, view_name);
+    if (!view) {
+        co_return;
+    }
+    co_await handle_seed_view_build_progress(std::move(view));
+    co_await utils::get_local_injector().inject("view_builder_pause_after_seed", utils::wait_for_message(std::chrono::minutes(10), &_as));
 
     co_await coroutine::all(
         [this, ks_name, view_name, units = std::move(units)] mutable -> future<> {
@@ -2752,15 +2758,27 @@ future<> view_builder::dispatch_create_view(sstring ks_name, sstring view_name) 
                 return vb.handle_create_view_local(ks_name, view_name, std::nullopt); }); });
 }
 
-future<> view_builder::handle_seed_view_build_progress(const sstring& ks_name, const sstring& view_name) {
-    auto view = view_ptr(_db.find_schema(ks_name, view_name));
-    auto& step = get_or_create_build_step(view->view_info()->base_id());
-    return _sys_ks.register_view_for_building_for_all_shards(view->ks_name(), view->cf_name(), step.current_token());
+view_ptr view_builder::try_resolve_view(const sstring& ks_name, const sstring& view_name) const {
+    if (!_db.has_schema(ks_name, view_name)) {
+        return view_ptr(nullptr);
+    }
+    auto s = _db.find_schema(ks_name, view_name);
+    return s->is_view() ? view_ptr(std::move(s)) : view_ptr(nullptr);
+}
+
+future<> view_builder::handle_seed_view_build_progress(view_ptr view) {
+    // Don't create a build step here: if the view is dropped meanwhile, the step would stay without a reader.
+    auto step_it = _base_to_build_step.find(view->view_info()->base_id());
+    auto token = step_it != _base_to_build_step.end() ? step_it->second.current_token() : dht::minimum_token();
+    return _sys_ks.register_view_for_building_for_all_shards(view->ks_name(), view->cf_name(), token);
 }
 
 future<> view_builder::handle_create_view_local(const sstring& ks_name, const sstring& view_name, view_builder_units_opt units) {
     [[maybe_unused]] auto sem_units = co_await get_or_adopt_view_builder_lock(std::move(units));
-    auto view = view_ptr(_db.find_schema(ks_name, view_name));
+    auto view = try_resolve_view(ks_name, view_name);
+    if (!view) {
+        co_return;
+    }
     auto& step = get_or_create_build_step(view->view_info()->base_id());
     try {
         co_await coroutine::all(
@@ -2807,7 +2825,10 @@ future<> view_builder::dispatch_update_view(sstring ks_name, sstring view_name) 
 
     [[maybe_unused]] auto sem_units = co_await get_or_adopt_view_builder_lock(std::nullopt);
 
-    auto view = view_ptr(_db.find_schema(ks_name, view_name));
+    auto view = try_resolve_view(ks_name, view_name);
+    if (!view) {
+        co_return;
+    }
     auto step_it = _base_to_build_step.find(view->view_info()->base_id());
     if (step_it == _base_to_build_step.end()) {
         co_return; // In case all the views for this CF have finished building already.
@@ -2831,8 +2852,6 @@ void view_builder::on_update_view(const sstring& ks_name, const sstring& view_na
             vlogger.warn("Ignoring gate_closed_exception during view update {}.{}", ks_name, view_name);
         } catch (const seastar::broken_named_semaphore&) {
             vlogger.warn("Ignoring broken_named_semaphore during view update {}.{}", ks_name, view_name);
-        } catch (const replica::no_such_column_family&) {
-            vlogger.warn("Ignoring no_such_column_family during view update {}.{}", ks_name, view_name);
         }
     }));
 }
