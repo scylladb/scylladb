@@ -538,6 +538,24 @@ def test_filter_expression_num_size(test_table_sn_with_data):
             ExpressionAttributeValues={':p': p, ':i': 3})
         assert(got_items == [])
 
+# If only some of the items have the attribute given to size(), the items
+# which don't have it don't match the filter, except with the "<>" operator.
+# They must not cause the entire Query or Scan to fail.
+# Reproduces SCYLLADB-7471.
+def test_filter_expression_size_missing_attribute(test_table_sn):
+    p = random_string()
+    items = [{'p': p, 'c': 1, 'a': 'hi'},
+             {'p': p, 'c': 2},
+             {'p': p, 'c': 3, 'a': 'hello'}]
+    with test_table_sn.batch_writer() as batch:
+        for item in items:
+            batch.put_item(item)
+    for op, expected_c in [('=', [1]), ('<>', [2, 3]), ('<', []), ('<=', [1]), ('>', [3]), ('>=', [1, 3])]:
+        args = {'FilterExpression': 'size(a) ' + op + ' :two', 'ConsistentRead': True}
+        got_items = full_query(test_table_sn, KeyConditionExpression='p=:p',
+            ExpressionAttributeValues={':p': p, ':two': 2}, **args)
+        assert got_items == [item for item in items if item['c'] in expected_c]
+
 # Unknown functions like dog() results in errors
 def test_filter_expression_unknown_function(test_table_sn_with_data):
     table, p, items = test_table_sn_with_data
