@@ -2832,6 +2832,11 @@ SEASTAR_TEST_CASE(test_commitlog_rerequests_flush_of_old_front_segment) {
     co_await log.clear();
 }
 
+// Fragments of an entry are only joined if segments are replayed in the order they were written.
+static void sort_by_segment_id(std::vector<sstring>& files, const commitlog::config& cfg) {
+    std::ranges::sort(files, std::less(), [&] (const sstring& f) { return commitlog::descriptor(f, cfg.fname_prefix).id; });
+}
+
 /**
  * Test allocating oversized multi-entry
 */
@@ -2887,6 +2892,7 @@ static future<> do_test_oversized_entry(size_t max_size_mb) {
     size_t n = 0;
 
     auto replay_set = co_await log.get_segments_to_replay();
+    sort_by_segment_id(replay_set, cfg);
     // Now replay the old commitlog and ensure we match all data.
 
     commitlog::replay_state state;
@@ -3002,6 +3008,7 @@ static future<> test_oversized(size_t n_entries, size_t max_size_mb, std::functi
     // new log, for replay.
     auto log = co_await commitlog::create_commitlog(cfg);
     auto replay_set = co_await log.get_segments_to_replay();
+    sort_by_segment_id(replay_set, cfg);
     size_t n_found = 0;
     std::exception_ptr e;
     commitlog::replay_state state;
@@ -4276,6 +4283,7 @@ SEASTAR_TEST_CASE(test_oversized_entry_forced_sync_retry) {
 
     auto log = co_await commitlog::create_commitlog(cfg);
     auto replay_set = co_await log.get_segments_to_replay();
+    sort_by_segment_id(replay_set, cfg);
     commitlog::replay_state state;
     size_t found = 0;
     size_t mismatched = 0;
