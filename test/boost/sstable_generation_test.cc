@@ -44,6 +44,7 @@ BOOST_AUTO_TEST_CASE(from_string_int_good) {
     BOOST_REQUIRE(!gen.is_uuid_based());
     BOOST_CHECK_EQUAL(gen.as_int(), 42);
     BOOST_CHECK_EQUAL(id, fmt::to_string(gen));
+    BOOST_CHECK_EQUAL(sstables::generation_type(gen.to_uuid_encoding()), gen);
 }
 
 BOOST_AUTO_TEST_CASE(invalid_identifier) {
