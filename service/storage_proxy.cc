@@ -504,12 +504,17 @@ public:
         return ser::storage_proxy_rpc_verbs::send_paxos_prune(&_ms, addr, timeout, schema_id, key, ballot, tracing::make_trace_info(tr_state), fence);
     }
 
-    future<> truncate_with_tablets(sstring ks_name, sstring cf_name, std::chrono::milliseconds timeout_in_ms) {
+    future<> truncate_with_tablets(sstring ks_name, sstring cf_name, std::chrono::milliseconds timeout_in_ms, abort_source* as) {
         // We want timeout on truncate to return an error to the client, but the truncate fiber to continue running
         try {
-            co_await with_timeout(std::chrono::steady_clock::now() + timeout_in_ms, seastar::with_gate(_truncate_gate, [=, this] () -> future<> {
+            auto truncated = seastar::with_gate(_truncate_gate, [=, this] () -> future<> {
                 co_await request_truncate_with_tablets(ks_name, cf_name);
-            }));
+            });
+            if (as) {
+                // Like the timeout, the abort ends only the wait: the topology coordinator goes on with the request.
+                truncated = shared_future<>(std::move(truncated)).get_future(*as);
+            }
+            co_await with_timeout(std::chrono::steady_clock::now() + timeout_in_ms, std::move(truncated));
         } catch (seastar::timed_out_error&) {
             slogger.warn("Timeout during TRUNCATE TABLE of {}.{}", ks_name, cf_name);
             throw std::runtime_error(format("Timeout during TRUNCATE TABLE of {}.{}", ks_name, cf_name));
@@ -7527,7 +7532,7 @@ db::hints::manager& storage_proxy::hints_manager_for(db::write_type type) {
     return type == db::write_type::VIEW ? *_hints_for_views_manager : *_hints_manager;
 }
 
-future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms) {
+future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms, abort_source* as) {
     slogger.debug("Starting a blocking truncate operation on keyspace {}, CF {}", keyspace, cfname);
 
     const replica::keyspace& ks = local_db().find_keyspace(keyspace);
@@ -7537,7 +7542,7 @@ future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std:
                && features().truncate_as_topology_operation) {
         // A table being migrated to tablets has a map already, and the topology
         // coordinator orders its truncation with the migration's finalization.
-        co_await remote().truncate_with_tablets(std::move(keyspace), std::move(cfname), timeout_in_ms);
+        co_await remote().truncate_with_tablets(std::move(keyspace), std::move(cfname), timeout_in_ms, as);
     } else {
         co_await remote().send_truncate_blocking(std::move(keyspace), std::move(cfname), timeout_in_ms);
     }
