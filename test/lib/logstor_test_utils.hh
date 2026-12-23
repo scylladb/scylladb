@@ -19,6 +19,7 @@
 #include <boost/test/unit_test.hpp>
 #include <fmt/format.h>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/gate.hh>
 #include <seastar/core/scheduling.hh>
 #include <seastar/coroutine/as_future.hh>
 
@@ -123,16 +124,22 @@ inline replica::logstor::logstor_config make_test_logstor_config(const std::file
 
 // A compaction group of a table, which is what the separator and compaction work on. Registers
 // itself with the compaction manager, so it must be destroyed in a seastar thread.
+//
+// A write to the group must use target(), which keeps the group alive until the separator has the
+// record of the write, as the group of a table does. The write returns before the separator gets
+// the record, so without the target a test that ends the group right after a write destroys a
+// group that the separator uses later.
 class test_logstor_group final : public replica::logstor::logstor_group {
     ::table_id _table_id;
     std::unique_ptr<replica::logstor::primary_index> _owned_index;
     replica::logstor::primary_index& _index;
     replica::logstor::compaction_manager& _cm;
+    seastar::gate _write_targets;
 public:
     test_logstor_group(schema_ptr schema, replica::logstor::logstor& ls, bool cache_enabled = false)
         : logstor_group(ls.get_segment_manager().get_segment_size(), &ls.get_segment_manager().shard_segment_stats())
         , _table_id(schema->id())
-        , _owned_index(ls.make_primary_index(cache_enabled, cache_enabled))
+        , _owned_index(ls.make_primary_index(schema, cache_enabled, cache_enabled))
         , _index(*_owned_index)
         , _cm(ls.get_compaction_manager()) {
         _cm.add(*this);
@@ -149,7 +156,13 @@ public:
     }
 
     ~test_logstor_group() override {
+        _write_targets.close().get();
         _cm.remove(*this).get();
+    }
+
+    // Returns the target of a write to this group.
+    replica::logstor::write_target target() {
+        return replica::logstor::write_target(this, {}, _write_targets.hold());
     }
 
     ::table_id table_id() const noexcept override {
@@ -274,9 +287,10 @@ inline index_entries entries_of(const replica::logstor::primary_index& index) {
 
 // Rebuilds the index of one table from disk through recovery's own routine. Nothing may be writing,
 // separating or compacting while it runs: it reads the segments as they are.
-inline std::unique_ptr<replica::logstor::primary_index> rebuild_index_from_disk(replica::logstor::logstor& ls, ::table_id table,
+inline std::unique_ptr<replica::logstor::primary_index> rebuild_index_from_disk(replica::logstor::logstor& ls, schema_ptr schema,
         null_space_accounting& accounting) {
-    auto index = std::make_unique<replica::logstor::primary_index>(accounting, nullptr, false);
+    const auto table = schema->id();
+    auto index = std::make_unique<replica::logstor::primary_index>(std::move(schema), accounting, nullptr, false);
     ls.get_segment_manager().rebuild_index_from_disk([&] (const replica::logstor::record_header& h) -> replica::logstor::primary_index* {
         return h.table == table ? index.get() : nullptr;
     }).get();
