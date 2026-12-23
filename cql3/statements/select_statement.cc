@@ -2032,11 +2032,14 @@ mutation_fragments_select_statement::do_execute(query_processor& qp, service::qu
         return do_query(erm_keepalive, {}, qp.proxy(), _schema, command, std::move(key_ranges), cl,
                 {timeout, state.get_permit(), state.get_client_state(), state.get_trace_state()})
         .then(wrap_result_to_error_message([this, erm_keepalive, now, &options, slice = command->slice] (service::storage_proxy_coordinator_query_result&& qr) mutable {
-            cql3::selection::result_set_builder builder(*_selection, now, &options);
-            query::result_view::consume(*qr.query_result, std::move(slice),
-                    cql3::selection::result_set_builder::visitor(builder, *_schema, *_selection));
-            auto msg = ::make_shared<cql_transport::messages::result_message::rows>(result(builder.build()));
-            return ::shared_ptr<cql_transport::messages::result_message>(std::move(msg));
+            auto builder = std::make_unique<cql3::selection::result_set_builder>(*_selection, now, &options);
+            auto& b = *builder;
+            return b.with_thread_if_needed([this, &b, qr = std::move(qr), slice = std::move(slice)] () mutable {
+                query::result_view::consume(*qr.query_result, std::move(slice),
+                        cql3::selection::result_set_builder::visitor(b, *_schema, *_selection));
+                auto msg = ::make_shared<cql_transport::messages::result_message::rows>(result(b.build()));
+                return ::shared_ptr<cql_transport::messages::result_message>(std::move(msg));
+            }).finally([builder = std::move(builder), erm_keepalive = std::move(erm_keepalive)] {});
         }));
     }
 
