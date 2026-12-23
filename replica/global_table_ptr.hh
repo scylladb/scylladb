@@ -18,7 +18,8 @@ class table;
 
 class global_table_ptr {
     std::vector<foreign_ptr<lw_shared_ptr<table>>> _p;
-    std::vector<foreign_ptr<lw_shared_ptr<table>>> _base; // relevant if _p is view or index
+    // Relevant if _p is view or index. Taken in assign(), since DROP INDEX removes the index from the base table's schema.
+    std::vector<foreign_ptr<schema_ptr>> _base_schema;
     std::vector<foreign_ptr<std::unique_ptr<std::vector<lw_shared_ptr<table>>>>> _views;
 public:
     global_table_ptr();
@@ -28,7 +29,7 @@ public:
     table& operator*() const noexcept;
     std::vector<lw_shared_ptr<table>>& views() const noexcept;
     void clear_views() noexcept;
-    table& base() const noexcept;
+    schema_ptr base_schema() const noexcept;
     auto as_sharded_parameter() {
         return sharded_parameter([this] { return std::ref(**this); });
     }

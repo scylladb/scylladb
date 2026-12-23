@@ -14,7 +14,7 @@ import pytest
 import requests
 
 from . import nodetool, rest_api
-from .util import new_test_keyspace, new_test_table, unique_name
+from .util import config_value_context, new_test_keyspace, new_test_table, unique_name
 
 
 
@@ -408,6 +408,72 @@ def test_snapshot_schema_file_after_alter(cql, test_keyspace, scylla_data_dir, s
         cql.execute(schema2)
         assert describe_table(cql, table) == description2
         assert description2 != description1
+
+# Return the contents of the schema files of all the snapshots of the given
+# view (or index's backing view), and delete the snapshots. Unlike
+# read_schema_file(), it also finds the snapshot taken when the view was
+# dropped.
+def take_view_schema_files(cql, data_dir, ks, view):
+    schemas = []
+    try:
+        for path in glob.glob(os.path.join(data_dir, ks, f'{view}-*', 'snapshots', '*', 'schema.cql')):
+            with open(path) as f:
+                schemas.append(f.read())
+    finally:
+        rest_request(cql, 'DELETE', 'storage_service/snapshots', kn=ks)
+    return schemas
+
+def describe_index(cql, ks, index):
+    return cql.execute(f'DESCRIBE INDEX {ks}.{index} WITH INTERNALS').one().create_statement
+
+# Test that the schema file in a snapshot of a secondary index has the CREATE
+# INDEX statement that DESCRIBE INDEX shows, and not a CREATE MATERIALIZED
+# VIEW of the index's backing view, and that it creates the index again.
+# The index is snapshotted by its name, in a snapshot of its keyspace, or
+# automatically when it is dropped, alone or with its table.
+# Reproduces SCYLLADB-7616.
+@pytest.mark.parametrize('snapshot', ['index', 'keyspace', 'drop_index', 'drop_table'])
+@pytest.mark.parametrize('target', ['v', '(p), v', '(p), "hEllo"', '(p), "keys(m)"', 'keys(m)', 'full(f)'],
+                         ids=['global', 'local', 'local_quoted', 'local_like_function', 'collection', 'frozen'])
+def test_snapshot_schema_file_index(cql, scylla_data_dir, scylla_only, target, snapshot):
+    with new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        create_table = f'CREATE TABLE {ks}.tbl (p int, c int, v int, "hEllo" int, "keys(m)" int, m map<int, int>, f frozen<set<int>>, PRIMARY KEY (p, c))'
+        cql.execute(create_table)
+        cql.execute(f'CREATE INDEX idx ON {ks}.tbl ({target})')
+        description = describe_index(cql, ks, 'idx')
+        if snapshot == 'index':
+            snapshot_tables(cql, [f'{ks}.idx'], unique_name())
+        elif snapshot == 'keyspace':
+            snapshot_keyspace(cql, ks, unique_name())
+        with config_value_context(cql, 'auto_snapshot', 'true' if snapshot.startswith('drop') else 'false'):
+            cql.execute(f'DROP TABLE {ks}.tbl' if snapshot == 'drop_table' else f'DROP INDEX {ks}.idx')
+        schemas = take_view_schema_files(cql, scylla_data_dir, ks, 'idx_index')
+        assert schemas == [description]
+        if snapshot == 'drop_table':
+            cql.execute(create_table)
+        cql.execute(schemas[0])
+        assert describe_index(cql, ks, 'idx') == description
+
+# Test that the schema file in a snapshot of a materialized view has the
+# CREATE MATERIALIZED VIEW statement, even if the view has the name which the
+# backing view of its table's index would have. A pattern index has none, so
+# the name is free. DESCRIBE wraps the statement of such a view in a comment,
+# and DROP MATERIALIZED VIEW rejects it, so only the other view is dropped.
+@pytest.mark.parametrize('view,drop', [('mv', False), ('mv', True), ('idx_index', False)], ids=['snapshot', 'drop', 'index_like_name'])
+def test_snapshot_schema_file_view(cql, scylla_data_dir, scylla_only, skip_without_tablets, view, drop):
+    with new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        cql.execute(f'CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v text)')
+        cql.execute(f"CREATE CUSTOM INDEX idx ON {ks}.tbl (v) USING 'pattern_index'")
+        cql.execute(f'CREATE MATERIALIZED VIEW {ks}.{view} AS SELECT * FROM {ks}.tbl WHERE v IS NOT NULL AND p IS NOT NULL PRIMARY KEY (v, p)')
+        description = cql.execute(f'DESCRIBE MATERIALIZED VIEW {ks}.{view} WITH INTERNALS').one().create_statement
+        if drop:
+            with config_value_context(cql, 'auto_snapshot', 'true'):
+                cql.execute(f'DROP MATERIALIZED VIEW {ks}.{view}')
+        else:
+            snapshot_tables(cql, [f'{ks}.{view}'], unique_name())
+        [schema] = take_view_schema_files(cql, scylla_data_dir, ks, view)
+        assert schema.startswith(f'CREATE MATERIALIZED VIEW {ks}.{view} AS')
+        assert schema in description
 
 # Three values of each native type, as CQL literals or functions.
 native_type_values = {
