@@ -350,9 +350,14 @@ async def wait_for_view_v1(cql: Session, name: str, node_count: int, timeout: in
     deadline = time.time() + timeout
     await wait_for(view_is_built, deadline, label=f"view_v1_{name}")
 
-async def wait_for_view(cql: Session, name: str, node_count: int, timeout: int = 120):
+async def wait_for_view(cql: Session, name: str, node_count: int, timeout: int = 120, ks: str | None = None):
+    """Wait until node_count nodes have built the view.
+
+    A test that shares its cluster names the keyspace, or it can find the view of the same name of a test before it.
+    """
+    in_keyspace = f" AND keyspace_name = '{ks}'" if ks else ""
     async def view_is_built():
-        done = await cql.run_async(f"SELECT COUNT(*) FROM system.view_build_status_v2 WHERE status = 'SUCCESS' AND view_name = '{name}' ALLOW FILTERING")
+        done = await cql.run_async(f"SELECT COUNT(*) FROM system.view_build_status_v2 WHERE status = 'SUCCESS' AND view_name = '{name}'{in_keyspace} ALLOW FILTERING")
         return done[0][0] == node_count or None
     deadline = time.time() + timeout
     await wait_for(view_is_built, deadline, label=f"view_{name}")
