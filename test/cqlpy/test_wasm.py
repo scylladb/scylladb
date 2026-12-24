@@ -7,7 +7,7 @@
 # Tests for user defined functions defined with WebAssembly backend
 #############################################################################
 
-from cassandra.protocol import InvalidRequest, ServerError
+from cassandra.protocol import FunctionFailure, InvalidRequest, ServerError
 from cassandra.cluster import NoHostAvailable
 from .util import new_test_table, unique_name, new_function, new_aggregate
 from cassandra.query import SimpleStatement
@@ -81,7 +81,7 @@ def test_fib(cql, test_keyspace, table1, scylla_with_wasm_only):
 
         cql.execute(f"INSERT INTO {table} (p) VALUES (997)")
         # The call request takes too much time and resources, and should therefore fail
-        with pytest.raises(InvalidRequest, match="wasm"):
+        with pytest.raises(FunctionFailure, match="wasm"):
             cql.execute(f"SELECT {test_keyspace}.{fib_name}(p) AS result FROM {table} WHERE p = 997")
 
 # Reads WASM UDF from a file, which should be located in the "build/wasm" directory.
@@ -125,7 +125,7 @@ def test_fib_called_on_null(cql, test_keyspace, table1, scylla_with_wasm_only):
 
         cql.execute(f"INSERT INTO {table} (p) VALUES (997)")
         # The call request takes too much time and resources, and should therefore fail
-        with pytest.raises(InvalidRequest, match="wasm"):
+        with pytest.raises(FunctionFailure, match="wasm"):
           cql.execute(f"SELECT {test_keyspace}.{fib_name}(p) AS result FROM {table} WHERE p = 997")
 
 # Test that an infinite loop gets broken out of eventually
@@ -154,7 +154,7 @@ def test_infinite_loop(cql, test_keyspace, table1, scylla_with_wasm_only):
         cql.execute(f"INSERT INTO {table} (p,i) VALUES (10, 10)")
         import time
         start = time.monotonic()
-        with pytest.raises(InvalidRequest, match="fuel consumed"):
+        with pytest.raises(FunctionFailure, match="fuel consumed"):
             cql.execute(f"SELECT {test_keyspace}.{inf_loop_name}(i) AS result FROM {table} WHERE p = 10")
         elapsed_s = time.monotonic() - start
         print(f"Breaking the loop took {elapsed_s*1000:.2f}ms")
@@ -182,7 +182,7 @@ def test_infinite_recursion(cql, test_keyspace, table1, scylla_with_wasm_only):
     src = f"(input int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE wasm AS '{source}'"
     with new_function(cql, test_keyspace, src, name):
         cql.execute(f'INSERT INTO {table1} (p, i) VALUES (4000, 1)')
-        with pytest.raises(InvalidRequest, match='call stack exhausted'):
+        with pytest.raises(FunctionFailure, match='call stack exhausted'):
             cql.execute(f'SELECT {test_keyspace}.{name}(i) AS result FROM {table1} WHERE p = 4000')
 
 # Test that a function with very deeply nested blocks can be created and
@@ -288,7 +288,7 @@ def test_panic_in_call(cql, test_keyspace, table1, scylla_with_wasm_only):
         cql.execute(f'INSERT INTO {table1} (p, i) VALUES (5000, 1)')
         # Check that the call fails, also when trying again
         for _ in range(2):
-            with pytest.raises(InvalidRequest, match='Rust panic'):
+            with pytest.raises(FunctionFailure, match='Rust panic'):
                 cql.execute(f'SELECT {test_keyspace}.{name}(i) AS result FROM {table1} WHERE p = 5000')
         # Check that Scylla is still alive
         cql.execute(f'SELECT p FROM {table1} WHERE p = 5000')
@@ -316,7 +316,7 @@ def test_call_without_memory(cql, test_keyspace, table1, scylla_with_wasm_only):
     with new_function(cql, test_keyspace, src, name):
         cql.execute(f'INSERT INTO {table1} (p, i) VALUES (5001, 1)')
         for _ in range(2):
-            with pytest.raises(InvalidRequest, match='Memory export not found'):
+            with pytest.raises(FunctionFailure, match='Memory export not found'):
                 cql.execute(f'SELECT {test_keyspace}.{name}(i) AS result FROM {table1} WHERE p = 5001', timeout=30)
 
 # Test a wasm function which decreases given double by 1
@@ -652,15 +652,15 @@ def test_validate_params(cql, test_keyspace, table1, scylla_with_wasm_only):
     src = f"(input int) RETURNS NULL ON NULL INPUT RETURNS float LANGUAGE wasm AS '{inc_float_source}'"
     with new_function(cql, test_keyspace, src, inc_float_name):
         cql.execute(f"INSERT INTO {table} (p, i, f, txt) VALUES (700, 7, 7., 'oi')")
-        with pytest.raises(InvalidRequest, match="type mismatch"):
+        with pytest.raises(FunctionFailure, match="type mismatch"):
             cql.execute(f"SELECT {test_keyspace}.{inc_float_name}(i) AS result FROM {table} WHERE p = 700")
     src = f"(input text) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE wasm AS '{inc_float_source}'"
     with new_function(cql, test_keyspace, src, inc_float_name):
-        with pytest.raises(InvalidRequest, match="failed"):
+        with pytest.raises(FunctionFailure, match="failed"):
             cql.execute(f"SELECT {test_keyspace}.{inc_float_name}(txt) AS result FROM {table} WHERE p = 700")
     src = f"(input float) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE wasm AS '{inc_float_source}'"
     with new_function(cql, test_keyspace, src, inc_float_name):
-        with pytest.raises(InvalidRequest, match="Expected i32, got f32"):
+        with pytest.raises(FunctionFailure, match="Expected i32, got f32"):
             cql.execute(f"SELECT {test_keyspace}.{inc_float_name}(f) AS result FROM {table} WHERE p = 700")
         with pytest.raises(InvalidRequest, match="number.*arguments"):
             cql.execute(f"SELECT {test_keyspace}.{inc_float_name}(i, f) AS result FROM {table} WHERE p = 700")
@@ -711,7 +711,7 @@ def return_bytes_module(name, value):
 '''
 
 # Test that a function returning an invalid value of its return type fails
-# with an error: a list claiming to have 2^31-1 elements while it has none,
+# with a FUNCTION_FAILURE error: a list claiming to have 2^31-1 elements while it has none,
 # a text which isn't valid UTF-8, and a vector which is too short.
 # Reproduces SCYLLADB-6380.
 @pytest.mark.parametrize('return_type,value', [('list<int>', b'\x7f\xff\xff\xff'), ('text', b'\xff\xfe'), ('vector<int, 2>', b'\x00\x00\x00\x01')])
@@ -720,7 +720,7 @@ def test_return_invalid_value(cql, test_keyspace, table1, scylla_with_wasm_only,
     src = f"(input int) RETURNS NULL ON NULL INPUT RETURNS {return_type} LANGUAGE wasm AS '{return_bytes_module(name, value)}'"
     with new_function(cql, test_keyspace, src, name):
         cql.execute(f'INSERT INTO {table1} (p, i) VALUES (6000, 1)')
-        with pytest.raises(InvalidRequest, match='invalid value'):
+        with pytest.raises(FunctionFailure, match='invalid value'):
             cql.execute(f'SELECT {test_keyspace}.{name}(i) AS result FROM {table1} WHERE p = 6000')
 
 # Test that after a function returns an invalid value, Scylla doesn't reuse
@@ -735,7 +735,7 @@ def test_return_invalid_value_discards_instance(cql, test_keyspace, table1, scyl
         cql.execute(f'INSERT INTO {table1} (p, i) VALUES (6002, 1)')
         misses_before = get_metric(metrics, 'scylla_user_functions_cache_misses')
         for _ in range(4):
-            with pytest.raises(InvalidRequest, match='invalid value'):
+            with pytest.raises(FunctionFailure, match='invalid value'):
                 cql.execute(f'SELECT {test_keyspace}.{name}(i) AS result FROM {table1} WHERE p = 6002')
         misses_after = get_metric(metrics, 'scylla_user_functions_cache_misses')
         assert misses_after - misses_before >= 4
@@ -796,7 +796,7 @@ def test_return_outside_memory(cql, test_keyspace, table1, scylla_with_wasm_only
     src = f"(input int) RETURNS NULL ON NULL INPUT RETURNS blob LANGUAGE wasm AS '{source}'"
     with new_function(cql, test_keyspace, src, name):
         cql.execute(f'INSERT INTO {table1} (p, i) VALUES (3000, 1)')
-        with pytest.raises(InvalidRequest, match='outside the module'):
+        with pytest.raises(FunctionFailure, match='outside the module'):
             cql.execute(f'SELECT {test_keyspace}.{name}(i) AS result FROM {table1} WHERE p = 3000')
 
 # Test that a function can return a result that ends exactly at the end of
@@ -855,7 +855,7 @@ def test_abi_v2_malloc_outside_memory(cql, test_keyspace, table1, scylla_with_wa
     src = f"(input text) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE wasm AS '{abi2_malloc_module(name, malloc_offset)}'"
     with new_function(cql, test_keyspace, src, name):
         cql.execute(f"INSERT INTO {table1} (p, txt) VALUES (3002, 'hello')")
-        with pytest.raises(InvalidRequest, match='outside the module'):
+        with pytest.raises(FunctionFailure, match='outside the module'):
             cql.execute(f'SELECT {test_keyspace}.{name}(txt) AS result FROM {table1} WHERE p = 3002')
 
 # Test that a module's _scylla_malloc may return an offset that leaves room
@@ -892,7 +892,7 @@ def test_abi_v2_malloc_outside_memory_discards_instance(cql, test_keyspace, tabl
         cql.execute(f"INSERT INTO {table1} (p, txt) VALUES (3006, 'hello')")
         misses_before = get_metric(metrics, 'scylla_user_functions_cache_misses')
         for _ in range(4):
-            with pytest.raises(InvalidRequest, match='outside the module'):
+            with pytest.raises(FunctionFailure, match='outside the module'):
                 cql.execute(f'SELECT {test_keyspace}.{name}(txt) AS result FROM {table1} WHERE p = 3006')
         misses_after = get_metric(metrics, 'scylla_user_functions_cache_misses')
         assert misses_after - misses_before >= 4
