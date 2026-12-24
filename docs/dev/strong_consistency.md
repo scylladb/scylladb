@@ -957,10 +957,13 @@ committed, or may be committed later, even after the application's later
 writes. Timeouts are only the most frequent case.
 
 The driver must not retry such a write on its own: a second attempt can apply
-the write twice. Run strongly consistent writes with a retry policy that never
-retries (for example `FallthroughRetryPolicy`) and mark as idempotent only
-writes that are safe to apply twice, at any later time: drivers may send
-idempotent statements twice through speculative execution.
+the write twice. Drivers retry statements marked idempotent, and may also send
+them twice through speculative execution. Mark a write idempotent only if
+applying it a second time, however late, does no harm. Query builders, object
+mappers and session-wide defaults can mark writes on their own: remove the mark
+from those that are not safe to apply twice. Reads are safe to mark. Some
+drivers retry even unmarked writes after an unknown outcome. See
+[Driver settings](#driver-settings).
 
 The application can retry a write that is safe to apply twice. A plain
 overwrite is safe to apply twice only if nothing, not even the same client,
@@ -973,6 +976,84 @@ not use a retry policy that lowers the consistency level.
 Timeouts, failures and Unavailable errors give the number of replicas the
 request requires: a majority of the tablet's Raft voters for a write or a
 read at QUORUM or LOCAL_QUORUM, and 1 for a read at ONE or LOCAL_ONE.
+
+## What an error says about a request
+
+An error on a strongly consistent table falls into one of three categories:
+
+| Category | Meaning | Errors |
+| --- | --- | --- |
+| conclusive | had no effect, and gets the same error if sent again | SYNTAX_ERROR, INVALID, UNAUTHORIZED, FUNCTION_FAILURE, PROTOCOL_ERROR; a request the driver rejects without sending it |
+| intermittent | had no effect, and may succeed if sent again after a delay | UNAVAILABLE, OVERLOADED, IS_BOOTSTRAPPING, UNPREPARED, READ_TIMEOUT, READ_FAILURE; a request the driver could not send |
+| uncertain | may have run, or may still run | every other error, such as WRITE_TIMEOUT, WRITE_FAILURE and SERVER_ERROR; a timeout in the driver, even one that lists other errors; a lost connection; an error that doesn't tell whether the driver sent the request |
+
+An error that holds one error per node, such as the Python driver's
+`NoHostAvailable`, counts as its worst one: uncertain if any of them is, else
+conclusive if any of them is, else intermittent.
+
+An error may describe only one attempt. If the driver can retry a write after an
+uncertain error or send it twice, as it can with one marked idempotent, no error
+proves that the write had no effect.
+
+After an uncertain error, a read can be sent again. Send a write again only if
+it is safe to apply twice, or if the steps below show that it was not applied.
+If the write depends on a read, start over from the read only if the steps show
+that the write was not applied. Otherwise the old and the new write can both
+take effect, and the old one can even overwrite the new one. Starting over
+doesn't protect against other clients that write between the read and the write.
+
+## Finding out whether a write was applied
+
+After WRITE_TIMEOUT, WRITE_FAILURE or SERVER_ERROR, the steps below tell whether
+a write was applied. They need a write that sets its timeout with
+`USING TIMEOUT` and leaves something for good, such as a row with a unique ID.
+A value that a later write can replace is not enough. If a write is not safe to
+apply twice, always send it in this form. A batch has to set the timeout with
+`BEGIN BATCH USING TIMEOUT`: a timeout on a statement inside the batch is
+ignored, and a batch built with the driver's API can't set one.
+
+1. After the error, wait for the write's timeout plus the largest clock skew
+   between nodes. No node submits the write to Raft after this wait. Don't
+   write the same data until the last step is done.
+2. Write a marker to the same partition, in a row or column kept for this
+   purpose, and repeat it until it succeeds. The earlier write is applied
+   before the marker, or never. If step 3 looks for a row, put the marker in
+   another row of the partition, because a marker creates the row it is written
+   to. In a table without clustering columns, step 3 has to look for a column
+   value that the write leaves for good.
+3. Read, at QUORUM or LOCAL_QUORUM, what the write leaves for good. If it isn't
+   there, the write was not applied and never will be.
+
+The steps also work while the tablet migrates, but not if the table is truncated
+or dropped in the meantime.
+
+After any other uncertain error, such as a lost connection or a timeout in the
+driver, a missing write proves nothing: the request may still be waiting on a
+node. The same holds if an earlier attempt may have ended that way, or if the
+driver gave up on a speculative execution.
+
+## Driver settings
+
+- Retry policy: one that, after an uncertain error, retries only statements
+  marked idempotent. The defaults of the Rust and Java drivers do that. In
+  Python, use `scylla-driver` 3.29.14 or later with the default `RetryPolicy`:
+  older versions and `cassandra-driver` can retry any write under every policy.
+  Don't use `ExponentialBackoffRetryPolicy`: it also retries unmarked writes. In
+  gocql, use `SimpleRetryPolicy{NumRetries: 0}`, and in C#,
+  `FallthroughRetryPolicy`.
+- Consistency level: QUORUM or LOCAL_QUORUM. At LOCAL_ONE, the default of
+  `scylla-driver` 3.29.14 and some other drivers, writes fail, and reads succeed
+  but are not linearizable.
+- Request timeout: above the timeout that the coordinator applies, with room
+  for one retry, because in some drivers one timeout covers all attempts. The
+  coordinator uses `USING TIMEOUT`, else the service level's timeout, else
+  `write_request_timeout_in_ms` or `read_request_timeout_in_ms`. If the driver's
+  timeout expires first, a missing write proves nothing.
+- Client timestamps: off, for example with `use_client_timestamp = False` on
+  the Python driver's session. The Raft leader sets the timestamp of a write.
+  ScyllaDB ignores the one that the driver sends, and plans to reject it
+  (SCYLLADB-4215). Use a separate session if eventually consistent tables need
+  client timestamps.
 
 # Leader leases (LeaseGuard)
 
