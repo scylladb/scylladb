@@ -247,19 +247,16 @@ class utils::gcp::storage::client::object_data_source : public seekable_data_sou
     struct state {
         uint64_t position = 0;
         std::deque<temporary_buffer<char>> buffers;
-        seastar::semaphore_units<> limits;
+        // Held while the buffers may hold more than min_gcp_storage_chunk_size.
+        std::optional<seastar::semaphore_units<>> units;
 
         size_t buffer_size() const {
             return std::accumulate(buffers.begin(), buffers.end(), 0, [](size_t sum, auto& b) { return sum + b.size(); });
         }
 
-        void adjust_lease();
-
-        void adopt(seastar::semaphore_units<> lease) {
-            if (limits) {
-                limits.adopt(std::move(lease));
-            } else {
-                limits = std::move(lease);
+        void release_units_if_drained() {
+            if (buffer_size() == 0) {
+                units.reset();
             }
         }
 
@@ -309,7 +306,7 @@ class utils::gcp::storage::client::object_data_source : public seekable_data_sou
             // buffers held, so the caller resumes from where the call got to. Do not
             // gate this on std::uncaught_exceptions(): it is per OS thread, so it is
             // non-zero whenever another seastar::thread on the shard blocks while unwinding.
-            _state->adjust_lease();
+            _state->release_units_if_drained();
             _src._state = std::move(_state);
         }
         operator state&() const {
@@ -352,9 +349,8 @@ class utils::gcp::storage::client::impl {
     // Shared so that a refresh suspended in authorize() keeps the credentials it started with
     // when update_credentials() replaces them.
     lw_shared_ptr<google_credentials> _credentials;
-    seastar::semaphore _unlimited;
-    seastar::semaphore& _limits;
     seastar::semaphore _upload_chunks_sem{max_upload_chunks_in_flight};
+    seastar::semaphore _buffered_dl_sem{max_buffered_downloads_in_flight};
     seastar::http::client _client;
     uint64_t _read_bytes = 0;
     uint64_t _write_bytes = 0;
@@ -363,8 +359,8 @@ class utils::gcp::storage::client::impl {
     seastar::gate _gate;
     future<> authorize(request_wrapper& req, const std::string& scope);
 public:
-    impl(const utils::http::url_info&, std::optional<google_credentials>, seastar::semaphore*, shared_ptr<seastar::tls::certificate_credentials> creds);
-    impl(std::string_view endpoint, std::optional<google_credentials>, seastar::semaphore*, shared_ptr<seastar::tls::certificate_credentials> creds);
+    impl(const utils::http::url_info&, std::optional<google_credentials>, shared_ptr<seastar::tls::certificate_credentials> creds);
+    impl(std::string_view endpoint, std::optional<google_credentials>, shared_ptr<seastar::tls::certificate_credentials> creds);
 
     future<> send_with_retry(const std::string& path, const std::string& scope, body_variant, std::string_view content_type, handler_func_ex, httpclient::method_type op, key_values headers = {}, seastar::abort_source* = nullptr);
     // Sends a request as send_with_retry() does, but retries it only as the
@@ -381,8 +377,8 @@ public:
     future<seastar::semaphore_units<>> claim_upload_chunk(seastar::abort_source* as) {
         return utils::claim_unit(_upload_chunks_sem, as);
     }
-    auto try_get_units(size_t s) const {
-        return seastar::try_get_units(_limits, s);
+    std::optional<seastar::semaphore_units<>> try_claim_buffered_download() {
+        return seastar::try_get_units(_buffered_dl_sem, 1);
     }
     void count_read_bytes(uint64_t bytes) {
         _read_bytes += bytes;
@@ -585,16 +581,14 @@ future<> storage::client::impl::authorize(request_wrapper& req, const std::strin
     }
 }
 
-utils::gcp::storage::client::impl::impl(const utils::http::url_info& url, std::optional<google_credentials> c, seastar::semaphore* memory, shared_ptr<seastar::tls::certificate_credentials> certs)
+utils::gcp::storage::client::impl::impl(const utils::http::url_info& url, std::optional<google_credentials> c, shared_ptr<seastar::tls::certificate_credentials> certs)
     : _endpoint(url.host)
     , _credentials(c ? make_lw_shared<google_credentials>(std::move(*c)) : nullptr)
-    , _unlimited(std::numeric_limits<ssize_t>::max())
-    , _limits(memory ? *memory : _unlimited)
     , _client(std::make_unique<utils::http::dns_connection_factory>(url.host, url.port, url.is_https(), gcp_storage, certs), 100, seastar::http::client::retry_requests::yes)
 {}
 
-utils::gcp::storage::client::impl::impl(std::string_view endpoint, std::optional<google_credentials> c, seastar::semaphore* memory, shared_ptr<seastar::tls::certificate_credentials> certs)
-    : impl(utils::http::parse_simple_url(endpoint.empty() ? STORAGE_APIS_URI : endpoint), std::move(c), memory, std::move(certs))
+utils::gcp::storage::client::impl::impl(std::string_view endpoint, std::optional<google_credentials> c, shared_ptr<seastar::tls::certificate_credentials> certs)
+    : impl(utils::http::parse_simple_url(endpoint.empty() ? STORAGE_APIS_URI : endpoint), std::move(c), std::move(certs))
 {}
 
 using status_type = seastar::http::reply::status_type;
@@ -1110,21 +1104,21 @@ future<temporary_buffer<char>> utils::gcp::storage::client::object_data_source::
 
     // If we don't have buffers to give, try getting one from server
     if (s.buffers.empty()) {
-        auto to_read = std::min(_size - s.position, limit);
+        auto to_read = std::min({_size - s.position, limit, default_gcp_storage_chunk_size});
 
         // to_read == 0 -> eof
         if (to_read != 0) {
             gcp_storage.debug("Reading object {}:{} ({}-{}/{})", _bucket, _object_name, s.position, s.position+to_read, _size);
 
-            auto lease = _impl->try_get_units(to_read);
-            if (lease) {
-                s.adopt(std::move(*lease));
-            } else {
-                // If we can't get a lease to cover this read, don't wait, as this
-                // could cause deadlock in higher layers, but instead adjust the
-                // size down to decrease memory pressure.
-                to_read = std::min(to_read, min_gcp_storage_chunk_size);
-                gcp_storage.debug("Reading object (adjusted) {}:{} ({}-{}/{})", _bucket, _object_name, s.position, s.position+to_read, _size);
+            if (to_read > min_gcp_storage_chunk_size && !s.units) {
+                s.units = _impl->try_claim_buffered_download();
+                if (!s.units) {
+                    // If too many sources hold buffers already, don't wait, as this
+                    // could cause deadlock in higher layers, but instead adjust the
+                    // size down to decrease memory pressure.
+                    to_read = min_gcp_storage_chunk_size;
+                    gcp_storage.debug("Reading object (adjusted) {}:{} ({}-{}/{})", _bucket, _object_name, s.position, s.position+to_read, _size);
+                }
             }
 
             // Ensure we read from the same generation as we queried in read_info. Note: mock server ignores this.
@@ -1150,8 +1144,8 @@ future<temporary_buffer<char>> utils::gcp::storage::client::object_data_source::
                         status = status_type::ok;
                     });
                     // Before reading, because read_entire_stream() below accumulates
-                    // whatever arrives into the shared buffers, past the memory lease
-                    // taken for to_read. 200 means the reply carries the whole object,
+                    // whatever arrives into the shared buffers, past the to_read
+                    // bytes asked for. 200 means the reply carries the whole object,
                     // which for a Data file is gigabytes, starting at offset zero rather
                     // than at s.position. A request that already covers the whole
                     // object is answered this way legitimately.
@@ -1253,13 +1247,6 @@ future<> utils::gcp::storage::client::object_data_source::seek(uint64_t pos) {
     co_return co_await seek(pos, h);
 }
 
-void utils::gcp::storage::client::object_data_source::state::adjust_lease() {
-    auto total = buffer_size();
-    if (total < limits.count()) {
-        limits.return_units(limits.count() - total);
-    }
-}
-
 future<uint64_t> utils::gcp::storage::client::object_data_source::size() {
     if (_size == 0) {
         co_await read_info();
@@ -1285,7 +1272,7 @@ future<temporary_buffer<char>> utils::gcp::storage::client::object_data_source::
     if (new_pos > _size) {
         throw std::runtime_error("premature end of stream");
     }
-    s.adjust_lease();
+    s.release_units_if_drained();
     // And get the next buffer
     co_return co_await get(default_gcp_storage_chunk_size, s);
 }
@@ -1325,11 +1312,7 @@ future<> utils::gcp::storage::client::object_data_source::read_info() {
 }
 
 utils::gcp::storage::client::client(std::string_view endpoint, std::optional<google_credentials> c, shared_ptr<seastar::tls::certificate_credentials> certs)
-    : _impl(seastar::make_shared<impl>(endpoint, std::move(c), nullptr, std::move(certs)))
-{}
-
-utils::gcp::storage::client::client(std::string_view endpoint, std::optional<google_credentials> c, seastar::semaphore& memory, shared_ptr<seastar::tls::certificate_credentials> certs)
-    : _impl(seastar::make_shared<impl>(endpoint, std::move(c), &memory, std::move(certs)))
+    : _impl(seastar::make_shared<impl>(endpoint, std::move(c), std::move(certs)))
 {}
 
 utils::gcp::storage::client::~client() = default;

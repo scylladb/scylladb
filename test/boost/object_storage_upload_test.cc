@@ -434,7 +434,7 @@ SEASTAR_THREAD_TEST_CASE(test_two_gs_clients_of_one_endpoint_report_metrics) {
 // A GCS stand-in which holds the replies to one kind of request until told to let
 // them go, so that a test can tell how many of them the client sends at a time.
 struct holding_gcs_server {
-    static constexpr size_t object_size = 1_MiB;
+    size_t object_size = 1_MiB;
 
     sstring held_method;
     semaphore replies{0};
@@ -648,6 +648,59 @@ SEASTAR_THREAD_TEST_CASE(test_gs_put_object_aborted_while_waiting_for_its_turn) 
     for (auto& sink : sinks) {
         sink.close().get();
     }
+}
+
+// SCYLLADB-3973: past the limit of buffered downloads a source reads less at a time,
+// but it never waits for the others.
+SEASTAR_THREAD_TEST_CASE(test_gs_buffered_downloads_are_limited) {
+    holding_gcs_server server;
+    auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
+    gcs_client client(server.url(), std::nullopt);
+    auto close_client = defer([&] () noexcept { client.close().get(); });
+
+    auto read_rest = [&] (seekable_data_source& source) {
+        size_t size = 0;
+        while (auto buf = source.get(server.object_size).get()) {
+            size += buf.size();
+        }
+        return size;
+    };
+
+    std::vector<seekable_data_source> sources;
+    for (size_t i = 0; i < gcs_client::max_buffered_downloads_in_flight; ++i) {
+        sources.push_back(client.create_download_source("bucket", "object"));
+        // Leaves the rest of the object in the source's buffers.
+        BOOST_REQUIRE_LT(sources.back().get(server.object_size).get().size(), server.object_size);
+        BOOST_REQUIRE_EQUAL(server.read_sizes.back(), server.object_size);
+    }
+
+    auto extra = client.create_download_source("bucket", "object");
+    server.read_sizes.clear();
+    BOOST_REQUIRE_EQUAL(read_rest(extra), server.object_size);
+    BOOST_REQUIRE_EQUAL(server.read_sizes.size(), server.object_size / min_gcs_chunk);
+    BOOST_REQUIRE(std::ranges::all_of(server.read_sizes, [] (size_t size) { return size == min_gcs_chunk; }));
+
+    // A source which has drained its buffers makes room for another one.
+    read_rest(sources.front());
+    auto next = client.create_download_source("bucket", "object");
+    server.read_sizes.clear();
+    BOOST_REQUIRE_EQUAL(read_rest(next), server.object_size);
+    BOOST_REQUIRE_EQUAL(server.read_sizes.front(), server.object_size);
+}
+
+// SCYLLADB-3973: a unit covers 8 MiB, however much the caller asks for.
+SEASTAR_THREAD_TEST_CASE(test_gs_buffered_download_size_is_limited) {
+    holding_gcs_server server;
+    server.object_size = 17_MiB;
+    auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
+    gcs_client client(server.url(), std::nullopt);
+    auto close_client = defer([&] () noexcept { client.close().get(); });
+
+    auto source = client.create_download_source("bucket", "object");
+    BOOST_REQUIRE(!source.get_at(0, server.object_size).get().empty());
+    // Drops the buffered data, but the source still holds its unit.
+    BOOST_REQUIRE(!source.get_at(8_MiB, server.object_size).get().empty());
+    BOOST_REQUIRE_EQUAL(fmt::to_string(server.read_sizes), fmt::to_string(std::vector<size_t>{8_MiB, 8_MiB}));
 }
 
 // SCYLLADB-3973: upload_file() limits the pieces it reads into memory at a time.
