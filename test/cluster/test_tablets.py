@@ -9,13 +9,14 @@ from cassandra import Unavailable
 from cassandra.cluster import NoHostAvailable
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
 from cassandra.query import SimpleStatement, ConsistencyLevel
+from test.cluster.cluster_specs import EmptyCluster, SharedTwoRacks, use_cluster
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.test_tablets2 import safe_rolling_restart
 from test.pylib.internal_types import ServerInfo, ServerUpState
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import create_table_insert_data_for_repair
 from test.pylib.rest_client import read_barrier
-from test.pylib.scylla_cluster import ReplaceConfig
+from test.pylib.scylla_cluster import ReplaceConfig, ScyllaCluster
 from test.pylib.skip_types import skip_env
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas
 from test.pylib.util import unique_name, wait_for, wait_for_first_completed
@@ -332,10 +333,10 @@ async def test_stop_reshape_aborts_all_compaction_groups(manager: ScyllaClusterM
                 assert rows[0].count > 0
 
 
+@use_cluster(SharedTwoRacks)
 @pytest.mark.parametrize("direction", ["up", "down", "none"])
 async def test_tablet_rf_change(manager: ScyllaClusterManager, direction):
-    cfg = {'enable_user_defined_functions': False, 'tablets_mode_for_new_keyspaces': 'enabled'}
-    servers = await manager.servers_add(2, config=cfg, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     await manager.disable_tablet_balancing()
 
     cql = manager.get_cql()
@@ -384,6 +385,7 @@ async def test_tablet_rf_change(manager: ScyllaClusterManager, direction):
         if direction != 'up':
             # Don't check fragments for up/none changes, scylla crashes when checking nodes
             # that (validly) miss the replica, see scylladb/scylladb#18786
+            await manager.enable_tablet_balancing()
             return
 
         fragments = { pk: set() for pk in random.sample(range(128), 17) }
@@ -399,6 +401,7 @@ async def test_tablet_rf_change(manager: ScyllaClusterManager, direction):
         logger.info("Checking fragments")
         for k in fragments:
             assert len(fragments[k]) == rf_to, f"Found mutations for {k} key on {fragments[k]} hosts, but expected only {rf_to} of them"
+    await manager.enable_tablet_balancing()
 
 
 async def test_tablet_mutation_fragments_unowned_partition(manager: ScyllaClusterManager):
@@ -427,14 +430,21 @@ async def test_tablet_mutation_fragments_unowned_partition(manager: ScyllaCluste
                 await cql.run_async(f"SELECT partition_region FROM MUTATION_FRAGMENTS({ks}.test) WHERE pk={k}", host=host[0])
 
 
+class SixNodes(EmptyCluster):
+    """Two nodes on each of three racks."""
+    scope = "module"
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        for rack in "rack1", "rack2", "rack3":
+            await cluster.servers_add(2, property_file={'dc': 'dc1', 'rack': rack})
+
+
 # The test checks that describe_ring and range_to_address_map API return
 # information that's consistent with system.tablets contents
+@use_cluster(SixNodes)
 @pytest.mark.parametrize("endpoint", ["describe_ring", "range_to_endpoint", "tokens_endpoint"])
 async def test_tablets_api_consistency(manager: ScyllaClusterManager, endpoint):
-    servers = []
-    servers += await manager.servers_add(2, property_file={'dc': f'dc1', 'rack': 'rack1'})
-    servers += await manager.servers_add(2, property_file={'dc': f'dc1', 'rack': 'rack2'})
-    servers += await manager.servers_add(2, property_file={'dc': f'dc1', 'rack': 'rack3'})
+    servers = await manager.running_servers()
     await manager.disable_tablet_balancing()
     hosts = { await manager.get_host_id(s.server_id): s.ip_addr for s in servers }
     cql = manager.get_cql()
@@ -479,6 +489,7 @@ async def test_tablets_api_consistency(manager: ScyllaClusterManager, endpoint):
                 assert x['node'] in nodes
             else:
                 raise RuntimeError('api_data is badly prepared')
+    await manager.enable_tablet_balancing()
 
 
 # ALTER KEYSPACE cannot change the replication factor by more than 1 at a time.
