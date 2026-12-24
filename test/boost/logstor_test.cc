@@ -4395,6 +4395,46 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_hit_survives_allocation_
     });
 }
 
+// Checks that a snapshot of a group that fails at an allocation leaves no reference to a segment of
+// the group. Each round fails one allocation of the snapshot.
+SEASTAR_THREAD_TEST_CASE(test_logstor_failed_snapshot_leaves_no_segment_reference) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    // The group holds the one reference.
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_at(0).ref_count, 1);
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        alloc_injector.fail_after(round);
+        try {
+            ls.get_segment_manager().make_snapshot(cg).get();
+        } catch (const std::bad_alloc&) {
+        }
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_at(0).ref_count, 1);
+        if (!injected) {
+            break;
+        }
+    }
+}
+
 // The schema registry of the shard, initialized the way a node's is: what a reversed read needs,
 // since the reversed schema of a table comes from it.
 struct schema_registry_init {

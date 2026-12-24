@@ -639,6 +639,8 @@ public:
 private:
 
     // Opens a segment for writes. The first segment of a file allocates the file.
+    // The returned segment holds its first reference, so a segment that is dropped before a write
+    // goes back to the free list.
     future<seg_ptr> open_segment(log_segment_id);
     // Returns true if the segment can be opened without a wait for the format of its file.
     bool is_segment_ready(log_segment_id);
@@ -663,10 +665,9 @@ private:
     with_segment_input_stream(log_segment_id segment_id, size_t buffer_size, Func fn);
 
     segment_ref make_segment_ref(log_segment_id seg_id) {
-        auto& desc = get_segment_descriptor(seg_id);
-        ++desc.ref_count;
-
-        return segment_ref(seg_id,
+        // The construction of the reference allocates memory and can fail, so the reference count
+        // of the segment goes up only after the reference exists.
+        auto ref = segment_ref(seg_id,
             [this, seg_id] {
                 auto& desc = get_segment_descriptor(seg_id);
                 if (--desc.ref_count == 0 && !desc.kept) {
@@ -688,6 +689,8 @@ private:
                         "Cannot free {} until the node restarts, because records in it can still be needed", seg_id);
             }
         );
+        ++get_segment_descriptor(seg_id).ref_count;
+        return ref;
     }
 
     future<seg_ptr> take_segment(write_source src, abort_source* as = nullptr) {
@@ -697,7 +700,7 @@ private:
         seg_ptr seg = co_await coroutine::try_future(_segment_pool.take(src, as));
         auto& desc = get_segment_descriptor(seg->id());
         desc.seq = allocate_segment_seq();
-        seg->start(make_segment_ref(seg->id()), desc.seq);
+        seg->set_seq_num(desc.seq);
         co_return seg;
     }
 
@@ -1307,6 +1310,9 @@ future<seg_ptr> segment_manager_impl::open_segment(log_segment_id seg_id) {
     auto file = co_await _file_mgr.get_file_for_new_segment(position.file_id);
     auto seg = make_lw_shared<segment>(seg_id, std::move(file), position.offset, _cfg.segment_size);
     get_segment_descriptor(seg_id).reset(_cfg.segment_size);
+    // The release of the reference frees the segment, and the allocator takes the segment back when
+    // the open fails. So the reference is the last step that can fail, or both would free it.
+    seg->set_ref(make_segment_ref(seg_id));
     _stats.segments_allocated++;
     co_return std::move(seg);
 }
