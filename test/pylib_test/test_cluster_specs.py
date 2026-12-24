@@ -15,8 +15,10 @@ import pytest
 
 from test import TEST_RUNNER
 from test import conftest as root_conftest
-from test.cluster_specs import ClockNode, OneNode, OwnNode, SharedNode
+from test.cluster_specs import OneNode, OwnNode, SharedNode
+from test.cqlpy import cluster_specs as cqlpy_specs
 from test.cqlpy import conftest as cqlpy_conftest
+from test.cqlpy.test_ssl import TlsNode
 from test.scylla_gdb import conftest as scylla_gdb_conftest
 
 UNDER_TEST_PY = TEST_RUNNER != "runpy"
@@ -63,8 +65,8 @@ class StubServer:
     def running(self) -> dict[int, StubServer]:
         return {1: self}
 
-    async def add_server(self, config: dict[str, object] | None = None) -> None:
-        self.added_with = config
+    async def add_server(self) -> None:
+        pass
 
     def take_log_savepoint(self) -> None:
         pass
@@ -79,21 +81,6 @@ async def shared() -> tuple[SharedNode, StubServer]:
     return spec, server
 
 
-async def test_server_gets_the_options_of_its_spec() -> None:
-    """A ClusterSpec's config_options goes to the server that its setup() adds.  By default there is none."""
-
-    class Configured(SharedNode):
-        config_options = {"native_transport_port_ssl": 9142}
-
-    server = StubServer()
-    await Configured().setup(server)
-    assert server.added_with == {"native_transport_port_ssl": 9142}
-
-    server = StubServer()
-    await SharedNode().setup(server)
-    assert server.added_with is None
-
-
 def test_suites_ask_for_the_shared_server() -> None:
     """test/conftest.py asks for SharedNode for the tests of every suite, and test/scylla_gdb for a server for each of its test files."""
 
@@ -102,7 +89,16 @@ def test_suites_ask_for_the_shared_server() -> None:
 
     marks = [mark.args for mark in scylla_gdb_conftest.pytestmark if mark.name == "use_cluster"]
     assert marks == [(OneNode,)]
-    assert (SharedNode.scope, ClockNode.scope, OneNode.scope, OwnNode.scope) == ("session", "session", "module", "function")
+    assert (SharedNode.scope, OneNode.scope, OwnNode.scope) == ("session", "module", "function")
+
+
+def test_every_server_of_cqlpy_has_the_options_of_its_default_one() -> None:
+    """The ClusterSpecs that some tests of test/cqlpy ask for change how long the server lives, not its command line."""
+
+    assert cqlpy_conftest.pytestmark.args == (cqlpy_specs.CqlpyNode,)
+    assert cqlpy_specs.CqlpyNode.cmdline_options
+    for spec, scope in (cqlpy_specs.ClockNode, "session"), (cqlpy_specs.OwnNode, "function"), (TlsNode, "module"):
+        assert (spec.cmdline_options, spec.scope) == (cqlpy_specs.CqlpyNode.cmdline_options, scope)
 
 
 def test_test_that_takes_the_clock_asks_for_the_server_of_clock_tests() -> None:
@@ -110,7 +106,7 @@ def test_test_that_takes_the_clock_asks_for_the_server_of_clock_tests() -> None:
 
     marks = []
     cqlpy_conftest.pytest_itemcollected(SimpleNamespace(fixturenames=["cql", "clock"], add_marker=marks.append))
-    assert [(mark.name, mark.args) for mark in marks] == [("use_cluster", (ClockNode,))]
+    assert [(mark.name, mark.args) for mark in marks] == [("use_cluster", (cqlpy_specs.ClockNode,))]
 
     cqlpy_conftest.pytest_itemcollected(SimpleNamespace(fixturenames=["cql", "test_keyspace"], add_marker=marks.append))
     assert len(marks) == 1

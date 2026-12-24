@@ -32,6 +32,7 @@ class NumberedCluster:
         self.name = f"cluster{sum(event.startswith("build ") for event in events) + 1}"
         self.vardir = vardir
         self.servers = self.running = {}
+        self.options = [kwargs[name] for name in ("cmdline_options", "config_options", "cmdline_options_override")]
         events.append(f"build {self.name} for {test_name}")
 
     async def add_server(self) -> None:
@@ -196,6 +197,28 @@ def test_cluster_stops_unless_the_next_test_asks_for_it(pytester: pytest.Pyteste
         "test_b on no cluster",
         "build cluster2 for test_c", "cluster2 is Shared", "test_c on cluster2", "stop cluster2",
     ]
+
+
+def test_cluster_gets_the_options_of_its_spec(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cluster is built with its ClusterSpec's options, by default none, and with those of --extra-scylla-cmdline-options, which win."""
+
+    result, _ = run(pytester, monkeypatch, "--extra-scylla-cmdline-options=--smp 3", test_m="""\
+        from specs import *
+
+        class Configured(Own):
+            cmdline_options = ["--smp=1"]
+            config_options = {"alternator_port": 8000}
+
+        @use_cluster(Configured)
+        def test_1(scylla_cluster):
+            assert scylla_cluster.options == [["--smp=1"], {"alternator_port": 8000}, ["--smp", "3"]]
+
+        @use_cluster(Own)
+        def test_2(scylla_cluster):
+            assert scylla_cluster.options == [[], {}, ["--smp", "3"]]
+        """)
+
+    result.assert_outcomes(passed=2)
 
 
 def test_test_that_asks_for_its_own_cluster_gets_it_in_a_module_that_shares_one(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:

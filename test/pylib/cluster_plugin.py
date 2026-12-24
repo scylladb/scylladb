@@ -23,7 +23,7 @@ from _pytest.scope import _ScopeName
 
 from test.cluster_specs import OneNode
 from test.pylib.cluster_spec import ClusterSpec, is_spec
-from test.pylib.runner import BUILD_MODE, PHASE_REPORT_KEY, TEST_SUITE, TestSuiteConfig, get_params_stash
+from test.pylib.runner import BUILD_MODE, PHASE_REPORT_KEY, TEST_SUITE, TestSuiteConfig
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.skip_types import skip_env
 from test.pylib.testpy_logs import save_failed_phase_logs
@@ -46,8 +46,9 @@ RECYCLED_CLUSTERS_KEY = pytest.StashKey[list[ScyllaCluster]]()
 
 
 # Returns a context manager leasing a cluster to one test: entering it creates
-# the cluster and stashes it on the given node, exiting recycles it.
-type ClusterFactory = Callable[[_pytest.nodes.Node, str], AbstractAsyncContextManager[ScyllaCluster]]
+# the cluster, with the options of the given ClusterSpec, and stashes it on the
+# given node, exiting recycles it.
+type ClusterFactory = Callable[[type[ClusterSpec], _pytest.nodes.Node, str], AbstractAsyncContextManager[ScyllaCluster]]
 
 type TeardownCallback = Callable[[], object]
 
@@ -59,24 +60,23 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
                            scylla_binary: str,
                            coverage_env: dict[str, str],
                            testpy_logger: logging.Logger) -> ClusterFactory:
-    """A factory of Scylla clusters configured for the current suite and build mode."""
+    """A factory of Scylla clusters configured for the current build mode."""
 
-    suite_config = get_params_stash(node=request.node)[TEST_SUITE]
     options = request.config.option
 
     # environment variables that should be the base of all processes running in this suit
     base_env = dict(coverage_env)
 
     @asynccontextmanager
-    async def cluster_for_test(node: _pytest.nodes.Node, test_name: str) -> AsyncGenerator[ScyllaCluster]:
+    async def cluster_for_test(spec: type[ClusterSpec], node: _pytest.nodes.Node, test_name: str) -> AsyncGenerator[ScyllaCluster]:
         node.stash[CLUSTER_KEY] = cluster = ScyllaCluster(
             test_name=test_name,
             logger=testpy_logger,
             vardir=suite_log_dir,
             mode=build_mode,
-            cmdline_options=suite_config.cfg.get("extra_scylla_cmdline_options", []),
+            cmdline_options=spec.cmdline_options,
             cmdline_options_override=options.extra_scylla_cmdline_options.split(),
-            config_options=suite_config.cfg.get("extra_scylla_config_options", {}),
+            config_options=spec.config_options,
             append_env=base_env,
             scylla_exe=scylla_binary,
         )
@@ -298,7 +298,7 @@ async def cluster_for(item: pytest.Item, factory: ClusterFactory, uname: str) ->
     if live is None:
         test_name = f"{uname}::{item.name}" if group.spec.scope == "function" else uname
         async with AsyncExitStack() as stack:
-            cluster = await stack.enter_async_context(factory(group.node, test_name))
+            cluster = await stack.enter_async_context(factory(group.spec, group.node, test_name))
             await stack.enter_async_context(cluster.run_in_thread())
 
             # An instance for each cluster, which can keep what it needs between its calls.

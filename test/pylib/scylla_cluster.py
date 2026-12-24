@@ -490,7 +490,7 @@ class ScyllaCluster:
             # the same option, the higher priority one wins):
             # 1. the defaults
             # 2. version-specific options
-            # 3. cluster-wide options (the suite's "extra_scylla_config_options")
+            # 3. cluster-wide options (the ClusterSpec's config_options)
             # 4. options from the test (when servers are added during a test)
             config_options = make_scylla_conf(
                 mode=self.mode,
@@ -501,7 +501,7 @@ class ScyllaCluster:
             ) | version.config | self.config_options | extra_config
 
             # make_scylla_conf() names no snitch of its own, so a snitch here
-            # is one the version, the suite or the test asked for.
+            # is one the version, the ClusterSpec or the test asked for.
             if property_file and "endpoint_snitch" not in config_options:
                 config_options["endpoint_snitch"] = "GossipingPropertyFileSnitch"
 

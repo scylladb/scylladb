@@ -15,7 +15,7 @@ from contextlib import contextmanager
 import ssl
 import time
 
-from test.cluster_specs import SharedNode, use_cluster
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.driver_utils import normalize_cipher, safe_driver_shutdown
 from test.pylib.skip_types import skip_env
 from .util import cql_session, clients_table
@@ -24,7 +24,7 @@ from .util import cql_session, clients_table
 _TLS_PORT = 9142
 
 
-class TlsNode(SharedNode):
+class TlsNode(CqlpyNode):
     """One server that also serves CQL over TLS, for the tests of a module."""
 
     scope = "module"

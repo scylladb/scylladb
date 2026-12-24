@@ -164,7 +164,7 @@ class LogWritingCluster:
         self.servers = self.running = {}
         self.history = []
 
-    async def add_server(self, config: dict[str, object] | None = None) -> None:
+    async def add_server(self) -> None:
         self.workdir.mkdir(parents=True)
         log = self.workdir.with_suffix(".log")
         self.events.append(f"create {self.name} next to {sorted(p.name for p in log.parent.glob('*.log'))}")

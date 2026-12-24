@@ -175,8 +175,8 @@ Build artefacts, such as test output and harness output is stored
 in `./testlog`. Scylla data files are stored in `/tmp`.
 
 Test directories under `./test/` may contain a `test_config.yaml` file
-that configures suite-specific behaviour such as extra Scylla
-command-line options and cluster topology. All test
+that configures suite-specific behaviour such as the command-line
+options of its C++ tests. All test
 execution is delegated to pytest; `test.py` itself is a thin wrapper
 that builds the appropriate pytest arguments.
 
@@ -357,7 +357,8 @@ has the `ClusterSpec`s that the tests of any suite can ask for.
 
 `test/conftest.py` sets `SharedNode` in its `pytestmark`, so it is the
 default for every test. The suites `cqlpy`, `alternator`, `rest_api` and
-`cql` use it: a worker keeps one server while it runs tests of the same
+`cql` derive their defaults from it, with the options that their servers
+need: a worker keeps one server while it runs tests of the same
 suite and build mode, from one test file to the next. This is nothing
 new: the `run` scripts of cqlpy and alternator run all test files
 against one server. `scylla_gdb` asks for `OneNode` in its
@@ -394,7 +395,7 @@ A test that changes the server in a way that breaks other tests and
 can't be undone asks for a server of its own:
 
 ```python
-from test.cluster_specs import OwnNode, use_cluster
+from test.cqlpy.cluster_specs import OwnNode, use_cluster
 
 @use_cluster(OwnNode)
 def test_enable_disable_binary(cql, test_keyspace):
@@ -489,10 +490,24 @@ address in a subnet of network `127.*.*.*`. Unless killed with `SIGKILL`,
 
 The servers created for tests use a pre-defined set of options
 to speed up boot. Some of these options are developer-only, such as
-`flush_schema_tables_after_modification: false`. If you wish to
-extend the options of a used server, you can do it by adding
-`extra_scylla_cmdline_options` or `extra_scylla_config_options`
-to your test_config.yaml.
+`flush_schema_tables_after_modification: false`. A `ClusterSpec` adds
+options for its servers, those that a test adds later too, in its
+`cmdline_options` and `config_options`:
+
+```python
+from test.cluster_specs import SharedNode, use_cluster
+
+class CqlNode(SharedNode):
+    cmdline_options = ["--enable-create-table-with-compact-storage=true"]
+
+pytestmark = use_cluster(CqlNode)
+```
+
+In a `conftest.py`, this gives the options to every test of the
+directory that asks for no other `ClusterSpec`. A `ClusterSpec` that a
+test asks for instead must have the options too, so derive it from the
+directory's one, as `ClockNode` in `test/cqlpy/cluster_specs.py`. The
+options of `--extra-scylla-cmdline-options` win over all of these.
 
 ## Topology pytests
 

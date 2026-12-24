@@ -18,7 +18,7 @@ value.  Tests in that scope that ask for the same ClusterSpec share one
 cluster.
 """
 
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 import pytest
 from _pytest.scope import _ScopeName
@@ -40,6 +40,11 @@ class ClusterSpec:
 
     # Whether a server that exited on its own fails the test after which the cluster stops.
     fail_on_server_exit: bool = True
+
+    # Options of every server of the cluster, those that a test adds too: on the command line and in scylla.yaml.
+    # A subclass that sets one of them replaces its parent's.
+    cmdline_options: list[str] = []
+    config_options: dict[str, Any] = {}
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)

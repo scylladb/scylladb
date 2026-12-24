@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from test.cluster_specs import SharedNode, use_cluster
 from test.cqlpy.conftest import host, cql, this_dc  # add required fixtures
 from test.pylib.cql_repl import CQL_TEST_SUFFIX, CqlFile
 from test.pylib.connect_options import add_host_option, add_cql_connection_options
@@ -21,6 +22,16 @@ if TYPE_CHECKING:
 
     from _pytest.nodes import Collector
     from cassandra.cluster import Session
+
+
+class CqlNode(SharedNode):
+    """The server that the tests of test/cql share."""
+
+    # Required for cdc_compact_storage_test.cql.
+    cmdline_options = ["--enable-create-table-with-compact-storage=true"]
+
+
+pytestmark = use_cluster(CqlNode)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

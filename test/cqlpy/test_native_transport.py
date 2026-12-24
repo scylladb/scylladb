@@ -6,7 +6,7 @@ import pytest
 import time
 from . import nodetool
 from .util import new_test_table
-from test.cluster_specs import OwnNode, use_cluster
+from test.cqlpy.cluster_specs import OwnNode, use_cluster
 from cassandra.cluster import NoHostAvailable
 from cassandra.query import SimpleStatement, BatchStatement, BatchType
 

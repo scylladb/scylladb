@@ -21,7 +21,7 @@ import tempfile
 import time
 import random
 
-from test.cluster_specs import ClockNode, use_cluster
+from test.cqlpy.cluster_specs import ClockNode, CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 from test.pylib.connect_options import add_host_option, add_cql_connection_options, add_s3_options
 from test.pylib.scylla_cluster import ScyllaCluster
@@ -31,6 +31,8 @@ from ..conftest import dynamic_scope
 from .vector_store_mock import VectorStoreMock
 
 print(f"Driver name {DRIVER_NAME}, version {DRIVER_VERSION}")
+
+pytestmark = use_cluster(CqlpyNode)
 
 
 # Under test.py the tests that move the server's clocks share a server apart

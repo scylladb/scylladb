@@ -43,6 +43,15 @@ class EmptyCluster(ClusterSpec):
     # recycle() follows each test that ended clean.
     recycle_after = "function"
 
+    config_options = {
+        "authenticator": "AllowAllAuthenticator",
+        "authorizer": "AllowAllAuthorizer",
+        "enable_user_defined_functions": False,
+        "rf_rack_valid_keyspaces": True,
+        "tablets_mode_for_new_keyspaces": "enabled",
+        "force_effective_capacity_to_raw_disk_capacity": True,
+    }
+
     # Whether the last test ended clean, as finish_test() found.
     ended_clean: bool = False
 

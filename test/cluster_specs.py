@@ -4,11 +4,14 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""ClusterSpecs that tests of any suite can ask for with use_cluster()."""
+"""ClusterSpecs that tests of any directory can ask for with use_cluster().
+
+Their servers have no options of their own.  A directory whose tests need some derives its ClusterSpecs from these.
+"""
 
 import json
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from test.pylib.cluster_spec import ClusterSpec, use_cluster
 
@@ -18,7 +21,7 @@ if TYPE_CHECKING:
     from test.pylib.scylla_cluster import ScyllaCluster
 
 # use_cluster is here for a test to import it along with its ClusterSpec.
-__all__ = ["ClockNode", "OneNode", "OwnNode", "SharedNode", "use_cluster"]
+__all__ = ["OneNode", "OwnNode", "SharedNode", "use_cluster"]
 
 
 class OneNode(ClusterSpec):
@@ -28,11 +31,8 @@ class OneNode(ClusterSpec):
     """
     scope = "module"
 
-    # Options for the server, on top of the suite's.
-    config_options: dict[str, Any] | None = None
-
     async def setup(self, cluster: ScyllaCluster) -> None:
-        await cluster.add_server(config=self.config_options)
+        await cluster.add_server()
         cluster.take_log_savepoint()
 
 
@@ -113,7 +113,3 @@ class OwnNode(OneNode):
     For a test that changes its server in a way that cannot be undone for the tests after it.
     """
     scope = "function"
-
-
-class ClockNode(SharedNode):
-    """One server shared by the tests of a suite that move its clocks."""
