@@ -65,10 +65,10 @@ struct resize_marker {
     resize_marker_kind kind;
     // Taken from the clock of the leader which appended the entry - the clock every write of
     // the group is stamped by - so it is above the timestamp of every write appended ahead of
-    // the marker. Carried in the entry, so that every replica reads the same number. For
-    // end_resize it is stored as the value of the row's end_resize cell. It is not the write
-    // time of any cell: the row's cells are written at the hosting shard's own timestamp, see
-    // next_raft_groups_row_timestamp().
+    // the marker, except those a truncate dropped. Carried in the entry, so that every replica
+    // reads the same number. For end_resize it is stored as the value of the row's end_resize
+    // cell. It is not the write time of any cell: the row's cells are written at the hosting
+    // shard's own timestamp, see next_raft_groups_row_timestamp().
     api::timestamp_type timestamp;
 };
 

@@ -31,7 +31,7 @@ struct raft_resize_state {
     // log is final and applied here. Never cleared.
     bool end_resize = false;
     // The timestamp end_resize was stamped with, taken from the parent leader's clock, so it is
-    // above every write in the parent's log. Set with end_resize.
+    // above every write in the parent's log which no truncate dropped. Set with end_resize.
     api::timestamp_type end_resize_timestamp = api::min_timestamp;
 
     // The children which replace the parent.

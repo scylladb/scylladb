@@ -882,12 +882,11 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             // switch to a new tablet map in one step (storage_service::commit_token_metadata_change()).
             // Nothing suspends between the check above and the call.
             const auto last_timestamp = schema->table().get_max_timestamp_for_tablet(gid);
-            const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             // The leadership may have changed during the barrier. The next pass re-checks
             // it without yielding, so a stale value is never handed out.
             state.leader_info = leader_info {
                 .term = current_term,
-                .last_timestamp = std::max(last_timestamp, truncate.truncated_at)
+                .last_timestamp = last_timestamp
             };
             logger.debug("leader_info_updater({}, group_id={}): read_barrier() completed, "
                 "new leader term {}, last_timestamp {}",
