@@ -105,7 +105,6 @@ class utils::gcp::storage::client::object_data_sink : public data_sink_impl {
     std::string _content_type;
     std::deque<temporary_buffer<char>> _buffers;
     uint64_t _accumulated = 0;
-    seastar::semaphore_units<> _mem_held;
     bool _closed = false;
     bool _completed = false;
     seastar::named_gate _gate;
@@ -132,7 +131,15 @@ public:
     }
     future<> close() override {
         if (!std::exchange(_closed, true)) {
-            co_await flush();
+            // The wait for an upload unit can be aborted. The chunks in flight refer
+            // to this sink, so they have to be drained even then.
+            try {
+                co_await flush();
+            } catch (...) {
+                if (!_exception) {
+                    _exception = std::current_exception();
+                }
+            }
             co_await _gate.close();
             try {
                 if (!_exception && !_completed) {
@@ -169,11 +176,11 @@ public:
     };
 
     future<> acquire_session();
-    future<> do_single_upload(std::deque<temporary_buffer<char>>, size_t offset, size_t len, bool final);
+    future<> do_single_upload(std::deque<temporary_buffer<char>>, size_t offset, size_t len, bool final, seastar::semaphore_units<>);
     future<> check_upload();
     future<session_status> query_session();
     future<> remove_upload();
-    future<> adjust_memory_limit(size_t);
+    future<seastar::semaphore_units<>> claim_upload_chunk();
     future<> maybe_do_upload(bool force) {
         auto total = std::accumulate(_buffers.begin(), _buffers.end(), size_t{}, [](size_t s, auto& buf) {
             return s + buf.size();
@@ -182,8 +189,6 @@ public:
             co_return;
         }
 
-        co_await adjust_memory_limit(total);
-
         // GCP only allows upload of less than 256k on last chunk
         if (total < min_gcp_storage_chunk_size && !_closed) {
             co_return;
@@ -191,6 +196,9 @@ public:
         // avoid uploading unless we accumulate enough data. GCP docs says to
         // try to keep uploads to 8MB or more.
         if (force || total >= default_gcp_storage_chunk_size) {
+            // Claimed before the buffers are taken, so that they stay queued if the wait is aborted.
+            // The empty chunk which finalizes an upload holds no memory, so it needs no unit.
+            auto units = total ? co_await claim_upload_chunk() : seastar::semaphore_units<>();
             auto bufs = std::exchange(_buffers, {});
             auto start = _accumulated;
             auto final = _closed;
@@ -216,7 +224,7 @@ public:
             SCYLLA_ASSERT(std::accumulate(bufs.begin(), bufs.end(), size_t{}, [](size_t s, auto& buf) { return s + buf.size(); }) == total);
             _accumulated += total;
             // allow this in background
-            (void)do_single_upload(std::move(bufs), start, total, final);
+            (void)do_single_upload(std::move(bufs), start, total, final, std::move(units));
         }
     }
 };
@@ -341,6 +349,7 @@ class utils::gcp::storage::client::impl {
     lw_shared_ptr<google_credentials> _credentials;
     seastar::semaphore _unlimited;
     seastar::semaphore& _limits;
+    seastar::semaphore _upload_chunks_sem{max_upload_chunks_in_flight};
     seastar::http::client _client;
     uint64_t _read_bytes = 0;
     uint64_t _write_bytes = 0;
@@ -364,8 +373,8 @@ public:
     future<> send_with_retry(const std::string& path, const std::string& scope, body_variant, std::string_view content_type, rest::httpclient::handler_func, httpclient::method_type op, key_values headers = {}, seastar::abort_source* = nullptr);
     future<rest::httpclient::result_type> send_with_retry(const std::string& path, const std::string& scope, body_variant, std::string_view content_type, httpclient::method_type op, key_values headers = {}, seastar::abort_source* = nullptr);
 
-    auto get_units(size_t s) const {
-        return seastar::get_units(_limits, s);
+    future<seastar::semaphore_units<>> claim_upload_chunk(seastar::abort_source* as) {
+        return as ? seastar::get_units(_upload_chunks_sem, 1, *as) : seastar::get_units(_upload_chunks_sem, 1);
     }
     auto try_get_units(size_t s) const {
         return seastar::try_get_units(_limits, s);
@@ -822,37 +831,14 @@ static bool parse_response_range(const seastar::http::reply& r, uint64_t& first,
     return true;
 }
 
-future<> utils::gcp::storage::client::object_data_sink::adjust_memory_limit(size_t total) {
-    auto held = _mem_held.count();
-    if (held < total) {
-        auto want = align_up(total, min_gcp_storage_chunk_size) - held;
-
-        if (held == 0) {
-            // first put into buffer queue. enforce.
-            _mem_held = co_await _impl->get_units(want);
-        } else {
-            // try to get units to cover the bulk of buffers
-            // but if we fail, we accept it and try to get by
-            // with the lease we have. If we get here we should
-            // have at least 256k in our lease, and will in fact do
-            // a write, so data should get released.
-            auto h = _impl->try_get_units(want);
-            if (h) {
-                _mem_held.adopt(std::move(*h));
-            }
-        }
-    }
-} 
+future<seastar::semaphore_units<>> utils::gcp::storage::client::object_data_sink::claim_upload_chunk() {
+    return _impl->claim_upload_chunk(_as);
+}
 
 // Write a chunk to the dest object
 // See https://cloud.google.com/storage/docs/resumable-uploads
 // See https://cloud.google.com/storage/docs/performing-resumable-uploads
-future<> utils::gcp::storage::client::object_data_sink::do_single_upload(std::deque<temporary_buffer<char>> bufs, size_t offset, size_t len, bool final) {
-    // always take the whole memory lease. This might be more or less than what we actually release
-    // but we only ever leave sub-256k amount of data in queue, and we want the next
-    // put to enforce waiting for a full 8M lease...
-    auto mine_held = std::exchange(_mem_held, {});
-
+future<> utils::gcp::storage::client::object_data_sink::do_single_upload(std::deque<temporary_buffer<char>> bufs, size_t offset, size_t len, bool final, seastar::semaphore_units<> units) {
     // Ensure to block close from completing
     auto h = _gate.hold();
     // Enforce our concurrency constraints

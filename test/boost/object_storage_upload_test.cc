@@ -21,11 +21,16 @@
 #include <seastar/http/httpd.hh>
 #include <seastar/http/function_handlers.hh>
 #include <seastar/core/metrics_api.hh>
+#include <seastar/core/semaphore.hh>
+#include <seastar/core/units.hh>
 
 #include "db/config.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/object_storage_client.hh"
 #include "utils/error_injection.hh"
+#include "utils/gcp/gcp_credentials.hh"
+#include "utils/memory_data_sink.hh"
+#include "utils/gcp/object_storage.hh"
 #include "sstables/storage.hh"
 #include "sstables/sstable_version.hh"
 #include "utils/upload_progress.hh"
@@ -424,4 +429,167 @@ SEASTAR_THREAD_TEST_CASE(test_two_s3_clients_of_one_endpoint_report_metrics) {
 
 SEASTAR_THREAD_TEST_CASE(test_two_gs_clients_of_one_endpoint_report_metrics) {
     test_two_clients_of_one_endpoint_report_metrics(make_gs_endpoint);
+}
+
+// A GCS stand-in which holds the replies to one kind of request until told to let
+// them go, so that a test can tell how many of them the client sends at a time.
+struct holding_gcs_server {
+    static constexpr size_t object_size = 1_MiB;
+
+    sstring held_method;
+    semaphore replies{0};
+    size_t held = 0;
+    std::vector<size_t> read_sizes;
+    httpd::function_handler handler{httpd::future_handler_function([this] (std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) {
+        return handle(std::move(req), std::move(rep));
+    }), "json"};
+    httpd::http_server server{"holding_gcs_server"};
+
+    explicit holding_gcs_server(sstring method = "") : held_method(std::move(method)) {
+        server._routes.add_default_handler(&handler);
+        listen_options lo;
+        lo.set_fixed_cpu(this_shard_id());
+        server.listen(socket_address(net::inet_address("127.0.0.1"), 0), lo).get();
+    }
+    std::string url() const {
+        return fmt::format("http://127.0.0.1:{}", server.listening_addresses().at(0).port());
+    }
+    void let_go() {
+        held_method = "";
+        replies.signal(1'000'000);
+    }
+    future<std::unique_ptr<http::reply>> handle(std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) {
+        if (req->_method == held_method) {
+            ++held;
+            co_await replies.wait();
+        }
+        rep->_content = "{}";
+        if (req->_method == "POST") {
+            rep->add_header("Location", url() + "/session");
+        } else if (req->_method == "PUT") {
+            // "bytes <first>-<last>/<total or *>", or "bytes */<total>"
+            const std::string range = req->get_header("Content-Range");
+            if (range.ends_with("/*")) {
+                rep->set_status(http::reply::status_type::permanent_redirect);
+                const auto dash = range.find('-');
+                rep->add_header("Range", fmt::format("bytes=0-{}", range.substr(dash + 1, range.size() - dash - 3)));
+            }
+        } else if (req->_method == "GET" && req->get_query_param("alt") == "media") {
+            const std::string range = req->get_header("Range"); // "bytes=<first>-<last>"
+            const auto dash = range.find('-');
+            const auto first = std::stoull(range.substr(6, dash - 6));
+            const auto last = std::stoull(range.substr(dash + 1));
+            read_sizes.push_back(last - first + 1);
+            rep->set_status(http::reply::status_type::partial_content);
+            rep->add_header("Content-Range", fmt::format("bytes {}-{}/{}", first, last, object_size));
+            rep->_content = sstring(last - first + 1, 'x');
+        } else if (req->_method == "GET" && req->get_url().find("/o/") != sstring::npos) {
+            rep->_content = fmt::format(R"({{"kind":"storage#object","size":"{}","generation":"1","updated":"2026-01-01T00:00:00Z"}})", object_size);
+        } else if (req->_method == "GET") {
+            rep->_content = R"({"kind":"storage#objects"})";
+        }
+        co_return std::move(rep);
+    }
+};
+
+using gcs_client = utils::gcp::storage::client;
+
+// The smallest chunk a sink sends before it is closed.
+constexpr size_t min_gcs_chunk = 256_KiB;
+
+static std::vector<data_sink> make_sinks_with_chunk_in_flight(size_t count, holding_gcs_server& server, std::function<data_sink(size_t)> make_sink) {
+    std::vector<data_sink> sinks;
+    for (size_t i = 0; i < count; ++i) {
+        sinks.push_back(make_sink(i));
+        sinks.back().put(temporary_buffer<char>(min_gcs_chunk)).get();
+        sinks.back().flush().get();
+    }
+    BOOST_REQUIRE(eventually_true([&] { return server.held == count; }));
+    return sinks;
+}
+
+// SCYLLADB-3973: a client limits the chunks it uploads at a time, over all of its sinks.
+SEASTAR_THREAD_TEST_CASE(test_gs_upload_chunks_in_flight_are_limited) {
+    holding_gcs_server server("PUT");
+    auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
+    gcs_client client(server.url(), std::nullopt);
+    auto close_client = defer([&] () noexcept { client.close().get(); });
+
+    auto sinks = make_sinks_with_chunk_in_flight(gcs_client::max_upload_chunks_in_flight, server, [&] (size_t i) {
+        return client.create_upload_sink("bucket", fmt::format("object-{}", i));
+    });
+
+    auto extra = client.create_upload_sink("bucket", "extra");
+    // A chunk which isn't full yet takes no unit.
+    extra.put(temporary_buffer<char>(min_gcs_chunk)).get();
+    auto flushed = extra.flush();
+    BOOST_CHECK(!flushed.available());
+
+    server.let_go();
+    flushed.get();
+    extra.close().get();
+    for (auto& sink : sinks) {
+        sink.close().get();
+    }
+}
+
+// SCYLLADB-3973: a sink whose wait for its turn is aborted still drains the chunk it
+// has in flight when it is closed.
+SEASTAR_THREAD_TEST_CASE(test_gs_upload_aborted_while_waiting_for_its_turn) {
+    holding_gcs_server server("PUT");
+    auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
+    gcs_client client(server.url(), std::nullopt);
+    auto close_client = defer([&] () noexcept { client.close().get(); });
+
+    abort_source as;
+    auto sinks = make_sinks_with_chunk_in_flight(gcs_client::max_upload_chunks_in_flight, server, [&] (size_t i) {
+        return client.create_upload_sink("bucket", fmt::format("object-{}", i), {}, i == 0 ? &as : nullptr);
+    });
+
+    sinks[0].put(temporary_buffer<char>(min_gcs_chunk)).get();
+    auto flushed = sinks[0].flush();
+    BOOST_CHECK(!flushed.available());
+
+    as.request_abort();
+    BOOST_CHECK_THROW(flushed.get(), abort_requested_exception);
+    BOOST_CHECK_THROW(sinks[0].close().get(), std::exception);
+    sinks.erase(sinks.begin());
+
+    server.let_go();
+    for (auto& sink : sinks) {
+        sink.close().get();
+    }
+}
+
+// SCYLLADB-3973: put_object() drains the chunk it has in flight when its wait for the next
+// one is aborted.
+SEASTAR_THREAD_TEST_CASE(test_gs_put_object_aborted_while_waiting_for_its_turn) {
+    holding_gcs_server server("PUT");
+    auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
+    semaphore memory(16 << 20);
+    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()), memory,
+            [] { return shared_ptr<sstables::object_storage_client>(); });
+    auto close_client = defer([&] () noexcept { client->close().get(); });
+
+    auto sinks = make_sinks_with_chunk_in_flight(gcs_client::max_upload_chunks_in_flight - 1, server, [&] (size_t i) {
+        return client->make_upload_sink(object_name("bucket", fmt::format("object-{}", i)), sstables::object_storage_attributes{}, nullptr);
+    });
+
+    // The first chunk takes the last unit, so the rest of the object has to wait.
+    ::memory_data_sink_buffers bufs;
+    for (size_t size = 0; size < 8_MiB + min_gcs_chunk; size += min_gcs_chunk) {
+        bufs.push_back(temporary_buffer<char>(min_gcs_chunk));
+    }
+    abort_source as;
+    auto put = client->put_object(object_name("bucket", "object"), std::move(bufs), sstables::object_storage_attributes{}, &as);
+    BOOST_CHECK(eventually_true([&] { return server.held == gcs_client::max_upload_chunks_in_flight; }));
+    BOOST_CHECK(!put.available());
+
+    as.request_abort();
+    BOOST_CHECK_THROW(put.get(), std::exception);
+
+    server.let_go();
+    for (auto& sink : sinks) {
+        sink.close().get();
+    }
 }
