@@ -155,7 +155,7 @@ On any node, run:
 .. code-block:: shell
 
    nodetool cluster snapshot --tag mysnapshot mykeyspace
-   nodetool cluster backup --location mydc,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot --keyspaces mykeyspace
+   nodetool cluster backup --location mydc,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot mykeyspace
 
 Repeat the ``--location`` option for each datacenter the keyspace replicates to. If the snapshot does not exist yet, ``nodetool cluster backup`` takes it,
 so the first command is optional. A backup that failed part-way can be run again with the same parameters; SSTables that were already uploaded are skipped.
