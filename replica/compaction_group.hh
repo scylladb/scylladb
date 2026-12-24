@@ -514,6 +514,8 @@ public:
     api::timestamp_type min_memtable_live_timestamp() const;
     api::timestamp_type min_memtable_live_row_marker_timestamp() const;
     bool memtable_has_key(const dht::decorated_key& key) const;
+    // The highest timestamp seen in the sstables of the compaction groups.
+    api::timestamp_type max_seen_timestamp() const;
 
     bool compaction_disabled() const;
     // Returns true when all compacted sstables were already deleted.

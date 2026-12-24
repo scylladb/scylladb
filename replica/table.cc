@@ -564,6 +564,14 @@ bool storage_group::memtable_has_key(const dht::decorated_key& key) const {
     return found;
 }
 
+api::timestamp_type storage_group::max_seen_timestamp() const {
+    auto max_timestamp = api::missing_timestamp;
+    for_each_compaction_group([&max_timestamp] (const compaction_group_ptr& cg) {
+        max_timestamp = std::max(max_timestamp, cg->max_seen_timestamp());
+    });
+    return max_timestamp;
+}
+
 api::timestamp_type table::min_memtable_timestamp() const {
     return std::ranges::min(storage_groups() | std::views::values
         | std::views::transform(std::mem_fn(&storage_group::min_memtable_timestamp)));
@@ -4726,8 +4734,12 @@ max_purgeable_fn table::get_max_purgeable_fn_for_cache_underlying_reader() const
         auto& sg = storage_group_for_token(dk.token());
         max_purgeable mp;
 
-        sg.for_each_compaction_group([&dk, is_shadowable, &mp] (const compaction_group_ptr& cg) {
-            mp.combine(cg->memtables()->get_max_purgeable(dk, is_shadowable, cg->max_seen_timestamp()));
+        // The memtables are checked against the sstables of the whole storage group, since during
+        // tablet split, writes go to the split-ready groups while the main group still holds sstables
+        // with overlapping token range.
+        const auto max_seen_timestamp = sg.max_seen_timestamp();
+        sg.for_each_compaction_group([&dk, is_shadowable, &mp, max_seen_timestamp] (const compaction_group_ptr& cg) {
+            mp.combine(cg->memtables()->get_max_purgeable(dk, is_shadowable, max_seen_timestamp));
         });
 
         return mp;
