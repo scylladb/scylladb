@@ -792,6 +792,7 @@ future<> view_building_worker::cleanup_staging_sstables(locator::effective_repli
     // create a `process_staging` task for a tablet whose storage is about to be deleted
     // (SCYLLADB-2312). In an intra-node migration, another shard keeps the tablet, and its entries.
     co_await container().invoke_on(0, [table_id, tablet_range, shard = this_shard_id()] (view_building_worker& vbw0) -> future<> {
+        vbw_logger.debug("cleanup_staging_sstables: waiting for the registrator, table {}", table_id);
         auto lock = co_await get_units(vbw0._staging_sstables_mutex, 1, vbw0._as);
         auto removed = std::erase_if(vbw0._sstables_to_register, [&] (auto& info) {
             return info.table_id == table_id && info.shard == shard && tablet_range.contains(info.last_token, dht::token_comparator());

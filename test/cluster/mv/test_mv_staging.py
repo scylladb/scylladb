@@ -166,6 +166,69 @@ async def test_drop_table_while_staging_sstables_are_registered(manager: ScyllaC
         await asyncio.wait([move])
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_drop_table_while_tablet_cleanup_waits_for_registrator(manager: ScyllaClusterManager):
+    """
+    Verifies that the cleanup of a tablet doesn't use a table which is dropped
+    while the cleanup waits for the registrator of staging sstables. The cleanup
+    has to fail, and not to clean up a new table. Reproduces SCYLLADB-7767.
+    """
+    cmdline = ["--smp", "2", "--logger-log-level", "view_building_worker=debug:raft_topology=debug"]
+    property_file = {"dc": "dc1", "rack": "r1"}
+    # The first node is the group0 leader. The tablet is cleaned up on the other one.
+    leader = await manager.server_add(cmdline=cmdline, property_file=property_file)
+    await manager.get_ready_cql([leader])
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as ks:
+        await create_table_with_staging_sstables(manager, leader, ks, rows=100)
+        node = await manager.server_add(cmdline=cmdline, property_file=property_file, config={'error_injections_at_startup': [PAUSE_REGISTRATOR]})
+        cql, [leader_host, _] = await manager.get_ready_cql([leader, node])
+        await manager.disable_tablet_balancing()
+        node_id = await manager.get_host_id(node.server_id)
+        await manager.api.wait_for_injection_enter(node.ip_addr, PAUSE_REGISTRATOR)
+
+        async def move_tablet(table, dst_shard):
+            replica = (await get_tablet_replicas(manager, leader, ks, table, 0))[0]
+            if replica != (node_id, dst_shard):
+                await manager.api.move_tablet(leader.ip_addr, ks, table, *replica, node_id, dst_shard, 0)
+
+        await move_tablet("tab", 0)
+        await cql.run_async(f"CREATE TABLE {ks}.dropped (pk int PRIMARY KEY)", host=leader_host)
+        dropped_id = await manager.get_table_id(ks, "dropped")
+        # Shard 0 keeps the table alive during the cleanup, so test with the other one.
+        await move_tablet("dropped", 1)
+        await read_barrier(manager.api, node.ip_addr)
+
+        # Stop the registrator in its group0 operation. No other one may take the one-shot pause.
+        await manager.api.quiesce_topology(leader.ip_addr)
+        pause_entry = "block_raft_add_entry_before_waiting_for_memory"
+        await manager.api.enable_injection(leader.ip_addr, pause_entry, one_shot=True)
+        await manager.api.message_injection(node.ip_addr, PAUSE_REGISTRATOR)
+        await manager.api.wait_for_injection_enter(leader.ip_addr, pause_entry)
+
+        log = await manager.server_open_log(node.server_id)
+        mark = await log.mark()
+        move = asyncio.create_task(move_tablet("dropped", 0))
+        await log.wait_for(f"waiting for the registrator, table {dropped_id}", from_mark=mark, timeout=60)
+        cleanup = f"Cleanup for tablet migration of {dropped_id}:0"
+        assert not await log.grep(cleanup, from_mark=mark)
+
+        await cql.run_async(f"DROP TABLE {ks}.dropped", host=leader_host)
+        await read_barrier(manager.api, node.ip_addr)
+        # New tables are likely to get the memory of the dropped one.
+        for i in range(3):
+            await cql.run_async(f"CREATE TABLE {ks}.new{i} (pk int PRIMARY KEY)", host=leader_host)
+        await read_barrier(manager.api, node.ip_addr)
+
+        await manager.api.message_injection(leader.ip_addr, pause_entry)
+        _, matches = await log.wait_for(f"{cleanup} (successful|failed)", from_mark=mark, timeout=60)
+        assert matches[0][1].group(1) == "failed", matches[0][0]
+        await read_barrier(manager.api, node.ip_addr)
+        # The migration fails, as its table is gone.
+        await asyncio.wait([move])
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_staging_backlog_processed_after_restart(manager: ScyllaClusterManager):
     """
     Verifies that staging sstables are processed after node restart.

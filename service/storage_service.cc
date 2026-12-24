@@ -5900,9 +5900,10 @@ future<> storage_service::cleanup_tablet(locator::global_tablet_id tablet) {
                 // skips them if the tablet ever returns to this shard.
                 co_await gm.local().wait_for_group_deletion(*group_id);
             }
-            auto& table = db.find_column_family(tablet.table);
-            co_await vbw.local().cleanup_staging_sstables(table.get_effective_replication_map(), tablet.table, tablet.tablet);
-            co_await table.cleanup_tablet(db, sys_ks.local(), tablet.tablet);
+            // The table can be dropped during the wait below. Don't block the DROP: the wait may depend on it.
+            auto table = db.find_column_family(tablet.table).shared_from_this();
+            co_await vbw.local().cleanup_staging_sstables(table->get_effective_replication_map(), tablet.table, tablet.tablet);
+            co_await table->cleanup_tablet(db, sys_ks.local(), tablet.tablet);
         });
         co_return tablet_operation_result();
     });
