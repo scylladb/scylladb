@@ -7207,6 +7207,22 @@ SEASTAR_THREAD_TEST_CASE(basic_tablet_storage_splitting_test) {
             BOOST_REQUIRE(lowres_clock::now() < deadline);
             seastar::sleep(std::chrono::milliseconds(100)).get();
         }
+
+        // The sstables came from the groups which were split, along with their timestamps.
+        const auto checked = e.db().map_reduce0([] (replica::database& db) {
+            size_t checked = 0;
+            auto& sgm = column_family_test::get_storage_group_manager(db.find_column_family("ks", "cf"));
+            sgm->for_each_storage_group([&] (size_t, replica::storage_group& sg) {
+                for (const auto& cg : sg.split_ready_compaction_groups()) {
+                    for (const auto& sst : cg->all_sstables()) {
+                        THREADSAFE_BOOST_REQUIRE(cg->max_seen_timestamp() >= sst->get_stats_metadata().max_timestamp);
+                        ++checked;
+                    }
+                }
+            });
+            return make_ready_future<size_t>(checked);
+        }, size_t(0), std::plus<size_t>()).get();
+        BOOST_REQUIRE_GT(checked, 0u);
     }, std::move(cfg)).get();
 }
 

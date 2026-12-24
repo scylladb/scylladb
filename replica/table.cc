@@ -564,6 +564,14 @@ bool storage_group::memtable_has_key(const dht::decorated_key& key) const {
     return found;
 }
 
+api::timestamp_type storage_group::max_seen_timestamp() const {
+    auto max_timestamp = api::missing_timestamp;
+    for_each_compaction_group([&max_timestamp] (const compaction_group_ptr& cg) {
+        max_timestamp = std::max(max_timestamp, cg->max_seen_timestamp());
+    });
+    return max_timestamp;
+}
+
 api::timestamp_type table::min_memtable_timestamp() const {
     return std::ranges::min(storage_groups() | std::views::values
         | std::views::transform(std::mem_fn(&storage_group::min_memtable_timestamp)));
@@ -2977,6 +2985,7 @@ compaction_group::merge_sstables_from(compaction_group& group) {
     // execute:
     std::invoke([&] noexcept {
         set_main_sstables(std::move(res.new_sstable_set));
+        _max_seen_timestamp = std::max(_max_seen_timestamp, group._max_seen_timestamp);
         group.clear_sstables();
         _t.refresh_pending_compactions_stat();
         // FIXME: backlog adjustment is not exception safe.
@@ -3228,6 +3237,14 @@ compaction_group::do_update_sstable_sets_on_compaction_completion(compaction::co
         virtual void execute() override {
             for (auto&& [cg, d] : _cg_desc) {
                 cg->set_main_sstables(std::move(d.main_sstable_set_builder_result.new_sstable_set));
+                if (cg != &_cg) {
+                    // While a tablet is being split, the output of any compaction of its main group goes
+                    // to a split-ready group if it fits in one half. That group has not seen the
+                    // timestamps of this data.
+                    for (const auto& sst : d.desc.new_sstables) {
+                        cg->_max_seen_timestamp = std::max(cg->_max_seen_timestamp, sst->get_stats_metadata().max_timestamp);
+                    }
+                }
                 if (d.new_maintenance_sstables) {
                     // offstrategy or scrub compaction - replace the maintenance set
                     cg->set_maintenance_sstables(std::move(d.new_maintenance_sstables.value()));
@@ -4717,8 +4734,12 @@ max_purgeable_fn table::get_max_purgeable_fn_for_cache_underlying_reader() const
         auto& sg = storage_group_for_token(dk.token());
         max_purgeable mp;
 
-        sg.for_each_compaction_group([&dk, is_shadowable, &mp] (const compaction_group_ptr& cg) {
-            mp.combine(cg->memtables()->get_max_purgeable(dk, is_shadowable, cg->max_seen_timestamp()));
+        // The memtables are checked against the sstables of the whole storage group, since during
+        // tablet split, writes go to the split-ready groups while the main group still holds sstables
+        // with overlapping token range.
+        const auto max_seen_timestamp = sg.max_seen_timestamp();
+        sg.for_each_compaction_group([&dk, is_shadowable, &mp, max_seen_timestamp] (const compaction_group_ptr& cg) {
+            mp.combine(cg->memtables()->get_max_purgeable(dk, is_shadowable, max_seen_timestamp));
         });
 
         return mp;
