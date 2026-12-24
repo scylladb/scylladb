@@ -174,8 +174,7 @@ the `repair` feature along with those that have "repair" in their names.
 Build artefacts, such as test output and harness output is stored
 in `./testlog`. Scylla data files are stored in `/tmp`.
 
-Test directories under `./test/` may contain a `test_config.yaml` file
-that makes them suites. All test
+All test
 execution is delegated to pytest; `test.py` itself is a thin wrapper
 that builds the appropriate pytest arguments.
 
@@ -192,11 +191,16 @@ so that results from different CI builder nodes are not overwritten
 when Jenkins collects them into a single directory.
 
 Test discovery, collection and execution are handled entirely by pytest
-and its collectors (defined in `test/pylib/`). Each test directory
-contains a `test_config.yaml` that declares the suite type and options.
-Pytest collectors use these configs to locate test files — e.g. files
-ending with `_test.cc` or `_test.cql` for C++ and CQL suites,
-and `*_test.py` / `test_*.py` for Python suites.
+and its collectors (defined in `test/pylib/`). They locate the test files
+by name: files ending with `_test.cc` or `_test.cql` for C++ and CQL
+tests, in the directories whose `conftest.py` has the collector for them,
+and `*_test.py` / `test_*.py` for Python tests.
+
+A directory needs no configuration file. What its tests need is next to
+them: the servers in the `ClusterSpec` that they ask for (see "Sharing
+servers"), the modes that a test is skipped in and whether it starts
+first in the `skip_mode` and `run_first` markers, and the same for the
+C++ tests, which cannot have markers, in `test/pylib/cpp/settings.py`.
 
 Test names or paths given on the command line are forwarded to pytest
 for selection. For example:
@@ -323,10 +327,9 @@ The configure.py build can do the same with `--tests-debuginfo 1`.
 
 ## Python tests
 
-`test.py` supports pytest standard of tests, for suites (directories)
-specifying `Python` test type in their test_config.yaml. For such tests,
-a standalone server instance is created, and a connection URI to the
-server is passed to the test. Thanks to convenience fixtures,
+`test.py` supports pytest standard of tests. For the tests that use a
+server, a standalone server instance is created, and a connection URI to
+the server is passed to the test. Thanks to convenience fixtures,
 test writers don't need to create or cleanup connections or keyspaces.
 `test.py` will also keep track of the used server(s) and will shut
 down the server when all tests  using it end.

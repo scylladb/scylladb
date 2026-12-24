@@ -18,7 +18,6 @@ import time
 from argparse import BooleanOptionalAction
 from collections import defaultdict
 from itertools import chain, count
-from functools import cached_property
 from random import randint
 from typing import TYPE_CHECKING, Callable
 from types import SimpleNamespace
@@ -26,7 +25,6 @@ from types import SimpleNamespace
 import pytest
 import universalasync
 import xdist
-import yaml
 from _pytest.junitxml import xml_key
 
 
@@ -56,8 +54,6 @@ if TYPE_CHECKING:
     import _pytest.scope
     from _pytest.terminal import TerminalReporter
 
-
-TEST_CONFIG_FILENAME = "test_config.yaml"
 
 # Names of the user properties a C++ test case records for the log it wrote.
 # User properties travel with the report, so they reach the terminal summary
@@ -646,7 +642,6 @@ def pytest_collect_file(file_path: pathlib.Path,
         parent.stash[REPEATING_FILES].add(file_path)
 
         build_modes = [mode for mode in parent.config.build_modes if not is_disabled(file_path, mode)]
-        suite_config = TestSuiteConfig.from_pytest_node(node=collectors[0])
         if repeats := [mode for mode in build_modes for _ in range(parent.config.getoption("--repeat"))]:
             ihook = parent.ihook
             collectors = list(chain(collectors, chain.from_iterable(
@@ -654,7 +649,6 @@ def pytest_collect_file(file_path: pathlib.Path,
             )))
             for build_mode, collector in zip(repeats, collectors, strict=True):
                 collector.stash[BUILD_MODE] = build_mode
-                collector.stash[TEST_SUITE] = suite_config
         else:
             collectors = [DisabledFile.from_parent(parent=parent, path=file_path)]
 
@@ -680,31 +674,6 @@ def pytest_runtest_makereport(item, call):
     save_phase_log(item, report)
 
 
-class TestSuiteConfig:
-    def __init__(self, config_file: pathlib.Path):
-        self.path = config_file.parent
-        self.cfg = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
-
-    @cached_property
-    def name(self) -> str:
-        return self.path.name
-
-    @classmethod
-    def from_pytest_node(cls, node: _pytest.nodes.Node) -> TestSuiteConfig | None:
-        config_file = node.path / TEST_CONFIG_FILENAME
-        if config_file.is_file():
-            suite = cls(config_file=config_file)
-        else:
-            if node.parent is None:
-                return None
-            suite = node.parent.stash.get(TEST_SUITE, None)
-            if suite is None:
-                suite = cls.from_pytest_node(node=node.parent)
-        if suite:
-            node.stash[TEST_SUITE] = suite
-        return suite
-
-
 def drop_disabled_tests(args: list[str], modes: list[str]) -> list[str]:
     """Drop ``file::test`` arguments whose file is disabled in every requested
     mode.
@@ -724,9 +693,7 @@ def drop_disabled_tests(args: list[str], modes: list[str]) -> list[str]:
     return kept
 
 
-TEST_SUITE = pytest.StashKey[TestSuiteConfig | None]()
-
-_STASH_KEYS_TO_COPY = BUILD_MODE, TEST_SUITE, RUN_ID
+_STASH_KEYS_TO_COPY = BUILD_MODE, RUN_ID
 
 
 def get_params_stash(node: _pytest.nodes.Node) -> pytest.Stash | None:
