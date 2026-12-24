@@ -2781,6 +2781,63 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_set_live_bytes) {
     BOOST_REQUIRE_EQUAL(other.live_record_bytes(), 0);
 }
 
+// A move of a segment to another set fails when that set cannot grow. The segment must then stay in
+// its set, because nothing compacts, streams or frees a segment that no set holds.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_set_move_survives_allocation_failures) {
+    constexpr uint64_t segment_size = 128 * 1024;
+    constexpr size_t record_size = 1024;
+    // The target set grows several times while it takes this many segments.
+    constexpr size_t segment_count = 40;
+
+    // Descriptors are intrusively linked into the sets, so they must keep their addresses, and every
+    // set must be destroyed before them.
+    std::deque<segment_descriptor> descs;
+    segment_set source{segment_size};
+    segment_set target{segment_size};
+    for (size_t i = 0; i < segment_count; ++i) {
+        auto& desc = descs.emplace_back();
+        desc.reset(segment_size);
+        desc.on_write((i + 1) * record_size, i + 1);
+        source.add_segment(desc);
+    }
+
+    size_t failed_moves = 0;
+    for (auto& desc : descs) {
+        const auto source_count = source.segment_count();
+        const auto source_bytes = source.live_record_bytes();
+        const auto target_count = target.segment_count();
+        const auto target_bytes = target.live_record_bytes();
+        const auto desc_bytes = desc.record_bytes(segment_size);
+
+        memory::with_allocation_failures([&] {
+            try {
+                target.move_segment_from(source, desc);
+            } catch (const std::bad_alloc&) {
+                ++failed_moves;
+                BOOST_REQUIRE(desc.owner == &source);
+                BOOST_REQUIRE_EQUAL(desc.ref_count, 1);
+                BOOST_REQUIRE_EQUAL(source.segment_count(), source_count);
+                BOOST_REQUIRE_EQUAL(source.live_record_bytes(), source_bytes);
+                BOOST_REQUIRE_EQUAL(target.segment_count(), target_count);
+                BOOST_REQUIRE_EQUAL(target.live_record_bytes(), target_bytes);
+                throw;
+            }
+        });
+
+        BOOST_REQUIRE(desc.owner == &target);
+        BOOST_REQUIRE_EQUAL(desc.ref_count, 1);
+        BOOST_REQUIRE_EQUAL(source.segment_count(), source_count - 1);
+        BOOST_REQUIRE_EQUAL(source.live_record_bytes(), source_bytes - desc_bytes);
+        BOOST_REQUIRE_EQUAL(target.segment_count(), target_count + 1);
+        BOOST_REQUIRE_EQUAL(target.live_record_bytes(), target_bytes + desc_bytes);
+    }
+#ifdef SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+    BOOST_REQUIRE_GT(failed_moves, 0);
+#endif
+    BOOST_REQUIRE(source.empty());
+    BOOST_REQUIRE_EQUAL(target.stats().live_record_bytes, target.recompute_stats_for_test().live_record_bytes);
+}
+
 // A segment set does not walk its segments to get its statistics. It updates them when it links or
 // unlinks a segment, and when a record is freed. Thus, each of these paths must keep the statistics
 // equal to the segments in the set, and to the shard-wide statistics.

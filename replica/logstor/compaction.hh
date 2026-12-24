@@ -144,15 +144,22 @@ public:
         clear();
     }
 
+    // Moves `desc` from `other` to this set. The reference that `other` holds on the segment goes to
+    // this set, so the reference count of the segment does not change.
+    // Throws if this set cannot grow, in which case nothing is modified.
+    void move_segment_from(segment_set& other, segment_descriptor& desc) {
+        // Make room before unlinking, so that failing to grow leaves the segment in `other`.
+        reserve_one();
+        other.unlink(desc);
+        link(desc);
+    }
+
     future<> merge(segment_set& other) {
         while (!other.empty()) {
-            // Make room before unlinking, so that failing to grow leaves the segment in `other`.
-            // Reserving per segment rather than for all of them up front also covers `other`
-            // growing while this yields, which link() could not report, being noexcept.
-            reserve_one();
-            auto& desc = *other._segment_list.back();
-            other.unlink(desc);
-            link(desc);
+            // Each move reserves room for its segment. Reserving per segment rather than for all
+            // of them up front also covers `other` growing while this yields, which link() could
+            // not report, being noexcept.
+            move_segment_from(other, *other._segment_list.back());
             co_await coroutine::maybe_yield();
         }
     }
@@ -276,7 +283,7 @@ private:
                 : capacity + chunk_capacity);
     }
 
-    // The caller must have made room for the segment, see reserve_one() and merge().
+    // The caller must have made room for the segment, see reserve_one() and move_segment_from().
     // Linking must not fail, or the segment would be left owned by a set that doesn't hold it.
     void link(segment_descriptor& desc) noexcept {
         _segment_list.push_back(&desc);
