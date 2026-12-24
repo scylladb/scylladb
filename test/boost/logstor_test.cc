@@ -58,7 +58,6 @@
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
 #include "init.hh"
-#include <seastar/core/metrics_api.hh>
 #include <seastar/core/simple-stream.hh>
 #include "partition_slice_builder.hh"
 #include "serializer_impl.hh"
@@ -982,10 +981,12 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_record_that_does_not_fit_a_segment
     BOOST_REQUIRE(!cg.separator_has_data());
 }
 
-// Checks that a compaction that fails after rewriting records into its buffer returns the buffer to
-// the pool, so that later compactions - and shutdown, which waits for the pool to drain - are not
-// blocked by it.
-SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_the_pool) {
+namespace {
+
+// Checks that a compaction that fails at the injection `failure`, after it rewrote records into its
+// buffer, returns the buffer to the pool, so that later compactions - and shutdown, which waits for
+// the pool to drain - are not blocked by it.
+void test_failed_compaction_returns_its_buffer_to_the_pool(std::string_view failure) {
     if constexpr (!std::is_same_v<utils::error_injection_type, utils::error_injection<true>>) {
         return;
     }
@@ -1021,9 +1022,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
     BOOST_REQUIRE(pk0_before);
     BOOST_REQUIRE(pk1_before);
 
-    // The first compaction fails right after rewriting a record, leaving records in its buffer that
-    // will never be flushed.
-    utils::get_local_injector().enable("logstor_compaction_fail_after_rewrite", true /* one shot */);
+    // The first compaction fails with records in its buffer that will never be flushed.
+    utils::get_local_injector().enable(failure, true);
 
     setup_guard.reset();
     ls.get_compaction_manager().submit(cg);
@@ -1031,7 +1031,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
 
     // Nothing was flushed, so the index is unchanged, and the group lost only the segment of the
     // overwritten pk0_v0, which the compaction freed before it copied anything, because it is dead.
+    BOOST_REQUIRE(!utils::get_local_injector().is_enabled(failure));
     BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
     BOOST_REQUIRE(*lookup_location(cg.logstor_index(), pk0, *schema) == *pk0_before);
     BOOST_REQUIRE(*lookup_location(cg.logstor_index(), pk1, *schema) == *pk1_before);
 
@@ -1052,6 +1054,30 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
     assert_that(*read_mutation(ls, schema, cg.logstor_index(), pk0_v1.decorated_key(), schema->full_slice()).get()).is_equal_to(pk0_v1);
     assert_that(*read_mutation(ls, schema, cg.logstor_index(), pk1_v0.decorated_key(), schema->full_slice()).get()).is_equal_to(pk1_v0);
 }
+
+}
+
+// The compaction fails right after it rewrote a record.
+SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_the_pool) {
+    test_failed_compaction_returns_its_buffer_to_the_pool("logstor_compaction_fail_after_rewrite");
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+
+// The write of the chunk of the buffer to its segment fails. The write of a full segment leaves the
+// writes of the buffer to its caller then, so the compaction must abort them when it closes the
+// buffer.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_with_a_failed_chunk_write_returns_its_buffer_to_the_pool) {
+    test_failed_compaction_returns_its_buffer_to_the_pool("logstor_fail_segment_write");
+}
+
+// The reservation of the room for the new segment in the segment set of the group fails, before the
+// compaction writes the segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_with_a_failed_room_reservation_returns_its_buffer_to_the_pool) {
+    test_failed_compaction_returns_its_buffer_to_the_pool("logstor_fail_segment_room_reservation");
+}
+
+#endif // SCYLLA_ENABLE_ERROR_INJECTION
 
 // Checks that a compaction whose index updates fail returns its buffer to the pool. This failure
 // surfaces only after the output segment was written, so it lands after flush() handed the pending
@@ -2030,26 +2056,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_write_io_error_signals_disk_error)
     // does not signal again.
     write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "value-after-io-error"));
     BOOST_REQUIRE_EQUAL(signalled, 1u);
-}
-
-// Returns the value of the counter or gauge `name` in the metric group `group` of this shard.
-static double read_metric(std::string_view group, std::string_view name) {
-    const auto& family = seastar::metrics::impl::get_value_map().at(sstring(fmt::format("{}_{}", group, name)));
-    std::optional<double> value;
-    for (const auto& [labels, metric] : family) {
-        // The unregistration of a metric has two stages, so the family can hold a null metric.
-        if (metric) {
-            BOOST_REQUIRE(!value);
-            value = (*metric)().d();
-        }
-    }
-    BOOST_REQUIRE(value);
-    return *value;
-}
-
-// Returns the value of the counter or gauge `name` of the segment manager of this shard.
-static double read_segment_manager_metric(std::string_view name) {
-    return read_metric("logstor_sm", name);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {

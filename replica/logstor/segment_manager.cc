@@ -535,6 +535,13 @@ public:
     future<> stop();
 
     future<> write(mixed_write_buffer&);
+
+    // Writes the records of `wb` to a new full segment, completes the writes of `wb`, so that the
+    // index points at the records in the segment, and adds the segment to `cg`.
+    // If it fails, the writes of `wb` are not complete, `wb` keeps its records, and the segment is
+    // freed. The caller can then call it again or abort the writes of `wb`.
+    // The first call finishes the chunk of `wb`, so `wb` takes no more records, also when the call
+    // fails.
     future<> write_full_segment(full_write_buffer&, logstor_group&, write_source, abort_source* = nullptr);
 
     future<log_record> read(record_location) noexcept;
@@ -1285,34 +1292,39 @@ future<> segment_manager_impl::write_full_segment(full_write_buffer& wb, logstor
         co_await coroutine::return_exception(std::runtime_error(fmt::format("Chunk size {} exceeds segment size {}", chunk_size, _cfg.segment_size)));
     }
 
-    auto seg = co_await get_segment(source, as);
+    // After the writes of the buffer complete, the index points into the new segment, so a failure
+    // after that point would leave the segment in no group. The only step after that point that
+    // can fail is the growth of the segment set, so the room in the set is reserved here.
+    utils::get_local_injector().inject("logstor_fail_segment_room_reservation", [] {
+        throw std::bad_alloc();
+    });
+    auto room = cg.logstor_segments().reserve_room();
+
+    auto seg = co_await coroutine::try_future(get_segment(source, as));
     logstor_logger.trace("Write full segment {} seq {} from {}", seg->id(), seg->seq_num(), write_source_to_string(source));
 
     const auto chunk = wb.seal(seg->seq_num(), cg.table_id());
 
     auto append_result = co_await coroutine::as_future(seg->append(chunk));
     if (append_result.failed()) {
-        auto ex = append_result.get_exception();
         ++_stats.write_failures;
-        co_await wb.abort_writes(ex);
-        co_await coroutine::return_exception_ptr(std::move(ex));
+        co_await coroutine::return_exception_ptr(append_result.get_exception());
     }
-    auto pos = append_result.get();
+    const auto chunk_position = append_result.get();
 
     _stats.bytes_written[static_cast<size_t>(source)] += chunk.size();
     _stats.data_bytes_written[static_cast<size_t>(source)] += wb.record_bytes();
 
-    // The index already points into this segment, so if the group cannot take the segment, the
-    // guard keeps the segment.
-    segment_keep_guard keep_guard(seg->ref());
+    auto completed = co_await coroutine::as_future(wb.complete_writes(chunk_position).then([&seg] {
+        return seg->stop();
+    }));
+    if (completed.failed()) {
+        on_fatal_internal_error(logstor_logger, fmt::format("Write to {} failed after the index updates started: {}", seg->id(), completed.get_exception()));
+    }
 
-    co_await wb.complete_writes(pos);
-    co_await seg->stop();
-
-    // add the segment after all index updates are completed.
-    auto& desc = get_segment_descriptor(seg->id());
-    cg.add_logstor_segment(desc);
-    keep_guard.cancel();
+    // The group takes the segment after each index update ran, because the group counts the live
+    // record bytes of a segment one time, when it takes the segment.
+    cg.logstor_segments().add_segment(get_segment_descriptor(seg->id()), std::move(room));
     _compaction_mgr.add_schema_table_size_sample(cg.table_id(), wb.schema_table_size());
 }
 
