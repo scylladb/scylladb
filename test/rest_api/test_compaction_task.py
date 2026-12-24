@@ -3,12 +3,23 @@ import requests
 import sys
 import threading
 
-from ..cqlpy.util import new_test_table, new_test_keyspace
+from test.cqlpy.util import new_test_table, new_test_keyspace, unique_name
 from test.rest_api.rest_util import set_tmp_task_ttl, scylla_inject_error
 from test.rest_api.task_manager_utils import wait_for_task, list_tasks, check_child_parent_relationship, drain_module_tasks, abort_task, get_task_status, get_task_status_recursively, get_children
 
 module_name = "compaction"
 long_time = 1000000000
+
+# A keyspace that uses tablets, if they are enabled. The test_keyspace fixture
+# would leave it behind for all following tests when they share a session under
+# test/rest_api/run, and some of them need no keyspace using tablets to exist
+# (e.g., the storage_service/ownership API refuses to work if there is one).
+@pytest.fixture(scope="module")
+def module_keyspace(cql, this_dc):
+    name = unique_name()
+    cql.execute("CREATE KEYSPACE " + name + " WITH REPLICATION = { 'class' : 'NetworkTopologyStrategy', '" + this_dc + "' : 1 }")
+    yield name
+    cql.execute("DROP KEYSPACE " + name)
 
 def get_status_if_exists(rest_api, task_id):
     resp = rest_api.send("GET", f"task_manager/task_status/{task_id}")
@@ -63,44 +74,44 @@ def checkout_async_task(cql, rest_api, keyspace, run_compaction_async, compactio
             assert status["state"] == "done", "Compaction failed"
     drain_module_tasks(rest_api, module_name)
 
-def test_global_major_keyspace_compaction_task(cql, rest_api, test_keyspace):
+def test_global_major_keyspace_compaction_task(cql, rest_api, module_keyspace):
     task_tree_depth = 4
     # global major compaction
-    check_compaction_task(cql, rest_api, test_keyspace, lambda _, __: rest_api.send("POST", f"storage_service/compact"), "major compaction", task_tree_depth, allow_no_children=True)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda _, __: rest_api.send("POST", f"storage_service/compact"), "major compaction", task_tree_depth, allow_no_children=True)
 
     # global major compaction, flush option
-    check_compaction_task(cql, rest_api, test_keyspace, lambda _, __: rest_api.send("POST", f"storage_service/compact?flush_memtables=true"), "major compaction", task_tree_depth, allow_no_children=True)
-    check_compaction_task(cql, rest_api, test_keyspace, lambda _, __: rest_api.send("POST", f"storage_service/compact?flush_memtables=false"), "major compaction", task_tree_depth, allow_no_children=True)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda _, __: rest_api.send("POST", f"storage_service/compact?flush_memtables=true"), "major compaction", task_tree_depth, allow_no_children=True)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda _, __: rest_api.send("POST", f"storage_service/compact?flush_memtables=false"), "major compaction", task_tree_depth, allow_no_children=True)
 
-def test_major_keyspace_compaction_task(cql, rest_api, test_keyspace):
+def test_major_keyspace_compaction_task(cql, rest_api, module_keyspace):
     task_tree_depth = 3
     # keyspace major compaction
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_compaction/{keyspace}"), "major compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_compaction/{keyspace}"), "major compaction", task_tree_depth)
     # column family major compaction
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, table: rest_api.send("POST", f"column_family/major_compaction/{keyspace}:{table}"), "major compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, table: rest_api.send("POST", f"column_family/major_compaction/{keyspace}:{table}"), "major compaction", task_tree_depth)
 
     # keyspace major compaction, flush option
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_compaction/{keyspace}?flush_memtables=true"), "major compaction", task_tree_depth)
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_compaction/{keyspace}?flush_memtables=false"), "major compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_compaction/{keyspace}?flush_memtables=true"), "major compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_compaction/{keyspace}?flush_memtables=false"), "major compaction", task_tree_depth)
     # column family major compaction, flush option
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, table: rest_api.send("POST", f"column_family/major_compaction/{keyspace}:{table}?flush_memtables=true"), "major compaction", task_tree_depth)
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, table: rest_api.send("POST", f"column_family/major_compaction/{keyspace}:{table}?flush_memtables=false"), "major compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, table: rest_api.send("POST", f"column_family/major_compaction/{keyspace}:{table}?flush_memtables=true"), "major compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, table: rest_api.send("POST", f"column_family/major_compaction/{keyspace}:{table}?flush_memtables=false"), "major compaction", task_tree_depth)
 
 def test_cleanup_keyspace_compaction_task(cql, rest_api, test_keyspace_vnodes):
     task_tree_depth = 3
     check_compaction_task(cql, rest_api, test_keyspace_vnodes, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_cleanup/{keyspace}"), "cleanup compaction", task_tree_depth, True)
 
-def test_offstrategy_keyspace_compaction_task(cql, rest_api, test_keyspace):
+def test_offstrategy_keyspace_compaction_task(cql, rest_api, module_keyspace):
     task_tree_depth = 3
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_offstrategy_compaction/{keyspace}"), "offstrategy compaction", task_tree_depth, True)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_offstrategy_compaction/{keyspace}"), "offstrategy compaction", task_tree_depth, True)
 
 @pytest.mark.usefixtures("delete_snapshots")
-def test_rewrite_sstables_keyspace_compaction_task(cql, rest_api, test_keyspace):
+def test_rewrite_sstables_keyspace_compaction_task(cql, rest_api, module_keyspace):
     task_tree_depth = 2
     # upgrade sstables compaction
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, _: rest_api.send("GET", f"storage_service/keyspace_upgrade_sstables/{keyspace}"), "upgrade sstables compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, _: rest_api.send("GET", f"storage_service/keyspace_upgrade_sstables/{keyspace}"), "upgrade sstables compaction", task_tree_depth)
     # scrub sstables compaction
-    check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, _: rest_api.send("GET", f"storage_service/keyspace_scrub/{keyspace}"), "scrub sstables compaction", task_tree_depth)
+    check_compaction_task(cql, rest_api, module_keyspace, lambda keyspace, _: rest_api.send("GET", f"storage_service/keyspace_scrub/{keyspace}"), "scrub sstables compaction", task_tree_depth)
 
 def test_reshaping_compaction_task(cql, rest_api, test_keyspace_vnodes):
     task_tree_depth = 2
@@ -168,21 +179,21 @@ def test_compaction_task_abort(cql, this_dc, rest_api):
                         assert all("children" not in child for child in children), "Some child tasks spawned new tasks even though they were aborted"
     drain_module_tasks(rest_api, module_name)
 
-def test_major_keyspace_compaction_task_async(cql, rest_api, test_keyspace):
-    checkout_async_task(cql, rest_api, test_keyspace, lambda keyspace: rest_api.send("POST", f"tasks/compaction/keyspace_compaction/{keyspace}"), "major compaction")
+def test_major_keyspace_compaction_task_async(cql, rest_api, module_keyspace):
+    checkout_async_task(cql, rest_api, module_keyspace, lambda keyspace: rest_api.send("POST", f"tasks/compaction/keyspace_compaction/{keyspace}"), "major compaction")
 
 def test_cleanup_keyspace_compaction_task_async(cql, rest_api, test_keyspace_vnodes):
     checkout_async_task(cql, rest_api, test_keyspace_vnodes, lambda keyspace: rest_api.send("POST", f"tasks/compaction/keyspace_cleanup/{keyspace}"), "cleanup compaction")
 
-def test_offstrategy_keyspace_compaction_task_async(cql, rest_api, test_keyspace):
-    checkout_async_task(cql, rest_api, test_keyspace, lambda keyspace: rest_api.send("POST", f"tasks/compaction/keyspace_offstrategy_compaction/{keyspace}"), "offstrategy compaction")
+def test_offstrategy_keyspace_compaction_task_async(cql, rest_api, module_keyspace):
+    checkout_async_task(cql, rest_api, module_keyspace, lambda keyspace: rest_api.send("POST", f"tasks/compaction/keyspace_offstrategy_compaction/{keyspace}"), "offstrategy compaction")
 
 @pytest.mark.usefixtures("delete_snapshots")
-def test_rewrite_sstables_keyspace_compaction_task_async(cql, rest_api, test_keyspace):
+def test_rewrite_sstables_keyspace_compaction_task_async(cql, rest_api, module_keyspace):
     # upgrade sstables compaction
-    checkout_async_task(cql, rest_api, test_keyspace, lambda keyspace: rest_api.send("GET", f"tasks/compaction/keyspace_upgrade_sstables/{keyspace}"), "upgrade sstables compaction")
+    checkout_async_task(cql, rest_api, module_keyspace, lambda keyspace: rest_api.send("GET", f"tasks/compaction/keyspace_upgrade_sstables/{keyspace}"), "upgrade sstables compaction")
     # scrub sstables compaction
-    checkout_async_task(cql, rest_api, test_keyspace, lambda keyspace: rest_api.send("GET", f"tasks/compaction/keyspace_scrub/{keyspace}"), "scrub sstables compaction")
+    checkout_async_task(cql, rest_api, module_keyspace, lambda keyspace: rest_api.send("GET", f"tasks/compaction/keyspace_scrub/{keyspace}"), "scrub sstables compaction")
 
 @pytest.mark.parametrize("injection", ["major_keyspace_compaction_task_impl_run_fail",
                                        "shard_major_keyspace_compaction_task_impl_run_fail",
