@@ -11,7 +11,9 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import wait_for
 from test.pylib.tablets import get_tablet_count, get_base_table, get_tablet_replicas
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace
+from test.pylib.scylla_cluster import ScyllaCluster
 
 import asyncio
 import logging
@@ -23,6 +25,16 @@ from enum import IntEnum
 
 logger = logging.getLogger(__name__)
 
+class OneNode(EmptyCluster):
+    """A node that tests of the module share, which has no CDC streams when a test starts."""
+    scope = "module"
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.server_add()
+
+class OneNodeWithFreshStats(OneNode):
+    config_options = EmptyCluster.config_options | {'tablet_load_stats_refresh_interval_in_seconds': 1}
+
 # follows cdc::stream_state
 class CdcStreamState(IntEnum):
     CURRENT = 0
@@ -32,9 +44,9 @@ class CdcStreamState(IntEnum):
 # Basic test creating a table with CDC enabled, using either CREATE or ALTER to enable CDC, and
 # verifying that CDC streams for the table are created. Then we write to the table and verify
 # the CDC log entries are created in the table's streams.
+@use_cluster(OneNode)
 @pytest.mark.parametrize("with_alter", [pytest.param(False, id="create"), pytest.param(True, id="alter")])
 async def test_create_cdc_with_tablets(manager: ScyllaClusterManager, with_alter: bool):
-    servers = await manager.servers_add(1)
     cql = manager.get_cql()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}") as ks:
         if with_alter:
@@ -70,8 +82,8 @@ async def test_create_cdc_with_tablets(manager: ScyllaClusterManager, with_alter
 
 # Create tables with CDC and verify the CDC streams are removed from the
 # system tables when the tables or keyspaces are dropped.
+@use_cluster(OneNode)
 async def test_drop_table_and_drop_keyspace_removes_cdc_streams(manager: ScyllaClusterManager):
-    servers = await manager.servers_add(1)
     cql = manager.get_cql()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}") as ks1:
         await cql.run_async(f"CREATE TABLE {ks1}.test1 (pk int PRIMARY KEY, v int) WITH cdc={{'enabled': true}}")
@@ -103,8 +115,8 @@ async def test_drop_table_and_drop_keyspace_removes_cdc_streams(manager: ScyllaC
 
 # Create a table with CDC, then disable CDC and drop the CDC log table, and create CDC again.
 # Verify streams are created and cleaned up correctly.
+@use_cluster(OneNode)
 async def test_drop_and_recreate_cdc(manager: ScyllaClusterManager):
-    await manager.servers_add(1)
     cql = manager.get_cql()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test1 (pk int PRIMARY KEY, v int) WITH cdc={{'enabled': true}}")
@@ -166,10 +178,10 @@ async def validate_virtual_tables(manager, servers, cql, log_table_id, ks, table
 
 # Read CDC stream information from the virtual tables system.cdc_timestamps and system.cdc_streams
 # and verify it against the internal CDC tables.
+@use_cluster(OneNodeWithFreshStats)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cdc_virtual_tables(manager: ScyllaClusterManager):
-    cfg = { 'tablet_load_stats_refresh_interval_in_seconds': 1 }
-    servers = await manager.servers_add(1, config=cfg)
+    servers = await manager.running_servers()
     cql = manager.get_cql()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}") as ks:
 
@@ -206,10 +218,10 @@ async def test_cdc_virtual_tables(manager: ScyllaClusterManager):
         assert [] == await cql.run_async("SELECT * FROM system.cdc_streams")
         await validate_virtual_tables(manager, servers, cql, log_table_id, ks, 'test')
 
+@use_cluster(OneNodeWithFreshStats)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cdc_virtual_tables_with_multiple_cdc_tables(manager: ScyllaClusterManager):
-    cfg = { 'tablet_load_stats_refresh_interval_in_seconds': 1 }
-    servers = await manager.servers_add(1, config=cfg)
+    servers = await manager.running_servers()
     cql = manager.get_cql()
     N = 3
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}") as ks:
@@ -244,10 +256,10 @@ async def test_cdc_virtual_tables_with_multiple_cdc_tables(manager: ScyllaCluste
 # timestamp, and by applying the differences (closed / opened) in each timestamp, and verify we
 # get the same result.
 # Then trigger tablet merge and do the same, verifying streams are merged.
+@use_cluster(OneNodeWithFreshStats)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cdc_stream_split_and_merge_basic(manager: ScyllaClusterManager):
-    cfg = { 'tablet_load_stats_refresh_interval_in_seconds': 1 }
-    servers = await manager.servers_add(1, config=cfg)
+    servers = await manager.running_servers()
     cql = manager.get_cql()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc={{'enabled': true}} AND tablets = {{'min_tablet_count': 2}}")
