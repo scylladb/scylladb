@@ -54,7 +54,13 @@ async def test_changed_prepared_statement_metadata_types(manager):
             cql2.execute(prepared2)
 
             cql3.execute(f"ALTER TABLE {table} DROP c")
-            cql3.execute(f"ALTER TABLE {table} ADD c TEXT")
+            # The test re-adds a dropped int column as text, which can't
+            # interpret int values, so it needs this option to be allowed.
+            cql3.execute("ALTER CLUSTER WITH allow_readd_column_with_incompatible_type = true")
+            try:
+                cql3.execute(f"ALTER TABLE {table} ADD c TEXT")
+            finally:
+                cql3.execute("ALTER CLUSTER WITH allow_readd_column_with_incompatible_type = NULL")
             cql3.execute(f"INSERT INTO {table} (pk, c) VALUES (1, 'abc')")
 
             assert len(cql1.execute(prepared).one()) == 2

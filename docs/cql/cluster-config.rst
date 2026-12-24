@@ -177,10 +177,12 @@ with the cluster row first:
     ks            | keyspace_config | ks      | ALTER KEYSPACE ks WITH auto_repair_enabled = false;
     ks            | table_config    | t       | ALTER TABLE ks.t WITH auto_repair_enabled = true;
 
-An option that a schema statement needs is not in these rows. ``object_storage_endpoints`` is the
-only one: ``CREATE KEYSPACE`` with object storage fails for an endpoint that is not in the list. Its
-``ALTER CLUSTER`` statement is in a row of type ``schema_prerequisite``, which leads the output, so
-that a restore that applies the configuration rows late, or skips them, still executes it first.
+An option that a schema statement needs is not in these rows. There are two such options:
+``object_storage_endpoints``, because ``CREATE KEYSPACE`` with object storage fails for an endpoint
+that is not in the list, and ``allow_readd_column_with_incompatible_type``, because the table
+statements may re-add a dropped column with a type that only this option allows. Their
+``ALTER CLUSTER`` statements are in a row of type ``schema_prerequisite``, which leads the output,
+so that a restore that applies the configuration rows late, or skips them, still executes them first.
 
 ``DESCRIBE KEYSPACE ... WITH INTERNALS`` and ``DESCRIBE TABLE ... WITH INTERNALS`` also emit only
 stored values, without comments, but as properties of the ``CREATE`` statements.
@@ -394,6 +396,16 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``allow_readd_column_with_incompatible_type``
+     - boolean
+     - ``CLUSTER``
+     - Allow ``ALTER TABLE ... ADD`` to re-add a dropped column with a type that cannot correctly
+       interpret values of the dropped column's type, for example a dropped ``bigint`` column as
+       ``text``. This is normally refused, because a client may still use a statement prepared
+       before the column was dropped, and write values serialized for the old type, which the
+       new type would misinterpret. Only set this if no client can use such statements, for
+       example while restoring a backup of a table in which an older version allowed re-adding
+       such a column. Default: ``false``.
 
 .. _cql-cluster-config-yaml-options:
 
