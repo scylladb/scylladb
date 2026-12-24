@@ -814,20 +814,19 @@ public:
     // but internally all writes should be serialized into forming
     // one contiguous log that holds entries in order of the
     // function invocation.
-    virtual future<> store_log_entries(const log_entry_ptr_list& entries) = 0;
+    //
+    // If truncation is set, the entries replace the end of
+    // the persisted log: all persisted entries with an index greater
+    // or equal than the index of the first given entry are dropped,
+    // and the truncation is persisted together with the entries. It
+    // describes the end of the log that stays, the entry right before
+    // the first given one. Otherwise the entries continue the
+    // persisted log.
+    virtual future<> store_log_entries(const log_entry_ptr_list& entries, const log_truncation* truncation = nullptr) = 0;
 
     // Load saved Raft log. Called during Raft server
     // initialization only, should not run in parallel with store.
     virtual future<log_entries> load_log() = 0;
-
-    // Truncate all entries with an index greater or equal than
-    // the given index in the log and persist the truncation. Can be
-    // called in parallel with store_log_entries() but internally
-    // should be linearized vs store_log_entries():
-    // store_log_entries() called after truncate_log() should wait
-    // for truncation to complete internally before persisting its
-    // entries.
-    virtual future<> truncate_log(index_t idx) = 0;
 
     // Raft's applied index reached idx. Every entry at or below idx is
     // applied: each command was passed to state_machine::apply() and that

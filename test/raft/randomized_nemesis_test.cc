@@ -1072,18 +1072,16 @@ public:
         co_return snap;
     }
 
-    virtual future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override {
+    virtual future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation) override {
+        if (truncation) {
+            _persistence->truncate_log(entries.front()->idx);
+        }
         _persistence->store_log_entries(entries);
         co_return;
     }
 
     virtual future<raft::log_entries> load_log() override {
         co_return _persistence->load_log();
-    }
-
-    virtual future<> truncate_log(raft::index_t idx) override {
-        _persistence->truncate_log(idx);
-        co_return;
     }
 
     virtual void on_applied(raft::index_t idx) noexcept override {

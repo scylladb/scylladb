@@ -1587,18 +1587,15 @@ future<> server_impl::process_fsm_output(fsm_output&& batch) {
     if (batch.log_entries.size()) {
         auto& entries = batch.log_entries;
 
-        // The entries replace the end of the persisted log.
-        if (batch.truncation) {
-            co_await _persistence->truncate_log(entries[0]->idx);
-            _stats->truncate_persisted_log++;
-        }
-
         utils::get_local_injector().inject("store_log_entries/test-failure",
             [] { throw std::runtime_error("store_log_entries/test-failure"); });
 
-        // Combine saving and truncating into one call?
-        // will require persistence to keep track of last idx
-        co_await _persistence->store_log_entries(entries);
+        // Set if the entries replace the end of the persisted log.
+        const log_truncation* truncation = batch.truncation ? &*batch.truncation : nullptr;
+        co_await _persistence->store_log_entries(entries, truncation);
+        if (truncation) {
+            _stats->truncate_persisted_log++;
+        }
 
         _stats->persisted_log_entries += entries.size();
 

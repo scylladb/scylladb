@@ -212,13 +212,8 @@ future<> raft_groups_storage::store_snapshot_descriptor(const raft::snapshot_des
     return make_ready_future<>();
 }
 
-future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries) {
+future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation) {
     return _raft_commitlog.store_log_entries(entries, _commit_index);
-}
-
-future<> raft_groups_storage::truncate_log(raft::index_t idx) {
-    // Nothing to do: see the declaration.
-    return make_ready_future<>();
 }
 
 future<> raft_groups_storage::abort() {

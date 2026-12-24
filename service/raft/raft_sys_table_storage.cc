@@ -265,9 +265,15 @@ future<size_t> raft_sys_table_storage::do_store_log_entries_one_batch(const std:
     co_return 0;
 }
 
-future<> raft_sys_table_storage::do_store_log_entries(const std::vector<raft::log_entry_ptr>& entries) {
+future<> raft_sys_table_storage::do_store_log_entries(const std::vector<raft::log_entry_ptr>& entries, bool truncate) {
     if (entries.empty()) {
         co_return;
+    }
+
+    if (truncate) {
+        static const auto truncate_cql = format("DELETE FROM system.{} WHERE group_id = ? AND \"index\" >= ?",
+            db::system_keyspace::RAFT);
+        co_await _qp.execute_internal(truncate_cql, {_group_id.id, int64_t(entries.front()->idx.value())}, cql3::query_processor::cache_internal::yes);
     }
 
     size_t idx = 0;
@@ -276,17 +282,9 @@ future<> raft_sys_table_storage::do_store_log_entries(const std::vector<raft::lo
     } while (idx != 0);
 }
 
-future<> raft_sys_table_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries) {
-    return execute_with_linearization_point([this, &entries] {
-        return do_store_log_entries(entries);
-    });
-}
-
-future<> raft_sys_table_storage::truncate_log(raft::index_t idx) {
-    return execute_with_linearization_point([this, idx] {
-        static const auto truncate_cql = format("DELETE FROM system.{} WHERE group_id = ? AND \"index\" >= ?",
-            db::system_keyspace::RAFT); 
-        return _qp.execute_internal(truncate_cql, {_group_id.id, int64_t(idx.value())}, cql3::query_processor::cache_internal::yes).discard_result();
+future<> raft_sys_table_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation) {
+    return execute_with_linearization_point([this, &entries, truncate = truncation != nullptr] {
+        return do_store_log_entries(entries, truncate);
     });
 }
 

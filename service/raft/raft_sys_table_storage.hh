@@ -65,9 +65,9 @@ public:
     // Store a snapshot `snap` and preserve the most recent `preserve_log_entries` log entries,
     // i.e. truncate all entries with `idx <= (snap.idx - preserve_log_entries)`
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
-    // Pre-checks that no log truncation is in process before dispatching to the actual implementation
-    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override;
-    future<> truncate_log(raft::index_t idx) override;
+    // Runs after the writes issued before it. With `truncation` set, drops the persisted
+    // entries from the index of the first given one on, then writes the given entries.
+    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation = nullptr) override;
     future<> abort() override;
 
     // Persist initial configuration of a new Raft group.
@@ -83,7 +83,7 @@ public:
 private:
 
     future<size_t> do_store_log_entries_one_batch(const std::vector<raft::log_entry_ptr>& entries, size_t start_idx);
-    future<> do_store_log_entries(const std::vector<raft::log_entry_ptr>& entries);
+    future<> do_store_log_entries(const std::vector<raft::log_entry_ptr>& entries, bool truncate);
     // Truncate all entries from the persisted log with indices <= idx
     // Called from the `store_snapshot` function.
     future<> update_snapshot_and_truncate_log_tail(const raft::snapshot_descriptor &snap, size_t preserve_log_entries);

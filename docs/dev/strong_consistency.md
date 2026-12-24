@@ -265,11 +265,10 @@ Key points:
 #### Truncation
 
 Raft truncates the end of its log when a new leader's entries conflict with it. It calls
-`truncate_log(idx)` and then, right away, `store_log_entries()` with entries that start at
-`idx`. This first batch after a truncation is the *replacement batch*.
+`store_log_entries()` with entries that start at or below the last stored index, and
+tells that they replace the end of the log. This batch is the *replacement batch*.
 
-`truncate_log()` does nothing. The truncation happens inside `store_log_entries()`, in
-`account_batch()`, after the replacement batch is durable:
+The truncation happens in `account_batch()`, after the replacement batch is durable:
 
 ```
 store_log_entries(entries):
@@ -292,7 +291,7 @@ account_batch(queue, ref, entries):
     note the term changes, configurations and non-command indexes of entries in record
 ```
 
-- **Why not in `truncate_log()`.** Until the replacement batch is on disk, the truncated
+- **Why after the write.** Until the replacement batch is on disk, the truncated
   entries are the only copy of that part of the log. Their records keep an old
   `max_index`, which is above the commit index, so no release can touch them. If the
   queue were trimmed first, a release during the write could let their segments go, and

@@ -615,7 +615,7 @@ public:
     future<raft::snapshot_descriptor> load_snapshot_descriptor() override {
         return make_ready_future<raft::snapshot_descriptor>(_conf.snapshot);
     }
-    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override {
+    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation) override {
         if (track_applied_idx == _id && !entries.empty()) {
             last_stored_entry = entries.back();
         }
@@ -628,7 +628,6 @@ public:
         }
         return make_ready_future<raft::log_entries>(std::move(log));
     }
-    future<> truncate_log(raft::index_t idx) override { return make_ready_future<>(); }
     void on_applied(raft::index_t idx) noexcept override {
         if (track_applied_idx == _id) {
             applied_idxs.push_back(idx);

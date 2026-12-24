@@ -119,13 +119,10 @@ public:
     // A no-op: the record releases write the descriptor, from the indexes the
     // group has made durable.
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
-    // Also drops what the entries replace: the entries raft truncated right before
-    // the call. See account_batch().
-    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override;
-    // A no-op. Raft calls it only right before store_log_entries() with entries
-    // starting at `idx`, and the truncated entries must stay referenced until those
-    // are durable: a crash in between must find the old end of the log on disk.
-    future<> truncate_log(raft::index_t idx) override;
+    // Also drops what the entries replace, once the entries are durable: until
+    // then a crash must find the old end of the log on disk. See account_batch(),
+    // which tells a replacement by its indexes.
+    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation = nullptr) override;
     future<> abort() override;
 
     // Persist the initial descriptor of a new raft group. To be called before

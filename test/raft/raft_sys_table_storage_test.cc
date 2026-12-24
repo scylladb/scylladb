@@ -373,14 +373,17 @@ future<> test_truncate_log_impl(StorageFactory&& make_storage) {
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
-        // truncate the last entry from the log
-        co_await storage.truncate_log(entries.back()->idx);
+        // Replace the log from the second entry on with one entry of a newer term.
+        std::vector<raft::log_entry_ptr> replacement = {
+            make_command_entry(entries.back()->term + raft::term_t(1), entries[1]->idx),
+        };
+        const raft::log_truncation truncation{.prev_term = entries[0]->term, .prev_conf = make_single_voter_config()};
+        co_await storage.store_log_entries(replacement, &truncation);
 
         raft::log_entries loaded_entries = co_await storage.load_log();
-        BOOST_CHECK_EQUAL(loaded_entries.size(), entries.size() - 1);
-        for (size_t i = 0, end = loaded_entries.size(); i != end; ++i) {
-            BOOST_CHECK(*entries[i] == *loaded_entries[i]);
-        }
+        BOOST_REQUIRE_EQUAL(loaded_entries.size(), 2u);
+        BOOST_CHECK(*entries[0] == *loaded_entries[0]);
+        BOOST_CHECK(*replacement[0] == *loaded_entries[1]);
     });
 }
 
@@ -539,31 +542,6 @@ SEASTAR_TEST_CASE(test_groups_load_log_from_replayed_data) {
         BOOST_CHECK_EQUAL(entries.size(), loaded_entries.size());
         for (size_t i = 0, end = entries.size(); i != end; ++i) {
             BOOST_CHECK(*entries[i] == *loaded_entries[i]);
-        }
-    });
-}
-
-// truncate_log() leaves the log alone. Raft calls it only right before it stores the
-// entries that take the place of the truncated ones, and until those are on disk the
-// truncated entries are the only copy of that part of the log. So every index is still
-// held by its record afterwards.
-SEASTAR_TEST_CASE(test_groups_truncate_log_is_a_noop) {
-    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-
-        std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
-        co_await storage.store_log_entries(entries);
-
-        co_await storage.truncate_log(entries[1]->idx);
-
-        for (const auto& entry : entries) {
-            auto pin = storage.pin_target_table_for_apply(entry->idx);
-            BOOST_CHECK(bool(pin));
         }
     });
 }
@@ -1154,11 +1132,11 @@ SEASTAR_TEST_CASE(test_groups_replacement_batch_truncates_the_log) {
 
         // A new leader overwrites the log from the second entry on with one entry of its own.
         const auto cut = entries[1]->idx;
-        co_await storage.truncate_log(cut);
         std::vector<raft::log_entry_ptr> replacement = {
             make_command_entry(entries.back()->term + raft::term_t(1), cut),
         };
-        co_await storage.store_log_entries(replacement);
+        const raft::log_truncation truncation{.prev_term = entries[0]->term, .prev_conf = make_single_voter_config()};
+        co_await storage.store_log_entries(replacement, &truncation);
 
         {
             auto pin = storage.pin_target_table_for_apply(entries[0]->idx);
@@ -1187,8 +1165,8 @@ SEASTAR_TEST_CASE(test_groups_replacement_batch_truncates_the_log) {
     });
 }
 
-// A truncation takes effect when the replacement batch is stored, not when raft
-// announces it. Until then the record holding the old end of the log keeps its range,
+// A truncation takes effect when the replacement batch is stored, not before. Until
+// then the record holding the old end of the log keeps its range,
 // which is above the commit index, so no release can take it and drop its reference.
 // A crash before the replacement is on disk then still finds the old end of the log.
 SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch) {
@@ -1213,8 +1191,8 @@ SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch
         }
         co_await storage.store_commit_idx(raft::index_t(6));
 
-        // A new leader is about to overwrite the log from 7.
-        co_await storage.truncate_log(raft::index_t(7));
+        // A new leader is about to overwrite the log from 7, and its entries are not
+        // stored yet.
         storage.mark_segment_closed(round_past_every_segment());
 
         // The record still spans 1..8. Cut down to 1..6 it would have been released
@@ -1231,7 +1209,8 @@ SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch
         for (int i = 7; i <= 9; ++i) {
             new_leader.push_back(make_command_entry(raft::term_t(2), raft::index_t(i)));
         }
-        co_await storage.store_log_entries(new_leader);
+        const raft::log_truncation truncation{.prev_term = raft::term_t(1), .prev_conf = make_single_voter_config()};
+        co_await storage.store_log_entries(new_leader, &truncation);
 
         // Now the old record is 1..6, and the next look at the release gate takes it.
         co_await storage.store_commit_idx(raft::index_t(6));
