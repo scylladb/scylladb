@@ -5,6 +5,7 @@
 #
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.cluster.cluster_specs import SharedThreeRacks, use_cluster
 from test.cluster.util import new_test_keyspace, reconnect_driver
 from cassandra.protocol import InvalidRequest
 
@@ -16,6 +17,7 @@ import pytest
 
 logger = logging.getLogger(__name__)
 
+@use_cluster(SharedThreeRacks)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_add_and_drop_column_with_cdc(manager: ScyllaClusterManager):
     """ Test writing to a table with CDC enabled while adding and dropping a column.
@@ -25,7 +27,7 @@ async def test_add_and_drop_column_with_cdc(manager: ScyllaClusterManager):
         Reproduces #24952
     """
 
-    servers = await manager.servers_add(3, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
@@ -66,6 +68,7 @@ async def test_add_and_drop_column_with_cdc(manager: ScyllaClusterManager):
 
         stop_writer.set()
         writer_thread.join()
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, "sleep_before_cdc_augmentation") for s in servers])
 
         if writer_error.is_set():
             pytest.fail("Unexpected error occurred during writes to the table")
@@ -129,6 +132,7 @@ async def test_recreate_column_too_soon(manager: ScyllaClusterManager):
         with pytest.raises(Exception, match="a column with the same name was dropped too recently"):
             await cql.run_async(f"ALTER TABLE {ks}.test ADD dropped_col int")
 
+@use_cluster(SharedThreeRacks)
 async def test_concurrent_writes_and_drop_column_with_cdc_preimage(manager: ScyllaClusterManager):
     """ Test concurrent writes and column drop with CDC preimage enabled.
 
@@ -150,7 +154,7 @@ async def test_concurrent_writes_and_drop_column_with_cdc_preimage(manager: Scyl
 
         Reproduces #26340.
     """
-    servers = await manager.servers_add(3, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
