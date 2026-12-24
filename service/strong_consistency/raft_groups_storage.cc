@@ -24,6 +24,7 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/with_scheduling_group.hh>
 
 namespace service::strong_consistency {
 
@@ -60,6 +61,22 @@ partition_key make_row_key(raft::group_id gid, shard_id shard) {
             {short_type->decompose(int16_t(shard)), timeuuid_type->decompose(gid.id)});
 }
 
+// Reads `Columns` of the group's row in system.raft_groups, in `main`, through the system reader semaphore.
+// In sl:default, where the raft servers run, the read would use the user semaphore, which sheds reads under
+// overload. A failed read stops the raft server or the node.
+template <const char* Columns>
+future<::shared_ptr<cql3::untyped_result_set>> read_row(cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
+    static const auto select_cql = format("SELECT {} FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1",
+            Columns, db::system_keyspace::RAFT_GROUPS);
+    return with_scheduling_group(default_scheduling_group(), [&qp, gid, shard] {
+        return qp.execute_internal(select_cql, {int16_t(shard), gid.id}, cql3::query_processor::cache_internal::yes);
+    });
+}
+
+constexpr char term_and_vote_columns[] = "vote_term, vote";
+constexpr char persisted_descriptor_columns[] = "snapshot_idx, snapshot_term, snapshot_config, "
+        "truncated_at, last_truncate_request_id, truncate_index";
+
 } // namespace
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
@@ -92,13 +109,12 @@ future<> raft_groups_storage::store_term_and_vote(raft::term_t term, raft::serve
 }
 
 future<std::pair<raft::term_t, raft::server_id>> raft_groups_storage::load_term_and_vote() {
-    static const auto load_cql = format("SELECT vote_term, vote FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1", db::system_keyspace::RAFT_GROUPS);
-    ::shared_ptr<cql3::untyped_result_set> rs = co_await _qp.execute_internal(load_cql, {int16_t(_shard), _group_id.id}, cql3::query_processor::cache_internal::yes);
-    if (rs->empty()) {
+    ::shared_ptr<cql3::untyped_result_set> rows = co_await read_row<term_and_vote_columns>(_qp, _group_id, _shard);
+    if (rows->empty()) {
         rgslog.debug("Raft group {} on shard {} has no persisted term and vote.", _group_id, _shard);
         co_return std::pair(raft::term_t(), raft::server_id());
     }
-    const auto& static_row = rs->one();
+    const auto& static_row = rows->one();
     raft::term_t vote_term = raft::term_t(static_row.get_or<int64_t>("vote_term", raft::term_t{}.value()));
     raft::server_id vote{static_row.get_or<utils::UUID>("vote", raft::server_id{}.id)};
     rgslog.debug("Raft group {} on shard {} loaded term {} and vote {}.", _group_id, _shard, vote_term, vote);
@@ -275,13 +291,7 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
 
 future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_storage::load_descriptor(
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
-    static const auto load_cql = format(
-            "SELECT snapshot_idx, snapshot_term, snapshot_config, "
-            "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
-            "WHERE shard = ? AND group_id = ? LIMIT 1",
-            db::system_keyspace::RAFT_GROUPS);
-    auto result = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id},
-            cql3::query_processor::cache_internal::yes);
+    auto result = co_await read_row<persisted_descriptor_columns>(qp, gid, shard);
     // snapshot_idx being present is what marks the group as bootstrapped.
     if (result->empty() || !result->one().has("snapshot_idx")) {
         co_return std::nullopt;

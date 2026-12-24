@@ -784,6 +784,8 @@ static constexpr unsigned do_get_rpc_client_idx(messaging_verb verb) {
         // DO NOT put any 'hot' (e.g. data path) verbs in this group,
         // only verbs which are 'rare' and 'cheap'.
         // DO NOT move GOSSIP_ verbs outside this group.
+        // get_rpc_client_idx() moves is_raft_rpc_verb() verbs sent from a service level's scheduling group
+        // to that service level's statement connection.
         static_assert(TOPOLOGY_INDEPENDENT_IDX == 0);
         return 0;
     case messaging_verb::PREPARE_MESSAGE:
@@ -879,6 +881,27 @@ static constexpr std::array<uint8_t, static_cast<size_t>(messaging_verb::LAST)> 
 
 static std::array<uint8_t, static_cast<size_t>(messaging_verb::LAST)> s_rpc_client_idx_table = make_rpc_client_idx_table();
 
+// The verbs that raft_rpc sends between the servers of one raft group.
+// RAFT_PULL_SNAPSHOT and RAFT_READ_BARRIER are sent only by group0 code and keep index 0.
+static constexpr bool is_raft_rpc_verb(messaging_verb verb) {
+    switch (verb) {
+    case messaging_verb::RAFT_SEND_SNAPSHOT:
+    case messaging_verb::RAFT_APPEND_ENTRIES:
+    case messaging_verb::RAFT_APPEND_ENTRIES_REPLY:
+    case messaging_verb::RAFT_VOTE_REQUEST:
+    case messaging_verb::RAFT_VOTE_REPLY:
+    case messaging_verb::RAFT_TIMEOUT_NOW:
+    case messaging_verb::RAFT_READ_QUORUM:
+    case messaging_verb::RAFT_READ_QUORUM_REPLY:
+    case messaging_verb::RAFT_EXECUTE_READ_BARRIER_ON_LEADER:
+    case messaging_verb::RAFT_ADD_ENTRY:
+    case messaging_verb::RAFT_MODIFY_CONFIG:
+        return true;
+    default:
+        return false;
+    }
+}
+
 msg_addr messaging_service::addr_for_host_id(locator::host_id hid) {
     auto opt_ip = _address_map.find(hid);
     if (!opt_ip) {
@@ -890,6 +913,16 @@ msg_addr messaging_service::addr_for_host_id(locator::host_id hid) {
 unsigned
 messaging_service::get_rpc_client_idx(messaging_verb verb) {
     auto idx = s_rpc_client_idx_table[static_cast<size_t>(verb)];
+
+    // An is_raft_rpc_verb() verb sent from a service level's scheduling group uses that service level's
+    // statement connection, so the peer runs the verb in the same scheduling group. The group0 server runs in `gossip`
+    // and keeps index 0. A group0 request that a follower forwards for a statement uses the statement connection.
+    const sstring* service_level = is_raft_rpc_verb(verb) ? _sl_controller.active_service_level_name() : nullptr;
+    if (service_level) {
+        // Start from the statement connection of tenant 0 ($system), as a statement verb does. The tenant
+        // lookup below picks the statement connection of the current scheduling group's tenant.
+        idx = PER_SHARD_CONNECTION_COUNT;
+    }
 
     if (idx < PER_SHARD_CONNECTION_COUNT) {
         return idx;
@@ -921,7 +954,8 @@ messaging_service::get_rpc_client_idx(messaging_verb verb) {
     }
 
     // if we got here - it means that two conditions are met:
-    // 1. We are trying to get a client for a statement/statement_ack verb.
+    // 1. We are trying to get a client for a statement/statement_ack verb, or for an is_raft_rpc_verb()
+    // verb sent from a service level's scheduling group.
     // 2. We are running in a scheduling group that is not assigned to one of the
     // static tenants (e.g $system)
     // If this scheduling group is of one of the system's static statement tenants we
@@ -930,10 +964,13 @@ messaging_service::get_rpc_client_idx(messaging_verb verb) {
     // a service level, maybe a deleted one, this is why it is possible that we will
     // not find the service level name.
 
-    std::optional<sstring> service_level = _sl_controller.get_active_service_level();
+    // A raft verb looked up its service level at the top.
+    if (!service_level) {
+        service_level = _sl_controller.active_service_level_name();
+    }
     scheduling_group sg_for_tenant = curr_sched_group;
     if (!service_level) {
-        service_level = qos::service_level_controller::default_service_level_name;
+        service_level = &qos::service_level_controller::default_service_level_name;
         sg_for_tenant = _sl_controller.get_default_scheduling_group();
     }
     auto it = _dynamic_tenants_to_client_idx.find(*service_level);
