@@ -2781,6 +2781,61 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_set_live_bytes) {
     BOOST_REQUIRE_EQUAL(other.live_record_bytes(), 0);
 }
 
+#ifdef SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+
+// Checks that a segment set keeps the rooms of reserve_room() free while it gets other segments, so
+// that the add of a segment in a room makes no allocation. The test holds two rooms at one time,
+// because a set can have a room for each of two writes that run at the same time.
+// The counts of the other segments include the sizes at which the list of the set is full, while
+// the list is smaller than one chunk and at the end of its first chunk.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_set_keeps_reserved_rooms_free) {
+    constexpr uint64_t segment_size = 128 * 1024;
+    constexpr size_t chunk_capacity = utils::chunked_vector<segment_descriptor*>::max_chunk_capacity();
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+
+    auto check = [&] (size_t other_segments) {
+        // The set links its descriptors, so the set must be destroyed before them.
+        std::deque<segment_descriptor> descs;
+        segment_set segments{segment_size};
+        auto new_segment = [&] () -> segment_descriptor& {
+            auto& desc = descs.emplace_back();
+            desc.reset(segment_size);
+            return desc;
+        };
+
+        auto first_room = segments.reserve_room();
+        for (size_t i = 0; i < other_segments / 2; ++i) {
+            segments.add_segment(new_segment());
+        }
+        auto second_room = segments.reserve_room();
+        for (size_t i = other_segments / 2; i < other_segments; ++i) {
+            segments.add_segment(new_segment());
+        }
+
+        auto& first = new_segment();
+        auto& second = new_segment();
+        // The add in a room is noexcept, so an allocation in it ends the test with std::terminate.
+        alloc_injector.fail_after(0);
+        segments.add_segment(first, std::move(first_room));
+        segments.add_segment(second, std::move(second_room));
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+        BOOST_REQUIRE(!injected);
+        BOOST_REQUIRE_EQUAL(segments.segment_count(), other_segments + 2);
+    };
+
+    for (size_t other_segments = 0; other_segments <= 70; ++other_segments) {
+        check(other_segments);
+    }
+    for (size_t other_segments = chunk_capacity - 4; other_segments <= chunk_capacity + 2; ++other_segments) {
+        check(other_segments);
+    }
+}
+
+#endif // SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+
 // A segment set does not walk its segments to get its statistics. It updates them when it links or
 // unlinks a segment, and when a record is freed. Thus, each of these paths must keep the statistics
 // equal to the segments in the set, and to the shard-wide statistics.

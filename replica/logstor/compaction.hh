@@ -141,6 +141,9 @@ public:
     segment_set& operator=(segment_set&&) = delete;
 
     ~segment_set() {
+        if (_reserved_rooms != 0) {
+            on_fatal_internal_error(logstor_logger, "Destroying a segment set that has a reserved room");
+        }
         clear();
     }
 
@@ -163,6 +166,57 @@ public:
             on_internal_error(logstor_logger, "add_segment called for segment that has an owner");
         }
         reserve_one();
+        link(desc);
+        ++desc.ref_count;
+    }
+
+    // Holds the room for one more segment in a segment set. add_segment(desc, room) uses the room
+    // and cannot fail, also when the set gets other segments before that call.
+    // The set must outlive the room.
+    class reserved_room {
+        segment_set* _set;
+
+        friend class segment_set;
+
+        explicit reserved_room(segment_set& set) noexcept
+            : _set(&set) {
+            ++_set->_reserved_rooms;
+        }
+
+        void release() noexcept {
+            if (_set) {
+                --_set->_reserved_rooms;
+                _set = nullptr;
+            }
+        }
+
+    public:
+        reserved_room(reserved_room&& other) noexcept
+            : _set(std::exchange(other._set, nullptr)) {
+        }
+        reserved_room& operator=(reserved_room&&) = delete;
+
+        ~reserved_room() {
+            release();
+        }
+    };
+
+    // Returns the room for one more segment.
+    // Throws std::bad_alloc if the set cannot grow, and then the set does not change.
+    reserved_room reserve_room() {
+        reserve_one();
+        return reserved_room(*this);
+    }
+
+    // Adds the segment in a room that reserve_room() of this set returned.
+    void add_segment(segment_descriptor& desc, reserved_room room) noexcept {
+        if (desc.owner) {
+            on_fatal_internal_error(logstor_logger, "Attempted to add a segment that has an owner to a segment set");
+        }
+        if (room._set != this) {
+            on_fatal_internal_error(logstor_logger, "Attempted to add a segment in the room of another segment set");
+        }
+        room.release();
         link(desc);
         ++desc.ref_count;
     }
@@ -250,6 +304,9 @@ private:
     segment_descriptor_hist _segments;
     // The same segments, in no particular order, so that a walk over them can yield safely.
     utils::chunked_vector<segment_descriptor*> _segment_list;
+    // The count of the rooms of reserve_room() that are not used or destroyed yet. `_segment_list`
+    // has the capacity for its segments and for these rooms.
+    size_t _reserved_rooms = 0;
     // The size of a segment. The set uses it to calculate the live record bytes of a segment from
     // its free space, and the utilization of a segment from its live record bytes.
     size_t _segment_size;
@@ -259,11 +316,12 @@ private:
 
     // Makes room for one more segment, so that the following link() cannot fail. Only useful when
     // nothing can be added to the set in between, since the room is not reserved for a caller.
+    // The rooms of reserve_room() stay free for their owners.
     void reserve_one() {
         static constexpr size_t min_reservation = 16;
         static constexpr size_t chunk_capacity = decltype(_segment_list)::max_chunk_capacity();
         const size_t capacity = _segment_list.capacity();
-        if (_segment_list.size() < capacity) {
+        if (_segment_list.size() + _reserved_rooms < capacity) {
             return;
         }
         // While the list is under one chunk, grow geometrically: reserving a single element
@@ -276,7 +334,7 @@ private:
                 : capacity + chunk_capacity);
     }
 
-    // The caller must have made room for the segment, see reserve_one() and merge().
+    // The caller must have made room for the segment, see reserve_one(), reserve_room() and merge().
     // Linking must not fail, or the segment would be left owned by a set that doesn't hold it.
     void link(segment_descriptor& desc) noexcept {
         _segment_list.push_back(&desc);
