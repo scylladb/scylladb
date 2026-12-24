@@ -519,16 +519,12 @@ segment::segment(log_segment_id id, seastar::file file, uint64_t file_offset, ui
     , _size(size) {
 }
 
-void segment::start(segment_ref seg_ref, segment_sequence seq_num) {
+void segment::set_ref(segment_ref seg_ref) noexcept {
     _seg_ref = std::move(seg_ref);
-    _seq_num = seq_num;
 }
 
-future<> segment::stop() {
-    if (_write_gate.is_closed()) {
-        co_return;
-    }
-    co_await _write_gate.close();
+void segment::set_seq_num(segment_sequence seq_num) noexcept {
+    _seq_num = seq_num;
 }
 
 future<std::optional<segment::appender>> segment::begin_append(size_t size) {
