@@ -911,7 +911,7 @@ async def test_restore_tablets_completions_do_not_collide(build_mode: str, manag
 
 
 async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager, object_storage, topology, num_tables, num_restore_nodes, with_views=False,
-                                  repair=None):
+                                  repair=None, manifest_at_prefix=False):
     servers, host_ids = await create_cluster(topology, manager, logger, object_storage)
 
     cql = manager.get_cql()
@@ -981,6 +981,13 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
             for s in servers:
                 servers_per_dc[s.datacenter].append(s)
 
+            def manifest_location(dc_servers, cf):
+                if manifest_at_prefix:
+                    # A location has one prefix, so only one manifest can be right at it
+                    s, = dc_servers
+                    return {"prefix": f'{restore_prefix}/{s.server_id}/{cf}', "manifests": ['manifest.json']}
+                return {"prefix": restore_prefix, "manifests": [f'{s.server_id}/{cf}/manifest.json' for s in dc_servers]}
+
             async def restore_table(idx, cf):
                 node = restore_nodes[idx % len(restore_nodes)]
                 logger.info(f'Restore table {cf} into {dst_ks}.{cf}_restored via {node.ip_addr}')
@@ -989,8 +996,7 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
                         "datacenter": dc,
                         "endpoint": object_storage.address,
                         "bucket": object_storage.bucket_name,
-                        "prefix": restore_prefix,
-                        "manifests": [f'{s.server_id}/{cf}/manifest.json' for s in dc_servers]
+                        **manifest_location(dc_servers, cf)
                     } for dc, dc_servers in servers_per_dc.items()
                 ]
                 if topology.dcs > 1:
@@ -1042,6 +1048,16 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
                     res = await cql.run_async(f"SELECT COUNT(*) FROM {dst_ks}.{view}")
                     return (res[0][0] == num_keys) or None
                 await wait_for(view_repopulated, time.time() + 60)
+
+
+async def test_restore_tablets_manifest_at_prefix(build_mode: str, manager: ScyllaClusterManager, object_storage):
+    '''Check that tablet-aware restore finds the sstables when the manifest is directly at the location's prefix.
+
+    Reproduces SCYLLADB-7752: the sstables were looked up under '<prefix>//', which GCS answers
+    with 404. The S3 mock accepts the doubled slash, so only the gs flavor catches it.'''
+    await do_test_restore_tablets(build_mode, manager, object_storage,
+                                  topo(rf=1, nodes=2, racks=1, dcs=2), num_tables=1, num_restore_nodes=1,
+                                  manifest_at_prefix=True)
 
 
 @pytest.mark.xfail(reason="download_tablet_sstables()'s attach_sstable() hardcodes "
