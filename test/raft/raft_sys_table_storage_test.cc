@@ -1864,8 +1864,7 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
 
         service::strong_consistency::raft_resize_tracker resize_tracker;
         auto state_machine = service::strong_consistency::make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
                 env.get_system_keyspace().local(), storage, resize_tracker,
                 make_lw_shared<service::strong_consistency::state_machine_stats>());
 
@@ -1909,8 +1908,7 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
 
         raft_resize_tracker resize_tracker;
         auto state_machine = make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
                 env.get_system_keyspace().local(), storage, resize_tracker,
                 make_lw_shared<state_machine_stats>());
 
@@ -1940,87 +1938,4 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
         BOOST_CHECK_EQUAL(rs->one().get_as<api::timestamp_type>("end_resize"), leader_timestamp);
         BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, batch.back()->idx);
     });
-}
-
-// A TRUNCATE entry is told from a retry of its request by its log index. The same
-// request at the same index is the same entry applied a second time, which happens
-// after a restart. It truncates again: the writes ahead of it in the log were applied
-// again before it, and they must go. The same request at another index is a retry by a
-// coordinator that did not know whether its first attempt was committed. It is skipped,
-// or it would delete the writes made between the two.
-SEASTAR_TEST_CASE(test_apply_truncate_command_tells_the_same_entry_from_a_retry) {
-    auto db_cfg_ptr = make_shared<db::config>();
-    db_cfg_ptr->experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES});
-    db_cfg_ptr->tablets_mode_for_new_keyspaces(db::tablets_mode_t::mode::enabled);
-    cql_test_config cfg(std::move(db_cfg_ptr));
-    // One tablet, so that the whole table is the tablet being truncated.
-    cfg.initial_tablets = 1;
-
-    return do_with_cql_env([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        co_await env.execute_cql("CREATE TABLE ks.sc_truncated (pk int PRIMARY KEY, v int)");
-        const auto schema = env.local_db().find_schema("ks", "sc_truncated");
-        const locator::global_tablet_id tablet{.table = schema->id(), .tablet = locator::tablet_id(0)};
-        // The tablet's data is on the shard hosting the tablet, and the truncate record
-        // goes to the group's row of that shard.
-        const auto owner = env.local_db().get_token_metadata().tablets().get_tablet_map(schema->id())
-                .get_tablet_info(tablet.tablet).replicas.front().shard;
-
-        // As bootstrap() does: a group applies entries only after it has its row, and a
-        // row without a descriptor reads as no row at all.
-        co_await raft_groups_storage::store_descriptor(qp, gid, owner, raft::index_t(0), raft::term_t(0),
-                raft::configuration{});
-
-        truncate_record record;
-        const auto apply_at = [&] (raft::index_t idx, const truncate_command& tc) -> future<> {
-            co_await env.db().invoke_on(owner, [&] (replica::database& db) {
-                // No segment reference: the entry is not in the commitlog here.
-                return apply_truncate_command(db, tablet, gid, idx, tc, record, db::rp_handle());
-            });
-        };
-        const auto write_row = [&] () -> future<> {
-            co_await env.execute_cql("INSERT INTO ks.sc_truncated (pk, v) VALUES (1, 1)");
-        };
-        const auto count_rows = [&] () -> future<size_t> {
-            auto rs = co_await qp.execute_internal("SELECT pk FROM ks.sc_truncated",
-                    cql3::query_processor::cache_internal::no);
-            co_return rs->size();
-        };
-
-        const truncate_command request{.truncated_at = api::new_timestamp(), .request_id = utils::make_random_uuid()};
-
-        co_await write_row();
-        co_await apply_at(raft::index_t(7), request);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
-        auto persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
-        BOOST_CHECK_EQUAL(persisted.truncated_at, request.truncated_at);
-        BOOST_CHECK(persisted.last_truncate_request_id == request.request_id);
-        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(7));
-        BOOST_CHECK(record.last_truncate_request_id == request.request_id);
-        BOOST_CHECK_EQUAL(record.truncate_index, raft::index_t(7));
-
-        // A write, then a retry of the request committed at index 9.
-        co_await write_row();
-        co_await apply_at(raft::index_t(9), request);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 1u);
-        BOOST_CHECK_EQUAL(record.truncate_index, raft::index_t(7));
-        persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
-        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(7));
-
-        // The entry at 7 applied again.
-        co_await apply_at(raft::index_t(7), request);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
-
-        // Another request truncates at whatever index it is committed, and replaces the record.
-        const truncate_command other{.truncated_at = request.truncated_at + 1, .request_id = utils::make_random_uuid()};
-        co_await write_row();
-        co_await apply_at(raft::index_t(12), other);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
-        persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
-        BOOST_CHECK_EQUAL(persisted.truncated_at, other.truncated_at);
-        BOOST_CHECK(persisted.last_truncate_request_id == other.request_id);
-        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(12));
-    }, std::move(cfg));
 }

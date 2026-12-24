@@ -1597,6 +1597,12 @@ cql_test_config sc_replay_config_starting_on_damage() {
     return cfg;
 }
 
+// The same, with the tables of `ks` strongly consistent, so that each has a raft group.
+cql_test_config sc_replay_config_with_sc_tables() {
+    auto cfg = sc_replay_config();
+    cfg.strongly_consistent_tables = true;
+    return cfg;
+}
 
 // A COMMAND entry carrying one real mutation, encoded as the coordinator does: a
 // raft_command holding a frozen_mutation in raft::command. Dummies do not work
@@ -1701,9 +1707,10 @@ struct replayed_writes_fixture {
     cql_test_env& env;
     schema_ptr schema;
     table_id group_table;
-    // The one tablet of `d`, and the last token of that tablet.
-    locator::global_tablet_id data_tablet{table_id{}, locator::tablet_id(0)};
+    // The last token of the one tablet of `d`.
     dht::token data_tablet_last_token;
+    // The raft group of that tablet. Set only if `ks` is strongly consistent.
+    raft::group_id data_group;
 
     explicit replayed_writes_fixture(cql_test_env& env_)
         : env(env_)
@@ -1722,8 +1729,18 @@ struct replayed_writes_fixture {
         const auto tablet = *tablets.tablet_ids().begin();
         BOOST_REQUIRE(tablets.has_replica(tablet,
                 locator::tablet_replica{.host = token_metadata->get_my_id(), .shard = this_shard_id()}));
-        data_tablet = locator::global_tablet_id{.table = schema->id(), .tablet = tablet};
         data_tablet_last_token = tablets.get_last_token(tablet);
+        if (tablets.has_raft_info()) {
+            data_group = tablets.get_tablet_raft_info(tablet).group_id;
+        }
+    }
+
+    // Writes a row straight into the memtable of `d`, not through its raft group.
+    void insert(int32_t pk, int32_t v) const {
+        mutation m(schema, partition_key::from_singular(*schema, pk));
+        m.set_cell(clustering_key::make_empty(), "v", data_value(v), api::new_timestamp());
+        auto& db = env.local_db();
+        db.apply_in_memory(m, db.find_column_family(schema), db::rp_handle(), db::no_timeout).get();
     }
 
     // The entry at `idx`, writing v = `v` at pk = `pk`.
@@ -1740,6 +1757,19 @@ struct replayed_writes_fixture {
         }
         assert_that(env.execute_cql("select pk, v from ks.d").get())
                 .is_rows().with_rows_ignore_order(expected);
+    }
+
+    // Of the keys `pks`, `d` holds exactly these (pk, v) rows. For a strongly consistent `d`,
+    // which can be read only by key.
+    void require_rows_among(const std::vector<int32_t>& pks, const std::map<int32_t, int32_t>& rows) const {
+        for (const auto pk : pks) {
+            const auto msg = env.execute_cql(format("select v from ks.d where pk = {}", pk)).get();
+            if (const auto it = rows.find(pk); it != rows.end()) {
+                assert_that(msg).is_rows().with_rows({{int32_type->decompose(it->second)}});
+            } else {
+                assert_that(msg).is_rows().is_empty();
+            }
+        }
     }
 };
 
@@ -2141,7 +2171,7 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
         auto owned_buffer = make_replay_buffer(env);
         const auto* hosted = owned_buffer.find_hosted_group(gid);
         BOOST_REQUIRE(hosted);
-        BOOST_CHECK(hosted->tablet == (locator::global_tablet_id{table, locator::tablet_id(0)}));
+        BOOST_CHECK(hosted->table == table);
         owned_buffer.add_batch(raft_commitlog_batch{gid, raft::index_t(0), batch}, *hosted).get();
         auto owned_logs = finalize(owned_buffer);
 
@@ -2770,10 +2800,7 @@ SEASTAR_TEST_CASE(test_finalize_rewrites_the_tail_as_one_batch) {
 SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_a_retry) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         replayed_writes_fixture fx(env);
-        const auto gid = make_group_id();
-        service::strong_consistency::raft_groups_storage::store_descriptor(
-                env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
-                raft::configuration{}).get();
+        const auto gid = fx.data_group;
 
         const service::strong_consistency::truncate_command request{
                 .truncated_at = 1000, .request_id = utils::UUID_gen::get_time_UUID()};
@@ -2781,7 +2808,7 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         service::strong_consistency::truncate_record record;
         const auto apply_at = [&](raft::index_t idx, const service::strong_consistency::truncate_command& tc) {
             // No segment reference, as in commitlog replay.
-            service::strong_consistency::apply_truncate_command(env.local_db(), fx.data_tablet, gid,
+            service::strong_consistency::apply_truncate_command(env.local_db(), fx.schema->id(), gid,
                     idx, tc, record, db::rp_handle()).get();
         };
         const auto persisted = [&] {
@@ -2790,9 +2817,9 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         };
 
         // A request seen for the first time: the entry at 7 truncates and is recorded.
-        env.execute_cql("insert into ks.d (pk, v) values (1, 1)").get();
+        fx.insert(1, 1);
         apply_at(raft::index_t(7), request);
-        fx.require_rows({});
+        fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE(record.last_truncate_request_id == request.request_id);
         BOOST_REQUIRE_EQUAL(record.truncate_index, raft::index_t(7));
         BOOST_REQUIRE_EQUAL(record.truncated_at, request.truncated_at);
@@ -2802,27 +2829,27 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
 
         // A write made after the truncate, then the retry of the request at 9: skipped,
         // and the record still names the entry at 7.
-        env.execute_cql("insert into ks.d (pk, v) values (2, 2)").get();
+        fx.insert(2, 2);
         apply_at(raft::index_t(9), request);
-        fx.require_rows({{2, 2}});
+        fx.require_rows_among({1, 2, 3}, {{2, 2}});
         BOOST_REQUIRE_EQUAL(record.truncate_index, raft::index_t(7));
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(7));
 
         // The entry at 7 applied a second time: it truncates again.
         apply_at(raft::index_t(7), request);
-        fx.require_rows({});
+        fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(7));
 
         // Another request is a new truncate, at any index.
-        env.execute_cql("insert into ks.d (pk, v) values (3, 3)").get();
+        fx.insert(3, 3);
         const service::strong_consistency::truncate_command other_request{
                 .truncated_at = 2000, .request_id = utils::UUID_gen::get_time_UUID()};
         apply_at(raft::index_t(9), other_request);
-        fx.require_rows({});
+        fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE(persisted().last_truncate_request_id == other_request.request_id);
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(9));
         BOOST_REQUIRE_EQUAL(persisted().truncated_at, other_request.truncated_at);
-    }, sc_replay_config());
+    }, sc_replay_config_with_sc_tables());
 }
 
 // Test: replay applies a truncate entry by the same rule as the state machine, against
@@ -2843,16 +2870,12 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
 SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         replayed_writes_fixture fx(env);
-        const auto gid = make_group_id();
+        const auto gid = fx.data_group;
         service::strong_consistency::raft_groups_storage::store_descriptor(
                 env.local_qp(), gid, this_shard_id(), raft::index_t(4), raft::term_t(1),
                 raft::configuration{}).get();
-        // The group serves the tablet of `d`, so that its truncate drops the rows the test
-        // reads. The tablet is handed to add_batch() directly: find_hosted_group() would
-        // need `d`'s tablet map replaced by one with raft info, and the fixture keeps
-        // that map as CQL made it.
         const service::strong_consistency::raft_replay_consumer::hosted_group hosted{
-                .tablet = fx.data_tablet, .last_token = fx.data_tablet_last_token};
+                .table = fx.schema->id(), .last_token = fx.data_tablet_last_token};
 
         const auto term = raft::term_t(1);
         constexpr api::timestamp_type ts = 1000;
@@ -2887,10 +2910,10 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
         };
 
         // A row from before the crash, which the truncate at 7 has to drop.
-        env.execute_cql("insert into ks.d (pk, v) values (100, 100)").get();
+        fx.insert(100, 100);
 
         const auto first = replay();
-        fx.require_rows({{8, 8}});
+        fx.require_rows_among({5, 6, 8, 100}, {{8, 8}});
         BOOST_REQUIRE_EQUAL(log_shape(first.entries), "1:10");
         BOOST_REQUIRE_EQUAL(persisted()->idx, raft::index_t(9));
         BOOST_REQUIRE(persisted()->truncate.last_truncate_request_id == request_id);
@@ -2898,12 +2921,12 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
 
         // The second pass, with the record in the row.
         const auto second = replay();
-        fx.require_rows({{8, 8}});
+        fx.require_rows_among({5, 6, 8, 100}, {{8, 8}});
         BOOST_REQUIRE_EQUAL(log_shape(second.entries), "1:10");
         BOOST_REQUIRE_EQUAL(persisted()->idx, raft::index_t(9));
         BOOST_REQUIRE(persisted()->truncate.last_truncate_request_id == request_id);
         BOOST_REQUIRE_EQUAL(persisted()->truncate.truncate_index, raft::index_t(7));
-    }, sc_replay_config());
+    }, sc_replay_config_with_sc_tables());
 }
 
 // Test that state_machine::apply() doesn't let the commitlog reclaim
@@ -2962,7 +2985,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
 
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
-                        locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, gid, db,
+                        schema->id(), gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
@@ -3132,7 +3155,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 // The tablet's state machine, with no raft server around it.
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
-                        locator::global_tablet_id{table, locator::tablet_id(0)}, gid, db,
+                        table, gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });

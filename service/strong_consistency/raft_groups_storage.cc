@@ -38,10 +38,7 @@ api::timestamp_type next_raft_groups_row_timestamp() {
 
 void seed_raft_groups_row_timestamp(const replica::database& db) {
     const auto& table = db.find_column_family(db::system_keyspace::raft_groups()->id());
-    const auto stored = table.get_max_timestamp_for_token_range(dht::token_range::make_open_ended_both_sides());
-    if (stored) {
-        last_raft_groups_row_timestamp = std::max(last_raft_groups_row_timestamp, *stored);
-    }
+    last_raft_groups_row_timestamp = std::max(last_raft_groups_row_timestamp, table.get_max_timestamp());
 }
 
 namespace {

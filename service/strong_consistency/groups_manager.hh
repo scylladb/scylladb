@@ -307,18 +307,15 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // or (re)started. Unlike acquire_server(), doesn't wait for a start.
     static std::optional<raft_server> try_acquire_server(raft_group_state& state);
 
-    // The shard hosting the raft group `expected_gid` of `tablet`,
-    // nullopt if this node holds no replica of the tablet or the table is gone.
-    std::optional<shard_id> find_shard_for_tablet(locator::global_tablet_id tablet, raft::group_id expected_gid) const;
-
-    // Appends a truncate of the group's tablet to the log of the group `gid` if this replica
-    // leads it, and tells whether the entry is committed. Runs on the shard hosting the group.
-    // Waits until the entry commits or the topology session of `frozen_guard` closes.
-    future<bool> truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
+    // Appends a truncate of the group's data to the log of the group `gid` of `table` if this
+    // replica leads it, and tells whether the entry is committed. Runs on the shard which the
+    // topology coordinator names as the one hosting the group. Waits until the entry commits,
+    // the topology session of `frozen_guard` closes, or the manager stops. Answers "not
+    // committed" if the manager is stopping when the call arrives or stops during it.
+    future<bool> truncate_tablet_group(table_id table, raft::group_id gid, utils::UUID request_id,
             service::frozen_topology_guard frozen_guard);
 
-    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid,
-        dht::token_range range);
+    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid);
 
     // Guards against a ping-pong of the leadership: withdraws the priority members of a
     // group for a while once this replica has gained its leadership too often.
