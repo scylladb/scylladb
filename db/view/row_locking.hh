@@ -45,11 +45,17 @@ public:
         single_lock_stats exclusive_partition;
         single_lock_stats shared_partition;
     };
+    // Counts a lock operation as waiting from its construction until it is
+    // destroyed, and then records the time it waited. It is moved into the
+    // continuation that waits for the lock: a moved-from tracker reports
+    // nothing, so that the operation is counted once.
     struct latency_stats_tracker {
-        single_lock_stats& lock_stats;
+        // Null in a moved-from tracker.
+        single_lock_stats* lock_stats;
         utils::latency_counter waiting_latency;
 
         latency_stats_tracker(single_lock_stats& stats);
+        latency_stats_tracker(latency_stats_tracker&&) noexcept;
         ~latency_stats_tracker();
 
         void lock_acquired();
