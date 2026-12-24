@@ -6,7 +6,6 @@ extra_scylla_config_options:
     tablets_mode_for_new_keyspaces: enabled
     force_effective_capacity_to_raw_disk_capacity: True
 run_first:
-  - test_group0_schema_versioning
   - test_tablets_migration
   - test_zero_token_nodes_topology_ops
   - test_raft_cluster_features
@@ -41,7 +40,6 @@ run_in_release:
   - test_gossiper
 run_in_dev: &dev_only
   - test_raft_ignore_nodes
-  - test_group0_schema_versioning
   - test_zero_token_nodes_no_replication
   - test_not_enough_token_owners
   - test_replace_alive_node
@@ -49,8 +47,6 @@ run_in_dev: &dev_only
   - dtest/alternator_tests
   - dtest/bypass_cache_test
   - dtest/auth_roles_test
-  - dtest/audit_test
-  - audit/test_audit
   - dtest/commitlog_test
   - dtest/cfid_test
   - dtest/rebuild_test
