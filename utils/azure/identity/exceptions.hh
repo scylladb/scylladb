@@ -35,7 +35,7 @@ class creds_auth_error : public auth_error {
     std::string _code;
 public:
     creds_auth_error(const http::reply::status_type& status)
-        : auth_error(fmt::format("{} ({})", status, fmt::to_string(status)))
+        : auth_error(fmt::to_string(status))
         , _status(status)
         , _code("")
     {}
