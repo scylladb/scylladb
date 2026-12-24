@@ -19,6 +19,7 @@
 #include "sstables/shareable_components.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
+#include "dht/token.hh"
 #include <seastar/core/shared_ptr.hh>
 
 namespace sstables {
@@ -66,6 +67,8 @@ struct foreign_sstable_open_info {
     sstable_format_types format;
     uint64_t uncompressed_data_size;
     uint64_t metadata_size_on_disk;
+    uint64_t bytes_on_disk;
+    dht::token first_token;
 };
 
 struct sstable_open_config {
