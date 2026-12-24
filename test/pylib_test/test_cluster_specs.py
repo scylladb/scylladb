@@ -6,6 +6,7 @@
 
 """Tests for which server a test asks for under test.py, when SharedNode's server serves the next test, and what SharedNode puts back between test files."""
 
+import importlib
 import json
 import signal
 import warnings
@@ -13,10 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from test import TOP_SRC_DIR
 from test.cluster_specs import OneNode, OwnNode, SharedNode
 from test.cqlpy import cluster_specs as cqlpy_specs
 from test.cqlpy import conftest as cqlpy_conftest
 from test.cqlpy.test_ssl import TlsNode
+from test.pylib.cluster_spec import is_spec
+from test.pylib_test._scan_py_files import iter_test_py_files
 
 
 class StubServer:
@@ -78,6 +82,22 @@ async def shared() -> tuple[SharedNode, StubServer]:
 
 def test_specs_live_for_their_scopes() -> None:
     assert (SharedNode.scope, OneNode.scope, OwnNode.scope) == ("session", "module", "function")
+
+
+def test_specs_shared_by_files_are_in_a_catalogue() -> None:
+    """A ClusterSpec that lives longer than a module is defined in a cluster_specs.py.
+
+    A cluster is shared by the tests that ask for the same class: two equal classes in two test files would never share one.
+    """
+    misplaced = []
+    for path in iter_test_py_files():
+        # A file has to import a ClusterSpec to derive one from it.
+        if path.name == "cluster_specs.py" or "cluster_spec" not in path.read_text():
+            continue
+        module = importlib.import_module(".".join(path.relative_to(TOP_SRC_DIR).with_suffix("").parts))
+        misplaced += [f"{path}: {spec.__name__}" for spec in vars(module).values()
+                      if is_spec(spec) and spec.__module__ == module.__name__ and spec.scope in ("package", "session")]
+    assert not misplaced, "Move to a cluster_specs.py:\n" + "\n".join(misplaced)
 
 
 def test_every_server_of_cqlpy_has_the_options_of_its_default_one() -> None:

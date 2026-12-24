@@ -506,15 +506,20 @@ from test.cluster_specs import SharedNode, use_cluster
 
 class CqlNode(SharedNode):
     cmdline_options = ["--enable-create-table-with-compact-storage=true"]
-
-pytestmark = use_cluster(CqlNode)
 ```
 
-In a `conftest.py`, this gives the options to every test of the
-directory that asks for no other `ClusterSpec`. A `ClusterSpec` that a
-test asks for instead must have the options too, so derive it from the
-directory's one, as `ClockNode` in `test/cqlpy/cluster_specs.py`. The
-options of `--extra-scylla-cmdline-options` win over all of these.
+`pytestmark = use_cluster(CqlNode)` in a `conftest.py` gives the options
+to every test of the directory that asks for no other `ClusterSpec`. A
+`ClusterSpec` that a test asks for instead must have the options too, so
+derive it from the directory's one, as `ClockNode` in
+`test/cqlpy/cluster_specs.py`. The options of
+`--extra-scylla-cmdline-options` win over all of these.
+
+Define a `ClusterSpec` that tests of several files share, one with
+`scope = "session"`, in a `cluster_specs.py`: `test/cluster_specs.py` or
+the one of a directory, such as `test/cql/cluster_specs.py`. `test.py`
+tells `ClusterSpec`s apart by class, so two equal classes in two test
+files would never share a cluster. A self-test checks this.
 
 ## Topology pytests
 
