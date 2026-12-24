@@ -21,10 +21,30 @@ from cassandra.pool import Host  # type: ignore
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, execute_with_tracing
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.scylla_cluster import ScyllaCluster
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace
 
 
 logger = logging.getLogger(__name__)
+
+
+class TwoReplicas(EmptyCluster):
+    """Two nodes, on racks of their own, whose replicas can diverge and stay so until a read repairs them."""
+    scope = "module"
+    cmdline_options = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
+    nodes = 2
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(self.nodes, auto_rack_dc="dc1")
+
+
+class ThreeReplicas(TwoReplicas):
+    nodes = 3
+
+
+class TwoReplicasWithReadTimeout(TwoReplicas):
+    config_options = EmptyCluster.config_options | {"read_request_timeout_in_ms": 10000}
 
 
 class DataClass:
@@ -636,6 +656,7 @@ async def write_dropped_by(manager: ScyllaClusterManager, cql: Session, nodes: S
         await manager.api.disable_injection(node.ip_addr, "database_apply")
 
 
+@use_cluster(TwoReplicasWithReadTimeout)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize("reversed_query", [True, False], ids=["reversed", "forward"])
 @pytest.mark.parametrize("paged", [False, True], ids=["unpaged", "paged"])
@@ -655,9 +676,7 @@ async def test_read_repair_replica_missing_first_row(manager: ScyllaClusterManag
     unpaged reads retried the same read until they timed out, without ever
     repairing the replica, and paged reads returned stale rows.
     """
-    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
-    config = {"read_request_timeout_in_ms": 10000}
-    nodes = await manager.servers_add(2, cmdline=cmdline, config=config, auto_rack_dc="dc1")
+    nodes = sorted(await manager.running_servers(), key=lambda server: server.rack)
     node1, node2 = nodes
 
     cql = manager.get_cql()
@@ -715,6 +734,7 @@ async def test_read_repair_replica_missing_first_row(manager: ScyllaClusterManag
         assert missing_ck in (await replica_clustering_rows(cql, host1, ks))[0]
 
 
+@use_cluster(TwoReplicasWithReadTimeout)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize("reversed_query", [True, False], ids=["reversed", "forward"])
 async def test_read_repair_replica_missing_first_tombstones(manager: ScyllaClusterManager, reversed_query: bool):
@@ -734,9 +754,7 @@ async def test_read_repair_replica_missing_first_tombstones(manager: ScyllaClust
     Reproduces the paged half of the bug: read repair of reversed queries
     trimmed the wrong end of the reconciled result, returning stale rows.
     """
-    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
-    config = {"read_request_timeout_in_ms": 10000}
-    nodes = await manager.servers_add(2, cmdline=cmdline, config=config, auto_rack_dc="dc1")
+    nodes = sorted(await manager.running_servers(), key=lambda server: server.rack)
     node1, node2 = nodes
 
     cql = manager.get_cql()
@@ -862,7 +880,8 @@ per_partition_limit_scenarios = {
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.parametrize("scenario", per_partition_limit_scenarios.keys())
+@pytest.mark.parametrize("scenario", [pytest.param(name, marks=use_cluster(ThreeReplicas if len(replica_writes) == 3 else TwoReplicas))
+                                      for name, (replica_writes, *_) in per_partition_limit_scenarios.items()])
 async def test_read_repair_per_partition_limit(manager: ScyllaClusterManager, scenario: str):
     """Read repair of an unpaged read with both PER PARTITION LIMIT and LIMIT
 
@@ -882,8 +901,7 @@ async def test_read_repair_per_partition_limit(manager: ScyllaClusterManager, sc
     size.
     """
     replica_writes, limit, single_partition, expected = per_partition_limit_scenarios[scenario]
-    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
-    nodes = await manager.servers_add(len(replica_writes), cmdline=cmdline, auto_rack_dc="dc1")
+    nodes = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
 
