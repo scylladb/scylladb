@@ -12,6 +12,7 @@ from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_view
+from test.cluster.cluster_specs import SharedOneNode, use_cluster
 from test.cluster.util import get_topology_coordinator, new_test_keyspace, reconnect_driver
 
 from cassandra.cluster import ConsistencyLevel  # type: ignore
@@ -111,9 +112,10 @@ async def test_start_scylla_with_view_building_disabled(manager: ScyllaClusterMa
 # While view building is in progress, drop the index (which changes the schema
 # of the base table). The state of the view table corresponding to the index
 # may become inconsistent with the base table because they got detached.
+@use_cluster(SharedOneNode)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_view_building_during_drop_index(manager: ScyllaClusterManager):
-    server = await manager.server_add()
+    [server] = await manager.running_servers()
     cql = manager.get_cql()
     await manager.api.enable_injection(server.ip_addr, "view_builder_consume_end_of_partition_delay", one_shot=True)
 
@@ -135,6 +137,8 @@ async def test_view_building_during_drop_index(manager: ScyllaClusterManager):
     await manager.api.message_injection(server.ip_addr, "view_builder_consume_end_of_partition_delay")
 
     await cql.run_async("DROP TABLE ks.tab")
+    await cql.run_async("DROP KEYSPACE ks")
+    await manager.api.disable_injection(server.ip_addr, "view_builder_consume_end_of_partition_delay")
 
 # Start view building and interrupt it while some shards started and registered their
 # view building status and some shards didn't. Specifically, the last shard is paused.
