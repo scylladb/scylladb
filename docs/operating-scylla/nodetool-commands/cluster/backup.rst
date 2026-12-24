@@ -29,7 +29,6 @@ Syntax
 .. code-block:: console
 
    nodetool [(-h <host> | --host <host>)] [(-p <port> | --port <port>)] cluster backup
-               [--keyspaces <keyspace>]...
                [--table <table>[,<table>...]]
                [--tables <keyspace>[:<table>[,<table>...]]]...
                [(-s <snapshot> | --snapshot <snapshot>)]
@@ -37,6 +36,7 @@ Syntax
                [(-l | --location) <dc2>,<endpoint2>,<bucket2>[,<prefix2>]]...
                [--nowait]
                [--move-files]
+               [<keyspace>...]
 
 ScyllaDB nodetool cluster backup command supports the following options:
 
@@ -47,7 +47,7 @@ ScyllaDB nodetool cluster backup command supports the following options:
 
   ::
 
-     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --location dc2,s3.eu-west-1.amazonaws.com,bucket-bar,backups/mysnapshot --snapshot mysnapshot --keyspaces mykeyspace
+     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --location dc2,s3.eu-west-1.amazonaws.com,bucket-bar,backups/mysnapshot --snapshot mysnapshot mykeyspace
 
 - ``-s`` ``--snapshot`` sets the name of the snapshot to back up. If the snapshot does not exist, it is taken first, on all nodes in the cluster.
   By default, a new snapshot is taken, named after the current time, in milliseconds since the Unix epoch.
@@ -75,9 +75,9 @@ ScyllaDB nodetool cluster backup command supports the following options:
 
   ::
 
-     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot --keyspaces mykeyspace
+     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot mykeyspace
 
-- ``--keyspaces`` backs up a specific keyspace. Repeat it for each keyspace. The keyspaces must use tablets. If no keyspace is specified,
+- ``keyspaces`` backs up a specific keyspace, or a list of space-delimited keyspace names. The keyspaces must use tablets. If no keyspace is specified,
   the command includes all keyspaces, including the system keyspaces, which use local replication, so the command fails if it has to take the snapshot.
   With an existing snapshot, it processes all tables, and writes an empty manifest for each table that the snapshot doesn't include. Always specify the keyspaces.
 
@@ -85,7 +85,7 @@ ScyllaDB nodetool cluster backup command supports the following options:
 
   ::
 
-     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot --keyspaces mykeyspace
+     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot mykeyspace
 
 - ``--table`` backs up a specific table, or a comma-separated list of tables. You must specify one and only one keyspace when using this option.
   The default is all tables in the keyspace, including materialized views and the tables that back secondary indexes.
@@ -94,10 +94,10 @@ ScyllaDB nodetool cluster backup command supports the following options:
 
   ::
 
-     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot --keyspaces mykeyspace --table team_roster
+     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot --table team_roster mykeyspace
 
 - ``--tables`` backs up tables from any number of keyspaces, as ``<keyspace>[:<table>[,<table>...]]``. Repeat it for each keyspace.
-  A keyspace given without tables selects all of its tables. This option cannot be combined with ``--keyspaces`` or ``--table``.
+  A keyspace given without tables selects all of its tables. This option cannot be combined with ``--table`` or with a list of keyspaces.
   If the snapshot already exists, every table named explicitly must be in it, or the backup fails.
 
   For example, to back up two tables of ``mykeyspace`` and all tables of ``yourkeyspace`` from one snapshot:
