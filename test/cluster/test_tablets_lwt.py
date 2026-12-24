@@ -13,6 +13,7 @@ from cassandra import Unauthorized
 
 from test import DEBUG_MODES, SANITIZE_MODE
 from test.cluster.lwt.lwt_common import wait_for_tablet_count
+from test.cluster.cluster_specs import SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace, unique_name, reconnect_driver, FeatureConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
@@ -466,12 +467,13 @@ async def test_lwt_concurrent_base_table_recreation(manager: ScyllaClusterManage
             await lwt_task
 
 
+@use_cluster(SharedOneNode)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_lwt_base_table_dropped_while_waiting_for_cas_lock(manager: ScyllaClusterManager):
     # Reproduces SCYLLADB-6302. An LWT that waited for the coordinator's lock on its key
     # while the table was dropped read the freed table once it got the lock.
 
-    server = await manager.server_add()
+    [server] = await manager.running_servers()
     cql = manager.get_cql()
 
     logger.info("Create a keyspace")
@@ -504,6 +506,7 @@ async def test_lwt_base_table_dropped_while_waiting_for_cas_lock(manager: Scylla
             await lwt1
         with pytest.raises(WriteFailure):
             await lwt2
+        await manager.api.disable_injection(server.ip_addr, "paxos_accept_proposal_wait")
 
 
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='aarch64/debug is unpredictably slow', platform_key='aarch64')
