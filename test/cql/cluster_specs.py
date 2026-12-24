@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""The ClusterSpecs of test/cql."""
+"""The ClusterSpec of the .cql tests."""
 
 from test.cluster_specs import SharedNode, use_cluster
 
@@ -13,7 +13,7 @@ __all__ = ["CqlNode", "use_cluster"]
 
 
 class CqlNode(SharedNode):
-    """The server that the tests of test/cql share."""
+    """The server that the .cql tests share: test/cql/fixtures.py asks for it for them."""
 
     # Required for cdc_compact_storage_test.cql.
     cmdline_options = ["--enable-create-table-with-compact-storage=true"]

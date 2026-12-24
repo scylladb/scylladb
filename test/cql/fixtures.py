@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from test.cql.cluster_specs import CqlNode, use_cluster
 from test.pylib.cql_repl import CQL_TEST_SUFFIX, CqlFile
 
 if TYPE_CHECKING:
@@ -23,7 +24,10 @@ if TYPE_CHECKING:
 
 def pytest_collect_file(file_path: Path, parent: Collector) -> Collector | None:
     if file_path.name.endswith(CQL_TEST_SUFFIX):
-        return CqlFile.from_parent(parent=parent, path=file_path)
+        # A .cql file cannot have a pytestmark, so it gets its marker here, whatever directory it is in.
+        cql_file = CqlFile.from_parent(parent=parent, path=file_path)
+        cql_file.add_marker(use_cluster(CqlNode))
+        return cql_file
     return None
 
 

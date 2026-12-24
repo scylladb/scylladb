@@ -404,11 +404,12 @@ teardown steps. `test/cluster_specs.py` has the `ClusterSpec`s that the
 tests of any directory can ask for.
 
 A directory names the default `ClusterSpec` of its tests in the
-`pytestmark` of its `conftest.py`. In `cqlpy`, `alternator`, `rest_api`
-and `cql` it is one derived from `SharedNode`, with the options that
+`pytestmark` of its `conftest.py`. In `cqlpy`, `alternator` and
+`rest_api` it is one derived from `SharedNode`, with the options that
 their servers need: a worker keeps one server while it runs tests that
 ask for the same `ClusterSpec` in the same build mode, from one test file
-to the next. `rest_api` asks for the one of `cqlpy`, so their tests
+to the next. A `.cql` file, which cannot have markers, gets such a one,
+`CqlNode`, in any directory. `rest_api` asks for the one of `cqlpy`, so their tests
 share a server. This is nothing new: the `run` scripts of cqlpy and
 alternator run all test files against one server. A test for which nothing
 names a `ClusterSpec` gets `OneNode`, as in `scylla_gdb`: one server for
@@ -558,11 +559,10 @@ class CqlNode(SharedNode):
     cmdline_options = ["--enable-create-table-with-compact-storage=true"]
 ```
 
-`pytestmark = use_cluster(CqlNode)` in a `conftest.py` gives the options
-to every test of the directory that asks for no other `ClusterSpec`. A
-`ClusterSpec` that a test asks for instead must have the options too, so
-derive it from the directory's one, as `ClockNode` in
-`test/cqlpy/cluster_specs.py`. The options of
+A test gets the options of the `ClusterSpec` that it asks for, and only
+those. If a few tests need another cluster than the tests around them
+but the same options, derive their `ClusterSpec` from the common one, as
+`ClockNode` in `test/cqlpy/cluster_specs.py`. The options of
 `--extra-scylla-cmdline-options` win over all of these.
 
 Define a `ClusterSpec` that tests of several files share, one with
