@@ -489,8 +489,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_packed_location_limits) {
 
 // The `memory_usage` of an index counts the nodes and entries of the B+tree, and its
 // `entries_memory_usage` counts the entries alone, so the first has to be the larger of the two, and
-// it has to follow the index up and back down. clear() erases element-wise and leaves the root node
-// standing, so after clear() the index has to use as much as an index whose only key was erased.
+// it has to follow the index up and back down. The tree frees its last leaf with its last key, so
+// after clear(), and after the erase of the only key, the index holds nothing.
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_memory_usage) {
     auto schema = make_logstor_schema();
     primary_index index(noop_space_accounting, nullptr, false);
@@ -530,15 +530,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_memory_usage) {
     index.clear().get();
     BOOST_REQUIRE_EQUAL(index.get_usage().key_count, 0u);
     BOOST_REQUIRE_EQUAL(index.get_usage().entries_memory_usage, 0u);
-    const size_t after_clear = index.get_usage().memory_usage;
-    testlog.info("primary index after clear: allocated {} bytes", after_clear);
+    BOOST_REQUIRE_EQUAL(index.get_usage().memory_usage, 0u);
 
-    primary_index root_only(noop_space_accounting, nullptr, false);
+    primary_index one_key(noop_space_accounting, nullptr, false);
     const auto location = record_location{.segment = log_segment_id{1}, .offset = 0, .size = 32};
-    root_only.insert(keys[0], index_entry{.location = location, .timestamp = 1});
-    BOOST_REQUIRE(root_only.erase(keys[0], location));
-    BOOST_REQUIRE_GT(root_only.get_usage().memory_usage, 0u);
-    BOOST_REQUIRE_EQUAL(after_clear, root_only.get_usage().memory_usage);
+    one_key.insert(keys[0], index_entry{.location = location, .timestamp = 1});
+    BOOST_REQUIRE_GT(one_key.get_usage().memory_usage, 0u);
+    BOOST_REQUIRE(one_key.erase(keys[0], location));
+    BOOST_REQUIRE_EQUAL(one_key.get_usage().memory_usage, 0u);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_cache_invalidation_and_eviction) {
@@ -695,9 +694,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_cache_survives_index_rebalan
 
     BOOST_REQUIRE_EQUAL(cache.shared_tracker.get_stats().partition_insertions, hot_keys.size());
 
-    // Touch all cached entries first, then force same-token bucket growth and
-    // in-bucket compaction. Without cache-pointer rebinding on moves, these
-    // operations can leave cached entries with stale _owner_cached_ptr values.
+    // Touch all cached entries first, then insert and erase keys of the same token, so that the
+    // tree splits and merges nodes around the cached entries.
     for (size_t i = 0; i < hot_keys.size(); ++i) {
         assert_that(schema, lookup(index, hot_keys[i], schema)).is_equal_to(hot_mutations[i].partition());
     }
@@ -735,6 +733,89 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_cache_survives_index_rebalan
 
     BOOST_REQUIRE(lookup_location(index, grown_keys.back(), *schema));
     index.drain_cache().get();
+}
+
+// The index holds each key as an element of its own in the tree, so the keys of one token have no
+// limit. The test puts on one token more keys than one LSA object can hold as one array of
+// entries, and a few keys on the tokens before and after it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_takes_many_keys_of_one_token) {
+    auto schema = make_logstor_schema();
+    primary_index index(noop_space_accounting, nullptr, false);
+
+    constexpr int64_t token = 1000;
+    constexpr int key_count = 10000;
+    const auto location_of = [] (int i) { return make_index_entry(500 + i, uint32_t(i) * 8, 8, 1).location; };
+    const auto token_range = dht::token_range::make_singular(dht::token::from_int64(token));
+
+    auto keys = insert_same_token_keys(index, *schema, token, 0, key_count);
+    auto keys_before = insert_same_token_keys(index, *schema, token - 1, 20000, 3);
+    auto keys_after = insert_same_token_keys(index, *schema, token + 1, 30000, 3);
+    BOOST_REQUIRE_EQUAL(index.get_usage().key_count, size_t(key_count) + 6);
+
+    for (int i = 0; i < key_count; ++i) {
+        BOOST_REQUIRE(lookup_location(index, keys[i], *schema) == location_of(i));
+    }
+    BOOST_REQUIRE(!lookup_location(index, make_fixed_token_key(*schema, token, "absent"), *schema));
+
+    // A scan of the token visits all its keys in index order, and no key of another token. A batch
+    // holds at most the number of entries that the scan asks for, also inside the run.
+    const auto scan_token = [&] {
+        constexpr size_t max_entries = 64;
+        size_t visited = 0;
+        size_t batch_entries = 0;
+        std::optional<primary_index_key> last;
+        auto scan = index.scan(token_range);
+        while (auto batch = scan.next_batch(max_entries, [&] (const primary_index::scanned_entry& e) {
+            BOOST_REQUIRE_EQUAL(e.key().token(), dht::token::from_int64(token));
+            if (last) {
+                BOOST_REQUIRE((*last <=> e.key()) < 0);
+            }
+            last = e.key();
+            ++visited;
+            ++batch_entries;
+        })) {
+            BOOST_REQUIRE_LE(batch_entries, max_entries);
+            BOOST_REQUIRE_EQUAL(batch->ends_inside_run, visited < size_t(index.get_usage().key_count) - 6);
+            batch_entries = 0;
+        }
+        return visited;
+    };
+    BOOST_REQUIRE_EQUAL(scan_token(), size_t(key_count));
+
+    // An overwrite changes the entry of its key only, and an older entry changes nothing.
+    const auto new_location = make_index_entry(9000, 0, 16, 2).location;
+    auto overwritten = index.insert(keys[7], make_index_entry(9000, 0, 16, 2));
+    BOOST_REQUIRE(overwritten.inserted());
+    BOOST_REQUIRE(overwritten.previous_entry && overwritten.previous_entry->location == location_of(7));
+    BOOST_REQUIRE(!index.insert(keys[7], make_index_entry(9001, 0, 16, 1)).inserted());
+    BOOST_REQUIRE(lookup_location(index, keys[7], *schema) == new_location);
+    BOOST_REQUIRE(lookup_location(index, keys[6], *schema) == location_of(6));
+    BOOST_REQUIRE_EQUAL(index.get_usage().key_count, size_t(key_count) + 6);
+
+    // Erases every other key, and compacts the region, which moves the nodes that hold the keys.
+    for (int i = 1; i < key_count; i += 2) {
+        BOOST_REQUIRE(index.erase(keys[i], i == 7 ? new_location : location_of(i)));
+    }
+    logalloc::shard_tracker().full_compaction();
+    for (int i = 0; i < key_count; ++i) {
+        if (i % 2 == 1) {
+            BOOST_REQUIRE(!lookup_location(index, keys[i], *schema));
+        } else {
+            BOOST_REQUIRE(lookup_location(index, keys[i], *schema) == location_of(i));
+        }
+    }
+    BOOST_REQUIRE_EQUAL(scan_token(), size_t(key_count / 2));
+
+    // An erase of the token takes all its keys, and leaves the keys of the tokens next to it.
+    index.erase(token_range).get();
+    BOOST_REQUIRE_EQUAL(scan_token(), 0u);
+    BOOST_REQUIRE_EQUAL(index.get_usage().key_count, 6u);
+    for (const auto& key : keys_before) {
+        BOOST_REQUIRE(lookup_location(index, key, *schema));
+    }
+    for (const auto& key : keys_after) {
+        BOOST_REQUIRE(lookup_location(index, key, *schema));
+    }
 }
 
 // Returns a visit that counts the entries of a batch into `count`, for the scan tests that look
@@ -790,7 +871,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_that_holds_no_token) {
     }
 }
 
-SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_resumes_across_batches_by_token) {
+// A batch takes whole token runs while they fit, and stops before a run that does not fit.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_ends_a_batch_between_token_runs) {
     auto schema = make_logstor_schema();
     primary_index index(noop_space_accounting, nullptr, false);
 
@@ -804,6 +886,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_resumes_across_batches_
     auto batch0 = scan.next_batch(3, count_visit(visited));
     BOOST_REQUIRE(batch0);
     BOOST_REQUIRE_EQUAL(batch0->first_token, dht::token::from_int64(7));
+    BOOST_REQUIRE(!batch0->ends_inside_run);
     BOOST_REQUIRE_EQUAL(batch0->last_token, dht::token::from_int64(7));
     BOOST_REQUIRE_EQUAL(visited, 2u);
 
@@ -811,6 +894,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_resumes_across_batches_
     auto batch1 = scan.next_batch(3, count_visit(visited));
     BOOST_REQUIRE(batch1);
     BOOST_REQUIRE_EQUAL(batch1->first_token, dht::token::from_int64(11));
+    BOOST_REQUIRE(!batch1->ends_inside_run);
     BOOST_REQUIRE_EQUAL(batch1->last_token, dht::token::from_int64(11));
     BOOST_REQUIRE_EQUAL(visited, 3u);
 
@@ -818,13 +902,16 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_resumes_across_batches_
     auto batch2 = scan.next_batch(3, count_visit(visited));
     BOOST_REQUIRE(batch2);
     BOOST_REQUIRE_EQUAL(batch2->first_token, dht::token::from_int64(19));
+    BOOST_REQUIRE(!batch2->ends_inside_run);
     BOOST_REQUIRE_EQUAL(batch2->last_token, dht::token::from_int64(19));
     BOOST_REQUIRE_EQUAL(visited, 2u);
 
     BOOST_REQUIRE(!scan.next_batch(3, count_visit(visited)));
 }
 
-SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_keeps_oversized_same_token_batch_intact) {
+// A token run that is longer than a batch is split into batches of the size that the scan asks
+// for, and the batch that holds the rest of the run takes the next run too, when the run fits.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_splits_a_token_run_longer_than_a_batch) {
     auto schema = make_logstor_schema();
     primary_index index(noop_space_accounting, nullptr, false);
 
@@ -832,22 +919,76 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_keeps_oversized_same_to
     insert_same_token_keys(index, *schema, 29, 100, 1);
 
     auto scan = index.scan();
-    size_t visited = 0;
+    std::vector<primary_index_key> visited_keys;
+    auto collect_keys = [&] (const primary_index::scanned_entry& e) { visited_keys.push_back(e.key()); };
 
-    auto batch0 = scan.next_batch(2, count_visit(visited));
+    auto batch0 = scan.next_batch(2, collect_keys);
     BOOST_REQUIRE(batch0);
     BOOST_REQUIRE_EQUAL(batch0->first_token, dht::token::from_int64(23));
     BOOST_REQUIRE_EQUAL(batch0->last_token, dht::token::from_int64(23));
-    BOOST_REQUIRE_EQUAL(visited, 5u);
+    BOOST_REQUIRE(batch0->ends_inside_run);
+    BOOST_REQUIRE_EQUAL(visited_keys.size(), 2u);
 
-    visited = 0;
-    auto batch1 = scan.next_batch(2, count_visit(visited));
+    auto batch1 = scan.next_batch(2, collect_keys);
     BOOST_REQUIRE(batch1);
-    BOOST_REQUIRE_EQUAL(batch1->first_token, dht::token::from_int64(29));
-    BOOST_REQUIRE_EQUAL(batch1->last_token, dht::token::from_int64(29));
-    BOOST_REQUIRE_EQUAL(visited, 1u);
+    BOOST_REQUIRE_EQUAL(batch1->first_token, dht::token::from_int64(23));
+    BOOST_REQUIRE_EQUAL(batch1->last_token, dht::token::from_int64(23));
+    BOOST_REQUIRE(batch1->ends_inside_run);
+    BOOST_REQUIRE_EQUAL(visited_keys.size(), 4u);
 
-    BOOST_REQUIRE(!scan.next_batch(2, count_visit(visited)));
+    auto batch2 = scan.next_batch(2, collect_keys);
+    BOOST_REQUIRE(batch2);
+    BOOST_REQUIRE_EQUAL(batch2->first_token, dht::token::from_int64(23));
+    BOOST_REQUIRE_EQUAL(batch2->last_token, dht::token::from_int64(29));
+    BOOST_REQUIRE(!batch2->ends_inside_run);
+    BOOST_REQUIRE_EQUAL(visited_keys.size(), 6u);
+
+    BOOST_REQUIRE(!scan.next_batch(2, collect_keys));
+    BOOST_REQUIRE(std::ranges::is_sorted(visited_keys));
+    BOOST_REQUIRE(std::ranges::adjacent_find(visited_keys) == visited_keys.end());
+}
+
+// A key that is inserted into a token run between two batches is visited by the later batch only
+// when the earlier batch ended inside the run. After a batch that ends with the whole run, the scan
+// starts after the token, because a reader sorts the keys of a run only as a whole.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_scan_resumes_after_a_whole_token_run) {
+    auto schema = make_logstor_schema();
+    primary_index index(noop_space_accounting, nullptr, false);
+
+    insert_same_token_keys(index, *schema, 7, 0, 3);
+    insert_same_token_keys(index, *schema, 11, 100, 5);
+    insert_same_token_keys(index, *schema, 13, 200, 1);
+    // The keys that the test inserts between the batches sort after all the keys of their run.
+    const auto late_key = [] (int64_t token) {
+        return primary_index_key(dht::raw_token(token), key_hash{std::numeric_limits<uint64_t>::max(), 0});
+    };
+
+    auto scan = index.scan();
+    size_t visited = 0;
+    auto batch0 = scan.next_batch(4, count_visit(visited));
+    BOOST_REQUIRE(batch0);
+    BOOST_REQUIRE_EQUAL(batch0->last_token, dht::token::from_int64(7));
+    BOOST_REQUIRE(!batch0->ends_inside_run);
+    BOOST_REQUIRE_EQUAL(visited, 3u);
+
+    BOOST_REQUIRE(index.insert(late_key(7), make_index_entry(900, 0, 8, 1)).inserted());
+    visited = 0;
+    auto batch1 = scan.next_batch(4, count_visit(visited));
+    BOOST_REQUIRE(batch1);
+    BOOST_REQUIRE_EQUAL(batch1->first_token, dht::token::from_int64(11));
+    BOOST_REQUIRE(batch1->ends_inside_run);
+    BOOST_REQUIRE_EQUAL(visited, 4u);
+
+    BOOST_REQUIRE(index.insert(late_key(11), make_index_entry(901, 0, 8, 1)).inserted());
+    visited = 0;
+    auto batch2 = scan.next_batch(4, count_visit(visited));
+    BOOST_REQUIRE(batch2);
+    BOOST_REQUIRE_EQUAL(batch2->first_token, dht::token::from_int64(11));
+    BOOST_REQUIRE_EQUAL(batch2->last_token, dht::token::from_int64(13));
+    BOOST_REQUIRE(!batch2->ends_inside_run);
+    BOOST_REQUIRE_EQUAL(visited, 3u);
+
+    BOOST_REQUIRE(!scan.next_batch(4, count_visit(visited)));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_count_keys_in_token_range) {
