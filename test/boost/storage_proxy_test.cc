@@ -19,6 +19,9 @@
 #include "transport/messages/result_message.hh"
 #include "types/types.hh"
 #include "service/storage_proxy.hh"
+#include "replica/database.hh"
+#include "service/pager/paging_state.hh"
+#include "cql3/query_options.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_builder.hh"
 #include "utils/error_injection.hh"
@@ -197,6 +200,49 @@ SEASTAR_TEST_CASE(test_drop_table_during_range_scan) {
     std::cerr << "Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n";
     return make_ready_future<>();
 #endif
+}
+
+// query_singular() fills last_replicas only when want_last_replicas is set. query_pager
+// sets want_last_replicas, so a paged SELECT still carries the replicas in its paging state.
+SEASTAR_TEST_CASE(test_single_partition_read_fills_last_replicas_only_when_wanted) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE ks.tbl (pk int, ck int, PRIMARY KEY (pk, ck))").get();
+        for (int ck = 0; ck < 10; ++ck) {
+            e.execute_cql(format("INSERT INTO ks.tbl (pk, ck) VALUES (0, {})", ck)).get();
+        }
+
+        const auto schema = e.local_db().find_schema("ks", "tbl");
+        const auto my_id = e.local_db().get_token_metadata().get_my_id();
+        auto query_last_replicas = [&] (service::want_last_replicas want) {
+            auto cmd = make_lw_shared<query::read_command>(schema->id(), schema->version(), schema->full_slice(),
+                    query::max_result_size(query::result_memory_limiter::unlimited_result_size), query::tombstone_limit::max);
+            auto key = dht::decorate_key(*schema, partition_key::from_single_value(*schema, int32_type->decompose(0)));
+            auto result = e.get_storage_proxy().local().query(schema, cmd, {dht::partition_range::make_singular(key)},
+                    db::consistency_level::ONE,
+                    service::storage_proxy::coordinator_query_options(db::timeout_clock::now() + std::chrono::seconds(10),
+                            empty_service_permit(), service::client_state::for_internal_calls(), nullptr, {},
+                            service::node_local_only::no, want)).get();
+            return std::move(result.last_replicas);
+        };
+
+        auto require_only_local_replica = [&] (const service::replicas_per_token_range& replicas) {
+            BOOST_REQUIRE_EQUAL(replicas.size(), 1);
+            BOOST_REQUIRE(replicas.begin()->second == std::vector<locator::host_id>{my_id});
+        };
+
+        BOOST_REQUIRE(query_last_replicas(service::want_last_replicas::no).empty());
+        require_only_local_replica(query_last_replicas(service::want_last_replicas::yes));
+
+        const int32_t page_size = 3;
+        auto options = std::make_unique<cql3::query_options>(db::consistency_level::ONE, std::vector<cql3::raw_value>{},
+                cql3::query_options::specific_options{page_size, nullptr, {}, api::new_timestamp()});
+        auto msg = e.execute_cql("SELECT * FROM ks.tbl WHERE pk = 0", std::move(options)).get();
+        auto rows = dynamic_pointer_cast<cql_transport::messages::result_message::rows>(msg);
+        BOOST_REQUIRE(rows);
+        auto paging_state = rows->rs().get_metadata().paging_state();
+        BOOST_REQUIRE(paging_state);
+        require_only_local_replica(paging_state->get_last_replicas());
+    });
 }
 
 BOOST_AUTO_TEST_SUITE_END()
