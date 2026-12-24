@@ -253,6 +253,23 @@ def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFacto
     ]
 
 
+def test_cluster_without_the_steps_around_a_test_is_refused(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A test file outside test/cluster that doesn't ask for its cluster gets OneNode, which doesn't connect the driver or check the logs."""
+
+    run = run_with_cluster_fixtures(tmp_path_factory.mktemp("manager_wrong_spec"),
+                                    test_mod="""\
+        from test.cluster_specs import OneNode, use_cluster
+
+        @use_cluster(OneNode)
+        async def test_nodes(manager):
+            pass
+        """)
+
+    assert run.outcomes("test_nodes") == ["ERROR"]
+    assert "set e.g. pytestmark = use_cluster(EmptyCluster) in the test file" in run.output
+    assert not [event for event in run.all_events if "created" in event]
+
+
 def test_cleanups_run_after_the_cluster_is_recycled(run: HarnessRun) -> None:
     """The cleanups a test leaves in scylla_cluster_teardowns run once its cluster is recycled, the last one first."""
 

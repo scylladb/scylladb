@@ -21,6 +21,7 @@ from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Session
 
 from test import MODES_TIMEOUT_FACTOR
+from test.cluster.cluster_specs import EmptyCluster
 from test.cluster.util import FeatureConfig
 from test.pylib.async_cql import run_async
 from test.pylib.cluster_plugin import LIVE_CLUSTER_KEY, ClusterFactory, TeardownCallback, cluster_for, spec_of
@@ -59,6 +60,10 @@ async def manager(request: pytest.FixtureRequest,
 
     The driver connects to it with the command line's options.
     """
+    if not issubclass(spec := spec_of(request.node), EmptyCluster):
+        # Without its steps nothing connects the driver, and nothing checks the logs after the test.
+        pytest.fail(f"The manager fixture needs EmptyCluster or a ClusterSpec derived from it, not {spec.__name__}: "
+                    "set e.g. pytestmark = use_cluster(EmptyCluster) in the test file", pytrace=False)
     cluster = (await cluster_for(request.node, testpy_cluster_factory, testpy_uname)).cluster
 
     # Before start_test(), which connects the driver.
