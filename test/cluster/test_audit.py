@@ -19,7 +19,6 @@ import socket
 import socketserver
 import tempfile
 import threading
-import time
 import uuid
 from collections import namedtuple
 from contextlib import contextmanager
@@ -44,8 +43,6 @@ from test.cluster.test_alternator import alternator_config, get_alternator, get_
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
-from test.pylib.skip_types import skip_env
-from test.pylib.util import wait_for as wait_for_async
 from test.pylib.scylla_server import ScyllaVersionDescription
 
 logger = logging.getLogger(__name__)
@@ -700,49 +697,6 @@ class CQLAuditTester(AuditTester):
             return True
 
         wait_for(counts_match, timeout=60)
-
-    @staticmethod
-    def token_in_range(token, start_token, end_token):
-        if end_token < start_token:
-            # the case where the end_token circles back to negative values
-            # {
-            #     "start_token": "9216493101126045011",
-            #     "end_token": "-9213846192999778351",
-            #         "endpoints": [
-            #         "172.19.0.6",
-            #         "172.19.0.2",
-            #         "172.19.0.3"
-            #     ]
-            # }
-            return token >= start_token or token <= end_token
-        else:
-            return token >= start_token and token <= end_token
-
-    async def get_partitions_for_token(self, ks, table, token):
-        partitions = set()
-        for node_ip in self.server_addresses:
-            ranges = await self.manager.api.describe_ring(node_ip, ks, table)
-            for token_range in ranges:
-                start_token = int(token_range["start_token"])
-                end_token = int(token_range["end_token"])
-                if self.token_in_range(token, start_token, end_token):
-                    logger.info(f"Found token {token} in token_range: {token_range}")
-                    for e in token_range["endpoints"]:
-                        partitions.add(e)
-        return partitions
-
-    async def get_audit_partitions_for_operation(self, session, operation):
-        """Returns a list of IP addresses for the audit partitions of a given operation."""
-        logger.info(f"get_audit_partitions_for_operation: {operation}")
-        rows = rows_to_list(session.execute(f"SELECT token(date, node) FROM audit.audit_log WHERE operation = %s ALLOW FILTERING", [operation]))
-        if len(rows) == 0:
-            return None
-        token = rows[0][0]
-
-        partitions = await self.get_partitions_for_token("audit", "audit_log", token)
-
-        assert len(partitions) > 0
-        return list(partitions)
 
     @contextmanager
     def assert_exactly_n_audit_entries_were_added(self, session: Session, expected_entries: int):
@@ -1548,64 +1502,18 @@ class CQLAuditTester(AuditTester):
         retries = getattr(policy, "max_retries", 0)
         return 1 + retries
 
-    async def _test_insert_failure_doesnt_report_success_assign_nodes(self, session: Session):
-        servers = await self.manager.running_servers()
-        assert len(servers) == 7
-
-        address_to_server = {srv.ip_addr: srv for srv in servers}
-        node_to_audit_nodes: dict[int, set[str]] = {}
-
-        for index, srv in enumerate(servers):
-            conn = await self.manager.get_cql_exclusive(srv)
-            stmt = SimpleStatement("INSERT INTO ks.test1 (k, v1) VALUES (1000, 1000)", consistency_level=ConsistencyLevel.THREE)
-            conn.execute(stmt)
-            # The audit log entry may not be visible immediately after the
-            # insert, so retry with exponential backoff until it appears.
-            audit_node_ips = await wait_for_async(
-                lambda: self.get_audit_partitions_for_operation(session, stmt.query_string),
-                deadline=time.time() + 10,
-                period=0.05,
-                label=f"audit entry for node {index}")
-            node_to_audit_nodes[index] = set(audit_node_ips)
-
-        all_addresses = set(srv.ip_addr for srv in servers)
-        # the number here is arbitrary
-        for i in range(256):
-            stmt = SimpleStatement(f"INSERT INTO ks.test1 (k, v1) VALUES ({i}, 1337)", consistency_level=ConsistencyLevel.THREE)
-            session.execute(stmt)
-            attempt_count = self._get_attempt_count(session, consistency_level=ConsistencyLevel.THREE)
-
-            token = rows_to_list(session.execute(f"SELECT token(k) FROM ks.test1 WHERE k = {i}"))[0][0]
-
-            partitions = await self.get_partitions_for_token("ks", "test1", token)
-
-            for index, audit_nodes in node_to_audit_nodes.items():
-                common = audit_nodes & partitions
-                if not common:
-                    insert_addr = all_addresses - partitions - audit_nodes
-                    if len(all_addresses) != 7 or len(partitions) != 3 or len(audit_nodes) != 3 or len(insert_addr) != 1:
-                        skip_env("Failed to assign nodes for insert failure test")
-                    audit_partition_servers = [address_to_server[addr] for addr in audit_nodes]
-                    insert_server = address_to_server[insert_addr.pop()]
-                    kill_server = address_to_server[partitions.pop()]
-                    return audit_partition_servers, insert_server, kill_server, stmt.query_string, attempt_count
-
-        return [], None, None, None, None
-
     async def _test_insert_failure_doesnt_report_success(self):
         """
         Test that if an insert fails, the audit log doesn't report the insert
         as successful.
 
-        The test works by creating a table with RF=3, and then stopping one of
-        the nodes. Then, an insert is executed with CL=THREE. This insert will
-        fail, since the node that is stopped is a replica for the inserted
+        The test works by creating a table with RF=3 on three nodes, and then
+        stopping one of the nodes. Then, an insert is executed with CL=THREE.
+        This insert will fail, since every node is a replica for the inserted
         partition. The test verifies that the audit log doesn't report the
         insert as successful and reports unsuccessful inserts as expected.
         """
-        # 7 nodes: rack1=3, rack2=2, rack3=2
-        topology = [{"dc": "dc1", "rack": "rack1"}] * 3 + [{"dc": "dc1", "rack": "rack2"}] * 2 + [{"dc": "dc1", "rack": "rack3"}] * 2
-        session: Session = await self.prepare(rf=3, property_file=topology)
+        session: Session = await self.prepare(rf=3)
 
         servers = await self.manager.running_servers()
         conn = await self.manager.get_cql_exclusive(servers[0])
@@ -1613,45 +1521,27 @@ class CQLAuditTester(AuditTester):
         with self.assert_exactly_n_audit_entries_were_added(session, 1):
             conn.execute(stmt)
 
-        # Disable tablet balancing before sampling so the chosen tablet can't
-        # be migrated out from under the CL=THREE insert below (SCYLLADB-2527).
-        await self.manager.api.disable_tablet_balancing(servers[0].ip_addr)
-
-        audit_partition_servers, insert_server, server_to_stop, query_to_fail, query_fail_count = await self._test_insert_failure_doesnt_report_success_assign_nodes(session=session)
-
-        # TODO: remove the loop when scylladb#24473 is fixed
-        # We call get_host_id only to cache host_id
-        for srv in audit_partition_servers + [insert_server, server_to_stop]:
-            if srv is not None:
-                await self.manager.get_host_id(srv.server_id)
-
-        if len(audit_partition_servers) != 3 or server_to_stop is None or insert_server is None:
-            logger.warning("test_insert_failure: no disjoint data/audit replica set found; skipping")
-            skip_env("Failed to assign nodes for insert failure test")
-
-        for srv in audit_partition_servers:
-            logger.debug(f"audit_partition_server: {srv.server_id} {srv.ip_addr}")
-        logger.debug(f"server_to_stop: {server_to_stop.server_id} {server_to_stop.ip_addr}")
-        logger.debug(f"insert_server: {insert_server.server_id} {insert_server.ip_addr}")
-
-        insert_conn = await self.manager.get_cql_exclusive(insert_server)
         stmt = SimpleStatement("INSERT INTO ks.test1 (k, v1) VALUES (1, 1)", consistency_level=ConsistencyLevel.THREE)
         with self.assert_exactly_n_audit_entries_were_added(session, 1):
-            insert_conn.execute(stmt)
+            conn.execute(stmt)
 
+        # The stopped node also holds a replica of the coordinator's audit
+        # partition. Audit entries are written at CL=ONE, so the two live
+        # replicas still store them.
+        server_to_stop = servers[1]
         await self.manager.server_stop_gracefully(server_to_stop.server_id)
 
-        insert_conn = await self.manager.get_cql_exclusive(insert_server)
         # The driver wraps Unavailable in NoHostAvailable when all hosts fail,
         # so we catch NoHostAvailable and verify the inner error.
         try:
-            stmt = SimpleStatement(query_to_fail, consistency_level=ConsistencyLevel.THREE)
-            insert_conn.execute(stmt)
+            conn.execute(stmt)
             pytest.fail("Expected insert to fail")
         except NoHostAvailable as e:
             errors = list(e.errors.values())
             assert len(errors) == 1
             assert isinstance(errors[0], Unavailable)
+        query_to_fail = stmt.query_string
+        query_fail_count = self._get_attempt_count(conn, consistency_level=ConsistencyLevel.THREE)
 
         await self.manager.server_start(server_to_stop.server_id)
 
@@ -1673,7 +1563,7 @@ class CQLAuditTester(AuditTester):
                     assert rows_with_error[0].consistency == "THREE"
 
                     # We expect the initial insert to be in the audit log.
-                    # it is executed in _test_insert_failure_doesnt_report_success_assign_nodes
+                    # It is executed before the node is stopped.
                     rows_without_error = [row for row in rows if row.operation == query_to_fail and not row.error]
                     assert len(rows_without_error) == 1
                 else:
@@ -2686,7 +2576,7 @@ async def test_audit_categories_invalid_standalone(manager: ScyllaClusterManager
 
 # No verify_legacy_and_rules, because it's a replica failure test, so it's enough to test it in one mode
 async def test_insert_failure_standalone(manager: ScyllaClusterManager):
-    """7-node topology, audit=table, no auth — standalone due to unique topology."""
+    """3 nodes, audit=table, no auth - standalone because it stops a node."""
     await CQLAuditTester(manager)._test_insert_failure_doesnt_report_success()
 
 
