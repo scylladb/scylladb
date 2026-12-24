@@ -3468,7 +3468,7 @@
           "operations":[
               {
                   "method":"POST",
-                  "summary":"List metadata on existing backup from an endpoint location. Note: endpoint must be configured in node the request execute on. The listing is complete only for backups that have finished: a backup in progress shows the tables uploaded so far.",
+                  "summary":"List metadata on existing backups at one or more locations. A location with a 'datacenter' is listed by a node of that datacenter, and one without it by the node that handles the request. That node must have the location's endpoint configured. The listing is complete only for backups that have finished: a backup in progress shows the tables uploaded so far.",
                   "type":"array",
                   "items": {
                      "$ref":"backup_list_result"
@@ -3504,7 +3504,7 @@
                       },
                       {
                          "name":"backup_location",
-                         "description":"JSON array of backup location objects. Each object must contain 'endpoint' (string) and 'bucket' (string), and may contain 'prefix' (string) and 'datacenter' (string), which listing ignores. 'manifests' must not be set. Alternatively, a JSON object that holds this array as 'locations' and, optionally, a 'tables' array that lists the tables to include in listing, of any keyspaces. 'tables' cannot be combined with the 'keyspace' and 'table' parameters.",
+                         "description":"JSON array of backup location objects. Each object must contain 'endpoint' (string) and 'bucket' (string), and may contain 'prefix' (string) and 'datacenter' (string). Only the nodes of an entry's datacenter need access to its location. 'manifests' must not be set. Alternatively, a JSON object that holds this array as 'locations' and, optionally, a 'tables' array that lists the tables to include in listing, of any keyspaces. 'tables' cannot be combined with the 'keyspace' and 'table' parameters.",
                          "required":true,
                          "allowMultiple":false,
                          "type":"cluster_backup_request",
@@ -4250,7 +4250,7 @@
          "properties":{
             "datacenter":{
                "type":"string",
-               "description":"The datacenter name. Unused by backup listing, which reads every location from the node that handles the request; reserved for handing a location that node cannot reach to a node of this datacenter (SCYLLADB-7094)."
+               "description":"The datacenter name. Optional for backup listing, where a node of this datacenter lists the location; without it, the node that handles the request does."
             },
             "endpoint":{
                "type":"string",

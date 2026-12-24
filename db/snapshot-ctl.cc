@@ -17,6 +17,7 @@
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <seastar/coroutine/all.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
@@ -27,6 +28,8 @@
 #include "db/system_distributed_keyspace.hh"
 #include "index/secondary_index_manager.hh"
 #include "gms/feature_service.hh"
+#include "gms/gossiper.hh"
+#include "locator/token_metadata.hh"
 #include "replica/database.hh"
 #include "replica/schema_describe_helper.hh"
 #include "sstables/sstables_manager.hh"
@@ -41,12 +44,13 @@ logging::logger snap_log("snapshots");
 
 namespace db {
 
-snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::storage_proxy>& sp, sharded<cql3::query_processor>& qp, netw::messaging_service& ms, tasks::task_manager& tm, sstables::storage_manager& sstm, config cfg)
+snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::storage_proxy>& sp, sharded<cql3::query_processor>& qp, netw::messaging_service& ms, gms::gossiper& gossiper, tasks::task_manager& tm, sstables::storage_manager& sstm, config cfg)
     : _config(std::move(cfg))
     , _db(db)
     , _sp(sp)
     , _qp(qp)
     , _ms(ms)
+    , _gossiper(gossiper)
     , _ops("snapshot_ctl")
     , _task_manager_module(make_shared<snapshot::task_manager_module>(tm))
     , _storage_manager(sstm)
@@ -72,11 +76,29 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         }
         return clear_snapshot(std::move(tag), {}, "");
     });
+    ser::snapshot_backup_rpc_verbs::register_list_backup_manifests(&_ms, [this] (sstring snapshot_name, std::unordered_map<sstring, std::vector<sstring>> ks_tables,
+            sstring endpoint, sstring bucket, sstring prefix) -> future<std::vector<snapshot::backup_manifest_info>> {
+        std::unordered_multimap<sstring, sstring> requested;
+        for (const auto& [ks, tables] : ks_tables) {
+            for (const auto& table : tables) {
+                requested.emplace(ks, table);
+            }
+        }
+        std::vector<std::pair<sstring, snapshot_dc_location>> locations;
+        locations.emplace_back(sstring(), snapshot_dc_location{
+            .endpoint = std::move(endpoint),
+            .bucket = std::move(bucket),
+            .prefix = std::move(prefix),
+        });
+        auto infos = co_await list_global_backups(std::move(locations), std::move(requested), std::move(snapshot_name));
+        co_return std::move(infos.front().manifests);
+    });
 }
 
 future<> snapshot_ctl::stop() {
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
+    co_await ser::snapshot_backup_rpc_verbs::unregister_list_backup_manifests(&_ms);
     co_await disable_all_operations();
     co_await _task_manager_module->stop();
 }
@@ -481,13 +503,72 @@ future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstr
     co_return co_await snapshot::start_global_backup(*this, static_pointer_cast<tasks::task_manager::module>(_task_manager_module), tag, std::move(ks_tables), std::move(named_tables), std::move(locations), move_files);
 }
 
+std::optional<locator::host_id> snapshot_ctl::pick_listing_node(const sstring& datacenter) const {
+    const auto& topo = _db.local().get_token_metadata().get_topology();
+    if (datacenter.empty() || datacenter == topo.get_datacenter() || !_db.local().features().list_backup_manifests) {
+        return std::nullopt;
+    }
+    const auto& dc_nodes = topo.get_datacenter_nodes();
+    auto it = dc_nodes.find(datacenter);
+    if (it == dc_nodes.end()) {
+        throw std::invalid_argument(fmt::format("Unknown datacenter '{}' of a backup location", datacenter));
+    }
+    for (const locator::node& node : it->second) {
+        if (node.is_member() && _gossiper.is_alive(node.host_id())) {
+            return node.host_id();
+        }
+    }
+    throw std::runtime_error(fmt::format("No live node in datacenter {} to list its backup location", datacenter));
+}
+
 future<std::vector<db::snapshot::backup_location_info>>
-snapshot_ctl::list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag) {
+snapshot_ctl::list_global_backups(std::vector<std::pair<sstring, snapshot_dc_location>> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag) {
     co_return co_await with_gate(_ops, [&]() -> future<std::vector<db::snapshot::backup_location_info>> {
         co_await coroutine::switch_to(_config.backup_sched_group);
-        snap_log.info("List backups at {} (snapshot = {}, tables = {})", locations, tag.empty() ? "any" : tag, requested.empty() ? std::unordered_multimap<sstring, sstring>{{"*","*"}} : requested);
+        snap_log.info("List backups at {} (snapshot = {}, tables = {})", locations | std::views::values, tag.empty() ? "any" : tag, requested.empty() ? std::unordered_multimap<sstring, sstring>{{"*","*"}} : requested);
 
-        co_return co_await snapshot::list_backups(_storage_manager.container().local(), tag, std::move(requested), std::move(locations), &_task_manager_module->abort_source());
+        struct remote_location {
+            locator::host_id host;
+            sstring datacenter;
+            snapshot_dc_location location;
+        };
+        std::vector<snapshot_dc_location> local_locations;
+        std::vector<remote_location> remote_locations;
+        for (auto& [dc, location] : locations) {
+            if (auto host = pick_listing_node(dc)) {
+                remote_locations.emplace_back(*host, dc, std::move(location));
+            } else {
+                local_locations.push_back(std::move(location));
+            }
+        }
+
+        std::unordered_map<sstring, std::vector<sstring>> ks_tables;
+        for (const auto& [ks, table] : requested) {
+            ks_tables[ks].push_back(table);
+        }
+
+        auto& as = _task_manager_module->abort_source();
+        std::vector<snapshot::backup_location_info> result;
+        std::vector<snapshot::backup_location_info> remote_result;
+        co_await coroutine::all(
+            [&] () -> future<> {
+                result = co_await snapshot::list_backups(_storage_manager.container().local(), tag, requested, std::move(local_locations), &as);
+            },
+            [&] () -> future<> {
+                co_await coroutine::parallel_for_each(remote_locations, [&] (remote_location& remote) -> future<> {
+                    auto& loc = remote.location;
+                    try {
+                        auto manifests = co_await ser::snapshot_backup_rpc_verbs::send_list_backup_manifests(&_ms, remote.host, as,
+                                tag, ks_tables, loc.endpoint, loc.bucket, loc.prefix);
+                        remote_result.emplace_back(std::move(loc), std::move(manifests));
+                    } catch (...) {
+                        throw std::runtime_error(fmt::format("Node {} of datacenter {} failed to list the backups at {}: {}",
+                                remote.host, remote.datacenter, loc, std::current_exception()));
+                    }
+                });
+            });
+        std::ranges::move(remote_result, std::back_inserter(result));
+        co_return result;
     });
 }
 
