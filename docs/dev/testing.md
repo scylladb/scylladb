@@ -613,6 +613,10 @@ async def test_default_tombstone_gc(manager):
     ...
 ```
 
+A test of any file that needs nodes without options, and leaves them as
+it found them, can ask for `SharedOneNode`, `SharedTwoRacks` or
+`SharedThreeRacks`, which live for the whole session.
+
 The tests of a module that ask for `TwoNodes` run in a row on one
 cluster. A topology test can leave a cluster in any state, so the rules
 are stricter than in the suites that share a server:

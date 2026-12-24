@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from test.pylib.scylla_cluster import ScyllaCluster
 
 # use_cluster is here for a test to import it along with its ClusterSpec.
-__all__ = ["EmptyCluster", "RepairNodes", "SharedOneNode", "SharedThreeRacks", "ThreeNodes", "ThreeRacks", "use_cluster"]
+__all__ = ["EmptyCluster", "RepairNodes", "SharedOneNode", "SharedThreeRacks", "SharedTwoRacks", "ThreeNodes", "ThreeRacks", "use_cluster"]
 
 logger = logging.getLogger(__name__)
 
@@ -296,6 +296,13 @@ class SharedOneNode(EmptyCluster):
 
     async def setup(self, cluster: ScyllaCluster) -> None:
         await cluster.server_add()
+
+
+class SharedTwoRacks(SharedOneNode):
+    """The same with two nodes in dc1, on racks of their own."""
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(2, auto_rack_dc="dc1")
 
 
 class SharedThreeRacks(ThreeRacks):

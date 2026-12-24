@@ -22,6 +22,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.util import wait_for_cql_and_get_hosts
+from test.cluster.cluster_specs import SharedTwoRacks, use_cluster
 from test.cluster.util import new_test_keyspace, reconnect_driver, FeatureConfig, set_cluster_config
 
 
@@ -508,8 +509,9 @@ async def test_repair_timtestamp_difference(manager):
     logger.info("Checking timestamps after repair")
     await check({host1: update2_timestamp, host2: update2_timestamp})
 
+@use_cluster(SharedTwoRacks)
 async def test_small_table_optimization_repair(manager):
-    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
 
     cql = manager.get_cql()
 
@@ -518,8 +520,11 @@ async def test_small_table_optimization_repair(manager):
 
     await manager.api.repair(servers[0].ip_addr, "ks", "tbl", small_table_optimization=True)
 
-    rows = await cql.run_async(f"SELECT * from system.repair_history")
+    table_id = await manager.get_table_id("ks", "tbl")
+    rows = await cql.run_async(f"SELECT * from system.repair_history WHERE table_uuid = {table_id}")
     assert len(rows) == 1
+
+    cql.execute("DROP KEYSPACE ks")
 
 
 @pytest.mark.parametrize("repair_master", ["stale_node", "replica", "lagging_replica"])
@@ -840,13 +845,14 @@ async def test_small_table_optimization_for_rbno_auto_detect_by_size(manager, re
         from_mark=mark)
 
 
+@use_cluster(SharedTwoRacks)
 async def test_repair_rejects_equal_start_and_end_token(manager):
     """Verify that repair rejects a request where startToken == endToken.
     When start == end, the wrapping range (T, T] covers the full token ring,
     causing an unintended full repair instead of a no-op.
     Reproduces https://scylladb.atlassian.net/browse/CUSTOMER-358
     """
-    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
 
     cql = manager.get_cql()
 
@@ -862,6 +868,8 @@ async def test_repair_rejects_equal_start_and_end_token(manager):
     with pytest.raises(HTTPError, match="Start and end tokens must be different"):
         await manager.api.client.post_json(f"/storage_service/repair_async/ks",
                                            host=servers[0].ip_addr, params=params)
+
+    cql.execute("DROP KEYSPACE ks")
 
 
 # ---------------------------------------------------------------------------
@@ -1336,6 +1344,7 @@ async def test_tablet_migration_barrier_does_not_abort_vnode_repair(manager: Man
     assert status == "SUCCESSFUL"
 
 
+@use_cluster(SharedTwoRacks)
 async def test_repair_rejects_invalid_ranges_parallelism(manager):
     """Verify that repair rejects invalid ranges_parallelism values.
 
@@ -1344,7 +1353,7 @@ async def test_repair_rejects_invalid_ranges_parallelism(manager):
     1 initialized the per-task semaphore with no units, hanging the repair
     forever.
     """
-    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
 
     cql = manager.get_cql()
 
@@ -1372,6 +1381,8 @@ async def test_repair_rejects_invalid_ranges_parallelism(manager):
                                                    host=servers[0].ip_addr,
                                                    params={"id": str(sequence_number)})
         assert status == "SUCCESSFUL"
+
+    cql.execute("DROP KEYSPACE ks")
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
