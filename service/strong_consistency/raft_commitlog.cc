@@ -131,10 +131,9 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
     }
 }
 
-raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_log, table_id target_table_id,
+raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_log,
         db::cf_id_type raft_groups_table_id, recovered_raft_log recovered)
     : _group_id(group_id)
-    , _table_id(target_table_id)
     , _raft_groups_table_id(raft_groups_table_id)
     , _commit_log(commit_log)
     , _replayed_entries(std::move(recovered.entries)) {
@@ -178,11 +177,7 @@ const db::rp_handle& raft_commitlog::front_ref(raft::index_t idx) const {
     return front.ref;
 }
 
-db::rp_handle raft_commitlog::pin_target_table_for_apply(raft::index_t idx) const {
-    return front_ref(idx).clone(_table_id);
-}
-
-db::rp_handle raft_commitlog::pin_raft_groups_for_apply(raft::index_t idx) const {
+db::rp_handle raft_commitlog::pin_for_apply(raft::index_t idx) const {
     return front_ref(idx).clone(_raft_groups_table_id);
 }
 
@@ -273,7 +268,7 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
             }
             const auto gid = tablet_map.get_tablet_raft_info(tablet_id).group_id;
             result.emplace(gid, raft_replay_consumer::hosted_group{
-                    .tablet = locator::global_tablet_id{.table = tid, .tablet = tablet_id},
+                    .table = tid,
                     .last_token = tablet_map.get_last_token(tablet_id)});
         }
     }
@@ -293,48 +288,40 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
 } // anonymous namespace
 
 struct raft_replay_consumer::group_state {
-    // `row` is the group's row as read at the group's first batch.
-    group_state(const hosted_group& hosted,
-            const raft_groups_storage::persisted_descriptor& row);
+    // `state` is what the group's row holds at the group's first batch.
+    group_state(raft::group_id group_id, const hosted_group& hosted, const persisted_group_state& state);
 
-    const locator::global_tablet_id tablet;
+    // The group's row. In memory its descriptor moves with the entries applied above it, so
+    // its index is what the pass has accounted for: everything up to it is committed, and is
+    // either applied in this pass or covered by the row as it was read. finalize() writes the
+    // descriptor to disk.
+    raft_group_row row;
+    // snapshot_idx of the row on disk.
+    const raft::index_t persisted_idx;
+    const table_id table;
 
-    // snapshot_idx of the group's row.
-    const raft::index_t row_idx;
-    // The latest commit index read from a batch header.
+    // The latest commit index read from a batch header. Kept to check that the next header
+    // does not go back: its batch could then replace entries which are already applied. The
+    // row's index cannot serve for that, because it can be ahead of the headers: a batch
+    // which starts at or below it is legitimate.
     raft::index_t commit_idx{0};
     // The last index of the latest batch: where the log read so far ends. 0
     // until the first batch is read.
     raft::index_t top{0};
 
-    // The last entry applied in this pass.
-    raft::index_t applied_idx{0};
-    raft::term_t applied_term{0};
-    // The newest configuration applied in this pass, or the row's if there was
-    // none above the row's index; and the index it belongs to.
-    raft::configuration config;
-    raft::index_t config_idx{0};
-
     // The entries above commit_idx, ascending and without gaps. Applied entries
     // leave at the front, replaced ones at the back.
     raft::log_entries buf;
-
-    // The last truncate the group applied: the row's record, advanced by the
-    // truncates applied in this pass.
-    truncate_record truncate;
 
     uint64_t applied = 0;
     uint64_t replaced = 0;
 };
 
-raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
-        const raft_groups_storage::persisted_descriptor& row)
-    : tablet(hosted.tablet)
-    , row_idx(row.idx)
-    , applied_term(row.term)
-    , config(row.config)
-    , config_idx(row.idx)
-    , truncate(row.truncate)
+raft_replay_consumer::group_state::group_state(raft::group_id group_id, const hosted_group& hosted,
+        const persisted_group_state& state)
+    : row(group_id, this_shard_id(), state)
+    , persisted_idx(state.idx)
+    , table(hosted.table)
 {}
 
 raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_processor& qp,
@@ -354,46 +341,22 @@ const raft_replay_consumer::hosted_group* raft_replay_consumer::find_hosted_grou
 
 future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_state& group,
         const raft::log_entry_ptr& entry) {
-    // An entry is applied right after what is accounted for: the row's index, or
-    // the last entry applied. Everything up to the row's index is committed, and so
-    // is this entry, so the indexes in between are committed entries in no segment.
-    const auto accounted = std::max(group.row_idx, group.applied_idx);
+    // Everything up to the row's index is committed, and so is this entry, so the
+    // indexes in between are committed entries in no segment.
+    const auto accounted = group.row.state().idx;
     if (entry->idx > accounted + raft::index_t{1}) {
         on_missing_entries(group_id, accounted + raft::index_t{1}, entry->idx - raft::index_t{1});
     }
-    group.applied_idx = entry->idx;
-    group.applied_term = entry->term;
-    ++group.applied;
-    if (std::holds_alternative<raft::configuration>(entry->data)) {
-        // The row's configuration belongs to the row's index, so only a configuration
-        // entry at or above that index replaces it.
-        if (entry->idx >= group.config_idx) {
-            group.config = std::get<raft::configuration>(entry->data);
-            group.config_idx = entry->idx;
-        }
-        co_return;
+    // The row's term and configuration belong to the row's index, so an entry at or below
+    // it, which is applied again like every committed entry read, leaves them in place.
+    if (entry->idx > accounted) {
+        group.row.advance_descriptor(entry->idx, entry->term, std::get_if<raft::configuration>(&entry->data));
     }
+    ++group.applied;
     if (!std::holds_alternative<raft::command>(entry->data)) {
         co_return;
     }
-    // No write below carries a segment reference: every memtable is flushed before
-    // the replayed segments are deleted.
-    auto cmd = detail::deserialize_raft_command(entry);
-    if (auto* marker = std::get_if<resize_marker>(&cmd.change)) {
-        replay_logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
-        auto m = make_resize_marker_mutation(group_id, this_shard_id(), *marker);
-        co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
-    } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
-        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
-        co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
-                db::noop_large_data_guardrail::instance());
-    } else {
-        // The same code the state machine runs, against this pass's copy of the
-        // truncate record. It drops the writes applied above, like the truncate did
-        // before the crash, and every later entry is applied again after it.
-        co_await apply_truncate_command(_db, group.tablet, group_id, entry->idx,
-                std::get<truncate_command>(cmd.change), group.truncate, db::rp_handle());
-    }
+    co_await apply_command(_db, group.table, group.row, entry, _schemas, db::rp_handle());
 }
 
 future<> raft_replay_consumer::apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to) {
@@ -424,15 +387,15 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         // holds no copy of those. The one descriptor that does go through the
         // commitlog is finalize()'s own. A replay that meets it only later in the
         // log computes the same index from the same batches.
-        auto row = co_await raft_groups_storage::load_descriptor(_qp, group_id, this_shard_id());
+        auto row = co_await raft_groups_storage::load_persisted_state(_qp, group_id, this_shard_id());
         if (!row) {
             on_internal_error(replay_logger, fmt::format(
                     "group {} is hosted by this shard and has a raft batch in the commitlog, but no row in "
                     "system.raft_groups: the row is written before the group's first batch", group_id));
         }
         replay_logger.debug("group {}: row at ({}, {}), truncate_index={}",
-                group_id, row->idx, row->term, row->truncate.truncate_index);
-        group_it = _groups.try_emplace(group_id, hosted, *row).first;
+                group_id, row->idx, row->term, row->truncate_index);
+        group_it = _groups.try_emplace(group_id, group_id, hosted, *row).first;
     }
     auto& group = group_it->second;
     _total_entries += entries.size();
@@ -499,35 +462,33 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
 
     const auto raft_groups_id = db::system_keyspace::raft_groups()->id();
     for (auto& [group_id, group] : _groups) {
-        // Where raft's log starts after this replay. Everything at or below the row's
-        // index is committed too, and by now every replacement of a stale copy has
-        // been read, so what the buffer still holds there is current.
-        const raft::index_t floor = std::max(group.commit_idx, group.row_idx);
-        co_await apply_buffered(group_id, group, floor);
+        // add_batch() has applied what the headers commit. Everything at or below the
+        // index of the row on disk is committed too, and by now every replacement of a
+        // stale copy has been read, so what the buffer still holds there is current.
+        co_await apply_buffered(group_id, group, group.persisted_idx);
 
         // Raft gets what is left as its log, which must continue right after what
-        // is accounted for: the row's index, or the last entry applied. A gap there
-        // means a header committed entries that are in no segment. A log read that
-        // ends at or below the row's index means a segment that held the rest is
-        // gone: once one batch of the group is read, every later segment is on disk.
-        // Passing also means that what is accounted for reaches the floor, so the
-        // last entry applied is the floor's when the floor is above the row's index.
-        // Checked before the row is written, so that a refused boot leaves the row
-        // as the next replay needs it.
-        const raft::index_t accounted = std::max(group.row_idx, group.applied_idx);
+        // is accounted for: the row's index in memory. A gap there means a header
+        // committed entries that are in no segment. A log read that ends below that
+        // index means a segment that held the rest is gone: once one batch of the
+        // group is read, every later segment is on disk. Checked before the row is
+        // written to disk, so that a refused boot leaves the row as the next replay
+        // needs it.
+        const raft::index_t accounted = group.row.state().idx;
         const raft::index_t next = group.buf.empty() ? group.top + raft::index_t{1} : group.buf.front()->idx;
         if (next != accounted + raft::index_t{1}) {
             on_missing_entries(group_id, std::min(next, accounted + raft::index_t{1}),
                     std::max(next - raft::index_t{1}, accounted));
         }
 
-        if (floor > group.row_idx) {
+        const auto& state = group.row.state();
+        if (state.idx > group.persisted_idx) {
             co_await raft_groups_storage::store_descriptor(
-                    _qp, group_id, this_shard_id(), floor, group.applied_term, group.config);
+                    _qp, group_id, this_shard_id(), state.idx, state.term, state.config);
         }
 
         replay_logger.info("group {}: floor={}, row={}, applied={}, replaced={}, in_log={}",
-                group_id, floor, group.row_idx, group.applied, group.replaced, group.buf.size());
+                group_id, state.idx, group.persisted_idx, group.applied, group.replaced, group.buf.size());
         if (group.buf.empty()) {
             continue;
         }
@@ -537,7 +498,7 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
         // the entries it copies, and it only replaces them with themselves.
         raft::log_entry_ptr_list tail(std::make_move_iterator(group.buf.begin()),
                 std::make_move_iterator(group.buf.end()));
-        auto ref = co_await write_raft_batch(*new_commitlog_ptr, raft_groups_id, group_id, floor, tail);
+        auto ref = co_await write_raft_batch(*new_commitlog_ptr, raft_groups_id, group_id, state.idx, tail);
         logs.emplace(group_id, recovered_raft_log{
             .ref = rp_holder(std::move(ref)),
             .entries = std::move(tail),

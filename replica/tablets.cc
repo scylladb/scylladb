@@ -177,11 +177,11 @@ schema_ptr make_group0_raft_schema(sstring name) {
 //                   start_resize is a flag; end_resize holds the timestamp the
 //                   leader stamped the marker with. The kind of the resize in
 //                   progress comes from the tablet metadata
-//   truncated_at, last_truncate_request_id, truncate_index
-//                   the last truncate_command the group applied: its write
-//                   timestamp, the topology request that issued it and its log
-//                   index; see raft_groups_storage::truncate_record. Written by
-//                   apply(), not by a release
+//   last_truncate_request_id, truncate_index
+//                   the last truncate_command the group applied: the topology
+//                   request that issued it and its log index; see
+//                   persisted_group_state. Written by apply(), not
+//                   by a release
 schema_ptr make_tablet_raft_groups_schema(sstring name) {
     if (!strongly_consistent_tables_enabled) {
         on_internal_error(tablet_logger, "Can't create raft table for strongly consistent tablets when the feature is disabled");
@@ -204,7 +204,6 @@ schema_ptr make_tablet_raft_groups_schema(sstring name) {
         .with_column("start_resize", boolean_type)
         .with_column("end_resize", long_type)
         // the last truncate the group applied
-        .with_column("truncated_at", long_type)
         .with_column("last_truncate_request_id", uuid_type)
         .with_column("truncate_index", long_type)
         .with_hash_version()

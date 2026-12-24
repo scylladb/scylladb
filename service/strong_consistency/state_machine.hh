@@ -22,6 +22,7 @@
 #include "utils/UUID.hh"
 
 namespace db {
+class rp_handle;
 class system_keyspace;
 }
 
@@ -33,7 +34,7 @@ namespace service::strong_consistency {
 
 class raft_resize_tracker;
 class raft_groups_storage;
-struct truncate_record;
+class raft_group_row;
 
 struct state_machine_stats {
     utils::time_estimated_histogram apply_latency;
@@ -65,15 +66,14 @@ struct resize_marker {
     resize_marker_kind kind;
     // Taken from the clock of the leader which appended the entry - the clock every write of
     // the group is stamped by - so it is above the timestamp of every write appended ahead of
-    // the marker. Carried in the entry, so that every replica reads the same number. For
-    // end_resize it is stored as the value of the row's end_resize cell. It is not the write
-    // time of any cell: the row's cells are written at the hosting shard's own timestamp, see
-    // next_raft_groups_row_timestamp().
+    // the marker, except those a truncate dropped. Carried in the entry, so that every replica
+    // reads the same number. For end_resize it is stored as the value of the row's end_resize
+    // cell. It is not the write time of any cell: the row's cells are written at the hosting
+    // shard's own timestamp, see next_raft_groups_row_timestamp().
     api::timestamp_type timestamp;
 };
 
 struct truncate_command {
-    api::timestamp_type truncated_at;
     utils::UUID request_id;
 };
 
@@ -83,11 +83,7 @@ struct raft_command {
     std::variant<resize_marker, write_mutation, truncate_command> change;
 };
 
-// Builds the mutation which records `marker` in the system.raft_groups row of the group `gid`
-// hosted on `shard`.
-mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker);
-
-std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,
+std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     raft::group_id gid,
     replica::database& db,
     service::migration_manager& mm,
@@ -95,28 +91,6 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     raft_groups_storage& storage,
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats);
-
-// Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid`, which
-// serves `tablet`, on this shard: drops the tablet's data, then updates `record` and writes it
-// to the group's row.
-//
-// `record` is the last truncate the group applied. It decides between two cases that both
-// carry a request id already recorded:
-//  - the same index: this very entry is being applied a second time. After a restart raft
-//    applies again every entry whose commit was not yet on disk, and the commitlog replay
-//    applies again every committed entry it reads. The entry truncates again. Nothing is
-//    lost: the commitlog keeps every batch written after a batch it still holds, so every
-//    write that followed the truncate is applied again after it.
-//  - another index: the coordinator retried the request without knowing that its first
-//    attempt was committed. Skipped, or it would delete the writes made in between.
-//
-// The record is written to the system.raft_groups memtable only, with `entry_ref`, a
-// reference to the segment of the truncate entry (empty during commitlog replay, which
-// flushes all memtables before it deletes any segment). A retry is then never replayed
-// without the record: either the record is in an sstable, or the first attempt's entry is
-// still on disk and is applied, and recorded, before the retry.
-future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
-        raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref);
 
 // Resolves schemas for frozen mutations and upgrades them to the current schema if needed.
 //
@@ -155,10 +129,19 @@ public:
     future<schema_ptr> resolve_and_upgrade(frozen_mutation& m);
 };
 
-namespace detail {
-// The log entry must contain a raft::command in its data variant.
-raft_command deserialize_raft_command(const raft::log_entry_ptr& entry);
-} // namespace detail
+// Applies the command of `entry`, which must hold a raft::command, to this shard's data of the
+// group `row` belongs to, and returns it. `table` is the group's table. Both the state machine of
+// a running group and commitlog replay apply commands with this function, so that a command has
+// the same effect in either. The commands of a group must be applied one at a time, in log order.
+//
+// `schemas` resolves the schemas of the writes, and keeps them alive while they are applied.
+//
+// `segment` is a reference to the commitlog segment of the entry, accounted to system.raft_groups.
+// The memtable the command goes to gets it, or a clone of it accounted to that memtable's table,
+// so the entry stays on disk until its effect is in an sstable. Commitlog replay passes an empty
+// one, because it flushes all memtables before it deletes any segment.
+future<raft_command> apply_command(replica::database& db, table_id table, raft_group_row& row,
+        const raft::log_entry_ptr& entry, schema_store& schemas, db::rp_handle segment);
 } // namespace service::strong_consistency
 
 template <>

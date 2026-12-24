@@ -9,6 +9,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include <deque>
+#include <map>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/smp.hh>
 
@@ -23,6 +24,7 @@
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "db/commitlog/commitlog.hh"
+#include "db/data_listeners.hh"
 #include "dht/fixed_shard.hh"
 
 #include "test/lib/cql_test_env.hh"
@@ -155,9 +157,9 @@ static service::raft_sys_table_storage make_sys_table_storage(cql_test_env& env,
     return service::raft_sys_table_storage(env.local_qp(), group_id, raft::server_id::create_random_id());
 }
 
-static raft_groups_storage make_groups_storage(cql_test_env& env, raft::group_id group_id) {
+static raft_groups_storage make_groups_storage(cql_test_env& env, raft::group_id group_id, persisted_group_state state) {
     return raft_groups_storage(env.local_qp(), env.local_db(), group_id, raft::server_id::create_random_id(), test_shard,
-            *env.local_db().commitlog(), table_id(utils::UUID_gen::get_time_UUID()), {});
+            *env.local_db().commitlog(), {}, std::move(state));
 }
 
 static future<> do_with_cql_env_strongly_consistent(std::function<future<>(cql_test_env&)> func) {
@@ -255,6 +257,20 @@ static raft::log_entry_ptr make_mutation_entry(const schema_ptr& s, raft::term_t
             .change = service::strong_consistency::write_mutation{.mutation = freeze(m)}});
     return make_lw_shared<raft::log_entry>(
             raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
+}
+
+// Applies `marker` to the row of `group_id` as the entry at `idx`, without a segment
+// reference, as commitlog replay does.
+static future<> apply_marker(cql_test_env& env, raft::group_id group_id, raft::index_t idx, resize_marker marker) {
+    schema_store schemas(env.local_db(), env.get_system_keyspace().local());
+    // A marker does not touch the table of the group.
+    const auto table = table_id(utils::UUID_gen::get_time_UUID());
+    raft_group_row row(group_id, test_shard, {});
+    raft::command cmd;
+    ser::serialize(cmd, raft_command{.change = marker});
+    raft::log_entry_ptr entry = make_lw_shared<raft::log_entry>(
+            raft::log_entry{.term = raft::term_t(1), .idx = idx, .data = std::move(cmd)});
+    co_await apply_command(env.local_db(), table, row, entry, schemas, db::rp_handle());
 }
 
 // Do everything a record waits for before it can be released: commit, apply, close.
@@ -480,20 +496,37 @@ SEASTAR_TEST_CASE(test_sys_table_storage_bootstrap) {
 // to simulate a commitlog replay cycle.
 //
 
+// Raft loads the vote from memory, so a restart is what tells whether it reached the row.
 SEASTAR_TEST_CASE(test_groups_store_load_term_and_vote) {
-    return test_store_load_term_and_vote_impl(make_groups_storage);
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        const auto vote_term = raft::term_t(1);
+        const auto vote_id = raft::server_id::create_random_id();
+        {
+            auto storage = make_groups_storage(env, gid,
+                    co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration{}));
+            BOOST_CHECK_EQUAL((co_await storage.load_term_and_vote()).first, raft::term_t{});
+            co_await storage.store_term_and_vote(vote_term, vote_id);
+        }
+
+        auto persisted = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
+        BOOST_REQUIRE(persisted.has_value());
+        auto restarted = make_groups_storage(env, gid, std::move(*persisted));
+        const auto loaded = co_await restarted.load_term_and_vote();
+        BOOST_CHECK_EQUAL(loaded.first, vote_term);
+        BOOST_CHECK_EQUAL(loaded.second, vote_id);
+    });
 }
 
 // Record releases write a group's persisted descriptor. store_snapshot_descriptor()
 // is a no-op, so a load returns what bootstrap() or the last release put in the row.
 SEASTAR_TEST_CASE(test_groups_store_snapshot_descriptor_is_a_noop) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        auto storage = make_groups_storage(env, gid);
-
         raft::config_member srv{raft::server_address{
                 raft::server_id::create_random_id(), {}
             }, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        auto storage = make_groups_storage(env, gid,
+                co_await raft_groups_storage::bootstrap(env.local_qp(), gid, test_shard, raft::configuration({srv})));
         const auto after_bootstrap = co_await storage.load_snapshot_descriptor();
         // Raft checks id to decide whether to call the state machine's
         // load_snapshot(). The id is synthesized per load, so its value means nothing.
@@ -511,6 +544,9 @@ SEASTAR_TEST_CASE(test_groups_store_snapshot_descriptor_is_a_noop) {
         BOOST_CHECK_EQUAL(loaded.idx, after_bootstrap.idx);
         BOOST_CHECK_EQUAL(loaded.term, after_bootstrap.term);
         BOOST_CHECK(bool(loaded.id));
+        const auto row = co_await raft_groups_storage::load_persisted_state(env.local_qp(), gid, test_shard);
+        BOOST_REQUIRE(row.has_value());
+        BOOST_CHECK_EQUAL(row->idx, after_bootstrap.idx);
     });
 }
 
@@ -519,7 +555,6 @@ SEASTAR_TEST_CASE(test_groups_load_log_from_replayed_data) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(1, 20);
 
@@ -532,7 +567,7 @@ SEASTAR_TEST_CASE(test_groups_load_log_from_replayed_data) {
         };
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, std::move(replayed_data));
+                cl, std::move(replayed_data), {});
 
         raft::log_entries loaded_entries = co_await storage.load_log();
 
@@ -551,10 +586,9 @@ SEASTAR_TEST_CASE(test_groups_truncate_log_is_a_noop) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
+                cl, {}, {});
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
@@ -562,7 +596,7 @@ SEASTAR_TEST_CASE(test_groups_truncate_log_is_a_noop) {
         co_await storage.truncate_log(entries[1]->idx);
 
         for (const auto& entry : entries) {
-            auto pin = storage.pin_target_table_for_apply(entry->idx);
+            auto pin = storage.pin_for_apply(entry->idx);
             BOOST_CHECK(bool(pin));
         }
     });
@@ -574,22 +608,20 @@ SEASTAR_TEST_CASE(test_groups_descriptor_unmoved_by_log_writes) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
 
         raft::config_member srv{raft::server_address{
                 raft::server_id::create_random_id(), {}
             }, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration({srv})));
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
 
         // Nothing released yet, so the persisted index is still bootstrap's.
-        const auto loaded = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK_EQUAL(loaded.idx, raft::index_t(0));
+        const auto row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
+        BOOST_REQUIRE(row.has_value());
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t(0));
         BOOST_CHECK_EQUAL(co_await storage.load_commit_idx(), raft::index_t(0));
     });
 }
@@ -614,7 +646,22 @@ SEASTAR_TEST_CASE(test_fixed_shard_partitioner_shard_mapping) {
 }
 
 SEASTAR_TEST_CASE(test_groups_storage_bootstrap) {
-    return test_storage_bootstrap_impl(make_groups_storage);
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        raft::group_id bootstrap_gid{utils::UUID_gen::get_time_UUID()};
+        const auto cfg = make_single_voter_config();
+
+        auto storage = make_groups_storage(env, bootstrap_gid,
+                co_await raft_groups_storage::bootstrap(env.local_qp(), bootstrap_gid, test_shard, cfg));
+
+        const auto snap = co_await storage.load_snapshot_descriptor();
+        BOOST_CHECK(snap.id);
+        BOOST_CHECK_EQUAL(snap.idx, raft::index_t{0});
+        BOOST_CHECK(snap.config == cfg);
+        const auto row = co_await raft_groups_storage::load_persisted_state(env.local_qp(), bootstrap_gid, test_shard);
+        BOOST_REQUIRE(row.has_value());
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t{0});
+        BOOST_CHECK(row->config == cfg);
+    });
 }
 
 // Verify raft group storages of different shards do not interfere with each other
@@ -623,7 +670,6 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id iso_gid{utils::UUID_gen::get_time_UUID()};
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
         // Simulate replayed entries for shard 0 only. At least one entry, since
         // the release below needs an index to commit to.
@@ -634,8 +680,13 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
             .entries = entries,
         };
 
-        raft_groups_storage storage0(qp, env.local_db(), iso_gid, raft::server_id::create_random_id(), 0, cl, dummy_table, std::move(replayed_data0));
-        raft_groups_storage storage1(qp, env.local_db(), iso_gid, raft::server_id::create_random_id(), 1, cl, dummy_table, {});
+        raft_groups_storage storage0(qp, env.local_db(), iso_gid, raft::server_id::create_random_id(), 0, cl, std::move(replayed_data0),
+                co_await raft_groups_storage::bootstrap(qp, iso_gid, 0, raft::configuration{}));
+        raft_groups_storage storage1(qp, env.local_db(), iso_gid, raft::server_id::create_random_id(), 1, cl, {},
+                co_await raft_groups_storage::bootstrap(qp, iso_gid, 1, raft::configuration{}));
+        const auto load_row = [&] (shard_id shard) -> future<persisted_group_state> {
+            co_return (co_await raft_groups_storage::load_persisted_state(qp, iso_gid, shard)).value();
+        };
 
         // Log entries - shard 0 has replayed entries, shard 1 does not
         auto loaded0 = co_await storage0.load_log();
@@ -647,16 +698,13 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
         // Vote/term
         co_await storage0.store_term_and_vote(raft::term_t(100), raft::server_id::create_random_id());
 
-        auto vote0 = co_await storage0.load_term_and_vote();
-        BOOST_CHECK_EQUAL(raft::term_t(100), vote0.first);
-
-        auto vote1 = co_await storage1.load_term_and_vote();
-        BOOST_CHECK_EQUAL(raft::term_t{}, vote1.first);
+        BOOST_CHECK_EQUAL(raft::term_t(100), (co_await load_row(0)).vote_term);
+        BOOST_CHECK_EQUAL(raft::term_t{}, (co_await load_row(1)).vote_term);
 
         // store_commit_idx() is in-memory: the row moves only on a release.
         co_await storage0.store_commit_idx(raft::index_t(42));
-        BOOST_CHECK_EQUAL(raft::index_t(0), co_await storage0.load_commit_idx());
-        BOOST_CHECK_EQUAL(raft::index_t(0), co_await storage1.load_commit_idx());
+        BOOST_CHECK_EQUAL(raft::index_t(0), (co_await load_row(0)).idx);
+        BOOST_CHECK_EQUAL(raft::index_t(0), (co_await load_row(1)).idx);
 
         // The two shards are separate partitions of system.raft_groups, so
         // releasing shard 0's record, the one of the replayed entries, must leave
@@ -669,59 +717,46 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
         co_await storage0.store_commit_idx(entries.back()->idx);
         storage0.mark_segment_closed(db::replay_position(
                 std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
+        BOOST_CHECK_EQUAL(entries.back()->idx, (co_await load_row(0)).idx);
         BOOST_CHECK_EQUAL(entries.back()->idx, co_await storage0.load_commit_idx());
-        BOOST_CHECK_EQUAL(raft::index_t(0), co_await storage1.load_commit_idx());
+        BOOST_CHECK_EQUAL(raft::index_t(0), (co_await load_row(1)).idx);
     });
 }
 
-// Test store_descriptor: writes the descriptor it is given, and load_descriptor reads
+// Test store_descriptor: writes the descriptor it is given, and load_persisted_state reads
 // it back whole. Commitlog replay calls store_descriptor at its end, and only for an
 // index above the row's: the function itself does not compare with the row.
 SEASTAR_TEST_CASE(test_groups_store_descriptor) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
+        // Initially no row at all.
+        BOOST_CHECK(!(co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).has_value());
 
-        // Initially no snapshot, and no row at all.
-        auto snp0 = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK(!snp0.id);
-        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
-
+        // The last index is lower than the one before it: skipping it is the caller's decision.
         const auto cfg = make_single_voter_config();
-        co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
-                raft::index_t(10), raft::term_t(3), cfg);
+        for (const auto& [idx, term, config] : std::vector<std::tuple<raft::index_t, raft::term_t, raft::configuration>>{
+                {raft::index_t(10), raft::term_t(3), cfg},
+                {raft::index_t(20), raft::term_t(4), raft::configuration{}},
+                {raft::index_t(15), raft::term_t(3), cfg}}) {
+            co_await raft_groups_storage::store_descriptor(qp, gid, test_shard, idx, term, config);
 
-        auto snp1 = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK_EQUAL(snp1.idx, raft::index_t(10));
-        BOOST_CHECK_EQUAL(snp1.term, raft::term_t(3));
-        BOOST_CHECK(snp1.config == cfg);
-        const auto row1 = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK(row1.has_value());
-        BOOST_CHECK_EQUAL(row1->idx, raft::index_t(10));
-        BOOST_CHECK_EQUAL(row1->term, raft::term_t(3));
-        BOOST_CHECK(row1->config == cfg);
+            const auto row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
+            BOOST_REQUIRE(row.has_value());
+            BOOST_CHECK_EQUAL(row->idx, idx);
+            BOOST_CHECK_EQUAL(row->term, term);
+            BOOST_CHECK(row->config == config);
 
-        // Advance further to 20
-        co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
-                raft::index_t(20), raft::term_t(4), raft::configuration{});
-
-        auto snp2 = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK_EQUAL(snp2.idx, raft::index_t(20));
-        BOOST_CHECK_EQUAL(snp2.term, raft::term_t(4));
-        BOOST_CHECK(snp2.config.current.empty());
-
-        // A lower index is written like any other: skipping it is the caller's decision.
-        co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
-                raft::index_t(15), raft::term_t(3), raft::configuration{});
-
-        auto snp3 = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK_EQUAL(snp3.idx, raft::index_t(15));
-        BOOST_CHECK_EQUAL(snp3.term, raft::term_t(3));
+            // What raft is given as the group starts.
+            auto storage = make_groups_storage(env, gid, *row);
+            const auto snap = co_await storage.load_snapshot_descriptor();
+            BOOST_CHECK(snap.id);
+            BOOST_CHECK_EQUAL(snap.idx, idx);
+            BOOST_CHECK_EQUAL(snap.term, term);
+            BOOST_CHECK(snap.config == config);
+            BOOST_CHECK_EQUAL(co_await storage.load_commit_idx(), idx);
+        }
     });
 }
 
@@ -732,15 +767,13 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard, cl, dummy_table, {});
 
         raft::configuration cfg;
         cfg.current.insert(raft::config_member{
                 raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes});
-        co_await storage.bootstrap(cfg, false);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, cfg));
         co_await storage.store_term_and_vote(raft::term_t(11), raft::server_id::create_random_id());
 
         // A released record puts an index in the row. Commands only: a
@@ -756,18 +789,16 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state) {
                 std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
 
         // Everything is there before the erase.
-        BOOST_CHECK_EQUAL((co_await storage.load_term_and_vote()).first, raft::term_t(11));
-        BOOST_CHECK_EQUAL(co_await storage.load_commit_idx(), entries.back()->idx);
-        BOOST_CHECK((co_await storage.load_snapshot_descriptor()).id);
-        BOOST_CHECK((co_await storage.load_snapshot_descriptor()).config == cfg);
+        const auto before = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
+        BOOST_REQUIRE(before.has_value());
+        BOOST_CHECK_EQUAL(before->vote_term, raft::term_t(11));
+        BOOST_CHECK_EQUAL(before->idx, entries.back()->idx);
+        BOOST_CHECK(before->config == cfg);
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
 
-        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
-        BOOST_CHECK_EQUAL((co_await storage.load_term_and_vote()).first, raft::term_t{});
-        BOOST_CHECK_EQUAL(co_await storage.load_commit_idx(), raft::index_t(0));
-        // No snapshot id is what start_raft_group() reads as "never bootstrapped".
-        BOOST_CHECK(!(co_await storage.load_snapshot_descriptor()).id);
+        // No state is what start_raft_group() reads as "never bootstrapped".
+        BOOST_CHECK(!(co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).has_value());
 
         // Erasing again, or erasing a group that never existed, is a no-op. Tablet
         // cleanup is retried by the coordinator, so this has to be idempotent.
@@ -776,12 +807,12 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state) {
 
         // The group can be bootstrapped again afterwards, and comes back with no
         // history of what was erased.
-        co_await storage.bootstrap(raft::configuration{}, false);
-        auto snp = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK(snp.id);
-        BOOST_CHECK_EQUAL(snp.idx, raft::index_t(0));
-        BOOST_CHECK(snp.config.current.empty());
-        BOOST_CHECK_EQUAL(co_await storage.load_commit_idx(), raft::index_t(0));
+        co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration{});
+        const auto after = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
+        BOOST_REQUIRE(after.has_value());
+        BOOST_CHECK_EQUAL(after->vote_term, raft::term_t{});
+        BOOST_CHECK_EQUAL(after->idx, raft::index_t(0));
+        BOOST_CHECK(after->config.current.empty());
     });
 }
 
@@ -789,63 +820,35 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state) {
 SEASTAR_TEST_CASE(test_groups_erase_persisted_state_isolation) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid0{utils::UUID_gen::get_time_UUID()};
         raft::group_id gid1{utils::UUID_gen::get_time_UUID()};
 
         // The same group on two shards, plus another group on the erased shard. Only
         // the first must be affected: an intra-node migration leaves the group running
         // on the other shard of the same host.
-        raft_groups_storage storage_g0_s0(qp, env.local_db(), gid0, raft::server_id::create_random_id(), 0, cl, dummy_table, {});
-        raft_groups_storage storage_g0_s1(qp, env.local_db(), gid0, raft::server_id::create_random_id(), 1, cl, dummy_table, {});
-        raft_groups_storage storage_g1_s0(qp, env.local_db(), gid1, raft::server_id::create_random_id(), 0, cl, dummy_table, {});
-
-        for (auto* storage : {&storage_g0_s0, &storage_g0_s1, &storage_g1_s0}) {
-            co_await storage->bootstrap(raft::configuration{}, false);
-        }
+        co_await raft_groups_storage::bootstrap(qp, gid0, 0, raft::configuration{});
+        co_await raft_groups_storage::bootstrap(qp, gid0, 1, raft::configuration{});
+        co_await raft_groups_storage::bootstrap(qp, gid1, 0, raft::configuration{});
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid0, 0);
 
-        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid0, 0)).has_value());
-        BOOST_CHECK(!(co_await storage_g0_s0.load_snapshot_descriptor()).id);
-
-        BOOST_CHECK((co_await raft_groups_storage::load_descriptor(qp, gid0, 1)).has_value());
-        BOOST_CHECK((co_await storage_g0_s1.load_snapshot_descriptor()).id);
-
-        BOOST_CHECK((co_await raft_groups_storage::load_descriptor(qp, gid1, 0)).has_value());
-        BOOST_CHECK((co_await storage_g1_s0.load_snapshot_descriptor()).id);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_persisted_state(qp, gid0, 0)).has_value());
+        BOOST_CHECK((co_await raft_groups_storage::load_persisted_state(qp, gid0, 1)).has_value());
+        BOOST_CHECK((co_await raft_groups_storage::load_persisted_state(qp, gid1, 0)).has_value());
     });
 }
 
-// A resize marker and a truncate record carry a timestamp of the group's leader, whose
-// clock can be ahead of this node's by any amount. The row keeps that timestamp as a
-// value and writes the cells at this shard's own timestamp, like every other cell of
-// the row. So the erase removes them with the rest of the row, and the same entries
-// applied after the erase write them again.
+// A resize marker carries a timestamp of the group's leader, whose clock can be ahead of
+// this node's by any amount. The row keeps that timestamp as a value and writes the cell at
+// this shard's own timestamp, like every other cell of the row. So the erase removes it with
+// the rest of the row, and the same entry applied after the erase writes it again.
 SEASTAR_TEST_CASE(test_groups_erase_takes_cells_carrying_a_leaders_timestamp) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-        auto& raft_groups_table = env.local_db().find_column_family(db::system_keyspace::raft_groups()->id());
         const auto ahead = api::new_timestamp()
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
-
         const resize_marker end_marker{.kind = resize_marker_kind::end_resize, .timestamp = ahead};
-        const truncate_record record{.truncated_at = ahead, .last_truncate_request_id = utils::make_random_uuid(),
-                .truncate_index = raft::index_t(3)};
-        // What bootstrap() writes. Only a bootstrapped group applies entries, and a row
-        // without a descriptor reads as no row at all.
-        const auto bootstrap_row = [&] {
-            return raft_groups_storage::store_descriptor(qp, gid, test_shard, raft::index_t(0), raft::term_t(0),
-                    raft::configuration{});
-        };
-        // What applying a marker entry and a truncate entry writes to the row. The
-        // segment reference they carry in a running group plays no part here.
-        const auto apply_both = [&] {
-            raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard, end_marker));
-            raft_groups_table.apply(raft_groups_storage::make_truncate_record_mutation(gid, test_shard, record));
-        };
         const auto load_end_resize = [&] () -> future<std::optional<api::timestamp_type>> {
             auto rs = co_await qp.execute_internal(
                     "SELECT end_resize FROM system.raft_groups WHERE shard = ? AND group_id = ?",
@@ -856,27 +859,20 @@ SEASTAR_TEST_CASE(test_groups_erase_takes_cells_carrying_a_leaders_timestamp) {
             co_return rs->one().get_opt<api::timestamp_type>("end_resize");
         };
 
-        co_await bootstrap_row();
-        apply_both();
+        co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration{});
+        co_await apply_marker(env, gid, raft::index_t(3), end_marker);
         BOOST_CHECK(co_await load_end_resize() == ahead);
-        const auto loaded = co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(loaded.truncated_at, ahead);
-        BOOST_CHECK(loaded.last_truncate_request_id == record.last_truncate_request_id);
-        BOOST_CHECK_EQUAL(loaded.truncate_index, record.truncate_index);
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+        BOOST_CHECK(!(co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).has_value());
         BOOST_CHECK(!(co_await load_end_resize()).has_value());
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncated_at,
-                api::min_timestamp);
 
         // The tombstone is at the local time of the erase, below any later write, so
-        // a new bootstrap and cells holding the same values as before are live again.
-        co_await bootstrap_row();
-        apply_both();
+        // a new bootstrap and a cell holding the same value as before are live again.
+        co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration{});
+        BOOST_CHECK(!(co_await load_end_resize()).has_value());
+        co_await apply_marker(env, gid, raft::index_t(3), end_marker);
         BOOST_CHECK(co_await load_end_resize() == ahead);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncate_index,
-                record.truncate_index);
     });
 }
 
@@ -896,30 +892,29 @@ SEASTAR_TEST_CASE(test_groups_row_writes_follow_cells_written_under_a_clock_ahea
                 {short_type->decompose(int16_t(test_shard)), timeuuid_type->decompose(gid.id)}));
         m.set_clustered_cell(clustering_key::make_empty(), "snapshot_idx", data_value(int64_t(5)), ahead);
         raft_groups_table.apply(m);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).value().idx, raft::index_t(5));
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).value().idx, raft::index_t(5));
 
         seed_raft_groups_row_timestamp(env.local_db());
         BOOST_CHECK_GT(next_raft_groups_row_timestamp(), ahead);
 
         co_await raft_groups_storage::store_descriptor(qp, gid, test_shard, raft::index_t(7), raft::term_t(1),
                 raft::configuration{});
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).value().idx, raft::index_t(7));
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).value().idx, raft::index_t(7));
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+        BOOST_CHECK(!(co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).has_value());
     });
 }
 
 // The markers of a resize as the row holds them: start_resize is a flag, and end_resize
 // is the timestamp its marker entry carried, a number every replica has to read back
 // unchanged whatever its own clock says. groups_manager::start() reads the same two
-// cells, with load_group_boot_states(), when a replica restarts in the middle of a
+// cells, with load_persisted_states(), when a replica restarts in the middle of a
 // resize.
 SEASTAR_TEST_CASE(test_groups_end_resize_holds_the_markers_timestamp) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-        auto& raft_groups_table = env.local_db().find_column_family(db::system_keyspace::raft_groups()->id());
         // An hour ahead of this node's clock, so that no write time of a cell equals it.
         const auto leader_timestamp = api::new_timestamp()
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
@@ -930,8 +925,9 @@ SEASTAR_TEST_CASE(test_groups_end_resize_holds_the_markers_timestamp) {
                     {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
         };
 
-        raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard,
-                resize_marker{.kind = resize_marker_kind::start_resize, .timestamp = leader_timestamp - 1}));
+        co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration{});
+        co_await apply_marker(env, gid, raft::index_t(1),
+                resize_marker{.kind = resize_marker_kind::start_resize, .timestamp = leader_timestamp - 1});
         {
             const auto rs = co_await load_markers();
             BOOST_REQUIRE(!rs->empty());
@@ -939,8 +935,8 @@ SEASTAR_TEST_CASE(test_groups_end_resize_holds_the_markers_timestamp) {
             BOOST_CHECK(!rs->one().has("end_resize"));
         }
 
-        raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard,
-                resize_marker{.kind = resize_marker_kind::end_resize, .timestamp = leader_timestamp}));
+        co_await apply_marker(env, gid, raft::index_t(2),
+                resize_marker{.kind = resize_marker_kind::end_resize, .timestamp = leader_timestamp});
         {
             const auto rs = co_await load_markers();
             BOOST_REQUIRE(!rs->empty());
@@ -950,11 +946,67 @@ SEASTAR_TEST_CASE(test_groups_end_resize_holds_the_markers_timestamp) {
 
         // Reads end_resize as a timestamp: a mismatch with the type the cell is written
         // with fails here.
-        const auto states = co_await raft_groups_storage::load_group_boot_states(qp, test_shard);
-        const auto it = std::ranges::find(states, gid, &raft_groups_storage::group_boot_state::group_id);
+        const auto states = co_await raft_groups_storage::load_persisted_states(qp, test_shard);
+        const auto it = states.find(gid);
         BOOST_REQUIRE(it != states.end());
-        BOOST_CHECK(it->start_resize);
-        BOOST_CHECK(it->end_resize_timestamp == leader_timestamp);
+        BOOST_CHECK(it->second.start_resize);
+        BOOST_CHECK(it->second.end_resize_timestamp == leader_timestamp);
+    });
+}
+
+// Counts the readers of system.raft_groups created on a shard.
+class raft_groups_read_counter : public db::data_listener {
+    replica::database& _db;
+public:
+    size_t reads = 0;
+
+    explicit raft_groups_read_counter(replica::database& db) : _db(db) {
+        _db.data_listeners().install(this);
+    }
+    ~raft_groups_read_counter() {
+        _db.data_listeners().uninstall(this);
+    }
+    mutation_reader on_read(const schema_ptr& s, const dht::partition_range&, const query::partition_slice&,
+            mutation_reader&& rd) override {
+        reads += s->id() == db::system_keyspace::raft_groups()->id();
+        return std::move(rd);
+    }
+};
+
+// The scan a starting node makes returns the rows of the given shard, each under its group,
+// and none of the shards next to it in the token order. Every shard makes this scan, so it
+// must read only the shard which holds the rows, and not all of them.
+SEASTAR_TEST_CASE(test_groups_load_persisted_states_of_one_shard) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        constexpr shard_id shards = 3;
+        constexpr int groups_per_shard = 10;
+
+        std::vector<std::map<raft::group_id, raft::index_t>> expected(shards);
+        for (shard_id shard = 0; shard < shards; ++shard) {
+            for (int i = 0; i < groups_per_shard; ++i) {
+                const raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+                const auto idx = raft::index_t(shard * groups_per_shard + i);
+                co_await raft_groups_storage::store_descriptor(qp, gid, shard, idx, raft::term_t(1), raft::configuration{});
+                expected[shard].emplace(gid, idx);
+            }
+        }
+
+        sharded<raft_groups_read_counter> counters;
+        co_await counters.start(std::ref(env.db()));
+        for (shard_id shard = 0; shard < shards; ++shard) {
+            std::map<raft::group_id, raft::index_t> loaded;
+            for (const auto& [gid, state] : co_await raft_groups_storage::load_persisted_states(qp, shard)) {
+                loaded.emplace(gid, state.idx);
+            }
+            BOOST_CHECK(loaded == expected[shard]);
+
+            const auto shards_read = co_await counters.map_reduce0([] (raft_groups_read_counter& counter) {
+                return size_t(std::exchange(counter.reads, 0) > 0);
+            }, size_t(0), std::plus<size_t>());
+            BOOST_CHECK_EQUAL(shards_read, 1);
+        }
+        co_await counters.stop();
     });
 }
 
@@ -968,14 +1020,12 @@ SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         {
-            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                    cl, dummy_table, {});
             const auto cfg = make_single_voter_config();
-            co_await storage.bootstrap(cfg, false);
+            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                    cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, cfg));
 
             // Two records, each in a segment of its own, released one right after the
             // other.
@@ -993,7 +1043,7 @@ SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
             entries.insert(entries.end(), second.begin(), second.end());
             co_await release_everything(storage, entries);
 
-            auto row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            auto row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
             BOOST_CHECK_EQUAL(row->idx, raft::index_t(6));
             BOOST_CHECK_EQUAL(row->term, raft::term_t(2));
             // Neither record carried a configuration, so both wrote bootstrap's again.
@@ -1002,7 +1052,7 @@ SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
             // A descriptor written by CQL after the releases, then a release after it.
             co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
                     raft::index_t(10), raft::term_t(3), cfg);
-            row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
             BOOST_CHECK_EQUAL(row->idx, raft::index_t(10));
             BOOST_CHECK_EQUAL(row->term, raft::term_t(3));
 
@@ -1012,21 +1062,20 @@ SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
             };
             co_await storage.store_log_entries(third);
             co_await release_everything(storage, third);
-            row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
             BOOST_CHECK_EQUAL(row->idx, raft::index_t(12));
             BOOST_CHECK_EQUAL(row->term, raft::term_t(4));
         }
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+        BOOST_CHECK(!(co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).has_value());
 
         // The tablet returns to this shard: the group is bootstrapped, votes and
         // releases again, and none of it is hidden by the tombstone.
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
         const auto cfg = make_single_voter_config();
-        co_await storage.bootstrap(cfg, false);
-        auto row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, cfg));
+        auto row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_REQUIRE(row.has_value());
         BOOST_CHECK_EQUAL(row->idx, raft::index_t(0));
         BOOST_CHECK(row->config == cfg);
@@ -1037,7 +1086,7 @@ SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
         std::vector<raft::log_entry_ptr> entries = create_test_command_log(2);
         co_await storage.store_log_entries(entries);
         co_await release_everything(storage, entries);
-        row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(row->idx, entries.back()->idx);
         BOOST_CHECK_EQUAL(row->term, entries.back()->term);
         BOOST_CHECK(row->config == cfg);
@@ -1050,10 +1099,9 @@ SEASTAR_TEST_CASE(test_groups_store_and_get_replay_positions) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
+                cl, {}, {});
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
@@ -1061,7 +1109,7 @@ SEASTAR_TEST_CASE(test_groups_store_and_get_replay_positions) {
         // One batch, so one segment, and every entry's reference reports its start.
         std::optional<db::replay_position> batch_pos;
         for (const auto& entry : entries) {
-            auto pin = storage.pin_target_table_for_apply(entry->idx);
+            auto pin = storage.pin_for_apply(entry->idx);
             BOOST_CHECK(bool(pin));
             BOOST_CHECK_EQUAL(pin.rp().pos, 0u);
             if (!batch_pos) {
@@ -1079,24 +1127,23 @@ SEASTAR_TEST_CASE(test_groups_get_partial_replay_positions) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
+                cl, {}, {});
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
 
         const auto idx = entries.front()->idx;
-        auto first = storage.pin_target_table_for_apply(idx);
-        auto second = storage.pin_target_table_for_apply(idx);
+        auto first = storage.pin_for_apply(idx);
+        auto second = storage.pin_for_apply(idx);
         BOOST_CHECK(bool(first));
         BOOST_CHECK(bool(second));
         BOOST_CHECK(first.rp() == second.rp());
 
         // Dropping one reference leaves the other, and the record, holding the segment.
         { auto dropped = std::move(first); }
-        auto third = storage.pin_target_table_for_apply(idx);
+        auto third = storage.pin_for_apply(idx);
         BOOST_CHECK(bool(third));
         BOOST_CHECK(third.rp() == second.rp());
     });
@@ -1108,10 +1155,9 @@ SEASTAR_TEST_CASE(test_groups_acquire_handles_skips_non_command_entries) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
+                cl, {}, {});
 
         std::vector<raft::log_entry_ptr> entries;
         const uint64_t base = 100;
@@ -1130,7 +1176,7 @@ SEASTAR_TEST_CASE(test_groups_acquire_handles_skips_non_command_entries) {
         co_await storage.store_log_entries(entries);
 
         for (uint64_t i = 0; i < 6; i += 2) {
-            auto pin = storage.pin_target_table_for_apply(raft::index_t(base + i));
+            auto pin = storage.pin_for_apply(raft::index_t(base + i));
             BOOST_CHECK(bool(pin));
         }
     });
@@ -1144,10 +1190,9 @@ SEASTAR_TEST_CASE(test_groups_replacement_batch_truncates_the_log) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
+                cl, {}, {});
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
@@ -1161,7 +1206,7 @@ SEASTAR_TEST_CASE(test_groups_replacement_batch_truncates_the_log) {
         co_await storage.store_log_entries(replacement);
 
         {
-            auto pin = storage.pin_target_table_for_apply(entries[0]->idx);
+            auto pin = storage.pin_for_apply(entries[0]->idx);
             BOOST_CHECK(bool(pin));
         }
 
@@ -1169,7 +1214,7 @@ SEASTAR_TEST_CASE(test_groups_replacement_batch_truncates_the_log) {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             for (size_t i = 2; i < entries.size(); ++i) {
                 try {
-                    storage.pin_target_table_for_apply(entries[i]->idx);
+                    storage.pin_for_apply(entries[i]->idx);
                     BOOST_FAIL("Expected on_internal_error for a truncated index");
                 } catch (...) {
                     // Expected.
@@ -1181,7 +1226,7 @@ SEASTAR_TEST_CASE(test_groups_replacement_batch_truncates_the_log) {
         // replacement's index and term.
         std::vector<raft::log_entry_ptr> remaining = {entries[0], replacement[0]};
         co_await release_everything(storage, remaining);
-        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto persisted = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(persisted->idx, cut);
         BOOST_CHECK_EQUAL(persisted->term, replacement[0]->term);
     });
@@ -1195,12 +1240,10 @@ SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        co_await storage.bootstrap(make_single_voter_config(), false);
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, make_single_voter_config()));
 
         // 1..8 in term 1, of which 1..6 are committed and applied.
         std::vector<raft::log_entry_ptr> old_leader;
@@ -1219,9 +1262,9 @@ SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch
 
         // The record still spans 1..8. Cut down to 1..6 it would have been released
         // just now: its segment is closed and 1..6 are committed and applied.
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx, raft::index_t(0));
         {
-            auto pin = storage.pin_target_table_for_apply(raft::index_t(8));
+            auto pin = storage.pin_for_apply(raft::index_t(8));
             BOOST_CHECK(bool(pin));
         }
 
@@ -1235,13 +1278,13 @@ SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch
 
         // Now the old record is 1..6, and the next look at the release gate takes it.
         co_await storage.store_commit_idx(raft::index_t(6));
-        auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        auto persisted = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(6));
         BOOST_CHECK_EQUAL(persisted->term, raft::term_t(1));
 
         // 7..9 are held by the new leader's record, with its term.
         co_await release_everything(storage, new_leader);
-        persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        persisted = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(9));
         BOOST_CHECK_EQUAL(persisted->term, raft::term_t(2));
     });
@@ -1341,14 +1384,12 @@ SEASTAR_TEST_CASE(test_groups_release_waits_for_the_commit_index) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
         raft::config_member srv{raft::server_address{
                 raft::server_id::create_random_id(), {}
             }, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration({srv})));
 
         std::vector<raft::log_entry_ptr> entries;
         for (uint64_t i = 1; i <= 3; ++i) {
@@ -1367,15 +1408,15 @@ SEASTAR_TEST_CASE(test_groups_release_waits_for_the_commit_index) {
 
         // The record still holds its indexes, and the row still holds bootstrap's.
         {
-            auto pin = storage.pin_target_table_for_apply(entries.back()->idx);
+            auto pin = storage.pin_for_apply(entries.back()->idx);
             BOOST_CHECK(bool(pin));
         }
-        const auto held = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto held = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(held->idx, raft::index_t(0));
 
         // Committing the rest releases the record.
         co_await storage.store_commit_idx(entries.back()->idx);
-        const auto released = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto released = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(released->idx, entries.back()->idx);
     });
 }
@@ -1387,15 +1428,12 @@ SEASTAR_TEST_CASE(test_groups_release_persists_the_descriptor) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
 
         raft::config_member srv{raft::server_address{
                 raft::server_id::create_random_id(), {}
             }, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration({srv})));
 
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
@@ -1408,7 +1446,7 @@ SEASTAR_TEST_CASE(test_groups_release_persists_the_descriptor) {
             }
         }
         {
-            auto pin = storage.pin_target_table_for_apply(entries.front()->idx);
+            auto pin = storage.pin_for_apply(entries.front()->idx);
             BOOST_CHECK(bool(pin));
         }
 
@@ -1418,19 +1456,17 @@ SEASTAR_TEST_CASE(test_groups_release_persists_the_descriptor) {
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             try {
-                storage.pin_target_table_for_apply(entries.front()->idx);
+                storage.pin_for_apply(entries.front()->idx);
                 BOOST_FAIL("Expected the record to have been released");
             } catch (...) {
                 // Expected: no record holds the index any more.
             }
         }
 
-        const auto persisted = co_await storage.load_commit_idx();
-        BOOST_CHECK_EQUAL(persisted, entries.back()->idx);
-        const auto snap = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK_EQUAL(snap.idx, entries.back()->idx);
-        BOOST_CHECK_EQUAL(snap.term, entries.back()->term);
-        BOOST_CHECK(bool(snap.id));
+        const auto row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
+        BOOST_REQUIRE(row.has_value());
+        BOOST_CHECK_EQUAL(row->idx, entries.back()->idx);
+        BOOST_CHECK_EQUAL(row->term, entries.back()->term);
         // The newest configuration the record carried, or the one bootstrap wrote
         // when it carried none. Dropping either the last_conf() lookup or the
         // snapshot_config cell restarts the replica on a stale membership
@@ -1441,8 +1477,8 @@ SEASTAR_TEST_CASE(test_groups_release_persists_the_descriptor) {
                 expected_config = std::get<raft::configuration>(entry->data);
             }
         }
-        BOOST_CHECK(snap.config.current == expected_config.current);
-        BOOST_REQUIRE(!snap.config.current.empty());
+        BOOST_CHECK(row->config.current == expected_config.current);
+        BOOST_REQUIRE(!row->config.current.empty());
     });
 }
 
@@ -1456,12 +1492,10 @@ SEASTAR_TEST_CASE(test_groups_release_writes_the_records_last_index_term_and_con
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        co_await storage.bootstrap(make_single_voter_config(), false);
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, make_single_voter_config()));
 
         const auto new_config = make_single_voter_config();
         std::vector<raft::log_entry_ptr> entries = {
@@ -1476,10 +1510,10 @@ SEASTAR_TEST_CASE(test_groups_release_writes_the_records_last_index_term_and_con
 
         // Committed and closed, but the last command, at 3, is not applied yet.
         storage.note_applied(raft::index_t(1));
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx, raft::index_t(0));
 
         storage.note_applied(raft::index_t(3));
-        auto row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        auto row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(row->idx, raft::index_t(4));
         BOOST_CHECK_EQUAL(row->term, raft::term_t(3));
         BOOST_CHECK(row->config == new_config);
@@ -1488,7 +1522,7 @@ SEASTAR_TEST_CASE(test_groups_release_writes_the_records_last_index_term_and_con
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             try {
-                storage.pin_target_table_for_apply(raft::index_t(3));
+                storage.pin_for_apply(raft::index_t(3));
                 BOOST_FAIL("Expected the record to have been released");
             } catch (...) {
                 // Expected.
@@ -1500,7 +1534,7 @@ SEASTAR_TEST_CASE(test_groups_release_writes_the_records_last_index_term_and_con
         };
         co_await storage.store_log_entries(next);
         co_await release_everything(storage, next);
-        row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        row = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(row->idx, raft::index_t(5));
         BOOST_CHECK_EQUAL(row->term, raft::term_t(3));
         BOOST_CHECK(row->config == new_config);
@@ -1514,13 +1548,11 @@ SEASTAR_TEST_CASE(test_groups_quiescent_group_releases_on_flush_round) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
         raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration({srv})));
 
         std::vector<raft::log_entry_ptr> entries;
         for (int i = 1; i <= 4; ++i) {
@@ -1533,14 +1565,14 @@ SEASTAR_TEST_CASE(test_groups_quiescent_group_releases_on_flush_round) {
         co_await storage.store_commit_idx(entries.back()->idx);
 
         // Nothing has said the segment is closed, and no later record implies it.
-        const auto before = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto before = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(before->idx, raft::index_t(0));
 
         // What groups_manager's flush handler does on a (raft_groups, pos) round.
         storage.mark_segment_closed(db::replay_position(
                 std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
 
-        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto persisted = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_REQUIRE(persisted.has_value());
         BOOST_CHECK_EQUAL(persisted->idx, entries.back()->idx);
     });
@@ -1553,12 +1585,10 @@ SEASTAR_TEST_CASE(test_groups_newer_record_closes_the_front_one) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        co_await storage.bootstrap(make_single_voter_config(), false);
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, make_single_voter_config()));
 
         std::vector<raft::log_entry_ptr> first;
         for (int i = 1; i <= 3; ++i) {
@@ -1571,7 +1601,7 @@ SEASTAR_TEST_CASE(test_groups_newer_record_closes_the_front_one) {
         co_await storage.store_commit_idx(first.back()->idx);
 
         // Committed and applied, but nothing says that the segment is closed.
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx, raft::index_t(0));
 
         co_await cl.force_new_active_segment();
         std::vector<raft::log_entry_ptr> second = {
@@ -1586,9 +1616,9 @@ SEASTAR_TEST_CASE(test_groups_newer_record_closes_the_front_one) {
 
         // The first record went. The second is committed and applied as well, but it
         // is the newest and no round has named its segment, so it stays.
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, first.back()->idx);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx, first.back()->idx);
         {
-            auto pin = storage.pin_target_table_for_apply(second.back()->idx);
+            auto pin = storage.pin_for_apply(second.back()->idx);
             BOOST_CHECK(bool(pin));
         }
     });
@@ -1608,7 +1638,7 @@ SEASTAR_TEST_CASE(test_groups_batch_is_accounted_to_raft_groups) {
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {});
+                cl, {}, {});
 
         // A segment notes the time of a table's first write there when the table gets
         // its first count on it, so the commitlog has such a time for a table once a
@@ -1622,7 +1652,9 @@ SEASTAR_TEST_CASE(test_groups_batch_is_accounted_to_raft_groups) {
         BOOST_CHECK(has_been_dirty_for(db::system_keyspace::raft_groups()->id()));
         BOOST_CHECK(!has_been_dirty_for(target_table));
 
-        auto pin = storage.pin_target_table_for_apply(entries.front()->idx);
+        auto pin = storage.pin_for_apply(entries.front()->idx);
+        BOOST_CHECK(!has_been_dirty_for(target_table));
+        auto target_table_ref = pin.clone(target_table);
         BOOST_CHECK(has_been_dirty_for(target_table));
     });
 }
@@ -1640,8 +1672,7 @@ SEASTAR_TEST_CASE(test_groups_pin_for_apply_takes_the_front_records_segment) {
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        co_await storage.bootstrap(make_single_voter_config(), false);
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, make_single_voter_config()));
 
         // Two records: the second batch goes to a segment of its own.
         std::vector<raft::log_entry_ptr> front_batch = {
@@ -1659,21 +1690,20 @@ SEASTAR_TEST_CASE(test_groups_pin_for_apply_takes_the_front_records_segment) {
 
         db::segment_id_type front_segment = 0;
         {
-            auto table_pin = storage.pin_target_table_for_apply(raft::index_t(1));
-            auto raft_groups_pin = storage.pin_raft_groups_for_apply(raft::index_t(2));
-            BOOST_REQUIRE(bool(table_pin));
-            BOOST_REQUIRE(bool(raft_groups_pin));
-            front_segment = table_pin.rp().id;
-            BOOST_CHECK_EQUAL(raft_groups_pin.rp().id, front_segment);
-            BOOST_CHECK_EQUAL(table_pin.rp().pos, 0u);
-            BOOST_CHECK_EQUAL(raft_groups_pin.rp().pos, 0u);
+            auto pin = storage.pin_for_apply(raft::index_t(1));
+            auto table_ref = pin.clone(dummy_table);
+            BOOST_REQUIRE(bool(pin));
+            BOOST_REQUIRE(bool(table_ref));
+            front_segment = pin.rp().id;
+            BOOST_CHECK_EQUAL(table_ref.rp().id, front_segment);
+            BOOST_CHECK_EQUAL(pin.rp().pos, 0u);
+            BOOST_CHECK_EQUAL(table_ref.rp().pos, 0u);
         }
 
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             for (const auto& entry : next_batch) {
-                BOOST_CHECK_THROW(storage.pin_target_table_for_apply(entry->idx), std::runtime_error);
-                BOOST_CHECK_THROW(storage.pin_raft_groups_for_apply(entry->idx), std::runtime_error);
+                BOOST_CHECK_THROW(storage.pin_for_apply(entry->idx), std::runtime_error);
             }
         }
 
@@ -1683,9 +1713,9 @@ SEASTAR_TEST_CASE(test_groups_pin_for_apply_takes_the_front_records_segment) {
         for (const auto& entry : front_batch) {
             storage.note_applied(entry->idx);
         }
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx,
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx,
                 front_batch.back()->idx);
-        auto next_pin = storage.pin_target_table_for_apply(next_batch.front()->idx);
+        auto next_pin = storage.pin_for_apply(next_batch.front()->idx);
         BOOST_REQUIRE(bool(next_pin));
         BOOST_CHECK_GT(next_pin.rp().id, front_segment);
     });
@@ -1699,12 +1729,10 @@ SEASTAR_TEST_CASE(test_groups_released_segment_goes_with_the_raft_groups_flush) 
     return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        co_await storage.bootstrap(make_single_voter_config(), false);
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, make_single_voter_config()));
 
         const auto entries = co_await store_until_two_more_dirty_segments(cl, storage);
         co_await storage.store_commit_idx(entries.back()->idx);
@@ -1716,7 +1744,7 @@ SEASTAR_TEST_CASE(test_groups_released_segment_goes_with_the_raft_groups_flush) 
         const auto dirty_held = cl.get_num_dirty_segments();
         storage.note_applied(entries.back()->idx);
         BOOST_REQUIRE_EQUAL(cl.get_num_dirty_segments(), dirty_held);
-        BOOST_REQUIRE_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx,
+        BOOST_REQUIRE_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx,
                 entries.back()->idx);
 
         co_await env.local_db().find_column_family(db::system_keyspace::raft_groups()->id()).flush();
@@ -1735,11 +1763,10 @@ SEASTAR_TEST_CASE(test_groups_release_all_drops_every_reference) {
     return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
+                cl, {}, {});
 
         const auto entries = co_await store_until_two_more_dirty_segments(cl, storage);
         const auto dirty_held = cl.get_num_dirty_segments();
@@ -1749,11 +1776,11 @@ SEASTAR_TEST_CASE(test_groups_release_all_drops_every_reference) {
         // Coarse for the same reason as in
         // test_groups_released_segment_goes_with_the_raft_groups_flush.
         BOOST_CHECK_LT(cl.get_num_dirty_segments(), dirty_held);
-        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+        BOOST_CHECK(!(co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard)).has_value());
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             try {
-                storage.pin_target_table_for_apply(entries.front()->idx);
+                storage.pin_for_apply(entries.front()->idx);
                 BOOST_FAIL("Expected no record to be left");
             } catch (...) {
                 // Expected.
@@ -1769,13 +1796,12 @@ SEASTAR_TEST_CASE(test_groups_destruction_keeps_the_segments) {
     return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         uint64_t dirty_held = 0;
         {
             raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                    cl, dummy_table, {});
+                    cl, {}, {});
             co_await store_until_two_more_dirty_segments(cl, storage);
             dirty_held = cl.get_num_dirty_segments();
         }
@@ -1793,13 +1819,11 @@ SEASTAR_TEST_CASE(test_groups_discarded_batch_does_not_wedge_the_queue) {
     return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
         raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration({srv})));
 
         // Write until a segment is dirty, so the records hold real commands and the
         // gate has something to wait for.
@@ -1822,7 +1846,7 @@ SEASTAR_TEST_CASE(test_groups_discarded_batch_does_not_wedge_the_queue) {
         co_await storage.store_commit_idx(dropped.back()->idx);
         storage.mark_segment_closed(db::replay_position(
                 std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
-        const auto stuck = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto stuck = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(stuck->idx, raft::index_t(0));
 
         // note_applied() is the call the swallow paths make.
@@ -1832,14 +1856,14 @@ SEASTAR_TEST_CASE(test_groups_discarded_batch_does_not_wedge_the_queue) {
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             try {
-                storage.pin_target_table_for_apply(dropped.front()->idx);
+                storage.pin_for_apply(dropped.front()->idx);
                 BOOST_FAIL("Expected the discarded batch's record to have been released");
             } catch (...) {
                 // Expected: no record holds the index any more.
             }
         }
 
-        const auto released = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto released = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(released->idx, dropped.back()->idx);
     });
 }
@@ -1857,15 +1881,13 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
         co_await env.execute_cql("CREATE TABLE ks.sc_dropped (pk int PRIMARY KEY, v int)");
         const auto schema = env.local_db().find_schema("ks", "sc_dropped");
 
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, schema->id(), {});
         raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, raft::configuration({srv})));
 
         service::strong_consistency::raft_resize_tracker resize_tracker;
         auto state_machine = service::strong_consistency::make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
                 env.get_system_keyspace().local(), storage, resize_tracker,
                 make_lw_shared<service::strong_consistency::state_machine_stats>());
 
@@ -1878,7 +1900,7 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
                 std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
 
         // Committed and closed, nothing applied. The gate still holds.
-        const auto stuck = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto stuck = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(stuck->idx, raft::index_t(0));
 
         co_await env.execute_cql("DROP TABLE ks.sc_dropped");
@@ -1886,7 +1908,7 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
         // apply() swallows the drop.
         co_await state_machine->apply(batch);
 
-        const auto released = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        const auto released = co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard);
         BOOST_CHECK_EQUAL(released->idx, batch.back()->idx);
     });
 }
@@ -1904,13 +1926,11 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
         const auto schema = env.local_db().find_schema("ks", "sc_resized");
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, schema->id(), {});
-        co_await storage.bootstrap(make_single_voter_config(), false);
+                cl, {}, co_await raft_groups_storage::bootstrap(qp, gid, test_shard, make_single_voter_config()));
 
         raft_resize_tracker resize_tracker;
         auto state_machine = make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
                 env.get_system_keyspace().local(), storage, resize_tracker,
                 make_lw_shared<state_machine_stats>());
 
@@ -1929,7 +1949,7 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
         storage.mark_segment_closed(round_past_every_segment());
 
         // Committed and closed, but not applied: the gate still holds.
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx, raft::index_t(0));
 
         co_await state_machine->apply(batch);
 
@@ -1938,89 +1958,6 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
                 {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
         BOOST_REQUIRE(!rs->empty());
         BOOST_CHECK_EQUAL(rs->one().get_as<api::timestamp_type>("end_resize"), leader_timestamp);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, batch.back()->idx);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_persisted_state(qp, gid, test_shard))->idx, batch.back()->idx);
     });
-}
-
-// A TRUNCATE entry is told from a retry of its request by its log index. The same
-// request at the same index is the same entry applied a second time, which happens
-// after a restart. It truncates again: the writes ahead of it in the log were applied
-// again before it, and they must go. The same request at another index is a retry by a
-// coordinator that did not know whether its first attempt was committed. It is skipped,
-// or it would delete the writes made between the two.
-SEASTAR_TEST_CASE(test_apply_truncate_command_tells_the_same_entry_from_a_retry) {
-    auto db_cfg_ptr = make_shared<db::config>();
-    db_cfg_ptr->experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES});
-    db_cfg_ptr->tablets_mode_for_new_keyspaces(db::tablets_mode_t::mode::enabled);
-    cql_test_config cfg(std::move(db_cfg_ptr));
-    // One tablet, so that the whole table is the tablet being truncated.
-    cfg.initial_tablets = 1;
-
-    return do_with_cql_env([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        co_await env.execute_cql("CREATE TABLE ks.sc_truncated (pk int PRIMARY KEY, v int)");
-        const auto schema = env.local_db().find_schema("ks", "sc_truncated");
-        const locator::global_tablet_id tablet{.table = schema->id(), .tablet = locator::tablet_id(0)};
-        // The tablet's data is on the shard hosting the tablet, and the truncate record
-        // goes to the group's row of that shard.
-        const auto owner = env.local_db().get_token_metadata().tablets().get_tablet_map(schema->id())
-                .get_tablet_info(tablet.tablet).replicas.front().shard;
-
-        // As bootstrap() does: a group applies entries only after it has its row, and a
-        // row without a descriptor reads as no row at all.
-        co_await raft_groups_storage::store_descriptor(qp, gid, owner, raft::index_t(0), raft::term_t(0),
-                raft::configuration{});
-
-        truncate_record record;
-        const auto apply_at = [&] (raft::index_t idx, const truncate_command& tc) -> future<> {
-            co_await env.db().invoke_on(owner, [&] (replica::database& db) {
-                // No segment reference: the entry is not in the commitlog here.
-                return apply_truncate_command(db, tablet, gid, idx, tc, record, db::rp_handle());
-            });
-        };
-        const auto write_row = [&] () -> future<> {
-            co_await env.execute_cql("INSERT INTO ks.sc_truncated (pk, v) VALUES (1, 1)");
-        };
-        const auto count_rows = [&] () -> future<size_t> {
-            auto rs = co_await qp.execute_internal("SELECT pk FROM ks.sc_truncated",
-                    cql3::query_processor::cache_internal::no);
-            co_return rs->size();
-        };
-
-        const truncate_command request{.truncated_at = api::new_timestamp(), .request_id = utils::make_random_uuid()};
-
-        co_await write_row();
-        co_await apply_at(raft::index_t(7), request);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
-        auto persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
-        BOOST_CHECK_EQUAL(persisted.truncated_at, request.truncated_at);
-        BOOST_CHECK(persisted.last_truncate_request_id == request.request_id);
-        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(7));
-        BOOST_CHECK(record.last_truncate_request_id == request.request_id);
-        BOOST_CHECK_EQUAL(record.truncate_index, raft::index_t(7));
-
-        // A write, then a retry of the request committed at index 9.
-        co_await write_row();
-        co_await apply_at(raft::index_t(9), request);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 1u);
-        BOOST_CHECK_EQUAL(record.truncate_index, raft::index_t(7));
-        persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
-        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(7));
-
-        // The entry at 7 applied again.
-        co_await apply_at(raft::index_t(7), request);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
-
-        // Another request truncates at whatever index it is committed, and replaces the record.
-        const truncate_command other{.truncated_at = request.truncated_at + 1, .request_id = utils::make_random_uuid()};
-        co_await write_row();
-        co_await apply_at(raft::index_t(12), other);
-        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
-        persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
-        BOOST_CHECK_EQUAL(persisted.truncated_at, other.truncated_at);
-        BOOST_CHECK(persisted.last_truncate_request_id == other.request_id);
-        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(12));
-    }, std::move(cfg));
 }

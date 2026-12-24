@@ -214,9 +214,6 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
 //                                         older segment of the shard is
 class raft_commitlog {
     const raft::group_id _group_id;
-    // The tablet's own table, which the per-command references handed to apply()
-    // are accounted to.
-    const db::cf_id_type _table_id;
     // system.raft_groups: batches are written under it, so every record's
     // reference is accounted to it.
     const db::cf_id_type _raft_groups_table_id;
@@ -235,25 +232,21 @@ class raft_commitlog {
     const db::rp_handle& front_ref(raft::index_t idx) const;
 
 public:
-    raft_commitlog(raft::group_id group_id, db::commitlog& commit_log, table_id target_table_id,
+    raft_commitlog(raft::group_id group_id, db::commitlog& commit_log,
         db::cf_id_type raft_groups_table_id, recovered_raft_log recovered);
     ~raft_commitlog();
 
     // Write the entries as one batch (see write_raft_batch) and account it.
     future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, raft::index_t commit_idx);
 
-    // Another reference to the segment holding `idx`, accounted to the tablet's
-    // table, for the memtable the applied mutation goes into. The reference sits at
-    // the segment start; retention counts per segment, so the count is exact.
+    // Another reference to the segment holding `idx`, accounted to
+    // system.raft_groups like the record's own. The reference sits at the segment
+    // start; retention counts per segment, so the count is exact.
     //
     // `idx` must be in the front record. Commands apply in index order and
     // raft_groups_storage releases a record as soon as its last command is
     // applied, so the command being applied is always there.
-    db::rp_handle pin_target_table_for_apply(raft::index_t idx) const;
-    // Like pin_target_table_for_apply(), but accounted to system.raft_groups, for
-    // an entry whose apply writes to the group's row there: a resize marker or a
-    // truncate.
-    db::rp_handle pin_raft_groups_for_apply(raft::index_t idx) const;
+    db::rp_handle pin_for_apply(raft::index_t idx) const;
 
     // Report a flush round's position: every segment at or below its segment is
     // closed.
@@ -300,7 +293,7 @@ class raft_replay_consumer {
 public:
     // A raft group this shard hosts, and where its tablet is.
     struct hosted_group {
-        locator::global_tablet_id tablet;
+        table_id table;
         // The last token of the tablet. Commitlog cleanup records are kept per
         // token range of a table, and the tablet's record covers this token.
         dht::token last_token;
@@ -323,8 +316,8 @@ private:
     schema_store _schemas;
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
-    // to the group's row in system.raft_groups, a truncate to the tablet. A
-    // configuration is remembered for the row that finalize() writes.
+    // to the group's row in system.raft_groups, a truncate to the tablet. An entry
+    // above the row's index moves the row's descriptor, which finalize() writes.
     future<> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
     // Apply and drop the buffered entries at or below `up_to`.

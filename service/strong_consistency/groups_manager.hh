@@ -17,6 +17,7 @@
 #include "service/strong_consistency/table_metrics.hh"
 #include "service/topology_guard.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
+#include "service/strong_consistency/raft_groups_storage.hh"
 #include "utils/hash.hh"
 
 #include <seastar/core/lowres_clock.hh>
@@ -43,8 +44,6 @@ class migration_manager;
 }
 
 namespace service::strong_consistency {
-
-class raft_groups_storage;
 
 class raft_server;
 class raft_resize_tracker;
@@ -207,6 +206,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // start() releases those of the groups this shard does not host. Empty once start()
     // is done.
     recovered_raft_logs _recovered_logs;
+    // What the rows of this shard in system.raft_groups hold, handed over in the same way.
+    persisted_group_states _persisted_states;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -259,7 +260,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         lw_shared_ptr<state_machine_stats> apply_stats,
         std::vector<raft::server_id> priority_members,
         lw_shared_ptr<replica::table> table,
-        recovered_raft_log recovered);
+        recovered_raft_log recovered,
+        std::optional<persisted_group_state> persisted_state);
 
     // Creates them if the table does not have any yet.
     table_metrics& get_table_metrics(const schema& s);
@@ -307,18 +309,15 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // or (re)started. Unlike acquire_server(), doesn't wait for a start.
     static std::optional<raft_server> try_acquire_server(raft_group_state& state);
 
-    // The shard hosting the raft group `expected_gid` of `tablet`,
-    // nullopt if this node holds no replica of the tablet or the table is gone.
-    std::optional<shard_id> find_shard_for_tablet(locator::global_tablet_id tablet, raft::group_id expected_gid) const;
-
-    // Appends a truncate of the group's tablet to the log of the group `gid` if this replica
-    // leads it, and tells whether the entry is committed. Runs on the shard hosting the group.
-    // Waits until the entry commits or the topology session of `frozen_guard` closes.
-    future<bool> truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
+    // Appends a truncate of the group's data to the log of the group `gid` of `table` if this
+    // replica leads it, and tells whether the entry is committed. Runs on the shard which the
+    // topology coordinator names as the one hosting the group. Waits until the entry commits,
+    // the topology session of `frozen_guard` closes, or the manager stops. Answers "not
+    // committed" if the manager is stopping when the call arrives or stops during it.
+    future<bool> truncate_tablet_group(table_id table, raft::group_id gid, utils::UUID request_id,
             service::frozen_topology_guard frozen_guard);
 
-    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid,
-        dht::token_range range);
+    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid);
 
     // Guards against a ping-pong of the leadership: withdraws the priority members of a
     // group for a while once this replica has gained its leadership too often.

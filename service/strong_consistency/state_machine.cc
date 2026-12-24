@@ -33,28 +33,10 @@ namespace service::strong_consistency {
 
 static logging::logger logger("sc_state_machine");
 
-mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker) {
-    auto s = db::system_keyspace::raft_groups();
-    auto pk = partition_key::from_exploded(*s, {
-        short_type->decompose(int16_t(shard)),
-        timeuuid_type->decompose(gid.id),
-    });
-    mutation m(s, std::move(pk));
-    const auto ckey = clustering_key::make_empty();
-    const auto ts = next_raft_groups_row_timestamp();
-    switch (marker.kind) {
-    case resize_marker_kind::start_resize:
-        m.set_clustered_cell(ckey, "start_resize", data_value(true), ts);
-        break;
-    case resize_marker_kind::end_resize:
-        m.set_clustered_cell(ckey, "end_resize", data_value(int64_t(marker.timestamp)), ts);
-        break;
-    }
-    return m;
-}
-
 class state_machine : public raft_state_machine {
-    locator::global_tablet_id _tablet;
+    // No tablet id: a resize renumbers the tablets while the group lives on. The table finds
+    // the group's data by _group_id.
+    table_id _table;
     raft::group_id _group_id;
     replica::database& _db;
     service::migration_manager& _mm;
@@ -66,7 +48,7 @@ class state_machine : public raft_state_machine {
     abort_source _as;
 
 public:
-    state_machine(locator::global_tablet_id tablet,
+    state_machine(table_id table,
         raft::group_id gid,
         replica::database& db,
         service::migration_manager& mm,
@@ -74,7 +56,7 @@ public:
         raft_groups_storage& persistence,
         raft_resize_tracker& resize_tracker,
         lw_shared_ptr<state_machine_stats> stats)
-        : _tablet(tablet)
+        : _table(table)
         , _group_id(gid)
         , _db(db)
         , _mm(mm)
@@ -85,6 +67,7 @@ public:
     {
     }
 
+private:
     // Report a batch as applied when it never will be, because its table or
     // keyspace is gone. A record is released only once its last command applies,
     // so without the report the record stays at the front of the queue for good.
@@ -109,19 +92,20 @@ public:
             } catch (...) {
                 // An abort is not a failure: the group is being torn down.
                 _as.check();
-                logger.log(log_level::warn, rate_limit, "apply(): the group0 barrier for tablet {}, group_id={} failed, retrying: {}",
-                    _tablet, _group_id, std::current_exception());
+                logger.log(log_level::warn, rate_limit, "apply(): the group0 barrier for table {}, group_id={} failed, retrying: {}",
+                    _table, _group_id, std::current_exception());
             }
             co_await backoff.retry(_as);
         }
     }
 
+public:
     future<> apply(raft::log_entry_ptr_list command) override {
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
         try {
             co_await utils::get_local_injector().inject("strong_consistency_state_machine_wait_before_apply", utils::wait_for_message(20min));
-            logger.trace("Tablet {}, raft group {}, applies {} entries, indexes {} to {}.",
-                _tablet, _group_id, command.size(), command.front()->idx, command.back()->idx);
+            logger.trace("Table {}, raft group {}, applies {} entries, indexes {} to {}.",
+                _table, _group_id, command.size(), command.front()->idx, command.back()->idx);
             // One store for the whole batch, so that commands written with the same
             // schema version resolve their schema only once.
             schema_store schemas(_db, _sys_ks, [this]() -> future<> {
@@ -129,58 +113,27 @@ public:
                 if (utils::get_local_injector().enter("disable_raft_drop_append_entries_for_specified_group")) {
                     utils::get_local_injector().disable("raft_drop_incoming_append_entries_for_specified_group");
                 }
-                logger.debug("apply(): waiting for the group0 barrier for tablet {}, group_id={}", _tablet, _group_id);
+                logger.debug("apply(): waiting for the group0 barrier for table {}, group_id={}", _table, _group_id);
                 co_await wait_for_group0_barrier();
             });
             // Apply the commands sequentially to preserve linearizability.
             // E.g., for writes A-B-C-D, a reader must observe
             // them in that order and never see A-C or A-D skipping intermediate values.
-            for (size_t i = 0; i < command.size(); ++i) {
+            // Concurrent apply_in_memory() calls can complete out of order under memory pressure
+            // (suspended at run_when_memory_available()), making mutations visible out of Raft log order.
+            for (const auto& entry : command) {
                 utils::latency_counter lc;
                 lc.start();
-                auto cmd = detail::deserialize_raft_command(command[i]);
-                if (const auto* marker = std::get_if<resize_marker>(&cmd.change)) {
-                    logger.log(log_level::trace, rate_limit, "apply(): applying the {} marker of group {}",
-                        marker->kind, _group_id);
-                    auto m = make_resize_marker_mutation(_group_id, this_shard_id(), *marker);
-                    // We pin the segment under system.raft_groups, which the marker's row goes to.
-                    co_await _db.apply_in_memory(m, m.schema()->table(),
-                            _persistence.pin_raft_groups_for_apply(command[i]->idx), db::no_timeout);
+                const auto cmd = co_await apply_command(_db, _table, _persistence.row(), entry, schemas,
+                        _persistence.pin_for_apply(entry->idx));
+                if (std::holds_alternative<write_mutation>(cmd.change)) {
+                    // apply_in_memory() skips the write counters of database::apply().
+                    ++_db.get_stats().total_writes;
+                    _stats->apply_latency.add(lc.stop().latency());
+                } else if (const auto* marker = std::get_if<resize_marker>(&cmd.change)) {
                     _resize_tracker.mark_resize_phase(_group_id, *marker);
-                    _persistence.note_applied(command[i]->idx);
-                    continue;
                 }
-                if (const auto* tc = std::get_if<truncate_command>(&cmd.change)) {
-                    auto record = co_await raft_groups_storage::load_truncate_record(
-                            _sys_ks.query_processor(), _group_id, this_shard_id());
-                    // Taken after the read above, which yields. The record goes to the
-                    // system.raft_groups memtable with this reference.
-                    co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record,
-                            _persistence.pin_raft_groups_for_apply(command[i]->idx));
-                    _persistence.note_applied(command[i]->idx);
-                    continue;
-                }
-                auto& mut = std::get<write_mutation>(cmd.change).mutation;
-                auto schema = co_await schemas.resolve_and_upgrade(mut);
-                // Taken after the schema resolution, which may yield on the
-                // group0 barrier.
-                auto commitlog_pin = _persistence.pin_target_table_for_apply(command[i]->idx);
-                if (utils::get_local_injector().enter("strong_consistency_state_machine_abort_before_apply_in_memory")) {
-                    throw std::runtime_error("strong_consistency_state_machine_abort_before_apply_in_memory");
-                }
-                // Concurrent apply_in_memory() calls can complete out of order under memory pressure
-                // (suspended at run_when_memory_available()), making mutations visible out of Raft log order.
-                // Therefore we must await each apply_in_memory() sequentially to preserve Raft log order.
-                // apply_in_memory() skips the write counters of database::apply(), so count here.
-                try {
-                    co_await _db.apply_in_memory(mut, std::move(schema), std::move(commitlog_pin), db::no_timeout, db::noop_large_data_guardrail::instance());
-                } catch (...) {
-                    ++_db.get_stats().total_writes_failed;
-                    throw;
-                }
-                ++_db.get_stats().total_writes;
-                _stats->apply_latency.add(lc.stop().latency());
-                _persistence.note_applied(command[i]->idx);
+                _persistence.note_applied(entry->idx);
             }
         } catch (replica::no_such_column_family&) {
             // If the table doesn't exist, it means it was already dropped.
@@ -188,7 +141,7 @@ public:
             // because the state machine is created only after the table is created
             // (see `schema_applier::commit_on_shard()` and `storage_service::commit_token_metadata_change()`).
             // In this case, we should just ignore mutations without throwing an error.
-            logger.log(log_level::warn, rate_limit, "apply(): table {} was already dropped, ignoring mutations", _tablet.table);
+            logger.log(log_level::warn, rate_limit, "apply(): table {} was already dropped, ignoring mutations", _table);
             note_batch_discarded(command);
         } catch (replica::no_such_keyspace&) {
             // Thrown when DROP KEYSPACE races with the raft applier fiber.
@@ -201,7 +154,7 @@ public:
             // if the keyspace was concurrently dropped.
             // Safe to ignore: the table's raft group is about to be destroyed
             // by schedule_raft_group_deletion() anyway.
-            logger.log(log_level::warn, rate_limit, "apply(): keyspace for table {} was already dropped, ignoring mutations", _tablet.table);
+            logger.log(log_level::warn, rate_limit, "apply(): keyspace for table {} was already dropped, ignoring mutations", _table);
             note_batch_discarded(command);
         } catch (const abort_requested_exception& ex) {
             // The exception can be thrown by schema_store::resolve_and_upgrade.
@@ -227,15 +180,15 @@ public:
             // Fortunately, in strong consistency, we use the default Raft server
             // implementation, which handles abort_requested_exception thrown by
             // raft::state_machine::apply -- it will simply end the applier fiber.
-            logger.debug("apply(): execution for tablet {}, group_id={} aborted due to: {}",
-                _tablet, _group_id, ex);
+            logger.debug("apply(): execution for table {}, group_id={} aborted due to: {}",
+                _table, _group_id, ex);
             throw;
         }
          catch (...) {
             // Nested, so that the Raft server can still tell what the error is.
             std::throw_with_nested(std::runtime_error(::format(
-                "tablet {}, group id {}: error while applying mutations of entries {} to {}",
-                _tablet, _group_id, command.front()->idx, command.back()->idx)));
+                "table {}, group id {}: error while applying mutations of entries {} to {}",
+                _table, _group_id, command.front()->idx, command.back()->idx)));
         }
     }
 
@@ -350,7 +303,7 @@ future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
     co_return schema;
 }
 
-std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,
+std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     raft::group_id gid,
     replica::database& db,
     service::migration_manager& mm,
@@ -359,34 +312,65 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats)
 {
-    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+    return std::make_unique<state_machine>(table, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
 }
 
-future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
-        raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref) {
-    if (record.last_truncate_request_id == tc.request_id && record.truncate_index != idx) {
-        logger.debug("group {}: truncate of tablet {} by request {} was already applied at index {}, skipping its retry at {}",
-                gid, tablet, tc.request_id, record.truncate_index, idx);
-        co_return;
+future<raft_command> apply_command(replica::database& db, table_id table, raft_group_row& row,
+        const raft::log_entry_ptr& entry, schema_store& schemas, db::rp_handle segment) {
+    const auto idx = entry->idx;
+    auto is = ser::as_input_stream(std::get<raft::command>(entry->data));
+    auto cmd = ser::deserialize(is, std::type_identity<raft_command>());
+
+    if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
+        auto schema = co_await schemas.resolve_and_upgrade(write->mutation);
+        if (utils::get_local_injector().enter("strong_consistency_state_machine_abort_before_apply_in_memory")) {
+            throw std::runtime_error("strong_consistency_state_machine_abort_before_apply_in_memory");
+        }
+        co_await db.apply_in_memory(write->mutation, std::move(schema), segment ? segment.clone(table) : db::rp_handle(),
+                db::no_timeout, db::noop_large_data_guardrail::instance());
+        co_return std::move(cmd);
     }
-    logger.info("group {}: truncating tablet {} at {} by request {}, index {}",
-            gid, tablet, tc.truncated_at, tc.request_id, idx);
-    co_await db.find_column_family(tablet.table).truncate_tablet_locally(db, tablet.tablet);
-    record = truncate_record{.truncated_at = tc.truncated_at, .last_truncate_request_id = tc.request_id, .truncate_index = idx};
+
+    // Writes to the memtable only: `segment` keeps the entry on disk until the change is in an
+    // sstable.
+    const auto apply_to_row = [&] (const mutation& m) {
+        return db.apply_in_memory(m, m.schema()->table(), std::move(segment), db::no_timeout);
+    };
+
+    if (const auto* marker = std::get_if<resize_marker>(&cmd.change)) {
+        logger.debug("group {}: applying the {} marker at index {}", row.group_id(), marker->kind, idx);
+        co_await apply_to_row(row.set_resize_marker(*marker));
+        co_return std::move(cmd);
+    }
+
+    // The truncate record in the row decides between two cases that both carry a request id already
+    // recorded:
+    //  - the same index: this very entry is being applied a second time. After a restart raft
+    //    applies again every entry whose commit was not yet on disk, and the commitlog replay
+    //    applies again every committed entry it reads. The entry truncates again. Nothing is
+    //    lost: the commitlog keeps every batch written after a batch it still holds, so every
+    //    write that followed the truncate is applied again after it.
+    //  - another index: the request was retried without knowing that its first attempt was
+    //    committed. Skipped, or it would delete the writes made in between.
+    //
+    // A retry is never replayed without the record: either the record is in an sstable, or the
+    // first attempt's entry is still on disk and is applied, and recorded, before the retry.
+    const auto& truncate = std::get<truncate_command>(cmd.change);
+    const auto& state = row.state();
+    if (state.last_truncate_request_id == truncate.request_id && state.truncate_index != idx) {
+        logger.debug("group {}: truncate of its data in table {} by request {} was already applied at index {}, skipping its retry at {}",
+                row.group_id(), table, truncate.request_id, state.truncate_index, idx);
+        co_return std::move(cmd);
+    }
+    logger.info("group {}: truncating its data in table {} by request {}, index {}",
+            row.group_id(), table, truncate.request_id, idx);
+    // By the group id and not by a tablet id: the group may be a child of a resize, or have
+    // lived through one, and then its data is not where the tablet id it started with points.
+    co_await db.find_column_family(table).truncate_tablet_locally(db, row.group_id());
     co_await utils::get_local_injector().inject("truncate_apply_before_record", utils::wait_for_message(5min));
-    auto m = raft_groups_storage::make_truncate_record_mutation(gid, this_shard_id(), record);
-    co_await db.apply_in_memory(m, m.schema()->table(), std::move(entry_ref), db::no_timeout);
+    co_await apply_to_row(row.set_truncate(idx, truncate));
+    co_return std::move(cmd);
 }
-
-namespace detail {
-
-raft_command deserialize_raft_command(const raft::log_entry_ptr& entry) {
-    const auto& cmd = std::get<raft::command>(entry->data);
-    auto is = ser::as_input_stream(cmd);
-    return ser::deserialize(is, std::type_identity<raft_command>());
-}
-
-} // namespace detail
 }; // namespace service::strong_consistency
 
 auto fmt::formatter<service::strong_consistency::resize_marker_kind>::format(service::strong_consistency::resize_marker_kind kind,

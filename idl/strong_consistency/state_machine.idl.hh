@@ -28,7 +28,6 @@ struct resize_marker {
 };
 
 struct truncate_command {
-    api::timestamp_type truncated_at;
     utils::UUID request_id;
 };
 

@@ -48,14 +48,24 @@ therefore no clustering key, so each group is one ordinary row.
 | `vote_term`, `vote` | Raft's persisted term and vote | by CQL |
 | `snapshot_idx`, `snapshot_term`, `snapshot_config` | the snapshot descriptor: where the group's log starts on this shard | by CQL when the group is bootstrapped and at the end of commitlog replay; by a mutation applied to the memtable only at every release |
 | `start_resize`, `end_resize` | the resize markers a parent group has applied (see Tablet split). `start_resize` is a flag, `end_resize` holds the timestamp its marker entry carries | by a mutation applied to the memtable only, when the marker entry is applied |
-| `truncated_at`, `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied |
+| `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied |
 
-- **A set `snapshot_idx` marks that this shard has bootstrapped the group.** A group
-  without it is bootstrapped when it starts.
+- **The row exists from the group's bootstrap on this shard until its erase,** and always
+  has a `snapshot_idx`. A group without a row is bootstrapped when it starts.
 - **`snapshot_idx` is a committed index.** It advances at a release, which needs every
   index it covers to be committed, and at the end of commitlog replay, to a commit index
   read from the commitlog. It is what a restart resumes from (`load_commit_idx()`), even
   though the group had usually committed further than its last release.
+- **The rows are read once, when the node starts.** `groups_manager::start()` reads all the
+  rows of its shard with one paged scan (`load_persisted_states()`). The shard is in the high
+  bits of the token, so they are one token range. The resize markers go to
+  `raft_resize_tracker` before any group starts, and each group is given its row's state as
+  it starts. A group which starts later has no row. Commitlog replay runs before the scan and
+  reads the rows it needs by itself (`load_persisted_state()`).
+- **`raft_group_row` is the row in memory:** what it holds, and the mutations which change it.
+  A running group has one, in its `raft_groups_storage`: Raft loads the vote and the snapshot
+  descriptor from it, and the state machine finds the truncate record there. Commitlog replay
+  has one for every group it recovers.
 - **There is no snapshot id column.** Raft only checks that a snapshot id is set, so
   `load_snapshot_descriptor()` makes one up.
 - **"Applied to the memtable only"** means that the write bypasses the commitlog and
@@ -130,8 +140,7 @@ persists is its row in `system.raft_groups`.
 │  one commitlog entry    │  snapshot_idx / snapshot_term │
 │  per batch              │  snapshot_config              │
 │  (mutations wrapped in  │  start_resize / end_resize    │
-│   raft metadata)        │  truncated_at /               │
-│                         │  last_truncate_request_id /   │
+│   raft metadata)        │  last_truncate_request_id /   │
 │                         │  truncate_index               │
 └─────────────────────────┴───────────────────────────────┘
 ```
@@ -312,17 +321,25 @@ writes use:
 
 ```
 state_machine::apply(), for the entry at index N:
+  apply_command(), with pin_for_apply(N):        // ref.clone(the system.raft_groups id)
     a write:
         apply the mutation to the memtable of the tablet's table,
-        with pin_target_table_for_apply(N)     // ref.clone(the tablet's table id)
+        with pin.clone(the tablet's table id)
     a resize marker:
         apply the marker's cell to the system.raft_groups memtable,
-        with pin_raft_groups_for_apply(N)      // ref.clone(the system.raft_groups id)
+        with the pin
     a truncate:
-        apply_truncate_command(..., pin_raft_groups_for_apply(N))   // see Truncate
-    note_applied(N)                            // may release segment records
+        drop the group's data, then apply the truncate record to the
+        system.raft_groups memtable,
+        with the pin                           // see Truncate
+  note_applied(N)                              // may release segment records
 ```
 
+- **Commitlog replay applies commands with `apply_command()` too,** so a command has the
+  same effect whichever of them applies it. Replay passes an empty reference: all
+  memtables are flushed before any replayed segment is deleted. What only a running group
+  needs stays in `state_machine::apply()`: the write counter, the apply latency, the resize
+  tracker and `note_applied()`.
 - **A clone is counted under the table whose memtable gets it,** because a memtable flush
   drops its references under its own table id.
 - **A cell derived from a log entry travels with that entry's segment.** A resize marker
@@ -334,8 +351,8 @@ state_machine::apply(), for the entry at index N:
 - **The entry being applied is always in the front record.** Entries are applied in index
   order, after `store_commit_idx()` has reported them committed. Every older record is by
   then closed, because a newer record exists, and committed and applied, so it has been
-  released. `pin_target_table_for_apply()` and `pin_raft_groups_for_apply()` raise an
-  internal error for an index outside the front record.
+  released. `pin_for_apply()` raises an internal error for an index outside the front
+  record.
 - **An exception in `apply()` loses nothing.** The clone goes away with the failed
   apply. The record keeps its own reference, so the entry stays on disk.
 - **A batch that will never be applied** because its table or keyspace is gone is
@@ -397,9 +414,9 @@ maybe_release() noexcept:
         queue.pop_front()               // destroys r and its reference
 
 write_snapshot_descriptor(r) noexcept:
-    _snapshot_config = r.last_conf(), or unchanged if r holds no configuration
+    config = r.last_conf(), or the one in the row if r holds no configuration
     m = {snapshot_idx = r.max_index, snapshot_term = r.max_term(),
-         snapshot_config = _snapshot_config}        // at the shard's local timestamp
+         snapshot_config = config}                  // at the shard's local timestamp
     apply m to the system.raft_groups memtable, with r.ref moved in
 ```
 
@@ -479,8 +496,8 @@ keep the timestamp the leader gave them.
 | --- | --- | --- |
 | vote, term | this replica's Raft | `store_term_and_vote()` |
 | snapshot index, term, configuration | this replica's Raft | `bootstrap()`, `write_snapshot_descriptor()` at a release, `store_descriptor()` at the end of commitlog replay |
-| resize markers | a marker entry of the group's log | `make_resize_marker_mutation()`, when the entry is applied |
-| truncate record | a truncate entry of the group's log | `make_truncate_record_mutation()`, when the entry is applied |
+| resize markers | a marker entry of the group's log | `raft_group_row::set_resize_marker()`, when the entry is applied |
+| truncate record | a truncate entry of the group's log | `raft_group_row::set_truncate()`, when the entry is applied |
 | the row's tombstone | the group leaves the shard for good | `erase_persisted_state()` |
 
 - **What the timestamps are for.** They order the writes that meet in one row. All of
@@ -503,7 +520,6 @@ keep the timestamp the leader gave them.
 - **`end_resize` stores the leader's timestamp as its value.** The marker entry carries a
   timestamp from the leader's clock, and the children of the resized group use that
   number. As a cell value it is the same on every replica. `start_resize` is a flag.
-  `truncated_at` of the truncate record is stored as a value in the same way.
 - **An entry applied twice writes the same value at a newer local timestamp.** A shard
   applies a group's entries in log order, at replay too, and an entry that is applied
   again is followed by every later entry applied again. So the order of the local write
@@ -518,30 +534,27 @@ keep the timestamp the leader gave them.
 
 `TRUNCATE TABLE` on a strongly consistent table is serialized in each tablet's Raft log as
 a `truncate_command`, the alternative of `raft_command` next to `write_mutation`. The
-group's leader stamps it with a write timestamp from the same generator as the writes
-(`truncated_at`). The entry's position in the log is the linearization point: applying it
-drops every write ordered before it and keeps every write ordered after it, which `apply()`
-applies to the emptied tablet in log order like any other entry of the batch.
+entry's position in the log is the linearization point: applying it drops every write
+ordered before it and keeps every write ordered after it, which `apply()` applies to the
+emptied tablet in log order like any other entry of the batch.
 
-`apply()` handles the command with `apply_truncate_command()`. Commitlog replay calls the
-same function:
+`apply_command()` applies the command, for a running group and for commitlog replay:
 
 ```
-apply_truncate_command(idx, command, record, entry_ref):
+apply_command(), for a truncate at idx:
     if record.last_truncate_request_id == command.request_id and record.truncate_index != idx:
         return                               // a retry of a request that was applied
     table::truncate_tablet_locally()         // drops the tablet's data on this shard
-    record = {command.truncated_at, command.request_id, idx}
-    apply record to the system.raft_groups memtable, with entry_ref
+    record = {command.request_id, idx}
+    apply record to the system.raft_groups memtable, with pin_for_apply(idx)
 ```
 
 - **`record`** is the group's truncate record: the last truncate entry the group applied
-  (`truncated_at`, `last_truncate_request_id`, `truncate_index`). The state machine reads
-  it from the group's row before it applies the entry. Replay keeps its own copy, read
-  with the row and updated by the truncates it applies.
-- **`entry_ref`** is a clone, under `system.raft_groups`, of the reference of the segment
-  that holds the truncate entry (`pin_raft_groups_for_apply()`). It is empty during
-  replay, where no write carries a reference.
+  (`last_truncate_request_id`, `truncate_index`). It is a part of the group's
+  row, and `raft_group_row` keeps it in memory.
+- **`pin_for_apply()`** gives a clone, under `system.raft_groups`, of the
+  reference of the segment that holds the truncate entry. Replay takes none: no write it
+  makes carries a reference.
 - **`truncate_tablet_locally()`** drops memtables without flushing them and deletes
   sstables. The storage group stays writable for the entries that follow.
 - **The record is written after the drop.** It is a receipt, not the intent; the intent
@@ -681,7 +694,7 @@ its tablet left the shard, a resize replaced the group, or its table was dropped
     erase_persisted_state()             // DELETE of the group's row, synced to the commitlog
 
 startup (groups_manager::start()), after the hosted groups are started:
-    for each row whose group this shard does not host (load_group_boot_states()):
+    for each row whose group this shard does not host (load_persisted_states()):
         drop the group's replayed entries, DELETE the row
 
 cleanup of a tablet that left the shard (storage_service::cleanup_tablet()),
@@ -799,8 +812,9 @@ a raft batch of group g, at position p:
 add_batch(g, batch):
     st = the state of g
     if st is new:
-        st.row = the group's row                    // load_descriptor(), read once
+        st.row = the group's row                    // load_persisted_state(), read once
         internal error unless the row exists
+        st.persisted_idx = st.row.snapshot_idx      // the index on disk
         st.c = 0                                    // the latest commit index from a header
         st.top = none                               // the last index of the latest batch
         st.buf = []                                 // entries above st.c, oldest first
@@ -814,14 +828,12 @@ add_batch(g, batch):
     st.top = batch.entries.back().idx
 
 finalize(), after the pass, for each group:
-    S = max(st.c, st.row.snapshot_idx)
-    apply and drop the buffered entries with idx <= S
-    accounted = max(st.row.snapshot_idx, the last entry applied)
+    apply and drop the buffered entries with idx <= st.persisted_idx
     next = st.buf.front().idx, or st.top + 1 if st.buf is empty
-    hole unless next == accounted + 1               // then accounted == S
-    if S > st.row.snapshot_idx:
-        store_descriptor(S, the term of entry S, the newest configuration applied)   // CQL
-    write st.buf as one batch with header S into the new commitlog
+    hole unless next == st.row.snapshot_idx + 1
+    if st.row.snapshot_idx > st.persisted_idx:
+        store_descriptor(the descriptor in st.row)  // CQL
+    write st.buf as one batch with header st.row.snapshot_idx into the new commitlog
 
 then: flush all memtables, delete the replayed segments, drop the cleanup records.
 finalize() returns each group's rewritten entries with the reference of their batch
@@ -831,12 +843,13 @@ the references of the groups the shard does not host. A log whose group has not 
 yet when the node shuts down is detached, never released.
 ```
 
-"Apply" an entry (`apply_committed()`): it must be at or below
-`max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a write goes to the
-memtable of its table; a resize marker goes to the group's row; a truncate runs
-`apply_truncate_command()`; a configuration is remembered for the row that
-`finalize()` writes. No write made by replay carries a segment reference: all
-memtables are flushed before any replayed segment is deleted.
+"Apply" an entry (`apply_committed()`): it must be at or below `st.row.snapshot_idx + 1`, or
+it is a hole; an entry above `st.row.snapshot_idx` moves the descriptor of `st.row` to its
+index, its term and, if it is a configuration entry, its configuration; a command goes
+through `apply_command()`, as in a running group. `st.row` is a `raft_group_row`, and its
+descriptor moves in memory only, until `finalize()` writes it. No write made by replay
+carries a segment reference: all memtables are flushed before any replayed segment is
+deleted.
 
 The checks and rules, one by one:
 
@@ -883,14 +896,12 @@ The checks and rules, one by one:
   uncommitted tail which an earlier replay rewrote before the node crashed while deleting
   the old segments; the rewritten copy comes later in the commitlog. So replay checks
   only where the missing entries are needed: an entry is applied right after what is
-  accounted for, the row's index or the last entry applied, and the log handed to Raft
-  in `finalize()` continues right after what is accounted for.
+  accounted for, which is `st.row.snapshot_idx`, and the log handed to Raft in
+  `finalize()` continues right after it.
 - **The log handed to Raft continues right after what is accounted for.** It is a hole
   when it starts further on: a header committed entries that are in no segment. It is a
-  hole too when the log read ends at or below the row's index: once one batch is read,
-  every later segment is on disk, and a segment that held the rest is gone. When the
-  check passes, what is accounted for is `S`, so the last entry applied is entry `S`
-  whenever `S` is above the row's index.
+  hole too when the log read ends below `st.row.snapshot_idx`: once one batch is read,
+  every later segment is on disk, and a segment that held the rest is gone.
 - **A refusal can come after a truncate was applied again.** Replay applies the
   entries in log order and finds a hole only when it reaches it, so a truncate before
   the hole may already have deleted the tablet's sstables, which held writes made after
