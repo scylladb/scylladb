@@ -7,7 +7,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from ..cqlpy.util import new_test_table, new_test_keyspace, sleep_till_whole_second
+from test.cqlpy.util import new_test_table, new_test_keyspace, sleep_till_whole_second
 
 @dataclass
 class TombstonePurgeStats:

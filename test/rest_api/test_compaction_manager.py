@@ -6,7 +6,7 @@ import pytest
 import sys
 import requests
 
-from ..cqlpy.util import new_test_table, unique_name
+from test.cqlpy.util import new_test_table, unique_name
 
 # "keyspace" function: Creates and returns a temporary keyspace to be
 # used in tests that need a keyspace. The keyspace is created with RF=1,
