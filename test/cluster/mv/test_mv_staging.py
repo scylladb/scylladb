@@ -7,18 +7,24 @@
 from cassandra.query import SimpleStatement, ConsistencyLevel
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.rest_client import read_barrier
+from test.pylib.tablets import get_tablet_replicas
 from test.pylib.util import wait_for, wait_for_view
 from test.pylib.internal_types import ServerInfo
-from test.cluster.util import new_test_keyspace, wait_for_cql_and_get_hosts
+from test.cluster.util import new_test_keyspace, new_test_table, wait_for_cql_and_get_hosts
 
 import asyncio
 import logging
 import os
 import time
 import re
+import shutil
 import pytest
 
 logger = logging.getLogger(__name__)
+
+FAIL_PROCESSING = "view_update_generator_consume_staging_sstable"
+PAUSE_REGISTRATOR = "view_building_worker_pause_before_starting_staging_registrator"
 
 
 async def assert_row_count_on_host(cql, host, ks, table, row_count):
@@ -43,6 +49,88 @@ async def delete_table_sstables(manager: ScyllaClusterManager, server: ServerInf
             path = os.path.join(root, file)
             os.remove(path)
         break # break unconditionally here to remove only files in `table_dir`
+
+async def create_table_with_staging_sstables(manager: ScyllaClusterManager, node: ServerInfo, ks: str, rows: int) -> str:
+    """
+    Creates {ks}.tab with a view, {ks}.mv, and loads rows to it with nodetool refresh.
+    Their sstables fail to be processed, so they stay in the staging directory,
+    whose path is returned, until FAIL_PROCESSING is disabled.
+    """
+    cql = manager.get_cql()
+    await cql.run_async(f"CREATE TABLE {ks}.tab (key int PRIMARY KEY, c int)")
+    await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab "
+                        "WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+    await wait_for_view(cql, "mv", 1)
+
+    tab_dir = await get_table_dir(manager, node, ks, "tab")
+    async with new_test_table(manager, ks, "key int PRIMARY KEY, c int") as src:
+        insert = cql.prepare(f"INSERT INTO {src} (key, c) VALUES (?, ?)")
+        await asyncio.gather(*[cql.run_async(insert, [i, i]) for i in range(rows)])
+        src_name = src.split('.')[1]
+        await manager.api.keyspace_flush(node.ip_addr, ks, src_name)
+        for f in os.scandir(await get_table_dir(manager, node, ks, src_name)):
+            if f.is_file():
+                shutil.copy(f.path, os.path.join(tab_dir, "upload"))
+
+    await manager.api.enable_injection(node.ip_addr, FAIL_PROCESSING, one_shot=False)
+    await manager.api.load_new_sstables(node.ip_addr, ks, "tab")
+    return os.path.join(tab_dir, "staging")
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_drop_table_while_staging_sstables_are_registered(manager: ScyllaClusterManager):
+    """
+    Verifies that DROP TABLE doesn't deadlock with a tablet migration which
+    registers staging sstables, while the registrator waits for group0 to create
+    the task of an earlier sstable. Reproduces SCYLLADB-7766.
+    """
+    cmdline = ["--smp", "2"]
+    property_file = {"dc": "dc1", "rack": "r1"}
+    src = await manager.server_add(cmdline=cmdline, property_file=property_file)
+    await manager.get_ready_cql([src])
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 2}") as ks:
+        await create_table_with_staging_sstables(manager, src, ks, rows=100)
+        dst = await manager.server_add(cmdline=cmdline, property_file=property_file, config={'error_injections_at_startup': [PAUSE_REGISTRATOR]})
+        cql, [src_host, _] = await manager.get_ready_cql([src, dst])
+        await manager.disable_tablet_balancing()
+        dst_id = await manager.get_host_id(dst.server_id)
+        await manager.api.wait_for_injection_enter(dst.ip_addr, PAUSE_REGISTRATOR)
+
+        async def move_tablet(token):
+            host, shard = (await get_tablet_replicas(manager, src, ks, "tab", token))[0]
+            await manager.api.move_tablet(src.ip_addr, ks, "tab", host, shard, dst_id, 0, token)
+
+        # Queue the sstable of the first tablet for the registrator.
+        await move_tablet(-1)
+
+        # Stop the second one before its sstable is registered.
+        pause_stream = "stream_sstables_pause_before_adding_sstable"
+        await manager.api.enable_injection(dst.ip_addr, pause_stream, one_shot=False)
+        move = asyncio.create_task(move_tablet(1))
+        await manager.api.wait_for_injection_enter(dst.ip_addr, pause_stream)
+
+        # Stop the DROP while it is applied, so that the registrator has to wait for it.
+        await cql.run_async(f"DROP MATERIALIZED VIEW {ks}.mv", host=src_host)
+        await read_barrier(manager.api, dst.ip_addr)
+        pause_drop = "schema_applier_pause_before_commit"
+        await manager.api.enable_injection(dst.ip_addr, pause_drop, one_shot=True)
+        drop = asyncio.ensure_future(cql.run_async(f"DROP TABLE {ks}.tab", host=src_host, timeout=120))
+        await manager.api.wait_for_injection_enter(dst.ip_addr, pause_drop)
+        log = await manager.server_open_log(dst.server_id)
+        mark = await log.mark()
+        await manager.api.message_injection(dst.ip_addr, PAUSE_REGISTRATOR)
+        await log.wait_for(f"{PAUSE_REGISTRATOR}: message received", from_mark=mark, timeout=60)
+
+        await manager.api.message_injection(dst.ip_addr, pause_stream)
+        await log.wait_for("Loaded sstable .* successfully", from_mark=mark, timeout=60)
+        await manager.api.message_injection(dst.ip_addr, pause_drop)
+
+        await drop
+        await read_barrier(manager.api, dst.ip_addr, timeout=60)
+        # The migration may fail, as its table is gone.
+        await asyncio.wait([move])
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_staging_backlog_processed_after_restart(manager: ScyllaClusterManager):
