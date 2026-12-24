@@ -8,10 +8,12 @@ from cassandra.query import ConsistencyLevel, SimpleStatement
 from cassandra.policies import FallthroughRetryPolicy
 
 from test.pylib.internal_types import HostID, ServerInfo, ServerNum
+from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error_one_shot, HTTPError, read_barrier
 from test.pylib.util import wait_for_cql_and_get_hosts, unique_name, wait_for
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_count, TabletReplicas
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import reconnect_driver, create_new_test_keyspace, new_test_keyspace, get_topology_version, get_topology_coordinator
 from test.cqlpy.cassandra_tests.validation.entities.secondary_index_test import dotestCreateAndDropIndex
 
@@ -1792,13 +1794,22 @@ async def test_drop_table_and_truncate_after_migration(manager: ScyllaClusterMan
     await cql.run_async(f"{operation} {ks}.test")
 
 
+class StreamBlobNodes(EmptyCluster):
+    """Two nodes that log the files they stream."""
+    scope = "module"
+    cmdline_options = ['--logger-log-level', 'stream_blob=debug']
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(2)
+
+
+@use_cluster(StreamBlobNodes)
 @pytest.mark.parametrize("streaming_mode", ["sstables_during_snapshot", "sstables_after_snapshot", "logstor_after_snapshot"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_drop_table_during_streaming(manager: ScyllaClusterManager, streaming_mode: str):
-    cmdline = ['--logger-log-level', 'stream_blob=debug']
     uses_logstor = streaming_mode == "logstor_after_snapshot"
 
-    servers = await manager.servers_add(2, cmdline=cmdline)
+    servers = await manager.running_servers()
 
     await manager.disable_tablet_balancing()
 
@@ -1849,6 +1860,8 @@ async def test_drop_table_during_streaming(manager: ScyllaClusterManager, stream
             await migration_task
         except HTTPError as e:
             logger.info("Tablet migration failed after drop as expected: %s", e.message)
+        await manager.api.disable_injection(src_server.ip_addr, inj)
+    await manager.enable_tablet_balancing()
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_truncate_during_topology_change(manager: ScyllaClusterManager):
