@@ -3966,6 +3966,52 @@ async def test_pending_replica_skips_start_migration(manager: ScyllaClusterManag
                 assert len(rows) == 1 and rows[0].v == pk
 
 
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_pending_replica_without_leader_does_not_block_barriers(manager: ScyllaClusterManager):
+    """A pending replica that waits for its first leader must not hold up topology barriers.
+
+    The pending replica learns of a leader only once the leader adds it to the raft group.
+    The test makes the leader fail to do that, and in the meantime migrates a tablet of an
+    eventually consistent table, which needs barriers on all nodes.
+
+    Reproduces SCYLLADB-7764.
+    """
+    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE)
+    cql, _ = await manager.get_ready_cql(servers)
+    host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
+    await manager.disable_tablet_balancing()
+
+    async def create_single_tablet_table(consistency):
+        ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                                 f"AND tablets = {{'initial': 1}} AND consistency = '{consistency}'")
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        [tablet] = await get_all_tablet_replicas(manager, servers[0], ks, "t")
+        return ks, tablet
+
+    async def move_to_other_node(ks, tablet):
+        [(src_host_id, src_shard)] = tablet.replicas
+        [dst_host_id] = [h for h in host_ids if h != src_host_id]
+        await manager.api.move_tablet(servers[0].ip_addr, ks, "t", src_host_id, src_shard, dst_host_id, 0, tablet.last_token)
+
+    sc_ks, sc_tablet = await create_single_tablet_table("global")
+    ec_ks, ec_tablet = await create_single_tablet_table("eventual")
+
+    leader = servers[host_ids.index(sc_tablet.replicas[0][0])]
+    await manager.api.enable_injection(leader.ip_addr, "sc_config_sync_fail", one_shot=False)
+    sc_move = asyncio.create_task(move_to_other_node(sc_ks, sc_tablet))
+
+    async def pending_replica_waits_to_be_added():
+        tablet_info = await get_tablet_info(manager, servers[0], sc_ks, "t", sc_tablet.last_token)
+        return tablet_info.stage == "write_both_read_old" or None
+    await wait_for(pending_replica_waits_to_be_added, time.time() + 60)
+
+    # Less than the 60 seconds after which the pending replica stops waiting for a leader.
+    await asyncio.wait_for(move_to_other_node(ec_ks, ec_tablet), timeout=30)
+
+    await manager.api.disable_injection(leader.ip_addr, "sc_config_sync_fail")
+    await sc_move
+
+
 async def test_raft_group_torn_down_before_tablet_cleanup(manager: ScyllaClusterManager):
     """A migrated-away tablet's raft group must be torn down before its storage is
     cleaned up.
