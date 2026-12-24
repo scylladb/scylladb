@@ -48,6 +48,7 @@
 #include <cfloat>
 #include <algorithm>
 #include <set>
+#include <unordered_set>
 #include "utils/assert.hh"
 
 static logging::logger llog("sstables_loader");
@@ -267,14 +268,6 @@ private:
         }
     }
 
-    future<> unlink_marked_sstables() {
-        co_await coroutine::parallel_for_each(_sstables, [] (sstables::shared_sstable& sst) -> future<> {
-            if (sst->marked_for_deletion()) {
-                co_await sst->unlink();
-            }
-        });
-    }
-
     bool tablet_in_scope(locator::tablet_id) const;
 
     friend future<std::vector<tablet_sstable_collection>> get_sstables_for_tablets_for_tests(const std::vector<sstables::shared_sstable>& sstables,
@@ -449,6 +442,7 @@ future<> tablet_sstable_streamer::stream(shared_ptr<stream_progress> progress) {
                        return _tablet_map.get_token_range(tid);
                    }) | std::ranges::to<std::vector>());
 
+    std::unordered_set<sstables::shared_sstable> sstables_to_unlink;
     for (auto& [tablet_range, sstables_fully_contained, sstables_partially_contained] : classified_sstables) {
         auto per_tablet_progress = make_shared<per_tablet_stream_progress>(
             progress,
@@ -456,6 +450,9 @@ future<> tablet_sstable_streamer::stream(shared_ptr<stream_progress> progress) {
         auto tablet_pr = dht::to_partition_range(tablet_range);
         if (!sstables_partially_contained.empty()) {
             llog.debug("Streaming {} partially contained SSTables.",sstables_partially_contained.size());
+            if (_unlink_sstables) {
+                sstables_to_unlink.insert(sstables_partially_contained.begin(), sstables_partially_contained.end());
+            }
             co_await stream_sstables(tablet_pr, std::move(sstables_partially_contained), per_tablet_progress, defer_unlinking::yes);
         }
         if (!sstables_fully_contained.empty()) {
@@ -464,7 +461,11 @@ future<> tablet_sstable_streamer::stream(shared_ptr<stream_progress> progress) {
         }
     }
 
-    co_await unlink_marked_sstables();
+    co_await coroutine::parallel_for_each(sstables_to_unlink, [this] (const sstables::shared_sstable& sst) {
+        llog.debug("load_and_stream: ks={}, table={}, remove sst={}",
+                _table.schema()->ks_name(), _table.schema()->cf_name(), sst->toc_filename());
+        return sst->unlink();
+    });
 }
 
 future<> sstable_streamer::stream_sstables(const dht::partition_range& pr, std::vector<sstables::shared_sstable> sstables, shared_ptr<stream_progress> progress, defer_unlinking defer) {
@@ -572,17 +573,12 @@ future<> sstable_streamer::stream_sstable_mutations(streaming::plan_id ops_uuid,
         llog.warn("load_and_stream: ops_uuid={}, ks={}, table={}, finish_phase, err={}",
                 ops_uuid, s->ks_name(), s->cf_name(), eptr);
     }
-    if (!failed && _unlink_sstables) {
+    if (!failed && _unlink_sstables && !defer) {
         try {
             co_await coroutine::parallel_for_each(sstables, [&] (sstables::shared_sstable& sst) {
                 llog.debug("load_and_stream: ops_uuid={}, ks={}, table={}, remove sst={}",
                         ops_uuid, s->ks_name(), s->cf_name(), sst->toc_filename());
-                if (defer) {
-                    sst->mark_for_deletion();
-                    return make_ready_future<>();
-                } else {
-                    return sst->unlink();
-                }
+                return sst->unlink();
             });
         } catch (...) {
             failed = true;
