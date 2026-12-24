@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <set>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include <deque>
@@ -23,6 +24,7 @@
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "db/commitlog/commitlog.hh"
+#include "db/data_listeners.hh"
 #include "dht/fixed_shard.hh"
 
 #include "test/lib/cql_test_env.hh"
@@ -943,6 +945,61 @@ SEASTAR_TEST_CASE(test_groups_end_resize_holds_the_markers_timestamp) {
         BOOST_REQUIRE(it != states.end());
         BOOST_CHECK(it->start_resize);
         BOOST_CHECK(it->end_resize_timestamp == leader_timestamp);
+    });
+}
+
+// Counts the readers of system.raft_groups created on a shard.
+class raft_groups_read_counter : public db::data_listener {
+    replica::database& _db;
+public:
+    size_t reads = 0;
+
+    explicit raft_groups_read_counter(replica::database& db) : _db(db) {
+        _db.data_listeners().install(this);
+    }
+    ~raft_groups_read_counter() {
+        _db.data_listeners().uninstall(this);
+    }
+    mutation_reader on_read(const schema_ptr& s, const dht::partition_range&, const query::partition_slice&,
+            mutation_reader&& rd) override {
+        reads += s->id() == db::system_keyspace::raft_groups()->id();
+        return std::move(rd);
+    }
+};
+
+// The scan a starting node makes returns the rows of the given shard, and none of
+// the shards next to it in the token order. Every shard makes this scan, so it must
+// read only the shard which holds the rows, and not all of them.
+SEASTAR_TEST_CASE(test_groups_load_boot_states_of_one_shard) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        constexpr shard_id shards = 3;
+        constexpr int groups_per_shard = 10;
+
+        std::vector<std::set<raft::group_id>> expected(shards);
+        for (shard_id shard = 0; shard < shards; ++shard) {
+            for (int i = 0; i < groups_per_shard; ++i) {
+                const raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+                co_await raft_groups_storage::store_descriptor(qp, gid, shard, raft::index_t(1), raft::term_t(1), raft::configuration{});
+                expected[shard].insert(gid);
+            }
+        }
+
+        sharded<raft_groups_read_counter> counters;
+        co_await counters.start(std::ref(env.db()));
+        for (shard_id shard = 0; shard < shards; ++shard) {
+            std::set<raft::group_id> loaded;
+            for (const auto& state : co_await raft_groups_storage::load_group_boot_states(qp, shard)) {
+                loaded.insert(state.group_id);
+            }
+            BOOST_CHECK(loaded == expected[shard]);
+
+            const auto shards_read = co_await counters.map_reduce0([] (raft_groups_read_counter& counter) {
+                return size_t(std::exchange(counter.reads, 0) > 0);
+            }, size_t(0), std::plus<size_t>());
+            BOOST_CHECK_EQUAL(shards_read, 1);
+        }
+        co_await counters.stop();
     });
 }
 

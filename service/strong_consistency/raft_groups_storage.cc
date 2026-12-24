@@ -10,6 +10,7 @@
 #include "cql3/untyped_result_set.hh"
 #include "cql3/untyped_result_set_idl_utils.hh"
 #include "db/system_keyspace.hh"
+#include "dht/fixed_shard.hh"
 #include "raft/raft.hh"
 #include "replica/database.hh"
 #include "utils/UUID.hh"
@@ -135,18 +136,25 @@ future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, r
 
 future<utils::chunked_vector<raft_groups_storage::group_boot_state>> raft_groups_storage::load_group_boot_states(
         cql3::query_processor& qp, shard_id shard) {
-    static const auto load_cql = format("SELECT group_id, start_resize, end_resize FROM system.{} WHERE shard = ? ALLOW FILTERING",
+    // The high bits of a token are the shard, so the rows of a shard are one token range, and
+    // the query reads it on that shard alone. `shard = ?` restricts only a part of the partition
+    // key: the query would read the rows of all the shards and filter them.
+    static const auto load_cql = format(
+            "SELECT group_id, start_resize, end_resize FROM system.{} WHERE token(shard, group_id) >= ? AND token(shard, group_id) <= ?",
             db::system_keyspace::RAFT_GROUPS);
-    const auto rows = co_await qp.execute_internal(load_cql, {int16_t(shard)}, cql3::query_processor::cache_internal::yes);
+    using partitioner = dht::fixed_shard_partitioner;
     utils::chunked_vector<group_boot_state> ret;
-    ret.reserve(rows->size());
-    for (const auto& row : *rows) {
-        ret.push_back(group_boot_state{
-            .group_id = raft::group_id{row.get_as<utils::UUID>("group_id")},
-            .start_resize = row.has("start_resize"),
-            .end_resize_timestamp = row.get_opt<api::timestamp_type>("end_resize"),
-        });
-    }
+    co_await qp.query_internal(load_cql, db::consistency_level::ONE,
+            {partitioner::token_for_shard(shard, 0).raw(), partitioner::token_for_shard(shard, partitioner::hash_mask).raw()},
+            cql3::query_processor::default_internal_page_size,
+            [&ret] (const cql3::untyped_result_set_row& row) {
+                ret.push_back(group_boot_state{
+                    .group_id = raft::group_id{row.get_as<utils::UUID>("group_id")},
+                    .start_resize = row.has("start_resize"),
+                    .end_resize_timestamp = row.get_opt<api::timestamp_type>("end_resize"),
+                });
+                return make_ready_future<stop_iteration>(stop_iteration::no);
+            });
     co_return ret;
 }
 
