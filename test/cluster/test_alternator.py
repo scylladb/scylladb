@@ -31,8 +31,9 @@ import threading
 import random
 import re
 
-from test.cluster.util import get_replication, FeatureConfig
+from test.cluster.util import get_replication, FeatureConfig, reconnect_driver
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.scylla_server import get_current_version_description
 from test.pylib.util import wait_for
 from test.pylib.rest_client import inject_error
 from test.pylib.tablets import get_all_tablet_replicas
@@ -2157,7 +2158,7 @@ async def test_alternator_mtls_and_plain_http(manager: ScyllaClusterManager, tmp
         alternator_bad.meta.client.list_tables()
 
 
-# The Alternator S3 export and import features store their metadata in tables
+# The Alternator S3 import feature stores its metadata in tables
 # under the replicated system_distributed keyspace. Like the rest of that
 # keyspace, these tables are created by system_distributed_keyspace::start() on
 # every cluster, whether or not Alternator is enabled. Verify that they are
@@ -2171,14 +2172,17 @@ async def test_s3_system_tables_readable_on_all_nodes(manager: ScyllaClusterMana
     # used to build a key value unique to each node ("%s" is replaced by the
     # node's index), and the default TTL of the table.
     table_name_primary_key_primary_value_pattern_list = [
-        ('alternator_export_to_s3_exports', 'export_arn', 'export-%s', 0),
-        ('alternator_export_to_s3_client_tokens', 'client_token', 'token-%s', 8 * 3600),
         ('alternator_import_from_s3_imports', 'import_arn', 'import-%s', 0),
         ('alternator_import_from_s3_client_tokens', 'client_token', 'token-%s', 8 * 3600),
     ]
 
     servers = await manager.servers_add(3, auto_rack_dc='dc1')
     cql, hosts = await manager.get_ready_cql(servers)
+
+    # A new cluster does not create the two export tables of this keyspace, because nothing writes
+    # them.
+    tables = await cql.run_async("SELECT table_name FROM system_schema.tables WHERE keyspace_name = 'system_distributed'")
+    assert not [t.table_name for t in tables if t.table_name.startswith('alternator_export')]
 
     # Each node inserts one distinct row into each table.
     for i, host in enumerate(hosts):
@@ -2201,6 +2205,37 @@ async def test_s3_system_tables_readable_on_all_nodes(manager: ScyllaClusterMana
             [schema] = await cql.run_async("SELECT default_time_to_live FROM system_schema.tables"
                 f" WHERE keyspace_name = 'system_distributed' AND table_name = '{table}'", host=host)
             assert schema.default_time_to_live == default_ttl, f"node {host}: {table} has {schema}"
+
+
+# Test an upgrade of a cluster that 2026.4 created. 2026.4 creates the tables alternator_export_to_s3_exports
+# and alternator_export_to_s3_client_tokens in system_distributed, and this version does not. The upgraded
+# nodes keep the two tables. DescribeExport and ListExports find no export on each node, also on a node
+# that joins after the upgrade.
+async def test_export_tables_of_2026_4_after_upgrade(manager: ScyllaClusterManager, scylla_binary, scylla_2026_4):
+    export_tables = {'alternator_export_to_s3_exports', 'alternator_export_to_s3_client_tokens'}
+    async def system_distributed_tables(cql):
+        rows = await cql.run_async("SELECT table_name FROM system_schema.tables WHERE keyspace_name = 'system_distributed'")
+        return {row.table_name for row in rows}
+
+    servers = await manager.servers_add(2, config=alternator_config, version=scylla_2026_4, auto_rack_dc='dc1')
+    cql, _ = await manager.get_ready_cql(servers)
+    assert export_tables <= await system_distributed_tables(cql)
+    table = get_alternator(servers[0].ip_addr).create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+
+    current_version = get_current_version_description(str(scylla_binary))
+    for server in servers:
+        await manager.server_change_version(server.server_id, str(scylla_binary), current_version)
+    servers.append(await manager.server_add(config=alternator_config, property_file={'dc': 'dc1', 'rack': 'rack3'}))
+    cql = await reconnect_driver(manager)
+    cql, _ = await manager.get_ready_cql(servers)
+    assert export_tables <= await system_distributed_tables(cql)
+    for server in servers:
+        client = get_alternator(server.ip_addr).meta.client
+        table_arn = client.describe_table(TableName=table.name)['Table']['TableArn']
+        with pytest.raises(ClientError, match='ExportNotFoundException'):
+            client.describe_export(ExportArn=f'{table_arn}/export/01695353076000-06e2188f')
+        assert client.list_exports(TableArn=table_arn)['ExportSummaries'] == []
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
