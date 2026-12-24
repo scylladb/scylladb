@@ -25,7 +25,9 @@ import pytest
 from cassandra.cluster import ConsistencyLevel              # type: ignore # pylint: disable=no-name-in-module
 from cassandra.protocol import InvalidRequest
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.rest_client import inject_error, read_barrier
+from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.util import wait_for
 
 logger = logging.getLogger(__name__)
@@ -83,13 +85,23 @@ async def prepare_on_coordinator(cql, statement):
     return await wait_for(try_prepare, time.time() + 60)
 
 
+class TwoNodesOfTwoShards(EmptyCluster):
+    """Two nodes of two shards each, on rack1 and rack2, that the tests of the module share."""
+    scope = "module"
+    cmdline_options = ['--smp=2']
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(2, auto_rack_dc="dc1")
+
+
+pytestmark = use_cluster(TwoNodesOfTwoShards)
+
+
 async def setup(manager, racks=BOTH_RACKS):
-    """Two nodes of two shards each, with the driver pinned to the first one so that it
-       coordinates every request and the second one only ever sees them as a replica.
+    """Creates the keyspace ks and pins the driver to the first node, so that it coordinates
+       every request and the second one only ever sees them as a replica.
        `racks` are the racks ks replicates to, one replica in each."""
-    servers = await manager.servers_add(2, cmdline=['--smp=2'],
-                                        property_file=[{"dc": "dc1", "rack": "rack1"},
-                                                       {"dc": "dc1", "rack": "rack2"}])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     coordinator, paused = servers
     await manager.driver_connect(server=coordinator)
     cql, _ = await manager.get_ready_cql(servers)
@@ -128,6 +140,7 @@ async def test_remote_write_during_shard_commit(manager):
 
     rows = await cql.run_async("SELECT pk, v FROM ks.t")
     assert sorted((r.pk, r.v) for r in rows) == [(pk, pk) for pk in KEYS]
+    await cql.run_async("DROP KEYSPACE ks")
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -156,6 +169,7 @@ async def test_remote_write_with_added_column_during_shard_commit(manager):
 
     rows = await cql.run_async("SELECT pk, w FROM ks.t")
     assert sorted((r.pk, r.w) for r in rows) == [(pk, pk) for pk in KEYS]
+    await cql.run_async("DROP KEYSPACE ks")
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -178,3 +192,4 @@ async def test_remote_read_during_shard_commit(manager):
     assert waited, "no read reached the paused node while its commit was pending"
     for read in reads:
         assert list(read.result()) == []
+    await cql.run_async("DROP KEYSPACE ks")
