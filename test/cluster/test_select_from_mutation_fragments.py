@@ -10,6 +10,7 @@ import pytest
 from cassandra.cluster import ConsistencyLevel  # type: ignore
 from cassandra.protocol import InvalidRequest  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
+from test.cluster.cluster_specs import SharedTwoRacks, use_cluster
 from test.cluster.util import new_test_keyspace
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -42,6 +43,7 @@ async def test_sticky_coordinator_enforced(manager: ScyllaClusterManager) -> Non
             await cql.run_async(read_stmt, all_pages=True)
 
 
+@use_cluster(SharedTwoRacks)
 async def test_strongly_consistent_table_dump_is_local(manager: ScyllaClusterManager) -> None:
     """
     SELECT FROM MUTATION_FRAGMENTS() on a strongly consistent table dumps
@@ -49,7 +51,7 @@ async def test_strongly_consistent_table_dump_is_local(manager: ScyllaClusterMan
     returns no rows and forwards nothing, unlike a regular read at ONE,
     which it forwards to a replica. Two nodes and RF=1 give one of each.
     """
-    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, hosts = await manager.get_ready_cql(servers)
     host_ids = [str(await manager.get_host_id(s.server_id)) for s in servers]
 
