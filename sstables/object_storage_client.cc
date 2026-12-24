@@ -253,6 +253,40 @@ public:
         _client->register_metrics(_metrics_labels);
     }
 
+    // Uploads what func puts into the sink, and closes the sink whether it fails or not.
+    template <typename Func>
+    future<> with_upload_sink(object_name name, object_storage_attributes attributes, abort_source* as, Func func) {
+        // Aborted when func fails, so that close() drains the chunks in flight
+        // without committing what was uploaded as the whole object.
+        abort_source sink_as;
+        optimized_optional<abort_source::subscription> forward_abort;
+        if (as) {
+            forward_abort = as->subscribe([&sink_as] () noexcept { sink_as.request_abort(); });
+            if (as->abort_requested()) {
+                sink_as.request_abort();
+            }
+        }
+        auto sink = make_upload_sink(std::move(name), std::move(attributes), &sink_as);
+        std::exception_ptr ex;
+        try {
+            co_await func(sink);
+            co_await sink.flush();
+        } catch (...) {
+            ex = std::current_exception();
+            sink_as.request_abort();
+        }
+        try {
+            co_await sink.close();
+        } catch (...) {
+            if (!ex) {
+                ex = std::current_exception();
+            }
+        }
+        if (ex) {
+            std::rethrow_exception(ex);
+        }
+    }
+
     future<> put_object(object_name name, ::memory_data_sink_buffers bufs, object_storage_attributes attributes, abort_source* as) override {
         auto sink = _client->create_upload_sink(name.bucket(), name.object(), make_gcs_metadata(attributes), as);
         for (auto&& buf : bufs.buffers()) {
@@ -354,19 +388,7 @@ public:
 
         auto upload_one = [this, as, &up, &f](object_name name, uint64_t offset, uint64_t size) -> future<> {
             uint64_t pos = offset;
-            // Aborted when the piece fails, so that close() drains the chunks
-            // in flight without committing what was uploaded as the whole piece.
-            abort_source piece_as;
-            optimized_optional<abort_source::subscription> forward_abort;
-            if (as) {
-                forward_abort = as->subscribe([&piece_as] () noexcept { piece_as.request_abort(); });
-                if (as->abort_requested()) {
-                    piece_as.request_abort();
-                }
-            }
-            auto sink = make_upload_sink(std::move(name), object_storage_attributes{}, &piece_as);
-            std::exception_ptr ex;
-            try {
+            co_await with_upload_sink(std::move(name), object_storage_attributes{}, as, [&] (data_sink& sink) -> future<> {
                 while (size > 0) {
                     auto rem = std::min(size, size_t(64*1024));
                     if (pos - offset >= 8_MiB) {
@@ -384,21 +406,7 @@ public:
                     pos += n;
                     size -= n;
                 }
-                co_await sink.flush();
-            } catch (...) {
-                ex = std::current_exception();
-                piece_as.request_abort();
-            }
-            try {
-                co_await sink.close();
-            } catch (...) {
-                if (!ex) {
-                    ex = std::current_exception();
-                }
-            }
-            if (ex) {
-                std::rethrow_exception(ex);
-            }
+            });
         };
         constexpr size_t chunk_size = 8*1024*1024;
 
