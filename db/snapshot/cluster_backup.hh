@@ -68,8 +68,11 @@ backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_
 // references of its object-storage tables and its catalog rows. A backup of it stays.
 // Rejects the request with std::invalid_argument before starting the task when
 // the tag is unknown, or when a snapshot or a backup of it is in progress.
+// With `table`, a (keyspace, table) pair, it clears that table alone and the
+// snapshot keeps its other tables. Clearing the last table clears the snapshot.
 future<tasks::task_id>
-start_cluster_clear_snapshot(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name);
+start_cluster_clear_snapshot(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name,
+        std::optional<std::pair<sstring, sstring>> table = std::nullopt);
 
 struct backup_manifest_info {
     snapshot_table_entry table_info;
