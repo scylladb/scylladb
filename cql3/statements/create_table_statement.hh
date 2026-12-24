@@ -64,6 +64,14 @@ class create_table_statement : public schema_altering_statement {
     const ::shared_ptr<cf_prop_defs> _properties;
     const bool _if_not_exists;
     std::optional<table_id> _id;
+    // Each column's type as written in the statement and as prepared, to
+    // check when the statement runs that its user types did not change.
+    struct column_type {
+        ::shared_ptr<column_identifier> column;
+        ::shared_ptr<cql3_type::raw> raw;
+        data_type prepared;
+    };
+    std::vector<column_type> _column_types;
 public:
     create_table_statement(cf_name name,
                            ::shared_ptr<cf_prop_defs> properties,
@@ -82,6 +90,8 @@ public:
 
     virtual future<> grant_permissions_to_creator(const service::client_state&, service::group0_batch&) const override;
 
+    virtual bool depends_on_user_type(std::string_view ks_name, std::string_view type_name) const override;
+
     schema_ptr get_cf_meta_data(const data_dictionary::database) const;
 
     class raw_statement;
@@ -93,6 +103,8 @@ private:
     void apply_properties_to(schema_builder& builder, const data_dictionary::database) const;
 
     void validate_columns_for_keyspace(const data_dictionary::database db) const;
+
+    void validate_column_types(const data_dictionary::database db) const;
 
     void add_column_metadata_from_aliases(schema_builder& builder, std::vector<bytes> aliases, const std::vector<data_type>& types, column_kind kind) const;
 

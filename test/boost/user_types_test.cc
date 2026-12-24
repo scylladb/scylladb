@@ -22,6 +22,10 @@
 
 #include <fmt/ranges.h>
 #include "replica/database.hh"
+#include "cql3/query_processor.hh"
+#include "cql3/statements/prepared_statement.hh"
+#include "service/query_state.hh"
+#include "transport/messages/result_message.hh"
 
 BOOST_AUTO_TEST_SUITE(user_types_test)
 
@@ -718,6 +722,87 @@ SEASTAR_TEST_CASE(test_cql3_name_without_frozen) {
         const sstring list_type_name = seastar::format("list<{}>", frozen_type_name);
         const auto list_type_ptr = list_type_impl::get_instance(type_ptr->freeze(), false);
         BOOST_REQUIRE(list_type_ptr->cql3_type_name_without_frozen() == list_type_name);
+    });
+}
+
+// Prepares a CREATE TABLE with a column of type ks.ut, takes it from the
+// prepared cache the way the server does for a client's EXECUTE, runs
+// type_change, and only then runs the statement.
+static void execute_cached_create_table_after(cql_test_env& e, std::string_view type_change) {
+    e.execute_cql("CREATE TYPE ks.ut (a int)").get();
+    auto id = e.prepare("CREATE TABLE ks.t (pk int PRIMARY KEY, u frozen<ut>)").get();
+    auto prepared = e.local_qp().get_prepared(id);
+    auto statement = prepared->statement;
+
+    e.execute_cql(type_change).get();
+
+    service::query_state state(e.local_client_state(), empty_service_permit());
+    cql3::query_options options(cql3::query_options::DEFAULT);
+    auto msg = e.local_qp().execute_prepared_without_checking_exception_message(state, std::move(statement), options,
+            std::move(prepared), std::move(id), false).get();
+    cql_transport::messages::propagate_exception_as_future(std::move(msg)).get();
+}
+
+// ALTER TYPE removes the cached CREATE TABLE, and an EXECUTE that took it from
+// the cache before that asks the client to prepare it again, instead of
+// creating the table with the old type. Reproduces SCYLLADB-6583.
+SEASTAR_TEST_CASE(test_cached_create_table_after_type_altered) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        BOOST_REQUIRE_THROW(execute_cached_create_table_after(e, "ALTER TYPE ks.ut ADD b int"),
+                exceptions::prepared_query_not_found_exception);
+    });
+}
+
+// DROP TYPE removes the cached CREATE TABLE, and an EXECUTE that took it from
+// the cache before that asks the client to prepare it again, instead of
+// creating a table with a type that doesn't exist. Reproduces SCYLLADB-6583.
+SEASTAR_TEST_CASE(test_cached_create_table_after_type_dropped) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        BOOST_REQUIRE_THROW(execute_cached_create_table_after(e, "DROP TYPE ks.ut"),
+                exceptions::prepared_query_not_found_exception);
+    });
+}
+
+// Runs a statement prepared earlier, the way the server runs a statement sent
+// without preparing. Such a statement has no entry in the prepared cache for a
+// change to a user type to remove.
+static void execute_prepared_earlier(cql_test_env& e, std::unique_ptr<cql3::statements::prepared_statement> statement) {
+    service::query_state state(e.local_client_state(), empty_service_permit());
+    cql3::query_options options(cql3::query_options::DEFAULT);
+    auto msg = e.local_qp().execute_direct_statement_without_checking_exception_message(std::move(statement), state, options).get();
+    cql_transport::messages::propagate_exception_as_future(std::move(msg)).get();
+}
+
+// A CREATE TABLE prepared before ALTER TYPE changed the type of one of its
+// columns fails when it runs. Reproduces SCYLLADB-6583.
+SEASTAR_TEST_CASE(test_create_table_prepared_before_type_altered) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TYPE ks.ut (a int)").get();
+        auto create_table = e.local_qp().get_statement("CREATE TABLE ks.t (pk int PRIMARY KEY, u frozen<ut>)",
+                e.local_client_state(), e.test_dialect(), cql3::query_processor::prepared_for_driver::no);
+
+        e.execute_cql("ALTER TYPE ks.ut ADD b int").get();
+
+        BOOST_REQUIRE_EXCEPTION(execute_prepared_earlier(e, std::move(create_table)),
+                exceptions::invalid_request_exception,
+                exception_predicate::message_equals("The type of column u changed while the statement ran, run it again"));
+    });
+}
+
+// A CREATE TABLE prepared before DROP TYPE dropped the type of one of its
+// columns fails when it runs, instead of creating a table with a type that
+// doesn't exist. Reproduces SCYLLADB-6583.
+SEASTAR_TEST_CASE(test_create_table_prepared_before_type_dropped) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TYPE ks.ut (a int)").get();
+        auto create_table = e.local_qp().get_statement("CREATE TABLE ks.t (pk int PRIMARY KEY, u frozen<ut>)",
+                e.local_client_state(), e.test_dialect(), cql3::query_processor::prepared_for_driver::no);
+
+        e.execute_cql("DROP TYPE ks.ut").get();
+
+        BOOST_REQUIRE_EXCEPTION(execute_prepared_earlier(e, std::move(create_table)),
+                exceptions::invalid_request_exception,
+                exception_predicate::message_equals("Unknown type ks.ut"));
     });
 }
 

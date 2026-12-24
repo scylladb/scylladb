@@ -763,6 +763,10 @@ query_processor::do_execute_prepared(
         statements::prepared_statement::checked_weak_ptr prepared,
         cql3::prepared_cache_key_type cache_key,
         bool needs_authorization) {
+    // `prepared` is weak: taking the guard may have removed it from the cache.
+    if (guard && !prepared) {
+        return make_exception_future<::shared_ptr<result_message>>(exceptions::prepared_query_not_found_exception(cache_key.key()));
+    }
     if (needs_authorization) {
         return authorize_and_execute_prepared(query_state, std::move(statement), options, std::move(guard), std::move(prepared),
                 std::move(cache_key));
@@ -1366,6 +1370,7 @@ void query_processor::migration_subscriber::on_update_column_family(
 }
 
 void query_processor::migration_subscriber::on_update_user_type(const sstring& ks_name, const sstring& type_name) {
+    remove_statements_using_user_type(ks_name, type_name);
 }
 
 void query_processor::migration_subscriber::on_update_function(const sstring& ks_name, const sstring& function_name) {
@@ -1391,6 +1396,7 @@ void query_processor::migration_subscriber::on_drop_column_family(const sstring&
 }
 
 void query_processor::migration_subscriber::on_drop_user_type(const sstring& ks_name, const sstring& type_name) {
+    remove_statements_using_user_type(ks_name, type_name);
 }
 
 void query_processor::migration_subscriber::on_drop_function(const sstring& ks_name, const sstring& function_name) {
@@ -1410,6 +1416,12 @@ void query_processor::migration_subscriber::remove_invalid_prepared_statements(
         std::optional<sstring> cf_name) {
     _qp->_prepared_cache.remove_if([&] (::shared_ptr<cql_statement> stmt) {
         return this->should_invalidate(ks_name, cf_name, stmt);
+    });
+}
+
+void query_processor::migration_subscriber::remove_statements_using_user_type(const sstring& ks_name, const sstring& type_name) {
+    _qp->_prepared_cache.remove_if([&] (::shared_ptr<cql_statement> stmt) {
+        return stmt->depends_on_user_type(ks_name, type_name);
     });
 }
 

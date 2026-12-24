@@ -90,6 +90,9 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
     auto db = qp.db();
     _properties->validate(db, keyspace(), _properties->make_schema_extensions(db.extensions()));
     validate_columns_for_keyspace(db);
+    // A statement sent without preparing was prepared before the guard was
+    // taken, and a user type of its columns may have changed since.
+    validate_column_types(db);
 
     if (auto warning = check_deprecated_compaction_strategy(_properties->get_compaction_strategy_class(),
                 qp.db().get_config().allow_deprecated_size_tiered_compaction_strategy())) {
@@ -214,6 +217,17 @@ void create_table_statement::validate_columns_for_keyspace(const data_dictionary
     }
 }
 
+void create_table_statement::validate_column_types(const data_dictionary::database db) const {
+    for (const auto& [column, raw, prepared] : _column_types) {
+        // The lookup fails if a user type was dropped. Types are interned, so
+        // a type that did not change is the same object.
+        const data_type current = raw->prepare(db, keyspace()).get_type();
+        if (current != prepared) {
+            throw exceptions::invalid_request_exception(format("The type of column {} changed while the statement ran, run it again", column->text()));
+        }
+    }
+}
+
 std::unique_ptr<prepared_statement>
 create_table_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
     // Cannot happen; create_table_statement is never instantiated as a raw statement
@@ -232,6 +246,17 @@ future<> create_table_statement::grant_permissions_to_creator(const service::cli
     } catch (const auth::unsupported_authorization_operation&) {
         // Nothing.
     }
+}
+
+bool create_table_statement::depends_on_user_type(std::string_view ks_name, std::string_view type_name) const {
+    const sstring ks(ks_name);
+    const bytes name = to_bytes(type_name);
+    auto uses_type = [&] (const data_type& type) {
+        return type->references_user_type(ks, name);
+    };
+    return std::ranges::any_of(_partition_key_types, uses_type)
+            || std::ranges::any_of(_clustering_key_types, uses_type)
+            || std::ranges::any_of(_columns | std::views::values, uses_type);
 }
 
 create_table_statement::raw_statement::raw_statement(cf_name name, bool if_not_exists)
@@ -288,6 +313,7 @@ std::unique_ptr<prepared_statement> create_table_statement::raw_statement::prepa
     for (auto&& entry : _definitions) {
         ::shared_ptr<column_identifier> id = entry.first;
         cql3_type pt = entry.second->prepare(db, keyspace());
+        stmt->_column_types.push_back({id, entry.second, pt.get_type()});
 
         if (has_default_ttl && pt.is_counter()) {
             throw exceptions::invalid_request_exception("Cannot set default_time_to_live on a table with counters");

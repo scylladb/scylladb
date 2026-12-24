@@ -187,3 +187,16 @@ def test_udf_overload(cql, test_keyspace, has_java_udf):
         finally:
             for arg in ['int', 'text', 'ascii']:
                 cql.execute(f'DROP FUNCTION IF EXISTS {fun}({arg})')
+
+# A prepared CREATE FUNCTION can run again after a user type it takes was
+# dropped. It must then fail with InvalidRequest, as an unprepared CREATE
+# FUNCTION does, and not create a function with a type that doesn't exist.
+# Reproduces SCYLLADB-6583.
+def test_prepared_create_function_after_type_dropped(cql, test_keyspace, scylla_only):
+    fun = f"{test_keyspace}.{unique_name()}"
+    with new_type(cql, test_keyspace, "(a int)") as typ:
+        create_function = cql.prepare(f"CREATE FUNCTION {fun}(u {typ}) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 1'")
+        cql.execute(create_function)
+        cql.execute(f"DROP FUNCTION {fun}")
+    with pytest.raises(InvalidRequest, match=f"Unknown type {typ}"):
+        cql.execute(create_function)
