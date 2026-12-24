@@ -13,12 +13,23 @@ import time
 from cassandra.cluster import ConsistencyLevel  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace
+from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts, execute_with_tracing
 
 
 logger = logging.getLogger(__name__)
+
+
+class CacheNodes(EmptyCluster):
+    """Three nodes, on racks of their own, that tests of the module share."""
+    scope = "module"
+    cmdline_options = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0", "--logger-log-level", "debug_error_injection=trace"]
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(3, auto_rack_dc="dc1")
 
 
 async def run_test_cache_tombstone_gc(manager: ScyllaClusterManager, statement_pairs: list[tuple[str]]):
@@ -37,9 +48,7 @@ async def run_test_cache_tombstone_gc(manager: ScyllaClusterManager, statement_p
     5. Do another read round. This will use the existing entry in the cache.
        Check that the cache read didn't drop the tombstone! #23252
     """
-    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0", "--logger-log-level", "debug_error_injection=trace"]
-
-    nodes = await manager.servers_add(3, cmdline=cmdline, auto_rack_dc="dc1")
+    nodes = sorted(await manager.running_servers(), key=lambda server: server.rack)
 
     node1, node2, node3 = nodes
 
@@ -102,30 +111,35 @@ async def run_test_cache_tombstone_gc(manager: ScyllaClusterManager, statement_p
         check_data(host3, [])
 
 
+@use_cluster(CacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cache_tombstone_gc_partition_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 100, 999)", "DELETE FROM {ks}.tbl WHERE pk = 0")])
 
 
+@use_cluster(CacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cache_tombstone_gc_row_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 100, 999)", "DELETE FROM {ks}.tbl WHERE pk = 0 AND ck = 100")])
 
 
+@use_cluster(CacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cache_tombstone_gc_range_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 100, 999)", "DELETE FROM {ks}.tbl WHERE pk = 0 AND ck > 0 AND ck < 1000")])
 
 
+@use_cluster(CacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cache_tombstone_gc_cell_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("UPDATE {ks}.tbl SET v = 999 WHERE pk = 0 AND ck = 100", "DELETE v FROM {ks}.tbl WHERE pk = 0 AND ck = 100")])
 
 
+@use_cluster(CacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cache_tombstone_gc_cell_tombstone_and_row_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
@@ -193,17 +207,20 @@ TBL_SCHEMA = ("     WITH speculative_retry = 'NONE'"
 # repair_hints_batchlog_flush_cache_time_in_ms (60s by default): within that window repair skips the
 # flush and reports the cached time, which in a test this short predates the DELETE. Disable the
 # cache so every repair flushes and reports the time it did so.
-NODE_CMDLINE = ["--enable-commitlog", "0",
-                "--repair-hints-batchlog-flush-cache-time-in-ms", "0"]
+#
 # Strongly consistent tables refuse to start without the commitlog, so run without
 # experimental features.
-NODE_CONFIG = {'experimental_features': []}
+class MajorCompactionNodes(CacheNodes):
+    cmdline_options = ["--enable-commitlog", "0",
+                       "--repair-hints-batchlog-flush-cache-time-in-ms", "0"]
+    config_options = EmptyCluster.config_options | {'experimental_features': []}
 
 
 KS_SCHEMA = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}"
              " AND tablets = {'enabled': false}")
 
 
+@use_cluster(MajorCompactionNodes)
 async def test_major_compaction_without_flush_keeps_tombstone_over_memtable_row(manager: ScyllaClusterManager):
     """A major compaction that did not flush must keep consulting the memtables.
 
@@ -213,7 +230,7 @@ async def test_major_compaction_without_flush_keeps_tombstone_over_memtable_row(
     merge: the memtable still holds a live row older than the tombstone, and collecting the
     tombstone would bring that row back as soon as the memtable is flushed.
     """
-    nodes = await manager.servers_add(3, cmdline=NODE_CMDLINE, config=NODE_CONFIG, auto_rack_dc="dc1")
+    nodes = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
 
@@ -238,6 +255,7 @@ async def test_major_compaction_without_flush_keeps_tombstone_over_memtable_row(
             assert list(res) == [], f"row was resurrected on {host.address}"
 
 
+@use_cluster(MajorCompactionNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_major_compaction_with_flush_collects_tombstone_over_later_memtable_row(manager: ScyllaClusterManager):
     """A major compaction that flushed may collect the tombstone, even with an older row in the memtable.
@@ -254,7 +272,7 @@ async def test_major_compaction_with_flush_collects_tombstone_over_later_memtabl
     deliberate consequence of the narrowing, not a regression; what is asserted is that the
     tombstone was collected at all, which without the narrowing it would not be.
     """
-    nodes = await manager.servers_add(3, cmdline=NODE_CMDLINE, config=NODE_CONFIG, auto_rack_dc="dc1")
+    nodes = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
 
@@ -276,12 +294,15 @@ async def test_major_compaction_with_flush_collects_tombstone_over_later_memtabl
         for node in nodes:
             await manager.api.message_injection(node.ip_addr, "major_compaction_wait")
         await asyncio.gather(*compactions)
+        for node in nodes:
+            await manager.api.disable_injection(node.ip_addr, "major_compaction_wait")
 
         for host in hosts:
             assert not sstable_fragments(cql, ks, host), \
                     f"tombstone was not collected on {host.address} by a major compaction that flushed"
 
 
+@use_cluster(MajorCompactionNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_major_compaction_with_flush_keeps_tombstone_made_gc_eligible_after_flush(manager: ScyllaClusterManager):
     """A repair completing mid-major must not let the major collect a tombstone over a memtable row.
@@ -292,7 +313,7 @@ async def test_major_compaction_with_flush_keeps_tombstone_made_gc_eligible_afte
     can have arrived after the flush, sitting in a memtable. So the major works with the gc state
     from before its flush, under which the tombstone here is not yet GC-eligible.
     """
-    nodes = await manager.servers_add(3, cmdline=NODE_CMDLINE, config=NODE_CONFIG, auto_rack_dc="dc1")
+    nodes = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
 
@@ -325,6 +346,8 @@ async def test_major_compaction_with_flush_keeps_tombstone_made_gc_eligible_afte
         for node in nodes:
             await manager.api.message_injection(node.ip_addr, "major_compaction_wait")
         await asyncio.gather(*compactions)
+        for node in nodes:
+            await manager.api.disable_injection(node.ip_addr, "major_compaction_wait")
 
         for host in hosts:
             assert sstable_fragments(cql, ks, host), \
