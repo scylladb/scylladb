@@ -20,3 +20,8 @@ test/cluster/test_internode_compression.py,test/core/test_internode_compression.
 test/cluster/test_prometheus_metrics.py,test/core/test_prometheus_metrics.py
 test/cluster/test_rpc_compression.py,test/core/test_rpc_compression.py
 test/cluster/test_tls.py,test/core/test_tls.py
+test/cluster/tasks/__init__.py,test/tasks/__init__.py
+test/cluster/tasks/task_manager_client.py,test/tasks/task_manager_client.py
+test/cluster/tasks/task_manager_types.py,test/tasks/task_manager_types.py
+test/cluster/tasks/test_node_ops_tasks.py,test/tasks/test_node_ops_tasks.py
+test/cluster/tasks/test_tablet_tasks.py,test/tasks/test_tablet_tasks.py

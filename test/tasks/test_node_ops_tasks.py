@@ -6,12 +6,13 @@
 
 from functools import partial
 from typing import Optional
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import IPAddress, ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import InjectionHandler, inject_error_one_shot
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.util import wait_for
-from test.cluster.tasks.task_manager_client import TaskManagerClient
+from test.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import new_test_keyspace
 
 import asyncio
@@ -19,8 +20,11 @@ import logging
 import pytest
 import time
 
-from test.cluster.tasks.task_manager_types import TaskID, TaskStats, TaskStatus
-from test.cluster.tasks import extra_scylla_cmdline_options as cmdline
+from test.tasks.task_manager_types import TaskID, TaskStats, TaskStatus
+from test.tasks import extra_scylla_cmdline_options as cmdline
+
+pytestmark = use_cluster(EmptyCluster)
+
 logger = logging.getLogger(__name__)
 
 async def get_status_allow_peer_connection_failure(tm: TaskManagerClient, node_ip: IPAddress, task_id: TaskID) -> Optional[TaskStatus]:

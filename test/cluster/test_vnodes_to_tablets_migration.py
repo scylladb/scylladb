@@ -33,7 +33,7 @@ from test.pylib.scylla_cluster import ReplaceConfig, ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected
-from test.cluster.tasks.task_manager_client import TaskManagerClient
+from test.tasks.task_manager_client import TaskManagerClient
 from test.cluster.object_store.test_backup import topo, create_cluster, take_snapshot, do_backup, \
     do_restore_server, run_cluster_backup
 

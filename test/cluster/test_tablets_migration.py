@@ -13,7 +13,7 @@ from test.pylib.skip_types import skip_env
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_info
 from test.pylib.repair import create_table_insert_data_for_repair
 from test.pylib.util import start_writes, scale_timeout_by_mode
-from test.cluster.tasks.task_manager_client import TaskManagerClient
+from test.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import (
     wait_for_cql_and_get_hosts, new_test_keyspace, reconnect_driver, wait_for,
     wait_for_no_pending_topology_transition, get_topology_coordinator,

@@ -7,7 +7,7 @@
 """
 Deterministic reproducer for the SCYLLADB-2531 unlinked-sstable abort
 originally observed in test_tablet_repair_wait
-(test/cluster/tasks/test_tablet_tasks.py).
+(test/tasks/test_tablet_tasks.py).
 
 This isolates the split-bypass-vs-repair race exposed by that test.
 The abort fires inside the split bypass path after the captured

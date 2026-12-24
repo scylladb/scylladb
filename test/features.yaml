@@ -329,7 +329,7 @@ schema:
   - cqlpy/cassandra_tests/schema/*
 
 tasks:
-  - cluster/tasks/*
+  - tasks/*
 
 tools:
   - cluster/test_nodetool.py

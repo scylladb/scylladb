@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from test.cluster.tasks.task_manager_client import TaskManagerClient
+from test.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import get_coordinator_host, new_test_keyspace, create_new_test_keyspace, ensure_group0_leader_on
 from test.pylib.internal_types import ServerInfo, IPAddress
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager

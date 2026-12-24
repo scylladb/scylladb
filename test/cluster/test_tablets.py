@@ -10,7 +10,7 @@ from cassandra.cluster import NoHostAvailable
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
 from cassandra.query import SimpleStatement, ConsistencyLevel
 from test.cluster.cluster_specs import EmptyCluster, SharedTwoRacks, use_cluster
-from test.cluster.tasks.task_manager_client import TaskManagerClient
+from test.tasks.task_manager_client import TaskManagerClient
 from test.cluster.test_tablets2 import safe_rolling_restart
 from test.pylib.internal_types import ServerInfo, ServerUpState
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager

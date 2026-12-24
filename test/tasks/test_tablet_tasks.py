@@ -16,14 +16,16 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import create_table_for_repair, create_table_insert_data_for_repair, get_tablet_task_id
 from test.pylib.rest_client import read_barrier
 from test.pylib.tablets import get_all_tablet_replicas
-from test.cluster.cluster_specs import RepairNodes, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, RepairNodes, use_cluster
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, get_topology_coordinator
 from test.cluster.test_incremental_repair import trigger_tablet_merge
 from test.cluster.test_tablets2 import inject_error_on
 from test.cluster.test_tablet_repair_scheduler import AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS, config_auto_repair
-from test.cluster.tasks.task_manager_client import TaskManagerClient
-from test.cluster.tasks.task_manager_types import TaskStatus, TaskStats
-from test.cluster.tasks import extra_scylla_cmdline_options
+from test.tasks.task_manager_client import TaskManagerClient
+from test.tasks.task_manager_types import TaskStatus, TaskStats
+from test.tasks import extra_scylla_cmdline_options
+
+pytestmark = use_cluster(EmptyCluster)
 
 async def enable_injection(manager: ScyllaClusterManager, servers: list[ServerInfo], injection: str, parameters: Optional[dict[str, Any]] = None):
     for server in servers:

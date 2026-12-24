@@ -5,7 +5,7 @@
 #
 from time import time
 
-from test.cluster.tasks.task_manager_types import TaskID, TaskStats, TaskStatus, State
+from test.tasks.task_manager_types import TaskID, TaskStats, TaskStatus, State
 from test.pylib.internal_types import IPAddress
 from test.pylib.rest_client import ScyllaRESTAPIClient
 

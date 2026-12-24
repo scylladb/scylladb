@@ -12,7 +12,7 @@ from test.pylib.rest_client import inject_error_one_shot, read_barrier
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.cluster.cluster_specs import EmptyCluster, RepairNodes, use_cluster
 from test.cluster.util import create_new_test_keyspace
-from test.cluster.tasks.task_manager_client import TaskManagerClient
+from test.tasks.task_manager_client import TaskManagerClient
 
 from cassandra.cluster import Session as CassandraSession
 from cassandra.query import SimpleStatement, ConsistencyLevel
