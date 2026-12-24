@@ -9,4 +9,4 @@ import pytest
 
 from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 
-pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection")]
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]

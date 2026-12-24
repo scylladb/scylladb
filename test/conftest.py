@@ -33,6 +33,10 @@ if TEST_RUNNER == "runpy":
     @pytest.fixture(scope="session")
     def scylla_cluster() -> None:
         return None
+
+    # The run scripts test a server that they started or that somebody else did.  The C++ tests
+    # don't use one, and their collector needs test.pylib.runner.
+    collect_ignore_glob = ["*_test.cc"]
 else:
     pytest_plugins += ["test.pylib.runner", "test.cluster.fixtures", "test.cql.fixtures"]
 

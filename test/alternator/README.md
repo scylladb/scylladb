@@ -11,7 +11,7 @@ Both pytest and boto3 are easily available on Linux distributions, or via
 "pip install".
 
 To run all tests against an already-running installation of Alternator
-listening on http://localhost:8000, just run `pytest` in this directory.
+listening on http://localhost:8000, run `pytest -m alternator_api` in this directory.
 The `--url` option can be used to specify a different address where Alternator
 is listening. Use the `--aws` option to run tests against AWS DynamoDB.
 
@@ -26,7 +26,8 @@ much faster.
 `build/*/scylla` - but this choice of Scylla executable can be overridden with
 the `SCYLLA` environment variable.
 
-By default, `pytest` or `test/alternator/run` run all Alternator tests.
+By default, `test/alternator/run` runs all the tests in this directory which
+have the `alternator_api` marker.
 You can pass different options to control which tests run:
 
 * To run all tests in a single file, do `pytest` (or `run`) `test_gsi.py`.

@@ -334,8 +334,12 @@ test writers don't need to create or cleanup connections or keyspaces.
 `test.py` will also keep track of the used server(s) and will shut
 down the server when all tests  using it end.
 
-Note that some suites have a convenience helper script called `run`. Find
-more information about it in [test/cqlpy](../../test/cqlpy/README.md) and [test/alternator](../../test/alternator/README.md).
+The tests that need nothing but a connection to one server can also run
+against other servers. `test/cqlpy/run` runs those that have the
+`cql_api` marker on a local build or an old release of Scylla, and
+`test/cqlpy/run-cassandra` on Cassandra. `test/alternator/run` runs those
+that have the `alternator_api` marker on Scylla or on AWS. Find more
+information about the scripts in [test/cqlpy](../../test/cqlpy/README.md) and [test/alternator](../../test/alternator/README.md).
 
 All tests in pytest suites consist of test-cases -- top-level functions
 starting with test_ -- and thus support the `path/to/test_file.py::casename`

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import argparse
 import glob
 import sys
 import time
@@ -617,37 +618,51 @@ def run_vector_store(ip):
     return run_with_temporary_dir(run_vector_store_cmd)
 
 
-def _has_marker_expression(pytest_args: list[str]) -> bool:
-    """Return True when *pytest_args* already defines a pytest marker expression."""
-    for i, arg in enumerate(pytest_args):
-        if arg == "-m":
-            return i + 1 < len(pytest_args)
-        if arg.startswith("-m="):
-            return True
-    return False
-
-
-def _prepare_pytest_args(pytest_args: list[str]) -> list[str]:
+def _prepare_pytest_args(pytest_args: list[str], marker: str | None) -> list[str]:
     """Prepare pytest arguments for runpy wrappers.
 
     By default, runpy wrappers skip tests marked ``tier2`` to keep
-    local and per-PR runs focused and fast.
+    local and per-PR runs focused and fast.  An ``-m`` expression among
+    the arguments replaces this default.
 
-    Marker policy:
-    * if no marker expression is provided, add ``-m 'not tier2'``;
-    * if marker expression is provided, keep it unchanged.
+    If `marker` is given, only the tests which have it are selected, whatever
+    the expression is.  It becomes a part of the expression, because pytest
+    ignores all the ``-m`` options but the last one.
     """
-    prepared_args = list(pytest_args)
-    if _has_marker_expression(prepared_args):
-        return prepared_args
-    return ["-m", "not tier2"] + prepared_args
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument('-m', default='not tier2')
+    args, other_args = parser.parse_known_args(pytest_args)
+    if marker:
+        args.m = f'({args.m}) and {marker}' if args.m else marker
+    return ['-m', args.m] + other_args
 
-def run_pytest(pytest_dir, additional_parameters):
+# The directory of all the tests. test/cqlpy/run and test/cqlpy/run-cassandra
+# run pytest in it, because the tests that they run are in many directories
+# under it.
+test_path = os.path.join(source_path, 'test')
+
+# The files and directories under test/ which ask for the given marker, in
+# their pytestmark or that of a conftest.py. When the user doesn't name any
+# test, pytest collects only these: importing all the tests takes longer, and
+# some need Python packages that only test.py installs.
+def _paths_with_marker(marker):
+    for path in sorted(glob.glob('**/*.py', root_dir=test_path, recursive=True)):
+        directory, name = os.path.split(path)
+        if name == 'conftest.py' or name.startswith('test_') or name.endswith('_test.py'):
+            with open(os.path.join(test_path, path), encoding='utf-8') as f:
+                if f'pytest.mark.{marker}' in f.read():
+                    yield directory if name == 'conftest.py' else path
+
+# Run pytest in the directory pytest_dir, on the tests which have the given
+# marker, or on all of them if it is None.
+def run_pytest(pytest_dir, additional_parameters, marker=None):
     global run_with_temporary_dir_pids
     global run_pytest_pids
     sys.stdout.flush()
     sys.stderr.flush()
-    additional_parameters = _prepare_pytest_args(additional_parameters)
+    additional_parameters = _prepare_pytest_args(additional_parameters, marker)
+    if marker and pytest_dir == test_path:
+        additional_parameters = ['-o', 'testpaths=' + ' '.join(_paths_with_marker(marker))] + additional_parameters
     parent_pid = os.getpid()
     pid = os.fork()
     if pid == 0:
