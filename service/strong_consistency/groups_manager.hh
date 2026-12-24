@@ -272,7 +272,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // its raft::server behind the previous control operation, unless the server is started or
     // starting already and not being deleted.
     const raft_group_state& update_raft_group(locator::global_tablet_id tablet, raft::group_id group_id,
-        std::vector<raft::server_id> priority_members, const locator::token_metadata_ptr& tm,
+        std::vector<raft::server_id> priority_members, locator::token_metadata_ptr tm,
         lw_shared_ptr<replica::table> table);
 
     // Waits until a just started server knows a leader, so that it is ready to serve

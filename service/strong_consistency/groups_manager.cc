@@ -1268,7 +1268,7 @@ future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raf
 }
 
 const groups_manager::raft_group_state& groups_manager::update_raft_group(global_tablet_id tablet, raft::group_id id,
-        std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, lw_shared_ptr<replica::table> table) {
+        std::vector<raft::server_id> priority_members, token_metadata_ptr tm, lw_shared_ptr<replica::table> table) {
     auto& state = _raft_groups[id];
     state.has_tablet = true;
     // A server which is not started yet gets the priority members on its start.
@@ -1290,7 +1290,9 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     if (auto node = _recovered_logs.extract(id)) {
         recovered = std::move(node.mapped());
     }
-    chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
+    // The lambda must not hold tm while it waits for the first leader, because topology barriers
+    // wait until that token metadata version is not in use. So it moves tm into start_raft_group().
+    chain_control_op(state, id, [this, &state, tablet, id, tm = std::move(tm), range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
             recovered = std::move(recovered)] () mutable -> future<> {
