@@ -15,6 +15,7 @@ from cassandra.protocol import InvalidRequest  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import SharedTwoRacks, use_cluster
 from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_server import ScyllaVersionDescription
@@ -48,8 +49,9 @@ async def fill(cql, table, rows):
         await cql.run_async(insert, [p, v])
 
 
+@use_cluster(SharedTwoRacks)
 async def test_resumed_page_keeps_its_plan_on_another_coordinator(manager: ScyllaClusterManager) -> None:
-    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
 
@@ -70,7 +72,7 @@ async def test_resumed_page_keeps_its_plan_on_another_coordinator(manager: Scyll
         logger.info("first page: %d rows, base table scanned, coordinator %s", len(got), hosts[0])
 
         await cql.run_async(f"CREATE INDEX idx ON {table}(v)")
-        await wait_for_view(cql, "idx_index", len(servers))
+        await wait_for_view(cql, "idx_index", len(servers), ks=ks)
         await wait_until_index_visible(cql, hosts, ks, "idx", present=True)
         logger.info("an index that could serve this query now exists on every node")
 
@@ -85,8 +87,9 @@ async def test_resumed_page_keeps_its_plan_on_another_coordinator(manager: Scyll
         assert expected == sorted(row.p for row in got)
 
 
+@use_cluster(SharedTwoRacks)
 async def test_resuming_a_dropped_index_is_refused_on_another_coordinator(manager: ScyllaClusterManager) -> None:
-    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
 
@@ -95,7 +98,7 @@ async def test_resuming_a_dropped_index_is_refused_on_another_coordinator(manage
         await cql.run_async(f"CREATE TABLE {table} (p int PRIMARY KEY, v int)")
         await fill(cql, table, [(i, 17) for i in range(40)])
         await cql.run_async(f"CREATE INDEX idx ON {table}(v)")
-        await wait_for_view(cql, "idx_index", len(servers))
+        await wait_for_view(cql, "idx_index", len(servers), ks=ks)
         await wait_until_index_visible(cql, hosts, ks, "idx", present=True)
 
         # ALLOW FILTERING, so a node that re-planned rather than keeping the
