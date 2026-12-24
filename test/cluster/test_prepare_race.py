@@ -7,14 +7,16 @@
 import asyncio
 import pytest
 
+from test.cluster.cluster_specs import SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace, new_test_table
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error_one_shot
 
 
+@use_cluster(SharedOneNode)
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
 async def test_prepare_fails_if_cached_statement_is_invalidated_mid_prepare(manager: ScyllaClusterManager):
-    server = await manager.server_add()
+    [server] = await manager.running_servers()
     cql = manager.get_cql()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1};") as ks:
         async with new_test_table(manager, ks, "pk int PRIMARY KEY") as table:
@@ -58,3 +60,4 @@ async def test_prepare_fails_if_cached_statement_is_invalidated_mid_prepare(mana
             retried_rows = execute_done.pop().result()
             retried_row = retried_rows.one()
             assert retried_row is not None and retried_row.pk == 8
+            await manager.api.disable_injection(server.ip_addr, "query_processor_prepare_wait_after_cache_get")
