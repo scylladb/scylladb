@@ -28,6 +28,7 @@
 #include "sstables/storage.hh"
 #include "gms/inet_address.hh"
 #include "gms/feature_service.hh"
+#include "gms/gossiper.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "streaming/stream_reason.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
@@ -874,6 +875,17 @@ sstables_loader::sstables_loader(sharded<replica::database>& db,
             });
         });
     });
+    ser::sstables_loader_rpc_verbs::register_load_snapshot_manifests(&_messaging, [this] (sstring keyspace, sstring table, sstring snapshot_name,
+            sstring datacenter, sstring endpoint, sstring bucket, sstring prefix, utils::chunked_vector<sstring> manifests) {
+        llog.info("Loading manifests of snapshot {} for {}.{} from {}:{}/{}", snapshot_name, keyspace, table, endpoint, bucket, prefix);
+        db::snapshot_dc_location location{
+            .endpoint = std::move(endpoint),
+            .bucket = std::move(bucket),
+            .prefix = std::move(prefix),
+        };
+        return populate_snapshot_sstables_from_manifests(_storage_manager, _sys_dist_ks, std::move(keyspace), std::move(table), std::move(location),
+                std::move(snapshot_name), std::move(datacenter), std::move(manifests));
+    });
 }
 
 future<> sstables_loader::stop() {
@@ -1329,6 +1341,37 @@ future<manifest_summary> populate_snapshot_sstables_from_manifests(sstables::sto
     };
 }
 
+future<manifest_summary> sstables_loader::load_snapshot_manifests(sstring keyspace, sstring table, sstring snap_name, sstring dc, tablet_restore_location location) {
+    std::optional<locator::host_id> host;
+    {
+        const auto& topo = _db.local().get_token_metadata().get_topology();
+        if (dc == topo.get_datacenter() || !_db.local().features().load_snapshot_manifests) {
+            co_return co_await populate_snapshot_sstables_from_manifests(_storage_manager, _sys_dist_ks, std::move(keyspace), std::move(table),
+                    std::move(location.location), std::move(snap_name), std::move(dc), std::move(location.manifests));
+        }
+        const auto& dc_nodes = topo.get_datacenter_nodes();
+        if (auto it = dc_nodes.find(dc); it != dc_nodes.end()) {
+            for (const locator::node& node : it->second) {
+                if (node.is_member() && _ss.local().gossiper().is_alive(node.host_id())) {
+                    host = node.host_id();
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!host) {
+        throw std::runtime_error(fmt::format("No live node in datacenter {} to load the manifests of snapshot {} from {}", dc, snap_name, location.location));
+    }
+    try {
+        co_return co_await ser::sstables_loader_rpc_verbs::send_load_snapshot_manifests(&_messaging, *host, keyspace, table, snap_name, dc,
+                location.location.endpoint, location.location.bucket, location.location.prefix, location.manifests);
+    } catch (...) {
+        throw std::runtime_error(fmt::format("Node {} of datacenter {} failed to load the manifests of snapshot {}: {}",
+                *host, dc, snap_name, std::current_exception()));
+    }
+}
+
 static constexpr auto restore_tablets_task_type = "restore_tablets";
 
 class tablet_restore_progress {
@@ -1498,7 +1541,7 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
     std::vector<db::snapshot_remote_location_entry> remote_locations;
 
     for (auto& [dc, loc] : locations) {
-        auto loc_summary = co_await populate_snapshot_sstables_from_manifests(_storage_manager, _sys_dist_ks, keyspace, table, loc.location, snap_name, dc, std::move(loc.manifests));
+        auto loc_summary = co_await load_snapshot_manifests(keyspace, table, snap_name, dc, loc);
         if (summary.tablet_count == 0) {
             summary.tablet_count = loc_summary.tablet_count;
         } else if (summary.tablet_count != loc_summary.tablet_count) {
