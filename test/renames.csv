@@ -12,3 +12,11 @@ test/cluster/test_cluster_features.py,test/upgrade/test_cluster_features.py
 test/cluster/test_deprecating_cluster_features.py,test/upgrade/test_deprecating_cluster_features.py
 test/cluster/test_raft_cluster_features.py,test/upgrade/test_raft_cluster_features.py
 test/cluster/test_sstable_compression_dictionaries_upgrade.py,test/upgrade/test_sstable_compression_dictionaries_upgrade.py
+test/cluster/test_cluster_config.py,test/core/test_cluster_config.py
+test/cluster/test_config.py,test/core/test_config.py
+test/cluster/test_config_live_updates.py,test/core/test_config_live_updates.py
+test/cluster/test_failure_reason_map.py,test/core/test_failure_reason_map.py
+test/cluster/test_internode_compression.py,test/core/test_internode_compression.py
+test/cluster/test_prometheus_metrics.py,test/core/test_prometheus_metrics.py
+test/cluster/test_rpc_compression.py,test/core/test_rpc_compression.py
+test/cluster/test_tls.py,test/core/test_tls.py

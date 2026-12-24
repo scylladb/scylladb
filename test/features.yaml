@@ -357,13 +357,7 @@ core:
   - boost/*
   - cluster/dtest/error_example_test.py
   - cluster/dtest/set_smp_test.py
-  - cluster/test_cluster_config.py
-  - cluster/test_config*
-  - cluster/test_failure_reason_map.py
-  - cluster/test_internode_compression.py
-  - cluster/test_prometheus_metrics.py
-  - cluster/test_rpc_compression.py
-  - cluster/test_tls.py
+  - core/*
   - lib/*
   - manual/*
   - mixed/*

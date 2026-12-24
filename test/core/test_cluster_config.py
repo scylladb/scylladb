@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException  # type: ignore # pylint: disable=no-name-in-module
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import reconnect_driver, wait_for_config_map_value, wait_for_config_map_value_on_hosts, \
     CLUSTER_CONFIGS_QUERY, KEYSPACE_CONFIGS_QUERY, TABLE_CONFIGS_QUERY
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -17,6 +18,8 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_server import EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS, ScyllaVersionDescription, \
     get_current_version_description
 from test.pylib.util import wait_for, wait_for_feature
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

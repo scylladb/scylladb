@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 import pytest
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.util import wait_for
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 async def test_config_live_updates(manager):

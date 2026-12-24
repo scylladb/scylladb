@@ -9,9 +9,12 @@ import sys
 import threading
 import time
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import wait_for
+
+pytestmark = use_cluster(EmptyCluster)
 
 async def wait_for_config(manager, server, config_name, value):
     async def config_value_equal():

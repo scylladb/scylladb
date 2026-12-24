@@ -8,7 +8,10 @@ import aiohttp
 import logging
 import pytest
 
-from test.cluster.test_config import wait_for_config
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+from test.core.test_config import wait_for_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 # Default Prometheus metrics port
 PROMETHEUS_PORT = 9180

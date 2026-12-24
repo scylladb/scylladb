@@ -6,6 +6,7 @@
 """
 Test RPC compression
 """
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import ServerInfo
 from test.pylib.rest_client import ScyllaMetrics
 from test.pylib.util import wait_for_cql_and_get_hosts, unique_name
@@ -22,6 +23,8 @@ from cassandra.query import SimpleStatement
 import contextlib
 import typing
 import functools
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

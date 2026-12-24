@@ -20,7 +20,7 @@ from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.pylib.object_storage import format_tuples, keyspace_options
 from test.cqlpy.rest_api import scylla_inject_error
 from test.cluster.test_alternator import alternator_config, get_alternator, unique_table_name
-from test.cluster.test_config import wait_for_config
+from test.core.test_config import wait_for_config
 from test.cluster.util import new_test_keyspace, wait_for_token_ring_and_group0_consistency
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.util import wait_for, unique_name
