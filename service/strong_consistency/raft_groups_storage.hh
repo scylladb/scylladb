@@ -11,12 +11,12 @@
 #include "mutation/timestamp.hh"
 #include "mutation/mutation.hh"
 #include "utils/UUID.hh"
-#include "utils/chunked_vector.hh"
 
 #include <optional>
 #include <vector>
 #include <deque>
 #include <functional>
+#include <unordered_map>
 
 #include <seastar/core/future.hh>
 
@@ -41,18 +41,6 @@ class database;
 
 namespace service::strong_consistency {
 
-// The last truncate a group's state machine applied, as recorded in system.raft_groups.
-// A default-constructed record means the group has never been truncated.
-struct truncate_record {
-    // The id of the topology request which issued the truncate, null if none did. A retried
-    // request can put a second truncate entry in the log; the id lets the state machine apply
-    // it as a no-op.
-    utils::UUID last_truncate_request_id;
-    // The log index of the truncate entry. It tells the entry itself, applied a second
-    // time after a restart, from a retry of its request at another index.
-    raft::index_t truncate_index = raft::index_t(0);
-};
-
 // The write timestamp for a cell or a tombstone of a system.raft_groups row.
 //
 // A group's row is written by the one shard that hosts the group: by CQL (bootstrap,
@@ -72,15 +60,71 @@ api::timestamp_type next_raft_groups_row_timestamp();
 // writes a row.
 void seed_raft_groups_row_timestamp(const replica::database& db);
 
+// What the row of a group holds.
+struct persisted_group_state {
+    raft::term_t vote_term{0};
+    raft::server_id vote;
+    // The snapshot descriptor.
+    raft::index_t idx{0};
+    raft::term_t term{0};
+    raft::configuration config{};
+    // The truncate record: the last truncate the group applied, the defaults if none.
+    //
+    // The id of the topology request which issued the truncate. A retried request can put a
+    // second truncate entry in the log; the id lets the state machine apply it as a no-op.
+    utils::UUID last_truncate_request_id;
+    // The log index of the truncate entry. It tells the entry itself, applied a second
+    // time after a restart, from a retry of its request at another index.
+    raft::index_t truncate_index{0};
+    // The resize markers the group applied, if any. start_resize is a flag. end_resize holds
+    // the timestamp its marker carried.
+    bool start_resize = false;
+    std::optional<api::timestamp_type> end_resize_timestamp;
+};
+
+using persisted_group_states = std::unordered_map<raft::group_id, persisted_group_state>;
+
+// The row of one group in system.raft_groups: what it holds, and the mutations which change it.
+// A running group has one, in its raft_groups_storage, and so does every group the commitlog
+// replay recovers.
+//
+// The methods returning a mutation change the state here and return the same change for the row.
+// The caller applies the mutation to the memtable only, with a reference to the commitlog
+// segment the change comes from; commitlog replay needs no reference, because it flushes all
+// memtables before it deletes any segment.
+class raft_group_row {
+    const raft::group_id _group_id;
+    const partition_key _key;
+    persisted_group_state _state;
+
+public:
+    raft_group_row(raft::group_id gid, shard_id shard, persisted_group_state state);
+
+    raft::group_id group_id() const noexcept {
+        return _group_id;
+    }
+    const persisted_group_state& state() const noexcept {
+        return _state;
+    }
+
+    // Returns no mutation: the vote is written by CQL, because it has to be on disk before raft
+    // acts on it. To be called once it is.
+    void set_vote(raft::term_t term, raft::server_id vote);
+    // The configuration stays as it is if `config` is null.
+    [[nodiscard]] mutation set_descriptor(raft::index_t idx, raft::term_t term, const raft::configuration* config);
+    [[nodiscard]] mutation set_truncate(raft::index_t idx, const truncate_command& truncate);
+    [[nodiscard]] mutation set_resize_marker(const resize_marker& marker);
+};
+
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
 // in the commitlog, one commitlog entry per batch, and system.raft_groups keeps
 // the snapshot details. raft_commitlog owns everything about segments.
 class raft_groups_storage : public raft::persistence {
-    raft::group_id _group_id;
     raft::server_id _server_id;
     uint16_t _shard;
-    // The key of the group's row in system.raft_groups.
-    const partition_key _row_key;
+    // Raft loads the vote and the snapshot descriptor from here as it starts: the row itself
+    // is read once, before the storage is created.
+    raft_group_row _row;
     cql3::query_processor& _qp;
     replica::database& _db;
     // system.raft_groups: the table whose memtable carries the descriptor
@@ -90,19 +134,23 @@ class raft_groups_storage : public raft::persistence {
     // The group's raft log in the commitlog; see raft_commitlog's class comment.
     raft_commitlog _raft_commitlog;
 
-    // Highest index raft has reported committed. In memory only; seeded from
-    // the row's snapshot_idx when the descriptor is loaded.
-    raft::index_t _commit_index{0};
-    // Highest index whose command has been handed to a memtable by apply().
-    raft::index_t _apply_index{0};
-    // The configuration the last release persisted, so that a record carrying
-    // no configuration of its own re-persists it.
-    raft::configuration _snapshot_config;
+    // Highest index raft has reported committed. In memory only; starts from the
+    // row's snapshot_idx.
+    raft::index_t _commit_index;
+    // Highest index whose command has been handed to a memtable by apply(). Starts
+    // from the row's snapshot_idx too.
+    raft::index_t _apply_index;
 
 public:
+    // `state` is what the group's row holds: as load_persisted_states() read it or, for a
+    // group this shard has not hosted before, the result of bootstrap().
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
-        recovered_raft_log recovered);
+        recovered_raft_log recovered, persisted_group_state state);
+
+    raft_group_row& row() noexcept {
+        return _row;
+    }
 
     future<> store_term_and_vote(raft::term_t term, raft::server_id vote) override;
     future<std::pair<raft::term_t, raft::server_id>> load_term_and_vote() override;
@@ -122,10 +170,6 @@ public:
     // are durable: a crash in between must find the old end of the log on disk.
     future<> truncate_log(raft::index_t idx) override;
     future<> abort() override;
-
-    // Persist the initial descriptor of a new raft group. To be called before
-    // start for a group this node has not hosted before.
-    future<> bootstrap(raft::configuration initial_configuation, bool nontrivial_snapshot);
 
     // Take a reference for the command at `idx`, for the mutation apply() puts
     // in the target table's memtable: the segment lives until that flush.
@@ -160,17 +204,9 @@ public:
     // process.
     void maybe_release() noexcept;
 
-    // What the row of a bootstrapped group holds, apart from the vote and the resize
-    // markers.
-    struct persisted_descriptor {
-        raft::index_t idx{0};
-        raft::term_t term{0};
-        raft::configuration config;
-        truncate_record truncate;
-    };
-
-    // The statics below read and write a group's row without a raft_groups_storage,
-    // which commitlog replay needs: it runs before any group exists.
+    // The statics below read and write a group's row without a raft_groups_storage:
+    // commitlog replay runs before any group exists, and a starting group needs its
+    // state to create the storage.
 
     // Deletes the group's row, which is everything this shard persists about it: term and
     // vote, the snapshot descriptor, the resize markers and the truncate record.
@@ -186,32 +222,19 @@ public:
     // record which the tablet's storage cleanup writes (see table::cleanup_tablet()).
     static future<> erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
 
-    // What groups_manager::start() needs of a group `shard` persists a row for: the resize
-    // markers the group applied, if any. start_resize is a flag. end_resize holds the
-    // timestamp its marker carried.
-    struct group_boot_state {
-        raft::group_id group_id;
-        bool start_resize = false;
-        std::optional<api::timestamp_type> end_resize_timestamp;
-    };
-    // One for every row of `shard`.
-    static future<utils::chunked_vector<group_boot_state>> load_group_boot_states(cql3::query_processor& qp, shard_id shard);
-
-    // Disengaged if the group was never bootstrapped on `shard`, or was erased since:
-    // the row is missing, or has no snapshot_idx.
-    static future<std::optional<persisted_descriptor>> load_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
+    // Reads the rows of all the groups of `shard`. Meant for the start of the node: it is one
+    // scan of the shard's part of the table, instead of a read per group.
+    static future<persisted_group_states> load_persisted_states(cql3::query_processor& qp, shard_id shard);
+    // Reads the row of one group. Disengaged if there is none: the group was never bootstrapped
+    // on `shard`, or was erased since.
+    static future<std::optional<persisted_group_state>> load_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
+    // Creates the row of a group `shard` has not hosted before, and returns what it holds.
+    static future<persisted_group_state> bootstrap(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
+        raft::configuration initial_configuration);
     // Persist a descriptor by CQL: the initial one at bootstrap(), and the one commitlog
     // replay recovers, which replay writes only above the row's index.
     static future<> store_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
         raft::index_t idx, raft::term_t term, const raft::configuration& config);
-    // The last truncate applied by the group `gid` hosted on `shard`, a default record if none.
-    // Static like load_descriptor(), so that the commitlog replay can read it without a
-    // raft_groups_storage instance.
-    static future<truncate_record> load_truncate_record(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
-    // Builds the mutation which records `record` in the system.raft_groups row of the group
-    // `gid` hosted on `shard`. The caller applies it to the memtable only, with a reference
-    // to the segment of the truncate entry; see pin_raft_groups_for_apply().
-    static mutation make_truncate_record_mutation(raft::group_id gid, shard_id shard, const truncate_record& record);
 
 private:
     // Write the released record's descriptor into the raft_groups memtable, bypassing

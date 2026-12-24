@@ -1914,7 +1914,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_hole_in_the_log) {
             auto logs = finalize(buffer);
             auto data = take_log(logs, gid);
             BOOST_REQUIRE_EQUAL(log_shape(data.entries), "2:3");
-            const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+            const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), gid, this_shard_id()).get();
             BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(2));
             BOOST_REQUIRE_EQUAL(persisted->term, raft::term_t(2));
@@ -1949,7 +1949,7 @@ SEASTAR_TEST_CASE(test_a_refused_replay_leaves_the_row_untouched) {
         const auto table = table_id(utils::UUID_gen::get_time_UUID());
 
         const auto still_seeded_at = [&](raft::group_id gid, raft::index_t idx) {
-            const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+            const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), gid, this_shard_id()).get();
             BOOST_REQUIRE(persisted.has_value());
             BOOST_REQUIRE_EQUAL(persisted->idx, idx);
@@ -2041,7 +2041,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_damaged_segment) {
                                 && what.find("hosts 1 strongly consistent raft group") != sstring::npos;
                     });
             // The refusal leaves the row at the index it was seeded with.
-            const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+            const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), fixture.gid, this_shard_id()).get();
             BOOST_REQUIRE(persisted.has_value());
             BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(5));
@@ -2193,7 +2193,7 @@ SEASTAR_TEST_CASE(test_replay_of_a_hosted_group_without_a_row_is_an_internal_err
 
         set_sc_tablet_metadata(env, table, gid,
                 locator::tablet_replica_set{{my_id, this_shard_id()}}).get();
-        BOOST_REQUIRE(!service::strong_consistency::raft_groups_storage::load_descriptor(
+        BOOST_REQUIRE(!service::strong_consistency::raft_groups_storage::load_persisted_state(
                 env.local_qp(), gid, this_shard_id()).get().has_value());
 
         auto buffer = make_replay_buffer(env);
@@ -2235,7 +2235,7 @@ SEASTAR_TEST_CASE(test_second_replay_recovers_the_rewritten_tail) {
         seed_hosted_group(env, table, gid, raft::index_t(0), raft::term_t(0));
 
         const auto persisted = [&] {
-            return service::strong_consistency::raft_groups_storage::load_descriptor(
+            return service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), gid, this_shard_id()).get();
         };
 
@@ -2344,7 +2344,7 @@ SEASTAR_TEST_CASE(test_second_replay_does_not_apply_the_replaced_copies) {
             };
         };
         const auto persisted = [&] {
-            return service::strong_consistency::raft_groups_storage::load_descriptor(
+            return service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), gid, this_shard_id()).get();
         };
 
@@ -2404,7 +2404,7 @@ SEASTAR_TEST_CASE(test_replay_persists_the_committed_configuration) {
                         uncommitted_config});
         auto logs = finalize(buffer);
 
-        const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+        const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                 env.local_qp(), gid, this_shard_id()).get();
         BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(3));
         BOOST_REQUIRE(persisted->config.current
@@ -2445,7 +2445,7 @@ SEASTAR_TEST_CASE(test_replay_keeps_the_floors_configuration_over_an_older_copy)
         replay_batch(buffer, gid, raft::index_t(12), dummies(1, 13, 14));
         finalize(buffer);
 
-        const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+        const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                 env.local_qp(), gid, this_shard_id()).get();
         BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(12));
         BOOST_REQUIRE(persisted->config.current == floor_config.current);
@@ -2474,7 +2474,7 @@ SEASTAR_TEST_CASE(test_replay_writes_the_row_with_the_term_of_the_entry_at_its_i
         replay_batch(buffer, gid, raft::index_t(10), dummies(4, 11, 11));
         auto logs = finalize(buffer);
 
-        const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+        const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                 env.local_qp(), gid, this_shard_id()).get();
         BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(10));
         BOOST_REQUIRE_EQUAL(persisted->term, raft::term_t(3));
@@ -2497,7 +2497,7 @@ SEASTAR_TEST_CASE(test_replay_a_later_batch_replaces_the_buffered_entries) {
             const auto gid = make_group_id();
             seed_hosted_group(env, table, gid, raft::index_t(4), raft::term_t(1));
             const auto data = replay_pass(env, gid, batches);
-            BOOST_REQUIRE_EQUAL(service::strong_consistency::raft_groups_storage::load_descriptor(
+            BOOST_REQUIRE_EQUAL(service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), gid, this_shard_id()).get()->idx, raft::index_t(4));
             return log_shape(data.entries);
         };
@@ -2574,7 +2574,7 @@ SEASTAR_TEST_CASE(test_replay_does_not_start_its_commit_index_at_the_row_index) 
         fx.require_rows({{5, 205}, {6, 206}});
 
         // The row covers both entries already: it is not written again, and no tail is left.
-        const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+        const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                 env.local_qp(), gid, this_shard_id()).get();
         BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(6));
         BOOST_REQUIRE_EQUAL(persisted->term, raft::term_t(2));
@@ -2700,7 +2700,7 @@ SEASTAR_TEST_CASE(test_finalize_writes_the_row_only_above_its_index) {
             return gid;
         };
         const auto persisted = [&](raft::group_id gid) {
-            return service::strong_consistency::raft_groups_storage::load_descriptor(
+            return service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), gid, this_shard_id()).get();
         };
 
@@ -2783,7 +2783,7 @@ SEASTAR_TEST_CASE(test_finalize_rewrites_the_tail_as_one_batch) {
         BOOST_REQUIRE(!record.last_cmd().has_value());
 
         // The row moved to the commit index, with the term of entry 2.
-        const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+        const auto persisted = service::strong_consistency::raft_groups_storage::load_persisted_state(
                 env.local_qp(), gid, this_shard_id()).get();
         BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(2));
         BOOST_REQUIRE_EQUAL(persisted->term, raft::term_t(1));
@@ -2803,24 +2803,20 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
 
         const service::strong_consistency::truncate_command request{
                 .request_id = utils::UUID_gen::get_time_UUID()};
-        // The state machine's copy of the record, which apply_truncate_command() updates.
-        service::strong_consistency::truncate_record record;
+        // No segment references, as in commitlog replay.
+        service::strong_consistency::raft_group_row row(gid, this_shard_id(), {});
         const auto apply_at = [&](raft::index_t idx, const service::strong_consistency::truncate_command& tc) {
-            // No segment reference, as in commitlog replay.
-            service::strong_consistency::apply_truncate_command(env.local_db(), fx.schema->id(), gid,
-                    idx, tc, record, db::rp_handle()).get();
+            service::strong_consistency::apply_truncate_command(env.local_db(), fx.schema->id(), row, idx, tc, db::rp_handle()).get();
         };
         const auto persisted = [&] {
-            return service::strong_consistency::raft_groups_storage::load_truncate_record(
-                    env.local_qp(), gid, this_shard_id()).get();
+            return service::strong_consistency::raft_groups_storage::load_persisted_state(
+                    env.local_qp(), gid, this_shard_id()).get().value();
         };
 
         // A request seen for the first time: the entry at 7 truncates and is recorded.
         fx.insert(1, 1);
         apply_at(raft::index_t(7), request);
         fx.require_rows_among({1, 2, 3}, {});
-        BOOST_REQUIRE(record.last_truncate_request_id == request.request_id);
-        BOOST_REQUIRE_EQUAL(record.truncate_index, raft::index_t(7));
         BOOST_REQUIRE(persisted().last_truncate_request_id == request.request_id);
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(7));
 
@@ -2829,7 +2825,6 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         fx.insert(2, 2);
         apply_at(raft::index_t(9), request);
         fx.require_rows_among({1, 2, 3}, {{2, 2}});
-        BOOST_REQUIRE_EQUAL(record.truncate_index, raft::index_t(7));
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(7));
 
         // The entry at 7 applied a second time: it truncates again.
@@ -2901,7 +2896,7 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
             return data;
         };
         const auto persisted = [&] {
-            return service::strong_consistency::raft_groups_storage::load_descriptor(
+            return service::strong_consistency::raft_groups_storage::load_persisted_state(
                     env.local_qp(), gid, this_shard_id()).get();
         };
 
@@ -2912,16 +2907,16 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
         fx.require_rows_among({5, 6, 8, 100}, {{8, 8}});
         BOOST_REQUIRE_EQUAL(log_shape(first.entries), "1:10");
         BOOST_REQUIRE_EQUAL(persisted()->idx, raft::index_t(9));
-        BOOST_REQUIRE(persisted()->truncate.last_truncate_request_id == request_id);
-        BOOST_REQUIRE_EQUAL(persisted()->truncate.truncate_index, raft::index_t(7));
+        BOOST_REQUIRE(persisted()->last_truncate_request_id == request_id);
+        BOOST_REQUIRE_EQUAL(persisted()->truncate_index, raft::index_t(7));
 
         // The second pass, with the record in the row.
         const auto second = replay();
         fx.require_rows_among({5, 6, 8, 100}, {{8, 8}});
         BOOST_REQUIRE_EQUAL(log_shape(second.entries), "1:10");
         BOOST_REQUIRE_EQUAL(persisted()->idx, raft::index_t(9));
-        BOOST_REQUIRE(persisted()->truncate.last_truncate_request_id == request_id);
-        BOOST_REQUIRE_EQUAL(persisted()->truncate.truncate_index, raft::index_t(7));
+        BOOST_REQUIRE(persisted()->last_truncate_request_id == request_id);
+        BOOST_REQUIRE_EQUAL(persisted()->truncate_index, raft::index_t(7));
     }, sc_replay_config_with_sc_tables());
 }
 
@@ -2972,7 +2967,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                 service::strong_consistency::raft_groups_storage storage(
                         env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(),
                         this_shard_id(), log, schema->id(),
-                        service::strong_consistency::recovered_raft_log{});
+                        service::strong_consistency::recovered_raft_log{}, {});
                 auto stop_storage = defer([&] noexcept { storage.abort().get(); });
 
                 storage.store_log_entries(std::vector<raft::log_entry_ptr>{entry}).get();
@@ -3144,7 +3139,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 service::strong_consistency::raft_groups_storage storage(
                         env.qp().local(), db, gid, raft::server_id::create_random_id(),
                         this_shard_id(), *db.commitlog(), table,
-                        service::strong_consistency::recovered_raft_log{});
+                        service::strong_consistency::recovered_raft_log{}, {});
                 auto stop_storage = defer([&] noexcept { storage.abort().get(); });
                 storage.store_log_entries(entries).get();
 

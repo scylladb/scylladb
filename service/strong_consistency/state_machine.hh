@@ -33,7 +33,7 @@ namespace service::strong_consistency {
 
 class raft_resize_tracker;
 class raft_groups_storage;
-struct truncate_record;
+class raft_group_row;
 
 struct state_machine_stats {
     utils::time_estimated_histogram apply_latency;
@@ -82,10 +82,6 @@ struct raft_command {
     std::variant<resize_marker, write_mutation, truncate_command> change;
 };
 
-// Builds the mutation which records `marker` in the system.raft_groups row of the group `gid`
-// hosted on `shard`.
-mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker);
-
 std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     raft::group_id gid,
     replica::database& db,
@@ -95,12 +91,11 @@ std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats);
 
-// Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid` of
-// `table`, on this shard: drops the group's data, then updates `record` and writes it to the
-// group's row.
+// Applies the truncate_command `tc`, committed at `idx` in the log of a group of `table`, on
+// this shard: drops the group's data, then records the truncate in `row`, the group's row.
 //
-// `record` is the last truncate the group applied. It decides between two cases that both
-// carry a request id already recorded:
+// The record of the last truncate the group applied decides between two cases that both carry
+// a request id already recorded:
 //  - the same index: this very entry is being applied a second time. After a restart raft
 //    applies again every entry whose commit was not yet on disk, and the commitlog replay
 //    applies again every committed entry it reads. The entry truncates again. Nothing is
@@ -114,8 +109,8 @@ std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
 // flushes all memtables before it deletes any segment). A retry is then never replayed
 // without the record: either the record is in an sstable, or the first attempt's entry is
 // still on disk and is applied, and recorded, before the retry.
-future<> apply_truncate_command(replica::database& db, table_id table, raft::group_id gid,
-        raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref);
+future<> apply_truncate_command(replica::database& db, table_id table, raft_group_row& row,
+        raft::index_t idx, const truncate_command& tc, db::rp_handle entry_ref);
 
 // Resolves schemas for frozen mutations and upgrades them to the current schema if needed.
 //

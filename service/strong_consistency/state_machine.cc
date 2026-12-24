@@ -33,26 +33,6 @@ namespace service::strong_consistency {
 
 static logging::logger logger("sc_state_machine");
 
-mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker) {
-    auto s = db::system_keyspace::raft_groups();
-    auto pk = partition_key::from_exploded(*s, {
-        short_type->decompose(int16_t(shard)),
-        timeuuid_type->decompose(gid.id),
-    });
-    mutation m(s, std::move(pk));
-    const auto ckey = clustering_key::make_empty();
-    const auto ts = next_raft_groups_row_timestamp();
-    switch (marker.kind) {
-    case resize_marker_kind::start_resize:
-        m.set_clustered_cell(ckey, "start_resize", data_value(true), ts);
-        break;
-    case resize_marker_kind::end_resize:
-        m.set_clustered_cell(ckey, "end_resize", data_value(int64_t(marker.timestamp)), ts);
-        break;
-    }
-    return m;
-}
-
 class state_machine : public raft_state_machine {
     // No tablet id: a resize renumbers the tablets while the group lives on. The table finds
     // the group's data by _group_id.
@@ -146,7 +126,7 @@ public:
                 if (const auto* marker = std::get_if<resize_marker>(&cmd.change)) {
                     logger.log(log_level::trace, rate_limit, "apply(): applying the {} marker of group {}",
                         marker->kind, _group_id);
-                    auto m = make_resize_marker_mutation(_group_id, this_shard_id(), *marker);
+                    const auto m = _persistence.row().set_resize_marker(*marker);
                     // We pin the segment under system.raft_groups, which the marker's row goes to.
                     co_await _db.apply_in_memory(m, m.schema()->table(),
                             _persistence.pin_raft_groups_for_apply(command[i]->idx), db::no_timeout);
@@ -155,11 +135,8 @@ public:
                     continue;
                 }
                 if (const auto* tc = std::get_if<truncate_command>(&cmd.change)) {
-                    auto record = co_await raft_groups_storage::load_truncate_record(
-                            _sys_ks.query_processor(), _group_id, this_shard_id());
-                    // Taken after the read above, which yields. The record goes to the
-                    // system.raft_groups memtable with this reference.
-                    co_await apply_truncate_command(_db, _table, _group_id, command[i]->idx, *tc, record,
+                    // The record goes to the system.raft_groups memtable with this reference.
+                    co_await apply_truncate_command(_db, _table, _persistence.row(), command[i]->idx, *tc,
                             _persistence.pin_raft_groups_for_apply(command[i]->idx));
                     _persistence.note_applied(command[i]->idx);
                     continue;
@@ -366,21 +343,21 @@ std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     return std::make_unique<state_machine>(table, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
 }
 
-future<> apply_truncate_command(replica::database& db, table_id table, raft::group_id gid,
-        raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref) {
-    if (record.last_truncate_request_id == tc.request_id && record.truncate_index != idx) {
+future<> apply_truncate_command(replica::database& db, table_id table, raft_group_row& row,
+        raft::index_t idx, const truncate_command& tc, db::rp_handle entry_ref) {
+    const auto& state = row.state();
+    if (state.last_truncate_request_id == tc.request_id && state.truncate_index != idx) {
         logger.debug("group {}: truncate of its data in table {} by request {} was already applied at index {}, skipping its retry at {}",
-                gid, table, tc.request_id, record.truncate_index, idx);
+                row.group_id(), table, tc.request_id, state.truncate_index, idx);
         co_return;
     }
     logger.info("group {}: truncating its data in table {} by request {}, index {}",
-            gid, table, tc.request_id, idx);
+            row.group_id(), table, tc.request_id, idx);
     // By the group id and not by a tablet id: the group may be a child of a resize, or have
     // lived through one, and then its data is not where the tablet id it started with points.
-    co_await db.find_column_family(table).truncate_tablet_locally(db, gid);
-    record = truncate_record{.last_truncate_request_id = tc.request_id, .truncate_index = idx};
+    co_await db.find_column_family(table).truncate_tablet_locally(db, row.group_id());
     co_await utils::get_local_injector().inject("truncate_apply_before_record", utils::wait_for_message(5min));
-    auto m = raft_groups_storage::make_truncate_record_mutation(gid, this_shard_id(), record);
+    const auto m = row.set_truncate(idx, tc);
     co_await db.apply_in_memory(m, m.schema()->table(), std::move(entry_ref), db::no_timeout);
 }
 

@@ -293,9 +293,8 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
 } // anonymous namespace
 
 struct raft_replay_consumer::group_state {
-    // `row` is the group's row as read at the group's first batch.
-    group_state(const hosted_group& hosted,
-            const raft_groups_storage::persisted_descriptor& row);
+    // `state` is what the group's row holds at the group's first batch.
+    group_state(raft::group_id group_id, const hosted_group& hosted, const persisted_group_state& state);
 
     const table_id table;
 
@@ -319,22 +318,21 @@ struct raft_replay_consumer::group_state {
     // leave at the front, replaced ones at the back.
     raft::log_entries buf;
 
-    // The last truncate the group applied: the row's record, advanced by the
-    // truncates applied in this pass.
-    truncate_record truncate;
+    // The group's row, advanced by the markers and the truncates applied in this pass.
+    raft_group_row row;
 
     uint64_t applied = 0;
     uint64_t replaced = 0;
 };
 
-raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
-        const raft_groups_storage::persisted_descriptor& row)
+raft_replay_consumer::group_state::group_state(raft::group_id group_id, const hosted_group& hosted,
+        const persisted_group_state& state)
     : table(hosted.table)
-    , row_idx(row.idx)
-    , applied_term(row.term)
-    , config(row.config)
-    , config_idx(row.idx)
-    , truncate(row.truncate)
+    , row_idx(state.idx)
+    , applied_term(state.term)
+    , config(state.config)
+    , config_idx(state.idx)
+    , row(group_id, this_shard_id(), state)
 {}
 
 raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_processor& qp,
@@ -381,7 +379,7 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
     auto cmd = detail::deserialize_raft_command(entry);
     if (auto* marker = std::get_if<resize_marker>(&cmd.change)) {
         replay_logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
-        auto m = make_resize_marker_mutation(group_id, this_shard_id(), *marker);
+        const auto m = group.row.set_resize_marker(*marker);
         co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
     } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
         auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
@@ -389,10 +387,10 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
                 db::noop_large_data_guardrail::instance());
     } else {
         // The same code the state machine runs, against this pass's copy of the
-        // truncate record. It drops the writes applied above, like the truncate did
+        // group's row. It drops the writes applied above, like the truncate did
         // before the crash, and every later entry is applied again after it.
-        co_await apply_truncate_command(_db, group.table, group_id, entry->idx,
-                std::get<truncate_command>(cmd.change), group.truncate, db::rp_handle());
+        co_await apply_truncate_command(_db, group.table, group.row, entry->idx,
+                std::get<truncate_command>(cmd.change), db::rp_handle());
     }
 }
 
@@ -424,15 +422,15 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         // holds no copy of those. The one descriptor that does go through the
         // commitlog is finalize()'s own. A replay that meets it only later in the
         // log computes the same index from the same batches.
-        auto row = co_await raft_groups_storage::load_descriptor(_qp, group_id, this_shard_id());
+        auto row = co_await raft_groups_storage::load_persisted_state(_qp, group_id, this_shard_id());
         if (!row) {
             on_internal_error(replay_logger, fmt::format(
                     "group {} is hosted by this shard and has a raft batch in the commitlog, but no row in "
                     "system.raft_groups: the row is written before the group's first batch", group_id));
         }
         replay_logger.debug("group {}: row at ({}, {}), truncate_index={}",
-                group_id, row->idx, row->term, row->truncate.truncate_index);
-        group_it = _groups.try_emplace(group_id, hosted, *row).first;
+                group_id, row->idx, row->term, row->truncate_index);
+        group_it = _groups.try_emplace(group_id, group_id, hosted, *row).first;
     }
     auto& group = group_it->second;
     _total_entries += entries.size();

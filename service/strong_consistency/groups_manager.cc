@@ -35,6 +35,7 @@
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/on_internal_error.hh"
+#include <ranges>
 #include <seastar/core/lowres_clock.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -305,7 +306,8 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
         lw_shared_ptr<state_machine_stats> apply_stats,
         std::vector<raft::server_id> priority_members,
         lw_shared_ptr<replica::table> table,
-        recovered_raft_log recovered)
+        recovered_raft_log recovered,
+        std::optional<persisted_group_state> persisted_state)
 {
     const auto my_id = to_server_id(tm->get_my_id());
     const auto this_replica = locator::tablet_replica{
@@ -336,21 +338,9 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
                         : fmt::format("{} to {}", recovered.entries.front()->idx, recovered.entries.back()->idx));
     }
 
-    auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
-        *commitlog, tablet.table, std::move(recovered));
-
-    auto state_machine = make_state_machine(tablet.table, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
-
-    auto& state_machine_ref = *state_machine;
-    auto rpc = std::make_unique<rpc_impl>(state_machine_ref, _ms, _raft_gr.failure_detector(), group_id, my_id,
-        std::move(rpc_stats));
-    // Keep a reference to a specific RPC class.
-    auto& rpc_ref = *rpc;
-
     // Store the initial configuration if this is the first time we create this group
     // on this node
-    const auto snapshot = co_await storage->load_snapshot_descriptor();
-    if (!snapshot.id) {
+    if (!persisted_state) {
         // Replayed entries always come with the group's row. Commitlog replay hands over
         // entries only for a group that has a row, and never those of a stay of the
         // tablet on this shard that ended before the node started: it skips the batches
@@ -366,13 +356,11 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
         const auto* trinfo = tablet_map.get_tablet_transition_info(tablet.tablet);
         const bool is_joining_replica = trinfo && !locator::contains(tablet_info.replicas, this_replica);
 
+        raft::configuration configuration;
         if (is_joining_replica) {
             logger.debug("Bootstrapping the raft group of tablet {}, group id {}, as a joining replica with an empty configuration.",
                     tablet, group_id);
-            raft::configuration configuration;
-            co_await storage->bootstrap(std::move(configuration), false);
         } else {
-            raft::configuration configuration;
             configuration.current.reserve(tablet_info.replicas.size());
             for (const auto& r: tablet_info.replicas) {
                 configuration.current.emplace(raft::server_address{to_server_id(r.host), {}},
@@ -380,9 +368,20 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
             }
             logger.debug("Bootstrapping the raft group of tablet {}, group id {}, with the initial configuration {}.",
                     tablet, group_id, configuration);
-            co_await storage->bootstrap(std::move(configuration), false);
         }
+        persisted_state = co_await raft_groups_storage::bootstrap(_qp, group_id, this_shard_id(), std::move(configuration));
     }
+
+    auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
+        *commitlog, tablet.table, std::move(recovered), std::move(*persisted_state));
+
+    auto state_machine = make_state_machine(tablet.table, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
+
+    auto& state_machine_ref = *state_machine;
+    auto rpc = std::make_unique<rpc_impl>(state_machine_ref, _ms, _raft_gr.failure_detector(), group_id, my_id,
+        std::move(rpc_stats));
+    // Keep a reference to a specific RPC class.
+    auto& rpc_ref = *rpc;
 
     auto& persistence_ref = *storage;
     auto config = raft::server::configuration {
@@ -1268,13 +1267,20 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     if (auto node = _recovered_logs.extract(id)) {
         recovered = std::move(node.mapped());
     }
+    // Engaged only for the groups start() starts. The row of any other group does not exist:
+    // the deletion of a group erases it, and start() erases those of the groups which this
+    // shard does not host.
+    std::optional<persisted_group_state> persisted_state;
+    if (auto node = _persisted_states.extract(id)) {
+        persisted_state = std::move(node.mapped());
+    }
     chain_control_op(state, id, [this, &state, tablet, id, tm, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
-            recovered = std::move(recovered)] () mutable -> future<> {
+            recovered = std::move(recovered), persisted_state = std::move(persisted_state)] () mutable -> future<> {
         std::tie(state.server, state.storage) = co_await start_raft_group(tablet, id, std::move(tm),
                 std::move(server_stats), std::move(rpc_stats), std::move(apply_stats),
-                state.effective_priority_members(), std::move(table), std::move(recovered));
+                state.effective_priority_members(), std::move(table), std::move(recovered), std::move(persisted_state));
         state.metrics = std::move(m);
         if (state.metrics) {
             state.metrics->add_server(*state.server);
@@ -1623,12 +1629,12 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
         co_return;
     }
 
-    const auto groups = co_await raft_groups_storage::load_group_boot_states(_qp, this_shard_id());
+    _persisted_states = co_await raft_groups_storage::load_persisted_states(_qp, this_shard_id());
 
     // Replay has written into the rows the markers of the entries it replayed, and the markers of
     // older entries were there already, so a parent's row holds every marker it applied.
-    for (const auto& group : groups) {
-        _resize_tracker.restore_markers(group.group_id, group.start_resize, group.end_resize_timestamp);
+    for (const auto& [group_id, state] : _persisted_states) {
+        _resize_tracker.restore_markers(group_id, state.start_resize, state.end_resize_timestamp);
     }
 
     // Until now update() only kept the newest token metadata in _pending_tm, so that no group
@@ -1636,27 +1642,25 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
     _started = true;
     update(std::move(_pending_tm));
 
-    // update() starts every hosted group. The rows of the others, which a crash during a teardown
-    // or an older version left behind, must go before a cleanup lets their tablets return, and no
-    // cleanup is served before start() returns.
-    for (const auto& group : groups) {
-        if (_raft_groups.contains(group.group_id)) {
-            continue;
-        }
-        logger.info("start(): group id {} is not hosted by this shard, erasing its row", group.group_id);
+    // update() took the state of every group this shard hosts. The rows of the others, which a
+    // crash during a teardown or an older version left behind, must go before a cleanup lets
+    // their tablets return, and no cleanup is served before start() returns.
+    const auto unhosted = std::exchange(_persisted_states, {});
+    for (const auto& group_id : unhosted | std::views::keys) {
+        logger.info("start(): group id {} is not hosted by this shard, erasing its row", group_id);
         // Gives up the group's recovered entries and their segment for good: replay
         // hands entries only to a group with a row.
-        if (auto node = _recovered_logs.extract(group.group_id)) {
+        if (auto node = _recovered_logs.extract(group_id)) {
             std::move(node.mapped().ref).take();
         }
-        _resize_tracker.erase_group(group.group_id);
-        co_await raft_groups_storage::erase_persisted_state(_qp, group.group_id, this_shard_id());
+        _resize_tracker.erase_group(group_id);
+        co_await raft_groups_storage::erase_persisted_state(_qp, group_id, this_shard_id());
     }
 
     // Replay recovers a log only for a group with a row, and nothing erases a row
-    // between replay and the scan above, so every log's group is in `groups`. The loop
-    // released the logs of the groups that are not in _raft_groups, and every group
-    // that is had its log handed over when update_raft_group() queued its start.
+    // between replay and the scan above, so the scan read the row of every log's group.
+    // The loop released the logs of the groups this shard does not host, and every group
+    // it hosts had its log handed over when update_raft_group() queued its start.
     if (!_recovered_logs.empty()) {
         on_internal_error(logger, format("start(): {} recovered raft logs left, of groups neither started nor erased",
                 _recovered_logs.size()));

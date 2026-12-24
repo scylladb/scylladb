@@ -180,7 +180,7 @@ schema_ptr make_group0_raft_schema(sstring name) {
 //   last_truncate_request_id, truncate_index
 //                   the last truncate_command the group applied: the topology
 //                   request that issued it and its log index; see
-//                   raft_groups_storage::truncate_record. Written by apply(), not
+//                   persisted_group_state. Written by apply(), not
 //                   by a release
 schema_ptr make_tablet_raft_groups_schema(sstring name) {
     if (!strongly_consistent_tables_enabled) {
