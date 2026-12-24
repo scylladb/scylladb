@@ -1044,6 +1044,65 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
                 await wait_for(view_repopulated, time.time() + 60)
 
 
+async def test_restore_tablets_per_dc_buckets(manager: ScyllaClusterManager, object_storage):
+    '''Restore a multi-DC table when only the nodes of a datacenter can access its backup location.
+
+    Every node has the endpoints of both datacenters configured, but the endpoint of the
+    other datacenter points to an address nothing listens on. The node that handles the
+    restore request must therefore have the manifests of the other datacenter loaded there.
+    Reproduces SCYLLADB-5862.'''
+    base = object_storage.create_endpoint_conf()[0]
+    dcs = ['dc1', 'dc2']
+
+    def endpoints(local_dc):
+        # Nothing listens on port 1. The host differs from the mock's because two S3 clients
+        # of one shard cannot have the same host.
+        return [{**base, 'name': f'{dc}-store', 'uri': base['name'] if dc == local_dc else 'http://127.0.0.2:1'} for dc in dcs]
+
+    servers = {}
+    for dc in dcs:
+        servers[dc] = await manager.server_add(config={'object_storage_endpoints': endpoints(dc), 'task_ttl_in_seconds': 300},
+                                               cmdline=['--logger-log-level', 'sstables_loader=debug'],
+                                               property_file={'dc': dc, 'rack': 'rack1'})
+    cql = manager.get_cql()
+    rows = {str(i): i for i in range(10)}
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1, 'dc2': 1}") as ks:
+        await asyncio.gather(*(cql.run_async(f"CREATE TABLE {ks}.{cf} ( pk text primary key, value int )") for cf in ('src', 'dst')))
+        insert_stmt = cql.prepare(f"INSERT INTO {ks}.src (pk, value) VALUES (?, ?)")
+        insert_stmt.consistency_level = ConsistencyLevel.ALL
+        await asyncio.gather(*(cql.run_async(insert_stmt, row) for row in rows.items()))
+
+        snap_name = unique_name('backup_')
+        await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers.values()))
+        await asyncio.gather(*(manager.api.take_snapshot(s.ip_addr, ks, snap_name) for s in servers.values()))
+
+        async def backup(dc, server):
+            tid = await manager.api.backup(server.ip_addr, ks, 'src', snap_name, f'{dc}-store', object_storage.bucket_name, f'{snap_name}/{dc}')
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status['state'] == 'done', f'Backup of {dc} failed: {status}'
+        await asyncio.gather(*(backup(dc, s) for dc, s in servers.items()))
+
+        locations = [{'datacenter': dc, 'endpoint': f'{dc}-store', 'bucket': object_storage.bucket_name,
+                      'prefix': snap_name, 'manifests': [f'{dc}/manifest.json']} for dc in dcs]
+
+        api_node = servers['dc1'].ip_addr
+        tid = await manager.api.restore_tablets_multidc(api_node, ks, 'dst', snap_name, locations)
+        status = await manager.api.wait_task(api_node, tid)
+        assert status['state'] == 'done', f'Restore failed: {status}'
+
+        # Read each datacenter's own replica.
+        for server in servers.values():
+            host = (await wait_for_cql_and_get_hosts(cql, [server], time.time() + 30))[0]
+            stmt = SimpleStatement(f"SELECT pk, value FROM {ks}.dst", consistency_level=ConsistencyLevel.LOCAL_ONE)
+            assert {r.pk: r.value for r in await cql.run_async(stmt, host=host)} == rows, f'Unexpected contents of dst on {server}'
+
+        # The reason a manifest failed to load on the other datacenter's node reaches the caller.
+        locations[1]['manifests'] = ['dc2/no-such-manifest.json']
+        with pytest.raises(HTTPError, match='Failed to load manifest .*no-such-manifest.json'):
+            await manager.api.restore_tablets_multidc(api_node, ks, 'dst', snap_name, locations)
+
+
 @pytest.mark.xfail(reason="download_tablet_sstables()'s attach_sstable() hardcodes "
                            "sstables::sstable_state::normal for restored sstables, so neither "
                            "the view update generator nor view_building_worker is ever told "

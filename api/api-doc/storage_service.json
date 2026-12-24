@@ -1045,7 +1045,7 @@
                   },
                   {
                      "name":"backup_source_location",
-                     "description":"Array of backup location objects, exactly one entry per datacenter the keyspace replicates to. An entry without 'manifests' restores a backup made with /storage_service/tablets/backup: the manifest is found by the snapshot name.",
+                     "description":"Array of backup location objects, exactly one entry per datacenter the keyspace replicates to. An entry without 'manifests' restores a backup made with /storage_service/tablets/backup: the manifest is found by the snapshot name. Only the nodes of an entry's datacenter need access to its location.",
                      "required":true,
                      "allowMultiple":false,
                      "type":"array",
