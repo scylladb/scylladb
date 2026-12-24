@@ -8,10 +8,13 @@ from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, unique_name, keyspace_has_tablets
 from test.cqlpy.nodetool import flush
 import pytest
 import time
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Waits until at least one CDC generation is published to system_distributed.cdc_generation_timestamps
 # and system_distributed.cdc_streams_descriptions_v2. It may happen after the first node bootstraps.

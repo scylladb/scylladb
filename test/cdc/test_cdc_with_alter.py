@@ -5,7 +5,7 @@
 #
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.cluster_specs import SharedThreeRacks, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, SharedThreeRacks, use_cluster
 from test.cluster.util import new_test_keyspace, reconnect_driver
 from cassandra.protocol import InvalidRequest
 
@@ -13,6 +13,8 @@ import asyncio
 import logging
 import threading
 import pytest
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

@@ -41,7 +41,10 @@ from cassandra.encoder import Encoder
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from cassandra.util import OrderedMapSerializedKey, Time
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, new_type
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 # Values of the cdc$operation column of the CDC log

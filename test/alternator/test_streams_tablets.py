@@ -46,7 +46,7 @@ def assert_number_of_streams_is_equal_to_number_of_tablets(rest_api, cql, ks, ta
             sleep *= 2
         tablet_count = get_tablet_count_for_base_table_of_table(rest_api, cql, ks, cdc_log_table_name)
         ts = cql.execute(f"SELECT toUnixTimestamp(timestamp) AS ts FROM system.cdc_timestamps WHERE keyspace_name='{ks}' AND table_name='{table_name}' ORDER BY timestamp DESC LIMIT 1").one().ts
-        CdcStreamState_CURRENT = 0 # from test.cluster.test_cdc_with_tablets.CdcStreamState.CURRENT
+        CdcStreamState_CURRENT = 0 # from test.cdc.test_cdc_with_tablets.CdcStreamState.CURRENT
         count = cql.execute(f"SELECT count(*) FROM system.cdc_streams WHERE keyspace_name='{ks}' AND table_name='{table_name}' AND timestamp = {ts} AND stream_state = {CdcStreamState_CURRENT} limit 1").one().count
         if count == tablet_count:
             break

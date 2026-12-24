@@ -22,6 +22,8 @@ import time
 import pytest
 from enum import IntEnum
 
+pytestmark = use_cluster(EmptyCluster)
+
 
 logger = logging.getLogger(__name__)
 

@@ -106,10 +106,7 @@ lwt:
 
 cdc:
   - boost/cdc_test.cc
-  - cluster/test_cdc_*
-  - cluster/test_writes_to_previous_cdc_generations.py
-  - cql/cdc_*
-  - cqlpy/test_cdc*
+  - cdc/*
 
 # Authentication, authorization, audit and service levels.
 auth:
