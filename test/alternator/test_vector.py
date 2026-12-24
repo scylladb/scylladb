@@ -26,8 +26,8 @@ import boto3.dynamodb.types
 import botocore
 
 from test.pylib.skip_types import skip_env
-from .util import random_string, new_test_table, unique_table_name, scylla_config_read, scylla_config_write, scylla_config_temporary, client_no_transform, is_aws, manual_request, metrics, check_increases_operation, check_table_increases_operation, get_metrics, get_metric, check_increases_metric_exact
-from .test_streams import wait_for_status_active, wait_for_active_stream, list_shards, fetch_more
+from test.alternator.util import random_string, new_test_table, unique_table_name, scylla_config_read, scylla_config_write, scylla_config_temporary, client_no_transform, is_aws, manual_request, metrics, check_increases_operation, check_table_increases_operation, get_metrics, get_metric, check_increases_metric_exact
+from test.alternator.test_streams import wait_for_status_active, wait_for_active_stream, list_shards, fetch_more
 
 
 # Support for the new DynamoDB vector search API was added in Botocore 1.43.64

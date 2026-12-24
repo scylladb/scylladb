@@ -15,7 +15,7 @@ import urllib.parse
 import ssl
 
 from test.pylib.skip_types import skip_env
-from .util import get_cert, client_ssl_context
+from test.alternator.util import get_cert, client_ssl_context
 
 @pytest.fixture(scope="module")
 def https_url(dynamodb):

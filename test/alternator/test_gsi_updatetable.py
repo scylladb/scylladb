@@ -10,9 +10,9 @@
 
 import pytest
 from botocore.exceptions import ClientError
-from .util import random_string, full_scan, full_query, multiset, \
+from test.alternator.util import random_string, full_scan, full_query, multiset, \
     new_test_table, wait_for_gsi, wait_for_gsi_gone, is_aws
-from .test_gsi import assert_index_query
+from test.alternator.test_gsi import assert_index_query
 
 # All tests in test_gsi.py involved creating a new table with a GSI up-front.
 # This test will be about creating a base table *without* a GSI, putting data

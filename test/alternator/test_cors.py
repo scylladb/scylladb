@@ -13,7 +13,7 @@
 
 import requests
 
-from .util import get_cert
+from test.alternator.util import get_cert
 
 # If the request does not have a "Origin" header, the reply should not
 # have any of the CORS headers. We test this for the GET, POST and

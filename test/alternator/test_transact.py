@@ -16,7 +16,7 @@ import pytest
 from botocore.exceptions import ClientError
 from boto3.dynamodb.types import TypeDeserializer
 
-from .util import random_string
+from test.alternator.util import random_string
 
 ##########################################################################
 # Test the basic functionality of the TransactWriteItems operation -

@@ -26,8 +26,8 @@ import json
 import string
 import pytest
 
-from .util import full_query, global_random, new_test_table
-from .test_scylla import this_dc
+from test.alternator.util import full_query, global_random, new_test_table
+from test.alternator.test_scylla import this_dc
 
 # All tests in this file are scylla-only
 @pytest.fixture(scope="function", autouse=True)

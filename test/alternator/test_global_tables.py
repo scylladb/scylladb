@@ -24,8 +24,8 @@ import pytest
 import requests
 
 from test.pylib.skip_types import skip_env
-from .util import new_test_table, unique_table_name, random_string, get_region
-from .test_streams import list_shards, fetch_more
+from test.alternator.util import new_test_table, unique_table_name, random_string, get_region
+from test.alternator.test_streams import list_shards, fetch_more
 
 # Timeout (in seconds) for retry loops that wait for a write to reach the
 # other region, or to appear in the stream.

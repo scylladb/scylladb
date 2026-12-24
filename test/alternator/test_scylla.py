@@ -10,7 +10,7 @@ import requests
 import json
 import urllib.parse
 
-from .util import get_cert
+from test.alternator.util import get_cert
 
 # Test that the "/localnodes" request works, returning at least the one node.
 # See more elaborate tests for /localnodes, requiring multiple nodes,

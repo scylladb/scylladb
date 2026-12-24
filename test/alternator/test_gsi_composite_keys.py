@@ -34,8 +34,8 @@ from decimal import Decimal
 import pytest
 from botocore.exceptions import ClientError
 
-from .test_gsi import assert_index_query, assert_index_scan
-from .util import (
+from test.alternator.test_gsi import assert_index_query, assert_index_scan
+from test.alternator.util import (
     create_test_table,
     full_query,
     full_scan,

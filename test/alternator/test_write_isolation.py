@@ -51,7 +51,7 @@
 
 import pytest
 from botocore.exceptions import ClientError
-from .util import create_test_table, random_string, new_test_table
+from test.alternator.util import create_test_table, random_string, new_test_table
 
 @pytest.fixture(scope="function", autouse=True)
 def all_tests_are_scylla_only(alternator_only):

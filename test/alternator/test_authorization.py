@@ -12,7 +12,7 @@ import random
 from botocore.exceptions import ClientError
 
 from test.pylib.skip_types import skip_env
-from .util import get_signed_request
+from test.alternator.util import get_signed_request
 
 # All the tests in this file are about SigV4 signature-based authentication
 # (wrong keys, expired/futuristic signatures, missing headers, header

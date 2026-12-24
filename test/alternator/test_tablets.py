@@ -16,7 +16,7 @@
 import pytest
 from botocore.exceptions import ClientError
 
-from .util import new_test_table, scylla_config_read, scylla_config_temporary
+from test.alternator.util import new_test_table, scylla_config_read, scylla_config_temporary
 
 # All tests in this file are scylla-only
 @pytest.fixture(scope="function", autouse=True)

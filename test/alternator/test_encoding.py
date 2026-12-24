@@ -42,7 +42,7 @@ from decimal import Decimal
 
 import pytest
 
-from .util import new_test_table, random_string
+from test.alternator.util import new_test_table, random_string
 
 # All tests in this file are scylla-only (they access CQL internals)
 @pytest.fixture(scope="function", autouse=True)

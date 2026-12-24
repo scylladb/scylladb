@@ -32,7 +32,7 @@ import string
 import pytest
 from contextlib import contextmanager
 
-from .util import random_string, is_aws
+from test.alternator.util import random_string, is_aws
 from test.alternator.util import scylla_config_temporary
 import urllib3
 from botocore.exceptions import ClientError

@@ -8,7 +8,7 @@ import boto3
 import botocore
 from botocore import UNSIGNED
 
-from .util import get_cert
+from test.alternator.util import get_cert
 
 # Test that the DescribeEndpoints operation works as expected: that it
 # returns one endpoint (it may return more, but it never does this in

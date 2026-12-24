@@ -6,7 +6,7 @@
 
 import requests
 
-from .util import get_cert
+from test.alternator.util import get_cert
 
 # Test that a health check can be performed with a GET packet
 def test_health_works(dynamodb):
