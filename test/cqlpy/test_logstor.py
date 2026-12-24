@@ -20,6 +20,13 @@ from . import nodetool
 def logstor_scylla_only(scylla_only):
     pass
 
+# Logstor tables need a keyspace with tablets, so the tests in this file use a
+# keyspace with tablets, also when new keyspaces use vnodes by default
+# (test/cqlpy/run --vnodes).
+@pytest.fixture
+def test_keyspace(test_keyspace_tablets):
+    return test_keyspace_tablets
+
 # Test basic logstor key-value table, where the value is a single column.
 # We check write, overwrite, delete and single-row read.
 def test_logstor_single_column(cql, test_keyspace):
@@ -157,6 +164,13 @@ def test_logstor_update(cql, test_keyspace):
 def test_logstor_clustering_columns_disabled(cql, test_keyspace):
     with pytest.raises(ConfigurationException, match="The 'logstor' storage engine cannot be used with tables that have clustering columns"):
         with new_test_table(cql, test_keyspace, "pk int, ck int, v int, PRIMARY KEY (pk, ck)",
+                            " WITH storage_engine = 'logstor'") as table:
+            pass
+
+# Test that a logstor table can't be created in a keyspace that uses vnodes.
+def test_logstor_vnodes_keyspace_disabled(cql, test_keyspace_vnodes):
+    with pytest.raises(ConfigurationException, match="The 'logstor' storage engine requires a keyspace with tablets enabled"):
+        with new_test_table(cql, test_keyspace_vnodes, "pk int PRIMARY KEY, v int",
                             " WITH storage_engine = 'logstor'") as table:
             pass
 
