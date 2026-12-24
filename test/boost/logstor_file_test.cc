@@ -707,7 +707,7 @@ public:
     // Makes and starts segment `index` of the file. The segment writes through `file`, if given.
     segment& make_segment(uint32_t index, std::optional<seastar::file> file = std::nullopt) {
         auto seg = make_lw_shared<segment>(log_segment_id{index}, file.value_or(_file), index * test_segment_size, test_segment_size);
-        seg->start(segment_ref(), segment_sequence{index});
+        seg->set_seq_num(segment_sequence{index});
         _segments.push_back(seg);
         return *seg;
     }

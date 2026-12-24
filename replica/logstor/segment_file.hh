@@ -385,7 +385,11 @@ public:
 
     segment(log_segment_id id, seastar::file file, uint64_t file_offset, uint64_t size);
 
-    void start(segment_ref, segment_sequence);
+    // Gives the segment its reference, which it holds until it is destroyed.
+    void set_ref(segment_ref) noexcept;
+
+    // Sets the sequence of this use of the segment. The caller must call it before the first append.
+    void set_seq_num(segment_sequence) noexcept;
 
     // Waits until no other append runs on the segment, and returns an appender if data of this
     // size fits in the segment. Returns nullopt if the data does not fit, or if the segment failed.

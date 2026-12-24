@@ -519,8 +519,11 @@ segment::segment(log_segment_id id, seastar::file file, uint64_t file_offset, ui
     , _size(size) {
 }
 
-void segment::start(segment_ref seg_ref, segment_sequence seq_num) {
+void segment::set_ref(segment_ref seg_ref) noexcept {
     _seg_ref = std::move(seg_ref);
+}
+
+void segment::set_seq_num(segment_sequence seq_num) noexcept {
     _seq_num = seq_num;
 }
 
