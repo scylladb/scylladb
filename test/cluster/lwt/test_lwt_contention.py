@@ -26,8 +26,10 @@ from cassandra import ConsistencyLevel, WriteTimeout, ReadTimeout, OperationTime
 from cassandra.query import SimpleStatement, PreparedStatement
 
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.lwt.lwt_common import BaseLWTTester, is_uncertainty_timeout
 from test.cluster.util import new_test_keyspace
+from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 logger = logging.getLogger(__name__)
@@ -209,35 +211,33 @@ class ContentionLWTTester(BaseLWTTester):
         )
 
 
-def _cluster_config(tablets_enabled: bool) -> tuple[dict, str]:
-    """Return (server config, keyspace options) for the contention scenario."""
-    replication = "{'class': 'NetworkTopologyStrategy', 'replication_factor': 3}"
-    if tablets_enabled:
-        return (
-            {"tablets_mode_for_new_keyspaces": "enabled"},
-            f"WITH replication = {replication} AND tablets = {{'initial': 1}}",
-        )
-    return (
-        {"tablets_mode_for_new_keyspaces": "disabled"},
-        f"WITH replication = {replication}",
-    )
+class TabletNodes(EmptyCluster):
+    """Three nodes, on racks of their own, that the tests of the module share."""
+    scope = "module"
+    cmdline_options = ['--logger-log-level', 'paxos=trace']
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(3, auto_rack_dc="dc1")
 
 
-@pytest.fixture(params=[True, False], ids=["tablets", "vnodes"])
-async def contention_cluster(request, manager: ScyllaClusterManager) -> str:
+class VnodeNodes(TabletNodes):
+    config_options = EmptyCluster.config_options | {"tablets_mode_for_new_keyspaces": "disabled"}
+
+
+@pytest.fixture(params=[
+    pytest.param(" AND tablets = {'initial': 1}", id="tablets", marks=use_cluster(TabletNodes)),
+    pytest.param("", id="vnodes", marks=use_cluster(VnodeNodes)),
+])
+async def contention_cluster(request) -> str:
     """
-    Boot a 3-node cluster (dc1/rack1..3, --smp=2, paxos=trace) for LWT contention.
+    The 3-node cluster (dc1/rack1..3, --smp=2, paxos=trace) for LWT contention.
 
     Parametrized over tablets and vnodes so any test depending on this fixture
     automatically runs against both storage backends.
 
     Returns the keyspace options string ready for `new_test_keyspace(...)`.
     """
-    tablets_enabled = request.param
-    cfg, ks_opts = _cluster_config(tablets_enabled)
-    cmdline = ['--logger-log-level', 'paxos=trace']
-    await manager.servers_add(3, config=cfg, auto_rack_dc="dc1", cmdline=cmdline)
-    return ks_opts
+    return "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}" + request.param
 
 
 async def _run_workload(
