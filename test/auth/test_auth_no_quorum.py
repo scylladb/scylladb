@@ -6,13 +6,16 @@
 
 import asyncio
 import time
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 import pytest
 from cassandra.auth import PlainTextAuthProvider
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import unique_name, wait_for_cql_and_get_hosts
 from test.cluster.util import trigger_snapshot
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 """

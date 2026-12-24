@@ -7,6 +7,7 @@ import pytest
 import time
 import asyncio
 import logging
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.rest_client import get_host_api_address, read_barrier
 from test.pylib.util import unique_name, wait_for_cql_and_get_hosts, wait_for, wait_for_view
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -14,12 +15,14 @@ from test.pylib.tablets import get_tablet_replicas
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.cluster.util import trigger_snapshot, reconnect_driver, \
         wait_for_token_ring_and_group0_consistency, get_topology_coordinator
-from test.cqlpy.test_service_levels import MAX_USER_SERVICE_LEVELS
+from test.auth.test_service_levels import MAX_USER_SERVICE_LEVELS
 from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement, BatchType
 from cassandra.protocol import InvalidRequest, QueryMessage, PrepareMessage, ExecuteMessage, BatchMessage
 from cassandra.auth import PlainTextAuthProvider
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

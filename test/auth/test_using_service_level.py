@@ -4,9 +4,12 @@
 
 # Tests for USING SERVICE LEVEL extension
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import unique_name
 import pytest
 from cassandra.protocol import InvalidRequest, ReadTimeout
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # yields list of (service level name, bool if non-zero timeout)
 @pytest.fixture(scope="module")

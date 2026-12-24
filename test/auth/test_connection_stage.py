@@ -27,8 +27,11 @@ import logging
 import time
 import pytest
 from cassandra.auth import PlainTextAuthProvider
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

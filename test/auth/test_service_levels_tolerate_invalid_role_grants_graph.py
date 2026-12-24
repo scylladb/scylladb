@@ -4,8 +4,11 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 async def test_tolerating_cycles_in_auth(manager: ScyllaClusterManager):

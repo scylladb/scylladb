@@ -10,8 +10,11 @@ from cassandra import ConsistencyLevel
 from cassandra.auth import AuthProvider, Authenticator, PlainTextAuthProvider
 from cassandra.query import SimpleStatement
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

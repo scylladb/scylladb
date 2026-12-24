@@ -9,6 +9,7 @@ from cassandra.cluster import Cluster, NoHostAvailable
 from cassandra import Unauthorized, InvalidRequest
 from cassandra.connection import UnixSocketEndPoint
 from cassandra.policies import WhiteListRoundRobinPolicy
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
@@ -17,7 +18,9 @@ import logging
 import pytest
 import time
 from collections.abc import Generator
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

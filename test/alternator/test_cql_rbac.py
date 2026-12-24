@@ -1161,7 +1161,7 @@ def test_rbac_streams_autorevoke(dynamodb, alternator_cql):
 # Test that the ability to read from *any* system table through Alternator
 # requires permissions for this specific table. This is different from the
 # logic in CQL where a table like system_schema.tables is readable to any
-# user (see test/cqlpy/test_permissions.py::test_select_system_table).
+# user (see test/auth/test_permissions.py::test_select_system_table).
 # Allowing unprivileged users to read from arbitrary system tables could
 # have opened many risks, the most serious of which being the ability to
 # read system.roles which contains the secret key of other, possibly more

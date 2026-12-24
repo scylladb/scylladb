@@ -9,6 +9,7 @@
 #############################################################################
 
 from contextlib import contextmanager, ExitStack
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import unique_name, new_user, new_session, new_test_table, config_value_context
 from test.cqlpy.rest_api import scylla_inject_error
 
@@ -17,6 +18,8 @@ from cassandra.protocol import InvalidRequest
 from cassandra.util import Duration
 
 import pytest
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # MAX_USER_SERVICE_LEVELS represents the maximal number of service levels that users can create.
 # The value is documentented in `docs/features/workload-prioritization.rst`.

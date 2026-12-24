@@ -8,10 +8,13 @@ import pytest
 import logging
 
 from cassandra.cluster import NoHostAvailable
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import unique_name
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
 from cassandra.auth import PlainTextAuthProvider
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 """

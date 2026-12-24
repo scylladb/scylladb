@@ -8,11 +8,14 @@ import asyncio
 import time
 
 import pytest
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error
 from test.pylib.scylla_server import ScyllaVersionDescription
 from test.pylib.util import unique_name, wait_for
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')

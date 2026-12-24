@@ -39,9 +39,12 @@ from cassandra.cluster import ExecutionProfile, EXEC_PROFILE_DEFAULT  # type: ig
 from cassandra.policies import WhiteListRoundRobinPolicy     # type: ignore
 from cassandra.query import SimpleStatement                  # type: ignore
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.dtest.dtest_class import wait_for
 from test.pylib.driver_utils import normalize_cipher, safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

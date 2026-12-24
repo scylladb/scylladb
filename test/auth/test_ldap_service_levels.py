@@ -11,11 +11,14 @@ import time
 
 from cassandra.auth import PlainTextAuthProvider
 
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.skip_types import skip_env
 from test.pylib.util import unique_name, wait_for, wait_for_cql_and_get_hosts
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

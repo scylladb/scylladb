@@ -17,7 +17,7 @@ from cassandra.cluster import NoHostAvailable
 
 from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, new_type, unique_key_int, new_user, new_session
-from test.cqlpy.test_service_levels import new_service_level
+from test.auth.test_service_levels import new_service_level
 
 pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 

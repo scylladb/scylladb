@@ -9,10 +9,13 @@ import logging
 import time
 
 from cassandra.cluster import NoHostAvailable
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerUpState
 from test.pylib.util import wait_for
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 async def repeat_if_host_unavailable(f):

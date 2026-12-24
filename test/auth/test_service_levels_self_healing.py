@@ -12,10 +12,13 @@ from cassandra.query import SimpleStatement
 from cassandra.util import Duration
 import pytest
 
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import reconnect_driver
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 NANOS_PER_SECOND = 1_000_000_000

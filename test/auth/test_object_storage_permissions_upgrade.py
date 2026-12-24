@@ -9,10 +9,13 @@ import time
 import pytest
 from cassandra.protocol import InvalidRequest
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_feature
-from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.auth import extra_scylla_config_options as auth_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 # Test that GRANT on ALL OBJECT STORAGE waits for the OBJECT_STORAGE_PERMISSIONS feature in a rolling upgrade:

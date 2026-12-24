@@ -36,6 +36,7 @@ from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement, named_tuple_factory
 from botocore.exceptions import ClientError
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.dtest.dtest_class import create_ks, wait_for
 from test.cluster.dtest.tools.assertions import assert_invalid
 from test.cluster.dtest.tools.data import rows_to_list, run_in_parallel
@@ -47,6 +48,8 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.skip_types import skip_env
 from test.pylib.util import wait_for as wait_for_async
 from test.pylib.scylla_server import ScyllaVersionDescription
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -10,9 +10,12 @@
 import pytest
 from cassandra import ConsistencyLevel
 from cassandra.protocol import QueryMessage
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.rest_api import get_request, post_request
 from test.cqlpy.util import new_session, new_test_table, unique_name
 import time
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # All tests in this file check the Scylla-only service levels feature,
 # so let's mark them all scylla_only with an autouse fixture:
