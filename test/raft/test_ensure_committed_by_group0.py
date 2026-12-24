@@ -8,7 +8,10 @@ Test that ensure_committed_by_group0() fixes tables missing the flag on boot.
 """
 import pytest
 import logging
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

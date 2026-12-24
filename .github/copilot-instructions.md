@@ -82,10 +82,10 @@ ninja build/<mode>/scylla
 # Examples
 ./test.py --mode=dev test/alternator/
 ./test.py --mode=dev test/cqlpy/test_json.py
-./test.py --mode=dev test/cluster/test_raft_voters.py::test_raft_limited_voters_retain_coordinator
+./test.py --mode=dev test/raft/test_raft_voters.py::test_raft_limited_voters_retain_coordinator
 
 # Optional flags
-./test.py --mode=dev test/cluster/test_raft_no_quorum.py -v --repeat 5
+./test.py --mode=dev test/raft/test_raft_no_quorum.py -v --repeat 5
 ```
 
 **Important:**

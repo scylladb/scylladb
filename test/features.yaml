@@ -48,12 +48,6 @@ topology:
 raft:
   - boost/address_map_test.cc
   - boost/group0_*
-  - cluster/test_different_group0_ids.py
-  - cluster/test_ensure_committed_by_group0.py
-  - cluster/test_error_becoming_voter.py
-  - cluster/test_failure_after_group0_server_registration.py
-  - cluster/test_group0_*
-  - cluster/test_raft_*
   - raft/*
 
 strong_consistency:

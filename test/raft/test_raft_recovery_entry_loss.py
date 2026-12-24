@@ -11,6 +11,7 @@ import pytest
 from cassandra.cluster import Session
 from cassandra.pool import Host
 from uuid import UUID
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import get_host_api_address, read_barrier
@@ -18,6 +19,8 @@ from test.pylib.util import gather_safely, wait_for_cql_and_get_hosts
 from test.cluster.util import check_system_topology_and_cdc_generations_v3_consistency, \
         check_token_ring_and_group0_consistency, delete_discovery_state_and_group0_id, delete_raft_group_data, \
         find_recovery_leader_after_apply_committed, reconnect_driver, wait_for_cdc_generations_publishing
+
+pytestmark = use_cluster(EmptyCluster)
 
 async def get_group0_schema_version(cql: Session, h: Host) -> UUID | None:
     rs = await cql.run_async("select value from system.scylla_local where key = 'group0_schema_version'", host=h)

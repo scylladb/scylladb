@@ -4,9 +4,12 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 import pytest
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 async def test_different_group0_ids(manager: ScyllaClusterManager):

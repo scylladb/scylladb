@@ -11,6 +11,7 @@ import pytest
 from cassandra.cluster import ConsistencyLevel
 from cassandra.policies import WhiteListRoundRobinPolicy
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.driver_utils import safe_driver_shutdown
@@ -20,6 +21,8 @@ from test.pylib.util import gather_safely, unique_name, wait_for_cql_and_get_hos
 from test.cluster.util import check_system_topology_and_cdc_generations_v3_consistency, \
         check_token_ring_and_group0_consistency, delete_discovery_state_and_group0_id, delete_raft_group_data, \
         find_recovery_leader_after_apply_committed, reconnect_driver, start_writes, wait_for_cdc_generations_publishing
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 @pytest.mark.parametrize("remove_dead_nodes_with", ["remove", "replace"])

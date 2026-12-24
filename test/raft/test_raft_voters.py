@@ -13,12 +13,15 @@ import pytest
 from cassandra.policies import WhiteListRoundRobinPolicy
 
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import scale_timeout_by_mode, wait_for
 from test.cluster.util import (get_coordinator_host_ids, get_current_group0_config,
                                 ensure_group0_leader_on)
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 GROUP0_VOTERS_LIMIT = 5
