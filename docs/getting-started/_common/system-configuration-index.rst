@@ -50,7 +50,7 @@ The following scripts are available for you to run for configuring ScyllaDB. Som
    * - scylla_io_setup
      - Benchmarks the disks and generates the io.conf and io_properties.yaml files.
    * - scylla_kernel_memory_setup
-     - Configures the kernel so it can use the memory ScyllaDB leaves to it: sets ``vm.lowmem_reserve_ratio`` to 0, and adds ``kho=off`` to the kernel command line, disabling Kexec HandOver (enabled by default on Linux 7.0 in Ubuntu 26.04). ``kho=off`` takes effect after a reboot; until then, ScyllaDB refuses to start unless ``--memory`` or ``--reserve-memory`` is set.
+     - Configures the kernel so it can use the memory ScyllaDB leaves to it: sets ``vm.lowmem_reserve_ratio`` to 0, and adds ``kho=off`` to the kernel command line, disabling Kexec HandOver (enabled by default on Linux 7.0 in Ubuntu 26.04). ``kho=off`` takes effect after a reboot; until then, ScyllaDB refuses to start unless ``--memory`` or ``--reserve-memory`` is set. Also adds ``skew_tick=1`` to the kernel command line, so that the timer ticks of all CPUs don't fire at the same time and contend on kernel locks; it takes effect after a reboot, but ScyllaDB can start without it.
    * - scylla_ntp_setup
      - Configures Network Time Protocol
    * - scylla_prepare

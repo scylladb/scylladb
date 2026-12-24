@@ -9,6 +9,8 @@
 
 # Scylla locks almost all memory and leaves a small reserve to the kernel.
 # Make sure the kernel can use that reserve for its own allocations.
+# Also set the other kernel command line options Scylla needs, so that the
+# bootloader is updated once.
 
 import os
 import re
@@ -23,53 +25,84 @@ GRUB_DROPIN = '/etc/default/grub.d/99-scylla-kho.cfg'
 GRUB_DEFAULT = '/etc/default/grub'
 GRUB_CFGS = ('/boot/grub2/grub.cfg', '/boot/grub/grub.cfg')
 KHO_OFF = 'kho=off'
+SKEW_TICK = 'skew_tick=1'
+# Kernel command line arguments, and why they are needed.
+BOOT_ARGS = {
+    KHO_OFF: 'Kexec HandOver keeps memory the kernel needs next to Scylla.',
+    SKEW_TICK: 'keep the timer ticks of all CPUs from firing together and contending on kernel locks.',
+}
 LOWMEM_RESERVE_RATIO = '/proc/sys/vm/lowmem_reserve_ratio'
 SYSCTL_CONF = '/etc/sysctl.d/99-scylla-lowmem-reserve.conf'
 
 
-def add_to_default_grub():
-    """Append kho=off to GRUB_CMDLINE_LINUX in /etc/default/grub, once.
+def grub_lines(arg, reason):
+    """The lines that add a kernel argument in a GRUB defaults file.
 
     The file is shell, sourced by grub-mkconfig: extending the variable leaves
-    however it was set before untouched, like the Debian drop-in does.
+    however it was set before untouched.
     """
-    line = f'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX {KHO_OFF}"'
+    return f'# Added by scylla_kernel_memory_setup: {reason}\n', f'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX {arg}"\n'
+
+
+def add_to_default_grub():
+    """Append each of BOOT_ARGS to GRUB_CMDLINE_LINUX in /etc/default/grub, once."""
     with open(GRUB_DEFAULT) as f:
         data = f.read()
-    if line in data.splitlines():
+    present = data.splitlines()
+    added = ''
+    for arg, reason in BOOT_ARGS.items():
+        comment, line = grub_lines(arg, reason)
+        if line.rstrip('\n') not in present:
+            added += comment + line
+    if not added:
         return
     with open(GRUB_DEFAULT, 'a') as f:
-        f.write(('' if data.endswith('\n') or not data else '\n')
-                + f'# Added by scylla_kernel_memory_setup: Kexec HandOver keeps memory the kernel needs next to Scylla.\n{line}\n')
+        f.write(('' if data.endswith('\n') or not data else '\n') + added)
 
 
-def disable_kho():
-    """Add kho=off to the kernel command line of every boot entry.
+def pending_boot_args():
+    """Those of BOOT_ARGS that would change the running kernel's behavior, so need a reboot to take effect."""
+    try:
+        with open('/proc/cmdline') as f:
+            cmdline = f.read().split()
+    except FileNotFoundError:
+        cmdline = []
+    pending = []
+    if kho_enabled():
+        pending.append(KHO_OFF)
+    if SKEW_TICK not in cmdline:
+        pending.append(SKEW_TICK)
+    return ' '.join(pending)
 
-    Written whether or not the running kernel has KHO enabled, so the setting
-    is already there if the machine later boots a kernel that enables it.
+
+def set_boot_args():
+    """Add BOOT_ARGS to the kernel command line of every boot entry.
+
+    kho=off is written whether or not the running kernel has KHO enabled, so the
+    setting is already there if the machine later boots a kernel that enables it.
     """
+    pending = pending_boot_args()
     if is_debian_variant() and shutil.which('update-grub'):
         # A drop-in, not an edit of grub.cfg: update-grub regenerates grub.cfg on every kernel upgrade.
         os.makedirs(os.path.dirname(GRUB_DROPIN), exist_ok=True)
         with open(GRUB_DROPIN, 'w') as f:
-            f.write('# Added by scylla_kernel_memory_setup: Kexec HandOver keeps memory the kernel needs next to Scylla.\n')
-            f.write(f'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX {KHO_OFF}"\n')
+            for arg, reason in BOOT_ARGS.items():
+                f.writelines(grub_lines(arg, reason))
         run('update-grub', shell=True, check=True)
     elif shutil.which('grubby'):
         # Updates every boot entry and the default command line that new kernels inherit.
-        run(f'grubby --update-kernel=ALL --args={KHO_OFF}', shell=True, check=True)
+        run(f'grubby --update-kernel=ALL --args="{" ".join(BOOT_ARGS)}"', shell=True, check=True)
     elif (os.path.exists(GRUB_DEFAULT) and (mkconfig := shutil.which('grub2-mkconfig') or shutil.which('grub-mkconfig'))
           and (grub_cfg := next((c for c in GRUB_CFGS if os.path.exists(c)), None))):
         # Other GRUB systems (e.g. SUSE, Arch): no grub.d drop-ins, so edit /etc/default/grub itself.
         add_to_default_grub()
         run(f'{mkconfig} -o {grub_cfg}', shell=True, check=True)
     else:
-        if kho_enabled():
-            print(f'Kexec HandOver is enabled, and the bootloader is not supported: add {KHO_OFF} to the kernel command line manually.')
+        if pending:
+            print(f'The bootloader is not supported: add {pending} to the kernel command line manually.')
         return
-    if kho_enabled():
-        print(f'Kexec HandOver is enabled in the running kernel. Reboot the machine to apply {KHO_OFF}.')
+    if pending:
+        print(f'Reboot the machine to apply {pending}.')
 
 
 def disable_lowmem_reserve():
@@ -106,8 +139,8 @@ if __name__ == '__main__':
     if os.getuid() > 0:
         print('Requires root permission.')
         sys.exit(1)
-    parser = argparse.ArgumentParser(description='Configure the kernel to keep the memory Scylla leaves to it usable.')
+    parser = argparse.ArgumentParser(description='Configure the kernel to keep the memory Scylla leaves to it usable, and to spread the timer ticks of the CPUs.')
     parser.parse_args()
 
-    try_step('Disabling Kexec HandOver', disable_kho)
+    try_step('Updating the kernel command line', set_boot_args)
     try_step('Removing the low zone reserve', disable_lowmem_reserve)
