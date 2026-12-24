@@ -78,13 +78,9 @@ repair:
 
 mv:
   - boost/view_build_test.cc
-  - cluster/mv/*
-  - cluster/test_mv.py
-  - cluster/test_view_*
-  - cql/mv_*
   - cqlpy/cassandra_tests/view_*
-  - cqlpy/test_materialized_view*
   - manual/row_locker_test.cc
+  - mv/*
 
 index:
   - boost/external_index_test.cc

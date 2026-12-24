@@ -13,7 +13,7 @@ import pytest
 from cassandra.policies import FallthroughRetryPolicy  # type: ignore
 from cassandra.protocol import OverloadedErrorMessage  # type: ignore
 
-from test.cluster.mv import util
+from test.mv import util
 
 
 class _FakeSession:

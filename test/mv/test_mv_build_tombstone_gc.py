@@ -23,9 +23,12 @@ import time
 import pytest
 from cassandra.murmur3 import murmur3
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_view
 from test.cluster.util import new_test_keyspace
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 PAUSE_COORDINATOR = "view_building_coordinator_pause_main_loop"

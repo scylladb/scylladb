@@ -268,7 +268,7 @@ def build_mode(request: pytest.FixtureRequest) -> str:
 
 @pytest.fixture(scope="module")
 def testpy_uname(request: pytest.FixtureRequest) -> str:
-    """The module's unique name, e.g. gw0.cluster.mv_test_mv_building.1 for test/cluster/mv/test_mv_building.py."""
+    """The module's unique name, e.g. gw0.mv.tablets_test_mv_tablets.1 for test/mv/tablets/test_mv_tablets.py."""
 
     directory, *rest = request.path.relative_to(TEST_DIR).with_suffix("").parts
     uname = f"{directory}.{"_".join(rest)}.{get_params_stash(node=request.node)[RUN_ID]}"

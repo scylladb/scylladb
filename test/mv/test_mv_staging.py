@@ -6,6 +6,7 @@
 
 from cassandra.query import SimpleStatement, ConsistencyLevel
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_view
 from test.pylib.internal_types import ServerInfo
@@ -17,6 +18,8 @@ import os
 import time
 import re
 import pytest
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

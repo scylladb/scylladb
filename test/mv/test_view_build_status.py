@@ -6,14 +6,17 @@
 import pytest
 import time
 import asyncio
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for_view
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.cluster.util import trigger_snapshot, wait_for, create_new_test_keyspace
 from cassandra.query import SimpleStatement
 from test.cluster.util import new_test_keyspace
-from test.cluster.test_view_building_coordinator import mark_all_servers, pause_view_building_tasks, \
+from test.mv.test_view_building_coordinator import mark_all_servers, pause_view_building_tasks, \
         unpause_view_building_tasks, wait_for_some_view_build_tasks_to_get_stuck
+
+pytestmark = use_cluster(EmptyCluster)
 
 async def create_keyspace(cql, disable_tablets=False):
     ks_options = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"

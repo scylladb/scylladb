@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 import logging
@@ -10,10 +11,12 @@ import time
 import asyncio
 import pytest
 from test.pylib.util import wait_for_view, wait_for
-from test.cluster.mv.tablets.test_mv_tablets import pin_the_only_tablet
-from test.cluster.mv.util import run_with_overload_retries
+from test.mv.tablets.test_mv_tablets import pin_the_only_tablet
+from test.mv.util import run_with_overload_retries
 from test.pylib.tablets import get_tablet_replica
 from test.cluster.util import new_test_keyspace
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

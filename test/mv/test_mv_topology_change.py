@@ -14,12 +14,15 @@ from cassandra.cluster import ConnectionException, NoHostAvailable  # type: igno
 from cassandra.query import ConsistencyLevel, SimpleStatement
 
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.mv.tablets.test_mv_tablets import get_tablet_replicas, pin_the_only_tablet
+from test.mv.tablets.test_mv_tablets import get_tablet_replicas, pin_the_only_tablet
 from test.cluster.util import new_test_keyspace, wait_for_token_ring_and_group0_consistency
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.util import wait_for, wait_for_first_completed, wait_for_view
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

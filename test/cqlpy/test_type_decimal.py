@@ -18,7 +18,7 @@ from cassandra.cqltypes import DecimalType
 
 from test.cqlpy import nodetool
 from test.cqlpy.util import new_test_table, unique_key_int, new_materialized_view, new_secondary_index
-from test.cqlpy.test_materialized_view import wait_for_view_built
+from test.mv.test_materialized_view import wait_for_view_built
 from test.cqlpy.test_secondary_index import wait_for_index
 
 @pytest.fixture(scope="module")

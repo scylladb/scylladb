@@ -7,6 +7,7 @@
 from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_server import ScyllaServer
@@ -19,8 +20,10 @@ import time
 from typing import Callable
 
 from test.cluster.util import get_topology_coordinator
-from test.cluster.mv.tablets.test_mv_tablets import get_tablet_replicas
+from test.mv.tablets.test_mv_tablets import get_tablet_replicas
 from test.cluster.util import new_test_keyspace, wait_for
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

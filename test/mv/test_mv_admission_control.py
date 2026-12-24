@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 import asyncio
@@ -11,13 +12,15 @@ import time
 import logging
 
 from test.pylib.util import wait_for_view
-from test.cluster.mv.tablets.test_mv_tablets import pin_the_only_tablet, get_tablet_replicas
-from test.cluster.mv.util import run_with_overload_retries
+from test.mv.tablets.test_mv_tablets import pin_the_only_tablet, get_tablet_replicas
+from test.mv.util import run_with_overload_retries
 from test.cluster.util import new_test_keyspace
 
 from cassandra.cluster import ConsistencyLevel, EXEC_PROFILE_DEFAULT # type: ignore
 from cassandra.policies import FallthroughRetryPolicy # type: ignore
 from cassandra.query import SimpleStatement # type: ignore
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -11,7 +11,7 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.tablets import get_tablet_replicas, get_tablet_count
 from test.pylib.util import wait_for_cql_and_get_hosts
 from test.pylib.internal_types import ServerInfo
-from test.cluster.cluster_specs import SharedOneNode, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace
 
 from test.cluster.test_alternator import get_alternator, alternator_config, full_query
@@ -20,6 +20,8 @@ import pytest
 import asyncio
 import logging
 import time
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

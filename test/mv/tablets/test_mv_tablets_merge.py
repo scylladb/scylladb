@@ -8,9 +8,12 @@ import logging
 import pytest
 import time
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace, new_test_table, new_materialized_view
 from test.pylib.tablets import get_tablet_count
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

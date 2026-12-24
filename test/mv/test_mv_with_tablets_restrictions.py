@@ -16,6 +16,8 @@ from test.pylib.async_cql import _wrap_future
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
+pytestmark = use_cluster(EmptyCluster)
+
 logger = logging.getLogger(__name__)
 
 class ThreeRacksWithRackLists(EmptyCluster):

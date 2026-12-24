@@ -39,8 +39,11 @@ from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.util import Time
 
 from test.cqlpy import nodetool
-from test.cqlpy.test_materialized_view import wait_for_view_built
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+from test.mv.test_materialized_view import wait_for_view_built
 from test.cqlpy.util import new_test_table, new_type, new_materialized_view, unique_name, is_scylla, ScyllaMetrics
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Some tests below write to a row at a timestamp no newer than that of an
 # earlier deletion, and expect the deletion to win. That only works while the

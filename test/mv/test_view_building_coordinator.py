@@ -16,7 +16,7 @@ from test.pylib.util import wait_for_view, wait_for_first_completed, gather_safe
 from test.pylib.internal_types import ServerInfo, HostID
 from test.pylib.tablets import get_all_tablet_replicas, get_tablet_replica, get_tablet_replicas, get_tablet_count
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
-from test.cluster.mv.tablets.test_mv_tablets import pin_the_only_tablet
+from test.mv.tablets.test_mv_tablets import pin_the_only_tablet
 from test.cluster.util import new_test_keyspace, get_topology_coordinator, trigger_stepdown, wait_for_cql_and_get_hosts
 from test.pylib.scylla_cluster import ReplaceConfig, ScyllaCluster
 
@@ -24,6 +24,8 @@ from cassandra.cluster import Session, ConsistencyLevel, EXEC_PROFILE_DEFAULT # 
 from cassandra.cqltypes import Int32Type # type: ignore
 from cassandra.policies import FallthroughRetryPolicy # type: ignore
 from cassandra.query import SimpleStatement, BoundStatement # type: ignore
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

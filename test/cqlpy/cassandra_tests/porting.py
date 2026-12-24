@@ -23,7 +23,7 @@ from cassandra.query import UNSET_VALUE
 
 from test.cqlpy import nodetool
 from test.pylib.skip_types import skip_env
-from test.cqlpy.test_materialized_view import wait_for_view_built
+from test.mv.test_materialized_view import wait_for_view_built
 
 # A utility function for creating a new temporary table with a given schema.
 # Because Scylla becomes slower when a huge number of uniquely-named tables
