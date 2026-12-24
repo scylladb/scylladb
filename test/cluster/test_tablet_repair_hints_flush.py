@@ -10,8 +10,9 @@
 # time to the replica, instead of each repair asking every node itself.
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.repair import load_tablet_repair_time, create_table_insert_data_for_repair
+from test.pylib.repair import load_tablet_repair_time, create_table_for_repair, create_table_insert_data_for_repair
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for
+from test.cluster.cluster_specs import RepairNodes, use_cluster
 from test.cluster.util import new_test_keyspace, new_test_table
 
 import pytest
@@ -33,18 +34,27 @@ INITIATING_REPAIR = r"raft_topology - Initiating tablet repair "
 FINISHED_REPAIR = r"raft_topology - Finished tablet repair "
 UNFLUSHED_REPAIR = r"repair - repair\[[0-9a-f-]+\]: Finished tablet repair for table=.* without flushing hints and batchlog"
 FAILED_REPAIR = r"repair for tablet .* failed: .*Flush is needed for repair .* but failed"
-FAILED_ROUND = r"hints_batchlog_flusher - Flushing hints and batchlog failed on node="
+# One line per flush round that flushed every node.  A round that failed logs a warning, but at most one in 10 seconds.
+FLUSHED_ROUND = r"hints_batchlog_flusher - Flushed hints and batchlog, flush_time="
 
 # Long enough that no cached flush time expires during a test.
 LONG_CACHE_TIME_MS = 600 * 1000
 
 
+class NoFlushCacheNodes(RepairNodes):
+    """No repair uses the time of a flush for another one."""
+    config_options = RepairNodes.config_options | {"repair_hints_batchlog_flush_cache_time_in_ms": 0}
+    cmdline_options = ["--logger-log-level", "repair=debug"]
+
+
 async def count_in_logs(logs, expr):
-    return [len(await log.grep(expr)) for log in logs]
+    """Count the matches since open_logs() in each log."""
+    return [len(await log.grep(expr, from_mark=mark)) for log, mark in logs]
 
 
 async def open_logs(manager, servers):
-    return [await manager.server_open_log(s.server_id) for s in servers]
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    return [(log, await log.mark()) for log in logs]
 
 
 async def test_concurrent_repairs_share_one_flush(manager: ScyllaClusterManager):
@@ -71,6 +81,7 @@ async def test_concurrent_repairs_share_one_flush(manager: ScyllaClusterManager)
     assert self_flushes == 0
 
 
+@use_cluster(NoFlushCacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize("tombstone_gc_mode", ["repair", "timeout"])
 async def test_user_repair_records_no_repair_time_when_flush_fails(manager: ScyllaClusterManager, tombstone_gc_mode: str):
@@ -85,8 +96,7 @@ async def test_user_repair_records_no_repair_time_when_flush_fails(manager: Scyl
     """
     injection = "repair_flush_hints_batchlog_handler_bm_uninitialized"
     nr_tablets = 4
-    cmdline = ["--logger-log-level", "repair=debug"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, tablets=nr_tablets, disable_flush_cache_time=True, cmdline=cmdline)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager, tablets=nr_tablets)
     await cql.run_async(f"ALTER TABLE {ks}.test WITH tombstone_gc = {{'mode': '{tombstone_gc_mode}'}}")
     logs = await open_logs(manager, servers)
 
@@ -96,7 +106,7 @@ async def test_user_repair_records_no_repair_time_when_flush_fails(manager: Scyl
     await manager.api.enable_injection(servers[2].ip_addr, injection, one_shot=False)
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
 
-    failed_rounds = sum(await count_in_logs(logs, FAILED_ROUND))
+    failed_rounds = sum(await count_in_logs(logs, COORDINATOR_ROUND)) - sum(await count_in_logs(logs, FLUSHED_ROUND))
     failed_repairs = sum(await count_in_logs(logs, FAILED_REPAIR))
     unflushed_repairs = sum(await count_in_logs(logs, UNFLUSHED_REPAIR))
     finished = sum(await count_in_logs(logs, FINISHED_REPAIR))
@@ -114,8 +124,10 @@ async def test_user_repair_records_no_repair_time_when_flush_fails(manager: Scyl
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
     after = await load_tablet_repair_time(cql, hosts[0:1], table_id)
     assert all(v is not None and v.year > 2000 for v in after.values()), f"{after=}"
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 
+@use_cluster(NoFlushCacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_auto_repair_fails_and_recovers_when_flush_fails(manager: ScyllaClusterManager):
     """
@@ -127,8 +139,7 @@ async def test_auto_repair_fails_and_recovers_when_flush_fails(manager: ScyllaCl
     """
     injection = "repair_flush_hints_batchlog_handler_bm_uninitialized"
     nr_tablets = 4
-    cmdline = ["--logger-log-level", "repair=debug"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, tablets=nr_tablets, disable_flush_cache_time=True, cmdline=cmdline)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager, tablets=nr_tablets)
     logs = await open_logs(manager, servers)
 
     await manager.api.enable_injection(servers[2].ip_addr, injection, one_shot=False)
@@ -149,6 +160,7 @@ async def test_auto_repair_fails_and_recovers_when_flush_fails(manager: ScyllaCl
         times = await load_tablet_repair_time(cql, hosts[0:1], table_id)
         return True if all(v is not None for v in times.values()) else None
     await wait_for(all_repaired, time.time() + 300)
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 
 async def test_flush_for_table_without_repair_tombstone_gc(manager: ScyllaClusterManager):
@@ -214,6 +226,7 @@ async def test_repair_without_peers_needs_no_flush(manager: ScyllaClusterManager
             assert rounds == 0
 
 
+@use_cluster(NoFlushCacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_flushes_itself_for_request_without_flush_mode(manager: ScyllaClusterManager):
     """
@@ -224,8 +237,7 @@ async def test_repair_flushes_itself_for_request_without_flush_mode(manager: Scy
     """
     injection = "tablet_repair_ignore_flush_mode"
     nr_tablets = 4
-    cmdline = ["--logger-log-level", "repair=debug"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, tablets=nr_tablets, disable_flush_cache_time=True, cmdline=cmdline)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager, tablets=nr_tablets)
     logs = await open_logs(manager, servers)
 
     await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, injection, one_shot=False) for s in servers])
@@ -240,8 +252,10 @@ async def test_repair_flushes_itself_for_request_without_flush_mode(manager: Scy
     assert self_flush_requests == nr_tablets * len(servers)
     times = await load_tablet_repair_time(cql, hosts[0:1], table_id)
     assert all(v is not None for v in times.values()), f"{times=}"
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 
+@use_cluster(NoFlushCacheNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_user_repair_which_flushes_itself_records_no_repair_time_when_flush_fails(manager: ScyllaClusterManager):
     """
@@ -254,8 +268,7 @@ async def test_user_repair_which_flushes_itself_records_no_repair_time_when_flus
     ignore_flush_mode = "tablet_repair_ignore_flush_mode"
     fail_flush = "repair_flush_hints_batchlog_handler_bm_uninitialized"
     nr_tablets = 4
-    cmdline = ["--logger-log-level", "repair=debug"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, tablets=nr_tablets, disable_flush_cache_time=True, cmdline=cmdline)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager, tablets=nr_tablets)
     logs = await open_logs(manager, servers)
 
     before = await load_tablet_repair_time(cql, hosts[0:1], table_id)
@@ -275,3 +288,4 @@ async def test_user_repair_which_flushes_itself_records_no_repair_time_when_flus
     assert failed_repairs == 0
     during = await load_tablet_repair_time(cql, hosts[0:1], table_id)
     assert during == before, f"{before=} {during=}"
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
