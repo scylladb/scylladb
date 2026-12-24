@@ -10,22 +10,17 @@ import textwrap
 
 import pytest
 
-from test import asan_options, llvm_profile_env, path_to, ubsan_options
+from test import asan_options, llvm_profile_env, ubsan_options
 
 
 @pytest.fixture(scope="module")
-def scylla_path(build_mode):
-    return path_to(build_mode, "scylla")
-
-
-@pytest.fixture(scope="module")
-def scylla_types(scylla_path):
+def scylla_types(scylla_binary):
     """Run `scylla types <action> <args...>` and return the completed process.
 
     Unless check=False is passed, the command is expected to succeed.
     """
     def invoker(action, *args, check=True):
-        cmd = [scylla_path, "types", action, *args]
+        cmd = [scylla_binary, "types", action, *args]
         env = {'UBSAN_OPTIONS': ubsan_options(),
                'ASAN_OPTIONS': asan_options(),
                **llvm_profile_env()}

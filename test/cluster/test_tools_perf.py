@@ -10,7 +10,6 @@ import time
 import logging
 import asyncio
 import pytest
-from test import path_to
 from test.pylib.host_registry import HostRegistry
 
 logger = logging.getLogger(__name__)
@@ -29,23 +28,18 @@ async def run(args):
         raise e
 
 
-@pytest.fixture(scope="module")
-def scylla_path(build_mode):
-    return path_to(build_mode, "scylla")
-
-
 @pytest.mark.parametrize("mode", ["read"])
-async def test_perf_simple_query(scylla_path, mode, tmp_path):
-    args = [scylla_path, "perf-simple-query", "--duration", "1", "--partitions", "100", "--stop-on-error", "false", "--memory", "2G", "--smp", "2", "--overprovisioned"]
+async def test_perf_simple_query(scylla_binary, mode, tmp_path):
+    args = [scylla_binary, "perf-simple-query", "--duration", "1", "--partitions", "100", "--stop-on-error", "false", "--memory", "2G", "--smp", "2", "--overprovisioned"]
     await run(args)
 
 
 @pytest.mark.parametrize("workload", ["read", "write"])
-async def test_perf_cql_raw(scylla_path, tmp_path, workload):
+async def test_perf_cql_raw(scylla_binary, tmp_path, workload):
     hosts = HostRegistry()
     host = await hosts.lease_host()
     cmd = [
-        scylla_path, "perf-cql-raw",
+        scylla_binary, "perf-cql-raw",
         '--api-address', host,
         '--rpc-address', host,
         '--listen-address', host,
@@ -70,11 +64,11 @@ async def test_perf_cql_raw(scylla_path, tmp_path, workload):
 
 
 @pytest.mark.parametrize("workload", ["write", "batch_read"])
-async def test_perf_alternator(scylla_path, tmp_path, workload):
+async def test_perf_alternator(scylla_binary, tmp_path, workload):
     hosts = HostRegistry()
     host = await hosts.lease_host()
     cmd = [
-        scylla_path, "perf-alternator",
+        scylla_binary, "perf-alternator",
         '--api-address', host,
         '--rpc-address', host,
         '--listen-address', host,
@@ -102,13 +96,13 @@ async def test_perf_alternator(scylla_path, tmp_path, workload):
 
 
 @pytest.mark.parametrize("workload", ["read"])
-async def test_perf_cql_raw_remote(scylla_path, tmp_path, workload, manager):
+async def test_perf_cql_raw_remote(scylla_binary, tmp_path, workload, manager):
     await manager.server_add()
     servers = await manager.running_servers()
     await manager.get_ready_cql(servers)
     host = servers[0].ip_addr
     client_cmd = [
-        scylla_path, "perf-cql-raw",
+        scylla_binary, "perf-cql-raw",
         "--workload", workload,
         "--duration", "1",
         "--remote-host", host,
@@ -122,14 +116,14 @@ async def test_perf_cql_raw_remote(scylla_path, tmp_path, workload, manager):
 
 
 @pytest.mark.parametrize("workload", ["read", "batch_read"])
-async def test_perf_alternator_remote(scylla_path, tmp_path, workload, manager):
+async def test_perf_alternator_remote(scylla_binary, tmp_path, workload, manager):
     server = await manager.server_add(cmdline=[
         "--alternator-port", "8000",
         "--alternator-write-isolation", "only_rmw_uses_lwt"
     ])
     host = server.ip_addr
     client_cmd = [
-        scylla_path, "perf-alternator",
+        scylla_binary, "perf-alternator",
         "--workload", workload,
         "--duration", "1",
         "--remote-host", host,
@@ -151,7 +145,7 @@ def item_count(ddb, table):
         return None
 
 
-async def test_perf_alternator_populate(scylla_path, manager):
+async def test_perf_alternator_populate(scylla_binary, manager):
     """The populate workload prepares tables with data. Runs with
     --prepopulate-partitions 0 read and write that data and keep the tables.
     A default run still creates and deletes its own table."""
@@ -171,7 +165,7 @@ async def test_perf_alternator_populate(scylla_path, manager):
     def client_cmd(workload, *extra):
         # No --continue-after-error: a failed request fails the run.
         return [
-            scylla_path, "perf-alternator",
+            scylla_binary, "perf-alternator",
             "--workload", workload,
             "--remote-host", host,
             "--memory", "1G", "--smp", "1", "--overprovisioned",
