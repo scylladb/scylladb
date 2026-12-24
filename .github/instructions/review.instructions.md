@@ -56,6 +56,36 @@ Consider at least:
   belongs in the commit message or in documentation, not in code comments; a comment can
   reference the relevant issue instead.
 
+### Backport
+For a pull request (not a local branch), read its labels and description
+(`gh pr view <n> --json labels,body,baseRefName`). The policy is in "Guidelines for
+evaluating backports" in `docs/dev/maintainer.md`. CI checks only that a label exists
+and that a `Fixes:` reference is present; review checks the rest.
+- Labels: a pull request to `master` carries either `backport/none` or one or more
+  `backport/X.Y` labels, never both.
+- Description: the template's first line asks for the reason for the backport labels.
+  Check that the author replaced it and that the reason matches the labels. The releases
+  it names are the labelled ones. With `backport/none`, it says why, for example a
+  feature, or a bug that no release contains. With `backport/X.Y`, the commit
+  and the description carry a `Fixes:` reference to a GitHub issue or Jira ticket.
+- Justification (most important): a backport must fix a critical bug or a regression
+  that users of the target release hit or will hit: data loss or corruption, crashes,
+  loss of availability, wrong results, security, or something that worked in an earlier
+  release and is now broken. Features, improvements, refactors and minor bugs are not
+  backported. Exception: a fix for a test that is flaky on the target release may be
+  backported if it is simple and touches only test code. Flag a backport label whose
+  stated reason does not meet this bar, or a description that gives no reason.
+- Risk: the change must be low risk: small and focused on the fix, with no unrelated
+  cleanups and no dependence on commits the target branch lacks. A severe bug justifies
+  more risk; a risky fix should first spend time in a newer release. Flag changes to
+  IDL, disk formats, system schemas or cluster features, and large rewrites, labelled
+  for backport.
+- Coverage: the bug must exist in each labelled release (check that the commit that
+  introduced it is in the release, e.g. with `git tag --contains`). Every newer live
+  release that has the bug is labelled too, or an upgrade would bring the bug back.
+- A missing backport is also a finding: a pull request labelled `backport/none` that
+  fixes a critical bug or regression present in a live release.
+
 ### Compatibility
 - Maintain dialect compatibility for CQL and Alternator with previous versions.
 - Maintain mixed-version compatibility: IDL should be extended, not changed. New verbs
