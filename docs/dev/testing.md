@@ -619,7 +619,14 @@ are stricter than in the suites that share a server:
 
 - A test must leave the cluster as it found it. What it has to change,
   the `ClusterSpec` puts back in its `recycle()`, which `test.py` calls
-  after each test that ended clean.
+  after each test that ended clean. `EmptyCluster`'s own `recycle()`
+  fails a test that leaves a server down or added, a keyspace, an error
+  injection, a changed value of `system.config` or tablet balancing
+  disabled, and names what it left. A `ClusterSpec` with a `recycle()`
+  calls that one last. It does not see everything: roles, service
+  levels, snapshots and log levels are for the test to clean up, and so
+  is a one-shot injection, which stays enabled on each shard that did not
+  reach it.
 - The cluster goes on to the next test only after a test that ended
   clean. After a test that failed, in its setup or in the checks after
   it too, or failed as expected (`xfail`), the cluster stops and the

@@ -29,6 +29,39 @@ def recorded_events() -> list[str]:
     return EVENTS.read_text().splitlines() if EVENTS.exists() else []
 
 
+class StubApi:
+    """Stands in for the REST API of the servers: the error injections that a test left, by the address of their server."""
+
+    def __init__(self) -> None:
+        self.client = SimpleNamespace(post=self.post)
+        self.injections: dict[IPAddress, list[str]] = {}
+
+    async def post(self, path: str, **kwargs: Any) -> None:
+        pass
+
+    async def get_enabled_injections(self, node_ip: IPAddress) -> list[str]:
+        return self.injections.get(node_ip, [])
+
+
+class StubSession:
+    """Stands in for the CQL session of a server: answers from the attributes that a test can set."""
+
+    def __init__(self) -> None:
+        self.keyspaces = ["system"]
+        self.config = {"cache": "true"}
+        self.tablet_balancing_enabled: bool | None = None
+
+    def execute(self, query: str) -> list[SimpleNamespace]:
+        match query.split(" FROM ")[1]:
+            case "system_schema.keyspaces":
+                return [SimpleNamespace(keyspace_name=keyspace) for keyspace in self.keyspaces]
+            case "system.config":
+                return [SimpleNamespace(name=name, value=value) for name, value in self.config.items()]
+            case "system.topology":
+                return [SimpleNamespace(tablet_balancing_enabled=self.tablet_balancing_enabled)]
+        raise ValueError(query)
+
+
 class StubCluster:
     """Records the calls it gets in events.log, in order, and answers them from attributes a test can set."""
 
@@ -47,6 +80,8 @@ class StubCluster:
         self.auth_provider: Any = None
         self.ignore_log_patterns: list[str] = []
         self.ignore_cores_log_patterns: list[str] = []
+
+        self.api = StubApi()
 
         # What a test sets to script the answers.
         self.dead: set[int] = set()
@@ -76,7 +111,8 @@ class StubCluster:
             workdir = self.vardir / f"{self.name}-server{server_id}"
             log = workdir.with_suffix(".log")
             log.write_text(f"log of server {server_id} of {self.name}\n")
-            self.servers[server_id] = SimpleNamespace(server_id=server_id, workdir=workdir, log_filename=log, cmd=SimpleNamespace(returncode=None))
+            self.servers[server_id] = SimpleNamespace(server_id=server_id, workdir=workdir, log_filename=log, cmd=SimpleNamespace(returncode=None),
+                                                      control_connection=StubSession())
             added.append(self.server_info(server_id))
         return added
 

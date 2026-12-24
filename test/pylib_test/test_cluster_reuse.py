@@ -149,6 +149,83 @@ KEEP = """
         pass
     """
 
+# On clusters whose recycle() is EmptyCluster's own.  Each test that leaves something is followed by one that leaves nothing.
+LEFTOVERS = """
+    import pytest
+
+    from test.cluster.cluster_specs import EmptyCluster, use_cluster
+
+
+    class TwoNodes(EmptyCluster):
+        scope = "module"
+
+        async def setup(self, cluster):
+            await cluster.servers_add(2)
+            cluster.api.injections["127.0.0.1"] = ["enabled_at_startup"]
+
+
+    pytestmark = use_cluster(TwoNodes)
+
+
+    async def test_clean(manager):
+        pass
+
+
+    async def test_leaves_keyspace(manager):
+        manager.servers[1].control_connection.keyspaces.append("ks")
+
+
+    async def test_after_keyspace(manager):
+        pass
+
+
+    async def test_leaves_injection(manager):
+        manager.api.injections["127.0.0.2"] = ["stop_here"]
+
+
+    async def test_after_injection(manager):
+        pass
+
+
+    async def test_leaves_config(manager):
+        manager.servers[2].control_connection.config["cache"] = "false"
+
+
+    async def test_after_config(manager):
+        pass
+
+
+    async def test_leaves_balancing(manager):
+        manager.servers[1].control_connection.tablet_balancing_enabled = False
+
+
+    async def test_after_balancing(manager):
+        pass
+
+
+    async def test_leaves_dead_server(manager):
+        manager.dead.add(2)
+
+
+    async def test_after_dead_server(manager):
+        pass
+
+
+    async def test_leaves_new_server(manager):
+        await manager.servers_add(1)
+
+
+    async def test_after_new_server(manager):
+        pass
+
+
+    @use_cluster(EmptyCluster)
+    async def test_on_its_own_cluster(manager):
+        await manager.servers_add(1)
+        manager.servers[1].control_connection.keyspaces.append("ks")
+        manager.dead.add(1)
+    """
+
 IO = """
     async def test_first_io(manager):
         pass
@@ -246,6 +323,40 @@ def test_critical_error_logged_between_two_tests_fails_the_next_one(run: Harness
     assert ("cluster cluster10 crashed or logged errors after test_after_the_xfailed_fixture ended:"
             " server 1 logged Assertion `late' failed (log: 1.log)") in run.output
     assert life(run, "test_after_a_late_critical_error") == ["cluster10 recycled"]
+
+
+@pytest.fixture(scope="module")
+def leftovers(tmp_path_factory: pytest.TempPathFactory) -> HarnessRun:
+    return run_with_cluster_fixtures(tmp_path_factory.mktemp("leftovers"), test_leftovers=LEFTOVERS)
+
+
+@pytest.mark.parametrize(
+    "what, cluster, message",
+    [
+        ("keyspace", 1, "keyspaces left: ['ks']"),
+        ("injection", 2, "error injections left: ['stop_here on server 2']"),
+        ("config", 3, "config values left: ['cache=false on server 2']; config values gone: ['cache=true on server 2']"),
+        ("balancing", 4, "disabled features left: ['tablet balancing']"),
+        ("dead_server", 5, "servers left: ['server 2 (down)']; servers gone: ['server 2']"),
+        ("new_server", 6, "servers left: ['server 3']"),
+    ],
+)
+def test_test_that_leaves_something_on_a_shared_cluster_fails(leftovers: HarnessRun, what: str, cluster: int, message: str) -> None:
+    """The test that left it fails in its teardown with what it left, and the next test gets a new cluster."""
+
+    assert leftovers.outcomes(f"test_leaves_{what}") == ["PASSED", "ERROR"]
+    assert (f"RuntimeError: test_leftovers::test_leaves_{what} must leave the cluster that it shares as it found it: {message}\n") in leftovers.output
+    assert life(leftovers, f"test_leaves_{what}") == [f"cluster{cluster} recycled"]
+    assert leftovers.outcomes(f"test_after_{what}") == ["PASSED"]
+    assert life(leftovers, f"test_after_{what}")[0] == f"cluster{cluster + 1} created for test_leftovers"
+
+
+def test_test_that_leaves_nothing_on_a_shared_cluster_passes(leftovers: HarnessRun) -> None:
+    """What the cluster had after its setup is not the test's.  A test with a cluster of its own can leave anything."""
+
+    assert leftovers.outcomes("test_clean") == ["PASSED"]
+    assert life(leftovers, "test_clean") == ["cluster1 created for test_leftovers"]
+    assert leftovers.outcomes("test_on_its_own_cluster") == ["PASSED"]
 
 
 def test_each_test_on_a_shared_cluster_reports_its_own_io(tmp_path: pathlib.Path) -> None:
