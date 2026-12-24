@@ -2,11 +2,14 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 from cassandra import ConsistencyLevel
-from cassandra.policies import WhiteListRoundRobinPolicy
+from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
+from cassandra.protocol import ServerError
 from cassandra.query import SimpleStatement
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.random_tables import RandomTables, Column, IntType
-from test.pylib.rest_client import inject_error_one_shot
+from test.pylib.rest_client import inject_error_one_shot, read_barrier
+from test.pylib.tablets import get_all_tablet_replicas
+from test.cluster.util import get_coordinator_host
 from test.pylib.util import wait_for, wait_for_first_completed
 
 import asyncio
@@ -186,6 +189,161 @@ async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaCl
 
     res = await query_future
     assert res[0][0] == num_rows
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_long_mapreduce_scan_does_not_block_erm(request, manager: ScyllaClusterManager):
+    """
+    Test verifies that a mapreduce query doesn't block ERM while a replica is
+    scanning a tablet.
+
+    The coordinator used to keep its ERM until the replica returned the result
+    for a whole tablet range, and the replica kept its own ERM for the whole
+    scan of that range. A long scan of a large tablet therefore blocked
+    topology changes until it finished. The scan is made long by an injected
+    error that pauses it before fetching a page.
+
+    One node is enough: it is both the coordinator and the replica of every
+    tablet, and the range is still dispatched by the tablet algorithm.
+    """
+    server = await manager.server_add()
+    cql, _ = await manager.get_ready_cql([server])
+
+    random_tables = RandomTables(request.node.name, manager, "ks", replication_factor=1, enable_tablets=True)
+    table = await random_tables.add_table(pks=1, columns=[
+        Column(name="key", ctype=IntType),
+        Column(name="value", ctype=IntType)
+    ])
+
+    logger.info(f"Created {table}, write some rows")
+    num_rows = 256
+    await asyncio.gather(*[cql.run_async(f"INSERT INTO {table} (key, value) VALUES ({i}, {i})") for i in range(num_rows)])
+
+    logger.info("Enable an injected error that pauses the scan of a tablet")
+    handler = await inject_error_one_shot(manager.api, server.ip_addr, 'mapreduce_pause_fetch_page')
+
+    query_timeout = 300
+    query_future = cql.run_async(f"SELECT count(*) FROM {table} USING TIMEOUT {query_timeout}s", timeout=2*query_timeout)
+
+    logger.info("Confirm the scan is paused")
+    await manager.api.wait_for_injection_enter(server.ip_addr, "mapreduce_pause_fetch_page")
+
+    logger.info("Add a new node while the scan is paused - ERM should not be blocked")
+    await asyncio.wait_for(manager.server_add(), timeout=query_timeout/4)
+
+    logger.info("Unblock the scan")
+    await handler.message()
+
+    res = await query_future
+    assert res[0][0] == num_rows
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_mapreduce_scan_survives_decommission_of_scanned_node(manager: ScyllaClusterManager):
+    """
+    Test verifies that a mapreduce query succeeds when the node scanning a
+    tablet for it is decommissioned, even if the coordinator of the query is
+    the last node to learn about it.
+
+    The scan doesn't block the decommission, so the leaving node can be banned
+    by the tablet's new replica while it is still reading the tablet, and the
+    coordinator then has to send the range to the new replica.
+    """
+    servers = await manager.servers_add(3, property_file=[{"dc": "dc1", "rack": rack} for rack in ("r1", "r2", "r2")])
+    cql, hosts = await manager.get_ready_cql(servers)
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['r2']} AND tablets = {'initial': 1}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+    num_rows = 256
+    await asyncio.gather(*[cql.run_async(f"INSERT INTO ks.t (pk) VALUES ({i})") for i in range(num_rows)])
+
+    [tablet] = await get_all_tablet_replicas(manager, servers[0], "ks", "t")
+    leaving_id = tablet.replicas[0][0]
+    leaving_idx = 1 if await manager.get_host_id(servers[1].server_id) == leaving_id else 2
+    leaving, new_replica = servers[leaving_idx], hosts[3 - leaving_idx]
+
+    logger.info(f"Pause the scan of the only tablet on {leaving}")
+    scan = await inject_error_one_shot(manager.api, leaving.ip_addr, "mapreduce_pause_fetch_page")
+    # The default policy would hide a failure by sending the query again.
+    query = SimpleStatement("SELECT count(*) FROM ks.t USING TIMEOUT 300s", retry_policy=FallthroughRetryPolicy())
+    query_future = cql.run_async(query, host=hosts[0], timeout=600)
+    await manager.api.wait_for_injection_enter(leaving.ip_addr, "mapreduce_pause_fetch_page")
+
+    logger.info(f"Decommission {leaving} and keep its transport open")
+    await manager.api.enable_injection(leaving.ip_addr, "stop_transport_pause", one_shot=False)
+    topology_coordinator = await get_coordinator_host(manager)
+    drained = await inject_error_one_shot(manager.api, topology_coordinator.ip_addr, "in_left_token_ring_transition")
+    decommission_task = asyncio.create_task(manager.decommission_node(leaving.server_id))
+    await manager.api.wait_for_injection_enter(topology_coordinator.ip_addr, "in_left_token_ring_transition")
+
+    logger.info("Delay the removal of the node on the coordinator of the query")
+    await manager.api.enable_injection(servers[0].ip_addr, "group0_state_machine::delay_apply", one_shot=False)
+    await drained.message()
+
+    async def removed_on_new_replica():
+        rows = await cql.run_async(f"SELECT node_state FROM system.topology WHERE key = 'topology' AND host_id = {leaving_id}", host=new_replica)
+        return rows[0].node_state == "left" or None
+    await wait_for(removed_on_new_replica, time.time() + 120, backoff_factor=1)
+    # The row is visible before the node has finished applying the change.
+    await read_barrier(manager.api, new_replica.address)
+
+    logger.info("Unblock the scan")
+    await scan.message()
+    await asyncio.wait([query_future])
+
+    await manager.api.disable_injection(servers[0].ip_addr, "group0_state_machine::delay_apply")
+    await manager.api.disable_injection(leaving.ip_addr, "stop_transport_pause")
+    await decommission_task
+
+    res = await query_future
+    assert res[0][0] == num_rows
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_mapreduce_scan_of_dropped_table(manager: ScyllaClusterManager):
+    """
+    Test verifies that a mapreduce query fails cleanly when its table is
+    dropped during the scan. When the scan fails, the coordinator checks
+    whether the range has to be sent to another replica, and must not use the
+    dropped table for that.
+    """
+    server = await manager.server_add()
+    cql, _ = await manager.get_ready_cql([server])
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+
+    logger.info("Pause the scan and drop the table")
+    scan = await inject_error_one_shot(manager.api, server.ip_addr, "mapreduce_pause_fetch_page")
+    query = SimpleStatement("SELECT count(*) FROM ks.t", retry_policy=FallthroughRetryPolicy())
+    query_future = cql.run_async(query)
+    await manager.api.wait_for_injection_enter(server.ip_addr, "mapreduce_pause_fetch_page")
+    await cql.run_async("DROP TABLE ks.t")
+
+    logger.info("Unblock the scan")
+    await scan.message()
+    with pytest.raises(ServerError, match="Can't find a column family"):
+        await query_future
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_mapreduce_of_table_dropped_before_dispatch(manager: ScyllaClusterManager):
+    """
+    Test verifies that a mapreduce query fails cleanly when its table is
+    dropped before the query's ranges are dispatched.
+
+    The coordinator of the query used to keep a reference to the table, and
+    used it after the table was destroyed (SCYLLADB-7342).
+    """
+    server = await manager.server_add()
+    cql, _ = await manager.get_ready_cql([server])
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+
+    logger.info("Pause the query before it dispatches its ranges and drop the table")
+    pause = await inject_error_one_shot(manager.api, server.ip_addr, "mapreduce_pause_parallel_dispatch")
+    query_future = cql.run_async(SimpleStatement("SELECT count(*) FROM ks.t", retry_policy=FallthroughRetryPolicy()))
+    await manager.api.wait_for_injection_enter(server.ip_addr, "mapreduce_pause_parallel_dispatch")
+    await cql.run_async("DROP TABLE ks.t")
+
+    logger.info("Unblock the query")
+    await pause.message()
+    with pytest.raises(ServerError, match="Can't find a column family"):
+        await query_future
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_read_with_failed_extra_target_releases_erm(manager: ScyllaClusterManager):
