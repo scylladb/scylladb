@@ -825,28 +825,27 @@ static void verify_reply_range(std::string_view object_name, const range& asked,
 
 future<temporary_buffer<char>> client::get_object_contiguous(sstring object_name, range download_range, seastar::abort_source* as) {
     auto req = http::request::make("GET", _host, object_name);
-    expected_status expected = http::reply::status_type::ok;
-    if (download_range != s3::full_range) {
-        if (download_range.length() == 0) {
-            co_return temporary_buffer<char>();
-        }
-        s3l.trace("GET {} contiguous range='{}'", object_name, download_range);
-        req._headers["Range"] = download_range.to_header_string();
-        expected = http::reply::status_type::partial_content;
-    } else {
-        s3l.trace("GET {} contiguous", object_name);
+    // The buffer is sized by the range asked for, never by the server's Content-Length,
+    // so an open-ended range has no size to allocate.
+    if (download_range.length() == maximum_object_size) {
+        on_internal_error(s3l, seastar::format("contiguous read of object {} needs a bounded range, got {}", object_name, download_range));
     }
+    if (download_range.length() == 0) {
+        co_return temporary_buffer<char>();
+    }
+    s3l.trace("GET {} contiguous range='{}'", object_name, download_range);
+    req._headers["Range"] = download_range.to_header_string();
 
     size_t off = 0;
     std::optional<temporary_buffer<char>> ret;
     co_await make_request(std::move(req), [&off, &ret, &object_name, &download_range] (group_client& gc, const http::reply& rep, input_stream<char>&& in_) mutable -> future<> {
-        if (download_range != s3::full_range) {
-            verify_reply_range(object_name, download_range, rep);
-        }
+        verify_reply_range(object_name, download_range, rep);
         auto in = std::move(in_);
-        ret = temporary_buffer<char>(rep.content_length);
+        ret = temporary_buffer<char>(download_range.length());
         off = 0;
-        s3l.trace("Consume {} bytes for {}", ret->size(), object_name);
+        s3l.trace("Consume up to {} bytes for {}", ret->size(), object_name);
+        // Stop once the buffer is full: whatever else the server sends is left for the
+        // http client to drain or to close the connection on.
         co_await in.consume([&off, &ret] (temporary_buffer<char> buf) mutable {
             if (buf.empty()) {
                 return make_ready_future<consumption_result<char>>(stop_consuming(std::move(buf)));
@@ -857,11 +856,15 @@ future<temporary_buffer<char>> client::get_object_contiguous(sstring object_name
                 std::copy_n(buf.get(), to_copy, ret->get_write() + off);
                 off += to_copy;
             }
+            if (off == ret->size()) {
+                buf.trim_front(to_copy);
+                return make_ready_future<consumption_result<char>>(stop_consuming(std::move(buf)));
+            }
             return make_ready_future<consumption_result<char>>(continue_consuming());
         }).then([&gc, &off] {
             gc.read_bytes += off;
         });
-    }, expected, as);
+    }, http::reply::status_type::partial_content, as);
     ret->trim(off);
     s3l.trace("Consumed {} bytes of {}", off, object_name);
     co_return std::move(*ret);
