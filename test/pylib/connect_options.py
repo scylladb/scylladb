@@ -6,22 +6,17 @@
 
 from __future__ import annotations
 
-from functools import cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pytest import Parser
 
 
-# Use cache to execute this function once per pytest session.
-@cache
 def add_host_option(parser: Parser) -> None:
     parser.addoption("--host", default="localhost",
                      help="a DB server host to connect to")
 
 
-# Use cache to execute this function once per pytest session.
-@cache
 def add_cql_connection_options(parser: Parser) -> None:
     """Add pytest options for a CQL connection."""
 
@@ -36,8 +31,6 @@ def add_cql_connection_options(parser: Parser) -> None:
                           help="password for authentication", default=None)
 
 
-# Use cache to execute this function once per pytest session.
-@cache
 def add_s3_options(parser: Parser) -> None:
     """Options for tests which use S3 server (i.e., cluster/object_store and cqlpy/test_tools.py)"""
 

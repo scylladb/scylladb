@@ -8,6 +8,7 @@ import _pytest
 import allure
 import pytest
 from test import TEST_RUNNER
+from test.pylib.connect_options import add_cql_connection_options, add_host_option, add_s3_options
 from test.pylib.report_plugin import ReportPlugin
 from test.pylib.skip_reason_plugin import SkipReasonPlugin
 from test.pylib.skip_types import SkipType
@@ -40,6 +41,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     # In the root conftest so it is registered in every pytest session (incl. runpy).
     parser.addoption('--artifacts_dir_url', action='store', type=str, default=None, dest='artifacts_dir_url',
                      help='URL to the artifacts directory, used to generate links to failed tests log folders')
+
+    # Here too, because the fixtures of several directories read them.
+    add_host_option(parser)
+    add_cql_connection_options(parser)
+    add_s3_options(parser)
 
 
 def pytest_configure(config: pytest.Config) -> None:

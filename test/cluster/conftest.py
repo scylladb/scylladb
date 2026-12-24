@@ -22,7 +22,6 @@ from test.cluster.util import FeatureConfig
 from test.pylib.async_cql import run_async
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.cluster_plugin import LIVE_CLUSTER_KEY, ClusterFactory, TeardownCallback, cluster_for
-from test.pylib.connect_options import add_cql_connection_options, add_s3_options
 from test.pylib.encryption_provider import KeyProvider, make_key_provider_factory
 from test.pylib.object_storage import Storage, StorageFactory, StorageKind, create_gs_server, create_s3_server, format_tuples
 from test.pylib.random_tables import RandomTables
@@ -53,8 +52,6 @@ print(f"Driver name {DRIVER_NAME}, version {DRIVER_VERSION}")
 
 
 def pytest_addoption(parser):
-    add_cql_connection_options(parser)
-    add_s3_options(parser)
     parser.addoption('--skip-internet-dependent-tests', action='store_true', default=False,
                      help='Skip tests which depend on artifacts from the internet')
 

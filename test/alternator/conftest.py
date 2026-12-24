@@ -21,7 +21,6 @@ from test.conftest import dynamic_scope
 from test.cqlpy.conftest import host  # add required fixtures
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.skip_types import skip_env
-from test.pylib.connect_options import add_host_option
 from urllib.parse import urlparse
 from functools import cache
 
@@ -66,7 +65,6 @@ def pytest_addoption(parser):
         help="communicate with given URL instead of defaults", default=None)
     parser.addoption("--runveryslow", action="store_true",
         help="run tests marked veryslow instead of skipping them", default=False)
-    add_host_option(parser)
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "veryslow: mark test as very slow to run")

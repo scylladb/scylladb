@@ -23,7 +23,6 @@ import random
 
 from test.cqlpy.cluster_specs import ClockNode, CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
-from test.pylib.connect_options import add_host_option, add_cql_connection_options, add_s3_options
 from test.pylib.scylla_cluster import ScyllaCluster
 from .util import unique_name, new_test_keyspace, new_function, keyspace_has_tablets, cql_session, local_process_id, local_process_command, is_scylla, config_value_context, is_cassandra_older_than, Clock
 from .nodetool import scylla_log
@@ -46,13 +45,10 @@ def pytest_itemcollected(item):
 
 
 # By default, tests run against a CQL server (Scylla or Cassandra) listening
-# on localhost:9042. Add the --host and --port options to allow overriding
-# these defaults.
+# on localhost:9042. The --host and --port options of test/conftest.py allow
+# overriding these defaults.
 def pytest_addoption(parser):
-    add_host_option(parser)
-    add_cql_connection_options(parser)
     parser.addoption('--no-s3', action="store_true", help="Signal to not run S3 related tests")
-    add_s3_options(parser)
 
 
 @pytest.fixture(scope=dynamic_scope())

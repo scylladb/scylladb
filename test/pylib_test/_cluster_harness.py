@@ -30,7 +30,7 @@ CONFTEST = textwrap.dedent("""\
     from test.cluster import cluster_specs
     from test.cluster import conftest as cluster_conftest
     from test.cluster.conftest import manager, scylla_cluster_teardowns
-    from test.pylib import cluster_plugin
+    from test.pylib import cluster_plugin, connect_options
     from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, coverage_env, pytest_addhooks, pytest_runtest_makereport
     from test.pylib_test._stub_cluster import StubCluster, record_event
 
@@ -50,7 +50,8 @@ CONFTEST = textwrap.dedent("""\
         config.pluginmanager.register(cluster_plugin)
 
     def pytest_addoption(parser):
-        cluster_conftest.pytest_addoption(parser)
+        connect_options.add_cql_connection_options(parser)
+        connect_options.add_s3_options(parser)
         parser.addoption("--tmpdir")
         parser.addoption("--save-log-on-success", action="store_true", dest="save_log_on_success")
         parser.addoption("--coverage", action="store_true")

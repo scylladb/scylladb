@@ -15,7 +15,6 @@ import requests
 from test.conftest import dynamic_scope
 from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.conftest import host, cql, this_dc, scylla_only, has_tablets, skip_without_tablets, test_keyspace_vnodes  # add required fixtures
-from test.pylib.connect_options import add_host_option, add_cql_connection_options
 
 # The tests of test/cqlpy and of this directory share a server.
 pytestmark = use_cluster(CqlpyNode)
@@ -23,10 +22,9 @@ pytestmark = use_cluster(CqlpyNode)
 
 # By default, tests run against a Scylla server listening
 # on localhost:9042 for CQL and localhost:10000 for the REST API.
-# Add the --host, --port, --ssl, or --api-port options to allow overriding these defaults.
+# The --host, --port and --ssl options of test/conftest.py and the --api-port
+# option allow overriding these defaults.
 def pytest_addoption(parser):
-    add_host_option(parser)
-    add_cql_connection_options(parser)
     parser.addoption('--api-port', action='store', default='10000',
         help='server REST API port to connect to')
 

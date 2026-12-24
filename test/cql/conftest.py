@@ -14,7 +14,6 @@ import pytest
 from test.cql.cluster_specs import CqlNode, use_cluster
 from test.cqlpy.conftest import host, cql, this_dc  # add required fixtures
 from test.pylib.cql_repl import CQL_TEST_SUFFIX, CqlFile
-from test.pylib.connect_options import add_host_option, add_cql_connection_options
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -25,16 +24,6 @@ if TYPE_CHECKING:
 
 
 pytestmark = use_cluster(CqlNode)
-
-
-def pytest_addoption(parser: pytest.Parser) -> None:
-    """Set up command line parameters.
-
-    By default, tests run against a CQL server (ScyllaDB or Cassandra) listening on `localhost:9042`.
-    Add the `--host` and `--port` options to allow overriding these defaults.
-    """
-    add_host_option(parser)
-    add_cql_connection_options(parser)
 
 
 def pytest_collect_file(file_path: Path, parent: Collector) -> Collector | None:
