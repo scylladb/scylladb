@@ -15,9 +15,10 @@ import re
 from test.pylib.util import wait_for_view, wait_for_first_completed, gather_safely, wait_for
 from test.pylib.internal_types import ServerInfo, HostID
 from test.pylib.tablets import get_all_tablet_replicas, get_tablet_replica, get_tablet_replicas, get_tablet_count
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.mv.tablets.test_mv_tablets import pin_the_only_tablet
 from test.cluster.util import new_test_keyspace, get_topology_coordinator, trigger_stepdown, wait_for_cql_and_get_hosts
-from test.pylib.scylla_cluster import ReplaceConfig
+from test.pylib.scylla_cluster import ReplaceConfig, ScyllaCluster
 
 from cassandra.cluster import Session, ConsistencyLevel, EXEC_PROFILE_DEFAULT # type: ignore
 from cassandra.cqltypes import Int32Type # type: ignore
@@ -39,6 +40,20 @@ cmdline_loggers = [
     '--logger-log-level', 'view_building_worker=debug',
     '--logger-log-level', 'load_balancer=debug',
 ]
+
+class OneRackWithLogs(EmptyCluster):
+    """Three nodes on one rack that tests of the module share."""
+    scope = "module"
+    cmdline_options = cmdline_loggers
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(3)
+
+class ThreeRacksWithLogs(OneRackWithLogs):
+    """The same with a rack for each node."""
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(3, property_file=[{"dc": "dc1", "rack": f"r{i}"} for i in (1, 2, 3)])
 
 async def mark_all_servers(manager: ScyllaClusterManager) -> list[int]:
     servers = await manager.running_servers()
@@ -93,28 +108,22 @@ async def check_view_contents(cql: Session, ks: str, table: str, view: str, part
 ### TESTS ###
 #############
 
+@use_cluster(ThreeRacksWithLogs)
 async def test_build_no_data(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, _ = await manager.get_ready_cql(servers)
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 3}} AND tablets = {{'enabled': true}}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.tab (key int, c int, v text, PRIMARY KEY (key, c))")
         await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv_cf_view AS SELECT * FROM {ks}.tab "
                          "WHERE c IS NOT NULL and key IS NOT NULL AND v IS NOT NULL PRIMARY KEY (c, key, v) ")
-        await wait_for_view(cql, 'mv_cf_view', node_count)
+        await wait_for_view(cql, 'mv_cf_view', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view")
 
+@use_cluster(ThreeRacksWithLogs)
 async def test_build_one_view(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, _ = await manager.get_ready_cql(servers)
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 3}} AND tablets = {{'enabled': true}}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.tab (key int, c int, v text, PRIMARY KEY (key, c))")
@@ -122,12 +131,13 @@ async def test_build_one_view(manager: ScyllaClusterManager):
 
         await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv_cf_view AS SELECT * FROM {ks}.tab "
                          "WHERE c IS NOT NULL and key IS NOT NULL AND v IS NOT NULL PRIMARY KEY (c, key, v) ")
-        await wait_for_view(cql, 'mv_cf_view', node_count)
+        await wait_for_view(cql, 'mv_cf_view', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view")
 
+@use_cluster(OneRackWithLogs)
 async def test_build_filtered_view(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers)
+    servers = await manager.running_servers()
     cql, _ = await manager.get_ready_cql(servers)
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} AND tablets = {{'enabled': true}}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.tab (key int, c int, v text, PRIMARY KEY (key, c))")
@@ -135,18 +145,15 @@ async def test_build_filtered_view(manager: ScyllaClusterManager):
 
         await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv_cf_view AS SELECT * FROM {ks}.tab "
                         "WHERE c IS NOT NULL and key in (1, 4, 9) AND v IS NOT NULL PRIMARY KEY (c, key, v) ")
-        await wait_for_view(cql, 'mv_cf_view', node_count)
+        await wait_for_view(cql, 'mv_cf_view', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view", partition_list=[1, 4, 9])
 
 
+@use_cluster(ThreeRacksWithLogs)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_build_two_views(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, _ = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
 
@@ -163,19 +170,17 @@ async def test_build_two_views(manager: ScyllaClusterManager):
 
         await unpause_view_build_coordinator(manager)
 
-        await wait_for_view(cql, 'mv_cf_view1', node_count)
-        await wait_for_view(cql, 'mv_cf_view2', node_count)
+        await wait_for_view(cql, 'mv_cf_view1', node_count, ks=ks)
+        await wait_for_view(cql, 'mv_cf_view2', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
         await check_view_contents(cql, ks, "tab", "mv_cf_view2")
+    await manager.enable_tablet_balancing()
 
+@use_cluster(ThreeRacksWithLogs)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_add_view_while_build_in_progress(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, _ = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
 
@@ -196,10 +201,11 @@ async def test_add_view_while_build_in_progress(manager: ScyllaClusterManager):
 
         await unpause_view_building_tasks(manager)
 
-        await wait_for_view(cql, 'mv_cf_view1', node_count)
-        await wait_for_view(cql, 'mv_cf_view2', node_count)
+        await wait_for_view(cql, 'mv_cf_view1', node_count, ks=ks)
+        await wait_for_view(cql, 'mv_cf_view2', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
         await check_view_contents(cql, ks, "tab", "mv_cf_view2")
+    await manager.enable_tablet_balancing()
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_add_view_after_view_build_flush_races_with_delete(manager: ScyllaClusterManager):
@@ -234,10 +240,11 @@ async def test_add_view_after_view_build_flush_races_with_delete(manager: Scylla
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
         await check_view_contents(cql, ks, "tab", "mv_cf_view2")
 
+@use_cluster(OneRackWithLogs)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_remove_some_view_while_build_in_progress(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers)
+    servers = await manager.running_servers()
     cql, _ = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
 
@@ -259,13 +266,15 @@ async def test_remove_some_view_while_build_in_progress(manager: ScyllaClusterMa
 
         await unpause_view_building_tasks(manager)
 
-        await wait_for_view(cql, 'mv_cf_view1', node_count)
+        await wait_for_view(cql, 'mv_cf_view1', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
+    await manager.enable_tablet_balancing()
 
+@use_cluster(OneRackWithLogs)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_abort_building_by_remove_view(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers)
+    servers = await manager.running_servers()
     cql, _ = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
 
@@ -287,12 +296,14 @@ async def test_abort_building_by_remove_view(manager: ScyllaClusterManager):
 
         views = await cql.run_async(f"SELECT * FROM system_schema.views WHERE keyspace_name = '{ks}'")
         assert len(views) == 0
+    await manager.enable_tablet_balancing()
 
+@use_cluster(OneRackWithLogs)
 @pytest.mark.parametrize("change", ["add", "rename"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_alter_base_schema_while_build_in_progress(manager: ScyllaClusterManager, change: str):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers)
+    servers = await manager.running_servers()
     cql, _ = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
 
@@ -315,13 +326,14 @@ async def test_alter_base_schema_while_build_in_progress(manager: ScyllaClusterM
 
         await unpause_view_building_tasks(manager)
 
-        await wait_for_view(cql, 'mv_cf_view', node_count)
+        await wait_for_view(cql, 'mv_cf_view', node_count, ks=ks)
         if change == "add":
             await check_view_contents(cql, ks, "tab", "mv_cf_view")
             added_column = await cql.run_async(f"SELECT u FROM {ks}.mv_cf_view")
             assert added_column[0].u is None  # The new column should be present but not populated
         elif change == "rename":
             await check_view_contents(cql, ks, "tab", "mv_cf_view", clustering_key="renamed_c")
+    await manager.enable_tablet_balancing()
 
 @pytest.mark.parametrize("change", ["increase", "decrease"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -415,14 +427,11 @@ async def test_node_operation_during_view_building(manager: ScyllaClusterManager
         await wait_for_view(cql, 'mv_cf_view', node_count)
         await check_view_contents(cql, ks, "tab", "mv_cf_view")
 
+@use_cluster(ThreeRacksWithLogs)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_leader_change_while_building(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     host_ids = [await manager.get_host_id(s.server_id) for s in servers]
     cql, _ = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
@@ -445,8 +454,9 @@ async def test_leader_change_while_building(manager: ScyllaClusterManager):
 
         await unpause_view_building_tasks(manager)
 
-        await wait_for_view(cql, 'mv_cf_view1', node_count)
+        await wait_for_view(cql, 'mv_cf_view1', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
+    await manager.enable_tablet_balancing()
 
 @pytest.mark.xfail
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -479,15 +489,12 @@ async def test_truncate_while_building(manager: ScyllaClusterManager):
         await wait_for_view(cql, 'mv_cf_view1', node_count)
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
 
+@use_cluster(ThreeRacksWithLogs)
 @pytest.mark.parametrize("view_action", ["finish_build", "drop_while_building"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_scylla_views_builds_in_progress(manager: ScyllaClusterManager, view_action):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, hosts = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
 
@@ -521,10 +528,11 @@ async def test_scylla_views_builds_in_progress(manager: ScyllaClusterManager, vi
         await unpause_view_building_tasks(manager)
 
         if view_action == "finish_build":
-            await wait_for_view(cql, 'mv_cf_view1', node_count)
+            await wait_for_view(cql, 'mv_cf_view1', node_count, ks=ks)
             await check_view_contents(cql, ks, "tab", "mv_cf_view1")
 
         await check_scylla_views_builds_in_progress(expect_zero_rows=True)
+    await manager.enable_tablet_balancing()
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_view_building_while_tablet_streaming_fail(manager: ScyllaClusterManager):
@@ -556,14 +564,11 @@ async def test_view_building_while_tablet_streaming_fail(manager: ScyllaClusterM
         await wait_for_view(cql, 'mv_cf_view', 2)
         await check_view_contents(cql, ks, "tab", "mv_cf_view")
 
+@use_cluster(ThreeRacksWithLogs)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_view_building_failure(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, _ = await manager.get_ready_cql(servers)
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 3}} AND tablets = {{'enabled': true}}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.tab (key int, c int, v text, PRIMARY KEY (key, c))")
@@ -579,7 +584,7 @@ async def test_view_building_failure(manager: ScyllaClusterManager):
         await s1_log.wait_for(f"do_build_range failed due to error injection", from_mark=s1_mark, timeout=60)
         await manager.api.disable_injection(servers[1].ip_addr, "do_build_range_fail")
 
-        await wait_for_view(cql, 'mv_cf_view', node_count)
+        await wait_for_view(cql, 'mv_cf_view', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view")
 
 # Reproduces scylladb/scylladb#25912
@@ -961,14 +966,11 @@ async def test_tablet_migration_during_view_building(manager: ScyllaClusterManag
         await wait_for_view(cql, 'mv_cf_view1', 2)
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
 
+@use_cluster(ThreeRacksWithLogs)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_merge_during_view_building(manager: ScyllaClusterManager):
     node_count = 3
-    servers = await manager.servers_add(node_count, cmdline=cmdline_loggers, property_file=[
-        {"dc": "dc1", "rack": "r1"},
-        {"dc": "dc1", "rack": "r2"},
-        {"dc": "dc1", "rack": "r3"},
-    ])
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, _ = await manager.get_ready_cql(servers)
     await manager.disable_tablet_balancing()
 
@@ -996,8 +998,9 @@ async def test_tablet_merge_during_view_building(manager: ScyllaClusterManager):
 
         await unpause_view_building_tasks(manager)
 
-        await wait_for_view(cql, 'mv_cf_view1', node_count)
+        await wait_for_view(cql, 'mv_cf_view1', node_count, ks=ks)
         await check_view_contents(cql, ks, "tab", "mv_cf_view1")
+    await manager.enable_tablet_balancing()
 
 
 # Reproduces scylladb/scylladb#27363.
