@@ -113,6 +113,10 @@ downloaded and repairs the tablets.
 #. If you restored with ``--repair disabled``, run a full repair of the restored table after the restore completes, with
    :doc:`nodetool cluster repair </operating-scylla/nodetool-commands/cluster/repair>` on any single node, for example
    ``nodetool cluster repair mykeyspace team_roster``.
+   With either repair mode, the restore clears the repair time of the table's tablets, and the repair that the restore
+   runs does not record a new one. So under ``tombstone_gc = {'mode': 'repair'}`` no tombstone of the table is purged until a user repair
+   or an auto repair records a new repair time. A table with a replication factor of 1 is the exception: its tombstones
+   are purged without a repair.
 
 .. note::
 
