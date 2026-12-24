@@ -304,6 +304,18 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         return _topo_sm._topology.get_request_param(id);
     };
 
+    // Nodes with a pending leave or remove request are marked as draining, and the rack check
+    // treats them as gone. But they are still in the cluster: the coordinator removes one node
+    // at a time, and checks each one when its turn comes. So count them all as present here.
+    future<node_validation_result> validate_starting_removal(raft::server_id id) {
+        auto current = get_token_metadata_ptr();
+        auto tmptr = _shared_tm.make_token_metadata_ptr(co_await current->clone_only_token_map());
+        for (const auto& [node, req] : _topo_sm._topology.requests) {
+            tmptr->set_node_flag(to_host_id(node), locator::node::flag::draining, false);
+        }
+        co_return validate_removing_node(_db, std::move(tmptr), to_host_id(id));
+    }
+
     // Returns:
     // guard - there is nothing to do.
     // cancel_requests - no request can be started so cancel the queue
@@ -5847,7 +5859,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         // Leave break point. For testing decommission
                         co_await utils::get_local_injector().inject("topology_coordinator_before_leave", utils::wait_for_message(std::chrono::minutes(2)));
 
-                        auto validation_result = validate_removing_node(_db, to_host_id(node.id));
+                        auto validation_result = co_await validate_starting_removal(node.id);
                         if (std::holds_alternative<node_validation_failure>(validation_result)) {
                             builder.with_node(node.id)
                                    .del("topology_request");
@@ -5880,7 +5892,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                             on_internal_error(rtlogger, ::format("Node {} being removed doesn't own tokens", node.id));
                         }
 
-                        auto validation_result = validate_removing_node(_db, to_host_id(node.id));
+                        auto validation_result = co_await validate_starting_removal(node.id);
                         if (std::holds_alternative<node_validation_failure>(validation_result)) {
                             builder.with_node(node.id)
                                    .del("topology_request");

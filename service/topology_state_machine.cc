@@ -336,8 +336,7 @@ future<> topology_state_machine::await_not_busy(abort_source& as) {
 }
 
 node_validation_result
-validate_removing_node(replica::database& db, locator::host_id host_id) {
-    auto tmptr = db.get_token_metadata_ptr();
+validate_removing_node(replica::database& db, locator::token_metadata_ptr tmptr, locator::host_id host_id) {
     auto* node = tmptr->get_topology().find_node(host_id);
     if (!node) {
         return node_validation_failure{fmt::format("Node {} not found in topology", host_id)};
