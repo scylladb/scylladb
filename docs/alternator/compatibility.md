@@ -379,6 +379,11 @@ is different, or can be configured in Alternator:
   So for example, if you create a table whose name is 192 characters, you
   can't create a GSI whose name is longer than 29 characters.
 
+* DynamoDB allows only one pair of parentheses around the same operand or
+  condition in an expression, and refuses for example `((a = :v))` or
+  `SET a = ((:v))` because they have "redundant parentheses". Alternator
+  allows any number of parentheses.
+
 * DynamoDB's DescribeTable will return information about the table. According to
   AWS documentation, fields TableSizeBytes, IndexSizeBytes and ItemCount can
   lag behind by up to 6 hours.

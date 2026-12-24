@@ -863,6 +863,25 @@ def test_update_condition_between(test_table_s):
             ExpressionAttributeValues={':newval': 2, ':oldval': 'dog'})
     assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']['z'] == 9
 
+# Constant bounds of BETWEEN which have different types, types that can't be
+# compared, or are in the wrong order, are an error even when the attribute is
+# missing or has a different type, or when the BETWEEN isn't needed to know if
+# the entire condition is true. Reproduces SCYLLADB-7476.
+def test_update_condition_between_bad_bounds(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1, 'b': 'hello'})
+    missing_item = random_string()
+    for bound1, bound2 in [(5, 1), ('dog', 'cat'), (b'dog', b'cat'), (1, 'cat'), (True, True), ([1], [2])]:
+        for key, condition in [(p, 'a BETWEEN :x AND :y'),
+                               (p, 'b BETWEEN :x AND :y'),
+                               (p, 'c BETWEEN :x AND :y'),
+                               (p, 'size(c) BETWEEN :x AND :y'),
+                               (p, 'attribute_exists(a) OR a BETWEEN :x AND :y'),
+                               (missing_item, 'a BETWEEN :x AND :y')]:
+            with pytest.raises(ClientError, match='ValidationException'):
+                test_table_s.update_item(Key={'p': key}, ConditionExpression=condition,
+                    ExpressionAttributeValues={':x': bound1, ':y': bound2})
+
 # Test for ConditionExpression with multi-operand operator "IN", checking
 # whether a value is equal to one of possibly many values (up to 100 should
 # be supported, according to the DynamoDB documentation).
@@ -1185,8 +1204,8 @@ def test_update_condition_contains(test_table_s):
 # it is explicitly forbidden to have the same attribute as both and
 # trying to do so results in a ValidationException. I don't know why it's
 # important to make this query fail, when it could have just worked...
-# TODO: Is this limitation only for contains() or other functions as well?
-@pytest.mark.xfail(reason="extra check for same attribute not implemented yet")
+# The next test, test_condition_expression_same_attribute, checks that this
+# limitation is not only for contains(). Reproduces SCYLLADB-7476.
 def test_update_condition_contains_same_attribute(test_table_s):
     p = random_string()
     test_table_s.update_item(Key={'p': p},
@@ -1202,6 +1221,32 @@ def test_update_condition_contains_same_attribute(test_table_s):
             UpdateExpression='SET z = :val',
                 ConditionExpression='contains(a, a)',
                 ExpressionAttributeValues={':val': 5})
+
+# In any function or comparison operator, the first operand must not be the
+# same attribute as one of the other operands, even if one is written with a
+# reference and the other isn't. Reproduces SCYLLADB-7476.
+def test_condition_expression_same_attribute(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 'hello', 'b': 'hello', 'c': {'x': 'hello', 'y': 'hello'}, 'l': ['hello', 'hello']})
+    missing_item = random_string()
+    for key in [p, missing_item]:
+        for condition in ['a = a', 'a <> a', 'a < a', 'a <= a', 'a > a', 'a >= a',
+                          'a BETWEEN a AND b', 'a BETWEEN b AND a', 'a IN (a)', 'a IN (b, a)',
+                          'begins_with(a, a)', 'contains(c.x, c.x)', 'c.x = c.x', 'l[0] = l[0]',
+                          # It is an error even if it is not needed to know
+                          # if the entire condition is true.
+                          'attribute_exists(p) OR a = a', 'attribute_not_exists(p) OR a = a']:
+            with pytest.raises(ClientError, match='ValidationException.*distinct'):
+                test_table_s.update_item(Key={'p': key}, ConditionExpression=condition)
+    with pytest.raises(ClientError, match='ValidationException.*distinct'):
+        test_table_s.update_item(Key={'p': p}, ConditionExpression='a = #a',
+            ExpressionAttributeNames={'#a': 'a'})
+    # Check that other conditions that use the same operand twice are fine
+    for condition in ['a = b', 'c.x = c.y', 'c.x = a', 'l[0] = l[1]', 'a BETWEEN b AND b', 'a IN (b, b)', 'size(a) = size(a)']:
+        test_table_s.update_item(Key={'p': p}, ConditionExpression=condition)
+    for condition in [':v = :v', ':v IN (:v)', 'contains(:v, :v)']:
+        test_table_s.update_item(Key={'p': p}, ConditionExpression=condition,
+            ExpressionAttributeValues={':v': 'hello'})
 
 # The syntax of the size() function is is incorrectly specified in
 # https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.OperatorsAndFunctions.html
@@ -1839,6 +1884,66 @@ def test_update_item_condition_key_attribute_not_exists(test_table_s):
     with pytest.raises(ClientError, match='ConditionalCheckFailedException'):
         test_table_s.update_item(Key={'p': p},
             ConditionExpression='attribute_not_exists(p)')
+
+# Any operand in a condition may be enclosed in a pair of parentheses.
+# Reproduces SCYLLADB-7475.
+def test_condition_expression_parentheses_around_operand(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1, 'b': 'hello'})
+    for condition in ['(a) = :one', 'a = (:one)', '(a) = (:one)', '((a) = (:one))',
+                      '(a) <> :two', '(a) < :two', '(a) <= :two', '(:two) > a', '(:two) >= (a)',
+                      '(a) BETWEEN :one AND :two', 'a BETWEEN (:one) AND (:two)', '(a) BETWEEN (:one) AND (:two)',
+                      '(a) IN (:one, :two)', 'a IN ((:one), :two)', '(a) IN ((:two), (:one))',
+                      'size((b)) > :two', '(size(b)) > :two', '(size((b))) > (:two)',
+                      'begins_with((b), b2) OR attribute_exists((a))',
+                      'NOT (a) = :two', '(NOT (a) = :two)', '(a) = :one AND (a) < :two', '((a) = :one) AND ((a) < :two)']:
+        values = {v: i for v, i in [(':one', 1), (':two', 2)] if v in condition}
+        kwargs = {'ExpressionAttributeValues': values} if values else {}
+        test_table_s.update_item(Key={'p': p}, ConditionExpression=condition, **kwargs)
+        # Check that the condition is really checked: the opposite fails.
+        with pytest.raises(ClientError, match='ConditionalCheckFailedException'):
+            test_table_s.update_item(Key={'p': p}, ConditionExpression='NOT (' + condition + ' AND attribute_exists(p))', **kwargs)
+
+# In the previous test (test_condition_expression_parentheses_around_operand)
+# we allowed parentheses around an operand. Check that this didn't make the
+# parser accept a condition where a value is needed, or the other way around.
+def test_condition_expression_bad_parentheses(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1})
+    for condition in ['(a)', 'NOT (a)', '(a) AND a = :one', 'a = :one OR (a)', '(a) OR (a)', '(:one)',
+                      '(a = :one) = :one', '(NOT a) = :one', '(NOT NOT a) = :one', '(a AND a) = :one', '(a OR a) = :one',
+                      'a = (a = :one)', '(a) = :one = :one', '(a = :one', 'a = :one)', '() = :one']:
+        with pytest.raises(ClientError, match='ValidationException.*ConditionExpression'):
+            test_table_s.update_item(Key={'p': p}, ConditionExpression=condition,
+                ExpressionAttributeValues={':one': 1})
+
+# DynamoDB allows only one pair of parentheses around the same operand, and
+# refuses more with an error about "redundant parentheses". Alternator allows
+# any number of them, as documented in docs/alternator/compatibility.md, so
+# this test is Scylla-only.
+def test_condition_expression_nested_parentheses(test_table_s, scylla_only):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1, 'b': 'hello'})
+    for condition in ['((a)) = :one', 'a = ((:one))', '(((a))) = (((:one)))', '(((a)) = ((:one)))',
+                      '((a)) <> ((:two))', '((a)) < :two', '((:two)) > ((a))',
+                      '((a)) BETWEEN ((:one)) AND ((:two))', '((a)) IN (((:one)), :two)', 'a IN ((((:two))), ((:one)))',
+                      'size(((b))) > ((:two))', '((size(b))) > :two', '((size(((b))))) > ((:two))',
+                      'attribute_exists(((a)))', 'begins_with(((b)), ((:prefix)))',
+                      'NOT ((a)) = :two', '((a)) = :one AND ((b)) = ((:hello))', '(((a)) = :one) OR (((b)) = :prefix)']:
+        values = {v: i for v, i in [(':one', 1), (':two', 2), (':hello', 'hello'), (':prefix', 'he')] if v in condition}
+        kwargs = {'ExpressionAttributeValues': values} if values else {}
+        test_table_s.update_item(Key={'p': p}, ConditionExpression=condition, **kwargs)
+        # Check that the condition is really checked: the opposite fails.
+        with pytest.raises(ClientError, match='ConditionalCheckFailedException'):
+            test_table_s.update_item(Key={'p': p}, ConditionExpression='NOT (' + condition + ' AND attribute_exists(p))', **kwargs)
+    # Check that more parentheses don't make the parser accept a condition
+    # where a value is needed, or the other way around.
+    for condition in ['((a))', 'NOT ((a))', '((a)) AND a = :one', '((:one))',
+                      '((a = :one)) = :one', '((NOT a)) = :one', '(((a AND a))) = :one',
+                      'a = ((a = :one))', '((a)) = :one = :one', '((a) = :one', '((a)) = :one)']:
+        with pytest.raises(ClientError, match='ValidationException.*ConditionExpression'):
+            test_table_s.update_item(Key={'p': p}, ConditionExpression=condition,
+                ExpressionAttributeValues={':one': 1})
 
 # DynamoDB considers duplicate parentheses in expressions, which it calls
 # "redundant parentheses", to be illegal. Outlawing them is also useful to
