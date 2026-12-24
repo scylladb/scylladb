@@ -13,7 +13,7 @@
 # helper functions shared by the tests in this directory.
 
 import random
-from ..porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # Several of the original Java test classes are parameterized by the
 # clustering order of ck1, ASC or DESC. We loop over both orders in each

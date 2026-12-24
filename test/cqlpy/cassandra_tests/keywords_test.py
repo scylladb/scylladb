@@ -14,8 +14,8 @@
 # They are translated together because they share the following lists of
 # keywords, which the Java tests get from Cassandra's generated parser.
 
-from .porting import *
-from ..util import new_test_keyspace, new_materialized_view
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_test_keyspace, new_materialized_view
 
 # Cassandra's CQL keywords: the names of the K_ tokens in Cassandra's
 # src/antlr/Lexer.g. The keywords BETWEEN, CHECK, COLUMN, COMMENT, COMMENTS,

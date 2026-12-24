@@ -11,7 +11,7 @@
 # This is a translation of RowCacheCQLTest.java from Cassandra's
 # test/unit/org/apache/cassandra/db directory.
 
-from ..porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # The Java test first sets the row cache's capacity to 1 MB, through
 # Cassandra's internal CacheService. We can't do that, and don't need to:

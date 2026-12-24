@@ -17,9 +17,9 @@ import pytest
 
 from test.pylib.skip_types import skip_env
 
-from . import cql_frames
-from .rest_api import tablet_balancing_disabled
-from .util import new_test_table, paging_plan_rederivations
+from test.cqlpy import cql_frames
+from test.cqlpy.rest_api import tablet_balancing_disabled
+from test.cqlpy.util import new_test_table, paging_plan_rederivations
 
 EXTENSION = "TABLETS_ROUTING_V1"
 PAYLOAD_KEY = "tablets-routing-v1"

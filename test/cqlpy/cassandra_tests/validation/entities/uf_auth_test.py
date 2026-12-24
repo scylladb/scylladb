@@ -14,8 +14,8 @@
 # role, grant it permissions with GRANT and REVOKE statements, and execute
 # the statements in a session logged in as this role.
 
-from ...porting import *
-from ....util import new_user, new_session
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_user, new_session
 from cassandra.protocol import Unauthorized
 
 REPLICATION = "replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"

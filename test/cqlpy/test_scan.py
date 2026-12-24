@@ -13,7 +13,7 @@
 
 import pytest
 import socket
-from .util import new_test_table, new_test_keyspace, config_value_context, ScyllaMetrics
+from test.cqlpy.util import new_test_table, new_test_keyspace, config_value_context, ScyllaMetrics
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement

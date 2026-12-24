@@ -17,8 +17,8 @@ from contextlib import contextmanager
 import pytest
 from cassandra.query import SimpleStatement
 
-from .util import new_test_table, unique_key_int, sleep_till_whole_second
-from . import nodetool
+from test.cqlpy.util import new_test_table, unique_key_int, sleep_till_whole_second
+from test.cqlpy import nodetool
 
 @pytest.fixture(scope="module")
 def table_int_desc(cql, test_keyspace):

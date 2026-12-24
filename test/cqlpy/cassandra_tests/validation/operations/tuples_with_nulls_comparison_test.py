@@ -22,7 +22,7 @@
 # Modifications: Copyright 2022-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 def testAddUDTField(cql, test_keyspace):
     with create_type(cql, test_keyspace, "(foo text)") as typename:

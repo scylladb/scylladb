@@ -12,7 +12,7 @@
 # for all supported tombstones.
 #############################################################################
 
-from .util import new_test_table, config_value_context, unique_key_int
+from test.cqlpy.util import new_test_table, config_value_context, unique_key_int
 from cassandra.query import SimpleStatement
 import pytest
 

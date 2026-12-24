@@ -10,9 +10,9 @@ import struct
 import pytest
 from cassandra.cqltypes import Int32Type, EMPTY
 from cassandra.protocol import InvalidRequest
-from .util import unique_name, unique_key_string, unique_key_int, new_test_table
+from test.cqlpy.util import unique_name, unique_key_string, unique_key_int, new_test_table
 
-from . import nodetool
+from test.cqlpy import nodetool
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):

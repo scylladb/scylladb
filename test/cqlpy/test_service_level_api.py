@@ -10,8 +10,8 @@
 import pytest
 from cassandra import ConsistencyLevel
 from cassandra.protocol import QueryMessage
-from .rest_api import get_request, post_request
-from .util import new_session, new_test_table, unique_name
+from test.cqlpy.rest_api import get_request, post_request
+from test.cqlpy.util import new_session, new_test_table, unique_name
 import time
 
 # All tests in this file check the Scylla-only service levels feature,

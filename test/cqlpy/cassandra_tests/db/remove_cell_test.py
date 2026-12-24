@@ -11,7 +11,7 @@
 # This is a translation of RemoveCellTest.java from Cassandra's
 # test/unit/org/apache/cassandra/db directory.
 
-from ..porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 def testDeleteCell(cql, test_keyspace):
     with create_table(cql, test_keyspace, "(a int, b int, c int, PRIMARY KEY (a, b))") as table:

@@ -2,9 +2,9 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .util import new_test_table
+from test.cqlpy.util import new_test_table
 
-from . import nodetool
+from test.cqlpy import nodetool
 
 def test_create_large_static_cells_and_rows(cql, test_keyspace):
     '''Test that `large_data_handler` successfully reports large static cells

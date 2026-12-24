@@ -9,9 +9,9 @@ import time
 
 from cassandra import ConsistencyLevel, InvalidRequest
 from cassandra.query import BatchStatement, SimpleStatement
-from .util import assert_server_error, new_test_table, new_test_keyspace, unique_name, unique_key_int, is_scylla, is_cassandra_older_than
-from . import rest_api
-from .rest_api import scylla_inject_error
+from test.cqlpy.util import assert_server_error, new_test_table, new_test_keyspace, unique_name, unique_key_int, is_scylla, is_cassandra_older_than
+from test.cqlpy import rest_api
+from test.cqlpy.rest_api import scylla_inject_error
 
 
 import pytest

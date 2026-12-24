@@ -11,8 +11,8 @@
 import pytest
 import requests
 
-from . import nodetool, rest_api
-from .util import new_test_table
+from test.cqlpy import nodetool, rest_api
+from test.cqlpy.util import new_test_table
 
 # Test that flushing - of all tables, of a keyspace, or of one table - writes
 # the table's memtable into a new sstable.

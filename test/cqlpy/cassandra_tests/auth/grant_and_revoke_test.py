@@ -14,9 +14,9 @@
 import re
 import time
 from contextlib import contextmanager
-from ..porting import *
-from ...util import unique_name, new_test_keyspace
-from .create_and_alter_role_test import use_user, dropped_roles
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import unique_name, new_test_keyspace
+from test.cqlpy.cassandra_tests.auth.create_and_alter_role_test import use_user, dropped_roles
 from cassandra.protocol import Unauthorized
 
 pass_ = "12345"

@@ -8,8 +8,8 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ..porting import *
-from .abstract_format_fct import create_format_table, create_default_format_table, format_double
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.cassandra_tests.functions.abstract_format_fct import create_format_table, create_default_format_table, format_double
 from cassandra.protocol import InvalidRequest
 import random
 

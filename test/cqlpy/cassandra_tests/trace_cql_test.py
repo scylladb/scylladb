@@ -8,7 +8,7 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # The Java test makes Cassandra wait for trace events to complete (see
 # CASSANDRA-12754) through Cassandra's internal TraceStateImpl class. The

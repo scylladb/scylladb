@@ -10,7 +10,7 @@
 
 # Tests for CQL's WRITETIME, MAXWRITETIME and TTL selection functions.
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 import cassandra.protocol
 
 # WRITETIME() and TTL() of a multi-cell column return a list, which may

@@ -22,7 +22,7 @@
 # Modifications: Copyright 2022-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 @pytest.fixture(scope="function", autouse=True)
 def all_tests_in_this_file_use_compact_storage(compact_storage):

@@ -12,7 +12,7 @@
 import pytest
 from cassandra.protocol import SyntaxException, InvalidRequest
 from cassandra.query import SimpleStatement
-from .util import new_test_table, new_secondary_index, unique_key_int
+from test.cqlpy.util import new_test_table, new_secondary_index, unique_key_int
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):

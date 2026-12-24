@@ -12,7 +12,7 @@
 # test/unit/org/apache/cassandra/index/internal directory:
 # Smoke tests of built-in secondary index implementations
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from cassandra.protocol import InvalidRequest
 
 REQUIRES_ALLOW_FILTERING_MESSAGE = "ALLOW FILTERING"

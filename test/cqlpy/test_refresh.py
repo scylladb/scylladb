@@ -19,9 +19,9 @@ import requests
 
 from test.pylib.skip_types import skip_env
 
-from . import nodetool
-from .test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
-from .util import new_test_table, unique_name
+from test.cqlpy import nodetool
+from test.cqlpy.test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
+from test.cqlpy.util import new_test_table, unique_name
 
 # Test that loading sstables from the upload directory fails, with an error
 # message which explains why, when the directory isn't writable, when the

@@ -9,7 +9,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # Incorrect use of create table like cql
 unSupportedCqls = [

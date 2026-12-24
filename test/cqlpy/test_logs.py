@@ -34,9 +34,9 @@ from cassandra import InvalidRequest
 from cassandra.query import SimpleStatement
 
 from test.pylib.skip_types import skip_env
-from .util import config_value_context, new_test_keyspace, new_test_table, local_process_id
-from . import nodetool
-from .test_batch import generate_big_batch
+from test.cqlpy.util import config_value_context, new_test_keyspace, new_test_table, local_process_id
+from test.cqlpy import nodetool
+from test.cqlpy.test_batch import generate_big_batch
 
 # A fixture to find the Scylla log file, returning the log file's path.
 # If the log file cannot be found, or it's not Scylla, the fixture calls

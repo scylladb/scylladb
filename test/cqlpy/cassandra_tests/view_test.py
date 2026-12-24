@@ -9,9 +9,9 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 
-from .porting import *
-from .. import nodetool
-from ..util import new_cql
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy import nodetool
+from test.cqlpy.util import new_cql
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import SyntaxException, ConfigurationException
 

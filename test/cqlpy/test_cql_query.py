@@ -26,9 +26,9 @@ from cassandra.query import PreparedStatement, SimpleStatement, UNSET_VALUE
 from cassandra.util import Date, Duration, Time
 import pytest
 
-from . import nodetool
-from .nodetool import flush, no_autocompaction_context
-from .util import (
+from test.cqlpy import nodetool
+from test.cqlpy.nodetool import flush, no_autocompaction_context
+from test.cqlpy.util import (
     ScyllaMetrics, assert_server_error, config_value_context, is_scylla, new_aggregate, new_cql, new_function, new_session, new_test_keyspace,
     new_test_table, new_type, new_user, unique_name,
 )

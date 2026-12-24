@@ -9,8 +9,8 @@ from contextlib import ExitStack
 from cassandra import WriteFailure
 from cassandra.protocol import SyntaxException
 
-from .util import config_value_context, new_test_table
-from . import nodetool
+from test.cqlpy.util import config_value_context, new_test_table
+from test.cqlpy import nodetool
 
 
 @pytest.fixture(scope="function", autouse=True)

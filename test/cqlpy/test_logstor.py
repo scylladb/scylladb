@@ -12,8 +12,8 @@ import json
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import SimpleStatement
-from .util import new_test_table, new_materialized_view, new_secondary_index
-from . import nodetool
+from test.cqlpy.util import new_test_table, new_materialized_view, new_secondary_index
+from test.cqlpy import nodetool
 
 # All tests in this file are Scylla-only (logstor is not available on Cassandra).
 @pytest.fixture(scope="module", autouse=True)

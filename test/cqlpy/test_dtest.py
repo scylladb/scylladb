@@ -29,10 +29,10 @@ from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import AlreadyExists, InvalidRequest
 from cassandra.query import SimpleStatement, UNSET_VALUE
 
-from . import nodetool
-from .test_logs import logfile, logfile_path, wait_for_log
-from .test_secondary_index import wait_for_index
-from .util import ScyllaMetrics, config_value_context, is_scylla, new_cql, new_materialized_view, new_secondary_index, new_test_keyspace, new_test_table, new_type, new_user, unique_name
+from test.cqlpy import nodetool
+from test.cqlpy.test_logs import logfile, logfile_path, wait_for_log
+from test.cqlpy.test_secondary_index import wait_for_index
+from test.cqlpy.util import ScyllaMetrics, config_value_context, is_scylla, new_cql, new_materialized_view, new_secondary_index, new_test_keyspace, new_test_table, new_type, new_user, unique_name
 
 
 # Test that a SELECT can list the same column more than once, and returns

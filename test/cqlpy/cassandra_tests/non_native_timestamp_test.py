@@ -8,7 +8,7 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # The original Java test runs the statements through Cassandra's internal
 # (non-CQL-native) query path, which, unlike the native protocol, doesn't get

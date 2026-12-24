@@ -43,8 +43,8 @@
 # * testCanQuerySecondaryIndex
 # * testDroppingIndexInvalidatesPreparedStatements
 
-from ...porting import *
-from ....util import new_cql
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_cql
 from cassandra.protocol import SyntaxException, InvalidRequest, ConfigurationException
 from uuid import UUID
 

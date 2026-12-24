@@ -10,7 +10,7 @@ import pytest
 import re
 from cassandra.protocol import InvalidRequest
 from cassandra.connection import DRIVER_NAME
-from .util import unique_name, unique_key_string, unique_key_int, new_test_table
+from test.cqlpy.util import unique_name, unique_key_string, unique_key_int, new_test_table
 from test.pylib.skip_types import skip_env
 
 

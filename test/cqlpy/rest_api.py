@@ -7,7 +7,7 @@
 # Some metrics cannot be obtained by nodetool, but they are available by API.
 
 import requests
-from . import nodetool
+from test.cqlpy import nodetool
 import pytest
 import threading
 import time

@@ -10,8 +10,8 @@
 
 
 import math
-from ...porting import *
-from ....util import is_scylla, is_cassandra_older_than
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import is_scylla, is_cassandra_older_than
 from cassandra.protocol import ConfigurationException
 from test.pylib.skip_types import skip_env
 

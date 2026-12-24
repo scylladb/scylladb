@@ -9,8 +9,8 @@
 #############################################################################
 
 from contextlib import contextmanager, ExitStack
-from .util import unique_name, new_user, new_session, new_test_table, config_value_context
-from .rest_api import scylla_inject_error
+from test.cqlpy.util import unique_name, new_user, new_session, new_test_table, config_value_context
+from test.cqlpy.rest_api import scylla_inject_error
 
 from cassandra import ReadTimeout
 from cassandra.protocol import InvalidRequest

@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 import pytest
-from . import nodetool
-from . import rest_api
-from .util import new_test_table, config_value_context
+from test.cqlpy import nodetool
+from test.cqlpy import rest_api
+from test.cqlpy.util import new_test_table, config_value_context
 from cassandra.protocol import ConfigurationException
 
 # Disable component memory reclamation by setting the threshold to max value

@@ -12,7 +12,7 @@
 # FormatBytesFctTest.java and FormatTimeFctTest.java (translated in
 # format_bytes_fct_test.py and format_time_fct_test.py).
 
-from ..porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from contextlib import contextmanager
 from decimal import Decimal, ROUND_HALF_UP
 

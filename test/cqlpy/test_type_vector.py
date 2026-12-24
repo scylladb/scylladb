@@ -6,7 +6,7 @@
 # Tests involving the "vector" column type.
 
 import pytest
-from .util import new_test_table, is_scylla
+from test.cqlpy.util import new_test_table, is_scylla
 from cassandra.protocol import InvalidRequest, SyntaxException
 
 

@@ -24,7 +24,7 @@ import re
 from collections import defaultdict
 from datetime import datetime
 
-from .util import local_process_id, local_process_command
+from test.cqlpy.util import local_process_id, local_process_command
 
 
 # For a "cql" object connected to one node, find the REST API URL

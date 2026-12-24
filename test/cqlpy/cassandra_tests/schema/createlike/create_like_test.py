@@ -11,10 +11,10 @@
 # The tests in this file test the "CREATE TABLE ... LIKE" statement, which
 # Cassandra added in Cassandra 6.0.
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from cassandra.protocol import ConfigurationException, AlreadyExists
 from cassandra import Unauthorized
-from ....util import is_scylla
+from test.cqlpy.util import is_scylla
 from test.pylib.skip_types import skip_env
 from cassandra.util import Duration
 from decimal import Decimal

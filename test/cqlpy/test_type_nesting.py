@@ -10,7 +10,7 @@
 
 import pytest
 from cassandra.protocol import InvalidRequest, SyntaxException
-from .util import eventually, new_function, new_test_table, new_type
+from test.cqlpy.util import eventually, new_function, new_test_table, new_type
 
 def frozen_lists(depth, inner='int'):
     """Build frozen<list<frozen<list<... inner ...>>>>, nested depth levels"""

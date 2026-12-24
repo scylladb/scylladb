@@ -11,8 +11,8 @@ import pytest
 import requests
 from cassandra.query import SimpleStatement
 
-from . import nodetool
-from .util import ScyllaMetrics, new_test_table
+from test.cqlpy import nodetool
+from test.cqlpy.util import ScyllaMetrics, new_test_table
 
 # Return the number of bytes which reads of user requests (in the default
 # service level) read from the disk. Background work, like compactions of

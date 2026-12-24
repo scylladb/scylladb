@@ -4,7 +4,7 @@
 
 # Tests for USING SERVICE LEVEL extension
 
-from .util import unique_name
+from test.cqlpy.util import unique_name
 import pytest
 from cassandra.protocol import InvalidRequest, ReadTimeout
 

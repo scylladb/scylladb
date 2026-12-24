@@ -19,7 +19,7 @@ from cassandra.cluster import ConsistencyLevel
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import SimpleStatement
 
-from .util import new_test_keyspace, new_test_table, unique_name
+from test.cqlpy.util import new_test_keyspace, new_test_table, unique_name
 
 
 REPLICATION = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"

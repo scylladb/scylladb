@@ -8,8 +8,8 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ..porting import *
-from ...util import new_user, new_session
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_user, new_session
 import time
 from cassandra.protocol import Unauthorized
 

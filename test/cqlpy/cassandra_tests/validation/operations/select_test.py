@@ -8,7 +8,7 @@
 # Modifications: Copyright 2022-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from uuid import UUID
 from cassandra.query import UNSET_VALUE
 from cassandra.util import Duration

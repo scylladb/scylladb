@@ -8,7 +8,7 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 from cassandra.util import Duration
 # The "Duration" type is composed of three separate integers, counting

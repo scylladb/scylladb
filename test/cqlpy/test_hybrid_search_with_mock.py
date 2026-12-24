@@ -15,7 +15,7 @@ import pytest
 from cassandra.protocol import InvalidRequest
 from test.pylib.skip_types import skip_env
 
-from .util import assert_server_error, new_function, new_test_table, unique_name
+from test.cqlpy.util import assert_server_error, new_function, new_test_table, unique_name
 
 VECTOR = "[0.1, 0.2]"
 ROWS = [(0, "the quick brown fox", [0.1, 0.2]),

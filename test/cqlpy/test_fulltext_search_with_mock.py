@@ -20,7 +20,7 @@ from test.pylib.skip_types import skip_env
 from cassandra.query import SimpleStatement
 from http import HTTPStatus
 
-from .util import new_function, new_test_table, unique_name
+from test.cqlpy.util import new_function, new_test_table, unique_name
 
 NUM_ROWS = 5
 RESPONSE_PK_REVERSED = list(reversed(range(NUM_ROWS)))

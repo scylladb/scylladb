@@ -10,7 +10,7 @@
 
 import pytest
 import re
-from .util import new_test_table, new_function, is_scylla
+from test.cqlpy.util import new_test_table, new_function, is_scylla
 from cassandra.protocol import InvalidRequest, SyntaxException
 from test.pylib.skip_types import skip_env
 

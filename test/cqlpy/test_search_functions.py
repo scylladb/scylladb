@@ -11,7 +11,7 @@
 
 import pytest
 import re
-from .util import new_test_table
+from test.cqlpy.util import new_test_table
 from cassandra.protocol import InvalidRequest
 
 

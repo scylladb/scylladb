@@ -41,7 +41,7 @@ from cassandra.encoder import Encoder
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from cassandra.util import OrderedMapSerializedKey, Time
 
-from .util import new_test_table, new_type
+from test.cqlpy.util import new_test_table, new_type
 
 
 # Values of the cdc$operation column of the CDC log

@@ -12,7 +12,7 @@
 import json
 from contextlib import contextmanager
 
-from .util import new_test_table, new_materialized_view
+from test.cqlpy.util import new_test_table, new_materialized_view
 
 @contextmanager
 def temporary_config_value(cql, name, value):

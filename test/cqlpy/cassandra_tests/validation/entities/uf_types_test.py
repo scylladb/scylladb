@@ -10,10 +10,10 @@
 
 import datetime
 import uuid
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 from cassandra.util import Date
-from ....util import new_function, unique_name, new_secondary_index, is_scylla as is_scylla_util
+from test.cqlpy.util import new_function, unique_name, new_secondary_index, is_scylla as is_scylla_util
 import os
 
 def is_scylla(cql, test_keyspace):

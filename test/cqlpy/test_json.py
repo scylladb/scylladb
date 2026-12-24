@@ -11,7 +11,7 @@
 # to reproduce bugs discovered by bigger Cassandra tests.
 #############################################################################
 
-from .util import unique_name, unique_key_int, new_test_table, is_scylla, new_type
+from test.cqlpy.util import unique_name, unique_key_int, new_test_table, is_scylla, new_type
 
 from cassandra.protocol import FunctionFailure, InvalidRequest
 from cassandra.util import Date, Time

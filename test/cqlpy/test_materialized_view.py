@@ -7,15 +7,15 @@
 import concurrent.futures
 import time
 import pytest
-from . import rest_api
+from test.cqlpy import rest_api
 
-from .util import new_test_table, new_test_keyspace, sleep_till_whole_second, unique_name, new_materialized_view, new_secondary_index, new_type, new_function, is_scylla, ScyllaMetrics
+from test.cqlpy.util import new_test_table, new_test_keyspace, sleep_till_whole_second, unique_name, new_materialized_view, new_secondary_index, new_type, new_function, is_scylla, ScyllaMetrics
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
-from .rest_api import scylla_inject_error, wait_for_injection_enter, wait_for_injection_parameter, message_injection
+from test.cqlpy.rest_api import scylla_inject_error, wait_for_injection_enter, wait_for_injection_parameter, message_injection
 
-from . import nodetool
+from test.cqlpy import nodetool
 
 def get_id_of_cf(cql, cf_name):
     ks, cf = cf_name.split(".")

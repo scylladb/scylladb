@@ -31,7 +31,7 @@ import time
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
 from test.pylib.skip_types import skip_env
-from .util import unique_name, new_test_table, config_value_context
+from test.cqlpy.util import unique_name, new_test_table, config_value_context
 
 # check_af_optional() and check_af_mandatory() are utility functions for
 # checking that ALLOW FILTERING is optional or mandatory on a SELECT on a

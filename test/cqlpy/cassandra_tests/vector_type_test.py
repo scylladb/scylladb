@@ -18,9 +18,9 @@
 # switch of Cassandra's SAI, so it runs each test three times. We run each
 # test once.
 
-from .porting import *
-from .vector_tester import create_table, create_index, wait_for_vector_writes
-from ..util import wait_for_vector_search, is_scylla
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.cassandra_tests.vector_tester import create_table, create_index, wait_for_vector_writes
+from test.cqlpy.util import wait_for_vector_search, is_scylla
 from cassandra.protocol import InvalidRequest
 
 def assertContainsInt(result, columnName, columnValue):

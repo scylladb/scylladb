@@ -12,7 +12,7 @@ import re
 import pytest
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
-from .util import new_test_keyspace, new_test_table, new_type, unique_name, new_function
+from test.cqlpy.util import new_test_keyspace, new_test_table, new_type, unique_name, new_function
 
 # Test that if we have an overloaded function (i.e., two functions with the
 # same name, just with different parameters), DROP FUNCTION requires

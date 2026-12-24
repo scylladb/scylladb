@@ -24,9 +24,9 @@ import pytest
 
 from test.pylib.skip_types import skip_env
 
-from . import cql_frames
-from .rest_api import message_injection, scylla_inject_error, tablet_balancing_disabled, wait_for_injection_enter
-from .util import new_test_keyspace, new_test_table, paging_plan_rederivations
+from test.cqlpy import cql_frames
+from test.cqlpy.rest_api import message_injection, scylla_inject_error, tablet_balancing_disabled, wait_for_injection_enter
+from test.cqlpy.util import new_test_keyspace, new_test_table, paging_plan_rederivations
 
 
 EXTENSION = "TABLETS_ROUTING_V2_EXPERIMENTAL_V2"

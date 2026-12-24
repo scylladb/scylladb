@@ -8,9 +8,9 @@
 # Modifications: Copyright 2025-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .porting import *
-from ..util import is_scylla
-from . import vector_tester
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import is_scylla
+from test.cqlpy.cassandra_tests import vector_tester
 
 ANN_LIMIT_ERROR = "Use of ANN OF in an ORDER BY clause requires a LIMIT that is not greater than %s. LIMIT was %s"
 # ANN() is an ordinary function as far as preparation is concerned - the vector search claims the

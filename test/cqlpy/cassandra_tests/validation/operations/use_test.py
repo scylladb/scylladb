@@ -22,7 +22,7 @@
 # Modifications: Copyright 2022-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # The Java test shouldRejectUseStatementWhenProhibited was not translated: it
 # checks Cassandra's "use_statements_enabled" configuration option by setting

@@ -10,7 +10,7 @@
 # aiming to reproduce bugs discovered by bigger Cassandra tests.
 #############################################################################
 
-from .util import unique_name, unique_key_int, new_test_table, config_value_context
+from test.cqlpy.util import unique_name, unique_key_int, new_test_table, config_value_context
 from test.cqlpy.cluster_specs import ClockNode, use_cluster
 from test.pylib.skip_types import skip_env
 from cassandra.protocol import InvalidRequest

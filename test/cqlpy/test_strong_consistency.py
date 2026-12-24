@@ -21,11 +21,11 @@ from cassandra.policies import FallthroughRetryPolicy, WriteType
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 
-from . import nodetool
-from .rest_api import scylla_inject_error
-from .test_service_levels import new_service_level
-from .test_tools import get_sstables_for_table
-from .util import (
+from test.cqlpy import nodetool
+from test.cqlpy.rest_api import scylla_inject_error
+from test.cqlpy.test_service_levels import new_service_level
+from test.cqlpy.test_tools import get_sstables_for_table
+from test.cqlpy.util import (
     ScyllaMetrics, assert_server_error, config_value_context, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type,
     new_user, unique_name,
 )

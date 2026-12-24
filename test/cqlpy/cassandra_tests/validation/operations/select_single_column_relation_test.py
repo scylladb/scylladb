@@ -8,9 +8,9 @@
 # Modifications: Copyright 2022-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from cassandra.query import UNSET_VALUE
-from ....util import is_scylla
+from test.cqlpy.util import is_scylla
 
 # The Java test is called textInvalidMapEntryPredicate (sic), but pytest only
 # runs functions whose name begins with "test".

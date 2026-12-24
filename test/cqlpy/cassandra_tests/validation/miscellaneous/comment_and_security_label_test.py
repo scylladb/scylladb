@@ -11,8 +11,8 @@
 # The tests in this file test the "COMMENT ON" and "SECURITY LABEL ON"
 # statements, which Cassandra added in Cassandra 6.0.
 
-from ...porting import *
-from ....util import new_cql
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_cql
 from cassandra import Unauthorized
 
 TABLE_NAME = "tbl_comment"

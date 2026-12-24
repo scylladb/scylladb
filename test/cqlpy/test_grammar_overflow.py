@@ -7,7 +7,7 @@
 
 import pytest
 from cassandra.protocol import SyntaxException, InvalidRequest
-from .util import new_test_table
+from test.cqlpy.util import new_test_table
 
 
 @pytest.fixture(scope="module")

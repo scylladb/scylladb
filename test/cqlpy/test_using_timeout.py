@@ -4,7 +4,7 @@
 
 # Tests for USING TIMEOUT extension
 
-from .util import unique_name, unique_key_int
+from test.cqlpy.util import unique_name, unique_key_int
 import pytest
 from cassandra.protocol import InvalidRequest, ReadTimeout, WriteTimeout, SyntaxException, TruncateError
 from cassandra.policies import FallthroughRetryPolicy

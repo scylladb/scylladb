@@ -22,7 +22,7 @@
 # Modifications: Copyright 2022-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # Reproduces SCYLLADB-5200 (Scylla's CQL lexer reads the unquoted
 # identifier P as a duration literal, so it can't be used as a name).

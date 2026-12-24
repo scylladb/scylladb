@@ -11,8 +11,8 @@
 # the disk.
 #############################################################################
 
-from .util import new_test_table, config_value_context
-from . import nodetool
+from test.cqlpy.util import new_test_table, config_value_context
+from test.cqlpy import nodetool
 import math
 import random
 

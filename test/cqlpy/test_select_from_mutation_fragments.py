@@ -12,8 +12,8 @@ import cassandra.query
 import collections
 import json
 import os
-from . import nodetool
-from . import util
+from test.cqlpy import nodetool
+from test.cqlpy import util
 from test.pylib.sstable_files import glob_live_sstable_files
 import pytest
 import requests

@@ -8,7 +8,7 @@
 # Modifications: Copyright 2020-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import create_table, execute, assert_invalid
+from test.cqlpy.cassandra_tests.porting import create_table, execute, assert_invalid
 
 # Check dates are correctly recognized and validated,
 # migrated from cql_tests.py:TestCQL.date_test()

@@ -13,8 +13,8 @@ from contextlib import ExitStack, contextmanager
 import pytest
 import requests
 
-from . import nodetool, rest_api
-from .util import new_test_keyspace, new_test_table, unique_name
+from test.cqlpy import nodetool, rest_api
+from test.cqlpy.util import new_test_keyspace, new_test_table, unique_name
 
 
 

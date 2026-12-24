@@ -9,7 +9,7 @@ from cassandra import ConsistencyLevel, WriteFailure
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
-from .util import config_value_context, new_test_table, ScyllaMetrics
+from test.cqlpy.util import config_value_context, new_test_table, ScyllaMetrics
 
 # All tests in this file are Scylla-only. In ScyllaDB, guardrails apply to all
 # roles (users), whereas in Cassandra, they are not applied to the

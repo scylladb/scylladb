@@ -19,7 +19,7 @@ import pytest
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
-from .util import new_test_keyspace, new_test_table, unique_name
+from test.cqlpy.util import new_test_keyspace, new_test_table, unique_name
 
 
 def wait_for_vector_store_node_recovery(cql, table, vector_store_mock):

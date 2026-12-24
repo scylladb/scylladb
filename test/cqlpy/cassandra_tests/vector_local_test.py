@@ -28,8 +28,8 @@ import struct
 
 from cassandra.murmur3 import murmur3
 
-from .porting import *
-from .vector_tester import create_table, create_index, wait_for_vector_writes
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.cassandra_tests.vector_tester import create_table, create_index, wait_for_vector_writes
 
 DIMENSION = 50
 

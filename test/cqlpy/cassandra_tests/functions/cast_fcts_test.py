@@ -8,7 +8,7 @@
 # Modifications: Copyright 2023-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...cassandra_tests.porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from decimal import Decimal
 from ctypes import c_float
 from datetime import datetime

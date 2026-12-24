@@ -10,9 +10,9 @@ from typing import Tuple
 import pytest
 from cassandra import WriteFailure
 from cassandra.protocol import ConfigurationException
-from . import nodetool
-from . import rest_api
-from . import util
+from test.cqlpy import nodetool
+from test.cqlpy import rest_api
+from test.cqlpy import util
 import json
 import glob
 import os

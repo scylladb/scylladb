@@ -1,7 +1,7 @@
 import pytest
 from contextlib import ExitStack
 import re
-from .util import unique_name, config_value_context, new_test_keyspace, ScyllaMetrics
+from test.cqlpy.util import unique_name, config_value_context, new_test_keyspace, ScyllaMetrics
 from cassandra.protocol import ConfigurationException
 
 # Tests for the replication_strategy_{warn,fail}_list guardrail. Because

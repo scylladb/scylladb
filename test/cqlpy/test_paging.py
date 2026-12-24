@@ -2,10 +2,10 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .util import new_test_table
+from test.cqlpy.util import new_test_table
 from cassandra.query import SimpleStatement
 import pytest
-from . import nodetool
+from test.cqlpy import nodetool
 
 # Test that the _stop flag set in the compactor at the end of a page is not
 # sticky and doesn't remain set on the following page. If it does it can cause

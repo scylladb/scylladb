@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 import pytest
-from .util import new_test_table, is_scylla
+from test.cqlpy.util import new_test_table, is_scylla
 from cassandra.protocol import InvalidRequest
 from math import sqrt, isclose, nan, isnan
 

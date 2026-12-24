@@ -8,7 +8,7 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 def testDynamicCompactTables(cql, test_keyspace):
     with create_table(cql, test_keyspace, "(k text, t int, v text, PRIMARY KEY (k, t))") as table:

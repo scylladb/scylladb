@@ -14,7 +14,7 @@ import json
 import pytest
 import re
 from test.pylib.skip_types import skip_env
-from .util import new_test_table, new_test_keyspace, new_function, unique_name
+from test.cqlpy.util import new_test_table, new_test_keyspace, new_function, unique_name
 from cassandra.protocol import InvalidRequest, SyntaxException
 
 # Fulltext search is not allowed in tables using vnodes, so all tests in this file need tablets

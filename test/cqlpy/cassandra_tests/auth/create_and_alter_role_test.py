@@ -13,8 +13,8 @@
 
 from contextlib import contextmanager
 import time
-from ..porting import *
-from ...util import unique_name, cql_session
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import unique_name, cql_session
 from cassandra.protocol import InvalidRequest, SyntaxException
 
 # The Java test computes bcrypt hashes of the passwords with

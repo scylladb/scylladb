@@ -12,9 +12,9 @@
 # specific to secondary indexes.
 #############################################################################
 
-from .util import new_test_table
+from test.cqlpy.util import new_test_table
 import pytest
-from . import nodetool
+from test.cqlpy import nodetool
 from cassandra.protocol import Unauthorized
 from cassandra.query import SimpleStatement
 

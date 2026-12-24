@@ -8,9 +8,9 @@ import re
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import is_scylla, new_test_table, unique_name
-from . import nodetool
-from .nodetool import flush, compact
+from test.cqlpy.util import is_scylla, new_test_table, unique_name
+from test.cqlpy import nodetool
+from test.cqlpy.nodetool import flush, compact
 
 # Test checks only case of preparing `ALTER TABLE ... DROP ... USING TIMESTAMP ?` statement.
 # It is `scylla_only` because Cassandra doesn't allow to prepare the statement with ? as the timestamp.

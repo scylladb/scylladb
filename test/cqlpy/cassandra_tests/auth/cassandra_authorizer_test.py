@@ -12,9 +12,9 @@
 # test/unit/org/apache/cassandra/auth directory.
 
 import re
-from ..porting import *
-from ...util import unique_name
-from .create_and_alter_role_test import use_user, dropped_roles
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import unique_name
+from test.cqlpy.cassandra_tests.auth.create_and_alter_role_test import use_user, dropped_roles
 
 PASSWORD = "secret"
 

@@ -9,7 +9,7 @@
 import pytest
 from cassandra.cluster import NoHostAvailable
 from cassandra.protocol import InvalidRequest, ServerError
-from .util import unique_name, new_cql, ScyllaMetrics
+from test.cqlpy.util import unique_name, new_cql, ScyllaMetrics
 from contextlib import contextmanager
 
 

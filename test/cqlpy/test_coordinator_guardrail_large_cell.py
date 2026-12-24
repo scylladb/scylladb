@@ -10,8 +10,8 @@ import pytest
 
 from cassandra.protocol import InvalidRequest
 
-from .test_logs import logfile_path, logfile, wait_for_log
-from .util import config_value_context, new_test_table
+from test.cqlpy.test_logs import logfile_path, logfile, wait_for_log
+from test.cqlpy.util import config_value_context, new_test_table
 
 
 WARN_RE = r"WARN .+large_data - Large data guardrail: cell value size .+ exceeds soft limit"

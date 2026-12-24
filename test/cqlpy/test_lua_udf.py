@@ -18,7 +18,7 @@ import pytest
 from cassandra.protocol import FunctionFailure, InvalidRequest, SyntaxException, Unauthorized
 from cassandra.util import Date, Duration
 
-from .util import assert_server_error, new_test_table, new_type, new_function, unique_name
+from test.cqlpy.util import assert_server_error, new_test_table, new_type, new_function, unique_name
 
 # Some errors (e.g., marshaling errors) are returned by the server as a
 # SERVER_ERROR, which older drivers wrap in NoHostAvailable.

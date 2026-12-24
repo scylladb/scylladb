@@ -10,7 +10,7 @@
 #############################################################################
 
 import pytest
-from .util import new_test_table, unique_key_int
+from test.cqlpy.util import new_test_table, unique_key_int
 from cassandra.query import UNSET_VALUE, BatchStatement
 from cassandra.protocol import InvalidRequest
 

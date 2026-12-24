@@ -8,7 +8,7 @@
 # Modifications: Copyright 2021-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 #Migrated from cql_tests.py:TestCQL.static_columns_test()
 def testStaticColumns(cql, test_keyspace):

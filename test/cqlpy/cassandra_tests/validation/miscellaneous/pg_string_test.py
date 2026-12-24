@@ -8,8 +8,8 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
-from ....util import is_scylla
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import is_scylla
 
 # Scylla doesn't support Java as a UDF language, so on Scylla this test uses
 # an equivalent function written in Lua. The point of this test is the

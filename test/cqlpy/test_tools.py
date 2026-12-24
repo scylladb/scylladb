@@ -24,8 +24,8 @@ import random
 import re
 import shutil
 import uuid
-from . import nodetool
-from . import util
+from test.cqlpy import nodetool
+from test.cqlpy import util
 import stat
 from typing import Iterable, Type, Union
 from cassandra.util import Duration

@@ -12,7 +12,7 @@
 
 import pytest
 from cassandra.util import OrderedMapSerializedKey
-from .util import unique_name, new_test_table, unique_key_int
+from test.cqlpy.util import unique_name, new_test_table, unique_key_int
 
 
 # A test table with a (frozen) nested collection as its primary key.

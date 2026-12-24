@@ -11,7 +11,7 @@
 # Any tests that do not fit in any other category,
 # migrated from python dtests, CASSANDRA-9160
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 import math
 
 # Test support for nulls

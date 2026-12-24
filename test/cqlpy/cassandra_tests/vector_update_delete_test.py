@@ -23,9 +23,9 @@
 
 import random
 
-from .porting import *
-from .vector_tester import create_table, create_index, wait_for_vector_writes, wait_for_search
-from .vector_type_test import assertContainsInt
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.cassandra_tests.vector_tester import create_table, create_index, wait_for_vector_writes, wait_for_search
+from test.cqlpy.cassandra_tests.vector_type_test import assertContainsInt
 
 # The primary keys in the given search result rows
 def pks(rows):

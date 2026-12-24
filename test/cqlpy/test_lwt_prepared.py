@@ -18,7 +18,7 @@ from decimal import Decimal
 import pytest
 from cassandra.util import Date, SortedSet, Time, uuid_from_time
 
-from .util import new_test_table, is_scylla as _is_scylla
+from test.cqlpy.util import new_test_table, is_scylla as _is_scylla
 
 
 @pytest.fixture(scope="module")

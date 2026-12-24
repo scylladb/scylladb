@@ -23,8 +23,8 @@ from contextlib import ExitStack
 
 import pytest
 
-from .util import config_value_context, new_test_table
-from . import nodetool
+from test.cqlpy.util import config_value_context, new_test_table
+from test.cqlpy import nodetool
 
 
 WARNING_RE = re.compile(r"(?i)large data guardrail.*soft limit violation")

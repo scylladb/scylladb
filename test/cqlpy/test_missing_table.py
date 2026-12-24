@@ -18,7 +18,7 @@
 import pytest
 from cassandra.protocol import InvalidRequest
 
-from .util import is_scylla, new_cql
+from test.cqlpy.util import is_scylla, new_cql
 
 
 def test_select_from_missing_table(cql, test_keyspace):

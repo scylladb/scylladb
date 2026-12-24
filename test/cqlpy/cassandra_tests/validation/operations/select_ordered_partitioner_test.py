@@ -19,7 +19,7 @@
 # whose results depend on the order of tokens are commented out; And tests
 # where all checks depend on the order of tokens were not translated.
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # For a token() call with the wrong number of arguments, Scylla's error
 # message is about the token() function's number of arguments, e.g.,

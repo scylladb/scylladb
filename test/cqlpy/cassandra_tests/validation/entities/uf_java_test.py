@@ -15,8 +15,8 @@
 # running on Scylla, with equivalent bodies. Tests of the Java language itself
 # are not translated.
 
-from ...porting import *
-from ....util import new_cql
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_cql
 from cassandra.protocol import FunctionFailure
 
 # Functions are created in a new keyspace (KEYSPACE_PER_TEST in the original

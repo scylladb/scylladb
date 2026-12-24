@@ -15,8 +15,8 @@
 # (CEP-42, CASSANDRA-19947), so these tests are marked new_to_cassandra_6.
 # Scylla doesn't support constraints yet, so all of them are xfail.
 
-from ..porting import *
-from .cql_constraint_validation_tester import *
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.cassandra_tests.constraints.cql_constraint_validation_tester import *
 
 pytestmark = pytest.mark.xfail(reason="SCYLLADB-5234")
 

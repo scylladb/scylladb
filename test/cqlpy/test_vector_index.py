@@ -19,7 +19,7 @@ import pytest
 import json
 import random
 from test.pylib.skip_types import skip_env
-from .util import new_test_table, is_scylla, unique_name, config_value_context, wait_for_vector_index
+from test.cqlpy.util import new_test_table, is_scylla, unique_name, config_value_context, wait_for_vector_index
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
 supported_filtering_types = [

@@ -2,7 +2,7 @@ import pytest
 
 from cassandra.protocol import InvalidRequest
 
-from .util import config_value_context, new_test_table
+from test.cqlpy.util import config_value_context, new_test_table
 
 # Tests for the enable_create_table_with_compact_storage guardrail.
 # Because this feature does not exist in Cassandra , *all* tests in this file are

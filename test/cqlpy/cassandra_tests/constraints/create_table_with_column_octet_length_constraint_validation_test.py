@@ -18,8 +18,8 @@
 # The tests below use the character 'ñ', which takes two bytes in UTF-8,
 # so for example 'fño' has an octet length of 4 (but a length of 3).
 
-from ..porting import *
-from .cql_constraint_validation_tester import *
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.cassandra_tests.constraints.cql_constraint_validation_tester import *
 
 pytestmark = pytest.mark.xfail(reason="SCYLLADB-5234")
 

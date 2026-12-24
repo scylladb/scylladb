@@ -9,8 +9,8 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 
-from ...porting import *
-from ....util import new_cql
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_cql
 
 # The original test creates its keyspaces with SimpleStrategy, but Scylla
 # doesn't allow SimpleStrategy when tablets are enabled, so we use

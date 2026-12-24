@@ -22,10 +22,10 @@
 
 import re
 from contextlib import contextmanager
-from ..porting import *
-from ...util import unique_name
-from .create_and_alter_role_test import use_user, dropped_roles
-from .grant_and_revoke_test import spin_assert
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import unique_name
+from test.cqlpy.cassandra_tests.auth.create_and_alter_role_test import use_user, dropped_roles
+from test.cqlpy.cassandra_tests.auth.grant_and_revoke_test import spin_assert
 from cassandra.protocol import Unauthorized
 
 @contextmanager

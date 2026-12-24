@@ -7,8 +7,8 @@
 #############################################################################
 
 import pytest
-from . import rest_api
-from .util import new_test_table
+from test.cqlpy import rest_api
+from test.cqlpy.util import new_test_table
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 

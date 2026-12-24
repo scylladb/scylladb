@@ -18,7 +18,7 @@ import time
 from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.driver_utils import normalize_cipher, safe_driver_shutdown
 from test.pylib.skip_types import skip_env
-from .util import cql_session, clients_table
+from test.cqlpy.util import cql_session, clients_table
 
 
 _TLS_PORT = 9142

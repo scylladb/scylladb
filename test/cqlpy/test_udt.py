@@ -18,8 +18,8 @@ from uuid import UUID
 
 import pytest
 from cassandra.protocol import InvalidRequest
-from .util import new_test_keyspace, new_test_table, unique_key_int, unique_name, new_type
-from . import nodetool
+from test.cqlpy.util import new_test_keyspace, new_test_table, unique_key_int, unique_name, new_type
+from test.cqlpy import nodetool
 
 # In test_select_collection_element.py we test that we can select
 # WRITETIME(col[key]) and TTL(col[key]) for an element in a map and a set,

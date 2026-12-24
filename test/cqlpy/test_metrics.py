@@ -8,7 +8,7 @@ import cassandra.concurrent
 import pytest
 from cassandra.query import BatchStatement
 
-from .util import new_test_table, ScyllaMetrics
+from test.cqlpy.util import new_test_table, ScyllaMetrics
 
 
 # Test that executing CQL requests with client-provided timestamps

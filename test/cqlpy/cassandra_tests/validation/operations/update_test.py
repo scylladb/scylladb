@@ -8,7 +8,7 @@
 # Modifications: Copyright 2023-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 import re
 
 def testTypeCasts(cql, test_keyspace):

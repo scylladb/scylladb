@@ -19,7 +19,7 @@
 
 from contextlib import contextmanager
 import pytest
-from .util import unique_name, new_cql, new_function, new_test_table
+from test.cqlpy.util import unique_name, new_cql, new_function, new_test_table
 from cassandra.protocol import InvalidRequest, SyntaxException
 
 @pytest.fixture

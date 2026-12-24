@@ -12,8 +12,8 @@
 # test/unit/org/apache/cassandra/schema directory.
 
 import re
-from ..porting import *
-from ...util import unique_name
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import unique_name
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
 # Cassandra's expectedFailure(): CREATE TABLE fails with the given exception

@@ -25,7 +25,7 @@
 
 import pytest
 from cassandra.protocol import InvalidRequest, SyntaxException
-from .util import new_test_table, unique_name, unique_key_int
+from test.cqlpy.util import new_test_table, unique_name, unique_key_int
 
 
 # All tests in this file check Scylla-only IS [NOT] NULL support in WHERE clauses,

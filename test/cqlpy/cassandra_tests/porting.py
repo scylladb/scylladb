@@ -15,15 +15,15 @@ import struct
 import time
 import random
 import string
-from ..util import unique_name, is_scylla
+from test.cqlpy.util import unique_name, is_scylla
 from contextlib import contextmanager, ExitStack
 from cassandra.protocol import SyntaxException, InvalidRequest
 from cassandra.util import SortedSet, OrderedMapSerializedKey
 from cassandra.query import UNSET_VALUE
 
-from .. import nodetool
+from test.cqlpy import nodetool
 from test.pylib.skip_types import skip_env
-from ..test_materialized_view import wait_for_view_built
+from test.cqlpy.test_materialized_view import wait_for_view_built
 
 # A utility function for creating a new temporary table with a given schema.
 # Because Scylla becomes slower when a huge number of uniquely-named tables

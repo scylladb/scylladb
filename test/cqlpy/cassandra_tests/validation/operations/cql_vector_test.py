@@ -8,7 +8,7 @@
 # Modifications: Copyright 2024-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from cassandra.connection import DRIVER_NAME, DRIVER_VERSION
 from test.pylib.skip_types import skip_env
 

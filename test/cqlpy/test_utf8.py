@@ -12,7 +12,7 @@
 import pytest
 import unicodedata
 from cassandra.protocol import SyntaxException, InvalidRequest, ConfigurationException
-from .util import unique_name, unique_key_string
+from test.cqlpy.util import unique_name, unique_key_string
 
 
 @pytest.fixture(scope="module")

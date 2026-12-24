@@ -38,9 +38,9 @@ from uuid import UUID
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.util import Time
 
-from . import nodetool
-from .test_materialized_view import wait_for_view_built
-from .util import new_test_table, new_type, new_materialized_view, unique_name, is_scylla, ScyllaMetrics
+from test.cqlpy import nodetool
+from test.cqlpy.test_materialized_view import wait_for_view_built
+from test.cqlpy.util import new_test_table, new_type, new_materialized_view, unique_name, is_scylla, ScyllaMetrics
 
 # Some tests below write to a row at a timestamp no newer than that of an
 # earlier deletion, and expect the deletion to win. That only works while the

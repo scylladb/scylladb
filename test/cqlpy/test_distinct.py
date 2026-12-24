@@ -7,7 +7,7 @@
 #############################################################################
 
 import pytest
-from .util import new_test_table, unique_key_int
+from test.cqlpy.util import new_test_table, unique_key_int
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 

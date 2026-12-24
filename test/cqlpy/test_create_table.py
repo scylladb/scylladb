@@ -7,7 +7,7 @@
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import unique_name
+from test.cqlpy.util import unique_name
 
 def test_prepared_create_table_options_validated(cql, test_keyspace):
     """

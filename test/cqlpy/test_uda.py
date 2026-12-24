@@ -10,7 +10,7 @@
 import pytest
 import re
 from cassandra.protocol import InvalidRequest, ConfigurationException
-from .util import unique_name, new_test_keyspace, new_test_table, new_function, new_aggregate, new_type
+from test.cqlpy.util import unique_name, new_test_keyspace, new_test_table, new_function, new_aggregate, new_type
 
 # Test that computing an average by hand works the same as
 # the built-in function

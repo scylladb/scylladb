@@ -9,7 +9,7 @@ import pytest
 
 from cassandra.protocol import InvalidRequest
 
-from .util import config_value_context, new_test_table
+from test.cqlpy.util import config_value_context, new_test_table
 
 
 WARNING_RE = re.compile(r"(?i)large data guardrail.*soft limit violation")

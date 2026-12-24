@@ -12,14 +12,14 @@ import tempfile
 import pytest
 import os
 from contextlib import ExitStack, contextmanager
-from . import rest_api
-from . import nodetool
+from test.cqlpy import rest_api
+from test.cqlpy import nodetool
 from test.pylib.skip_types import skip_env
 from cassandra.protocol import InvalidRequest, ConfigurationException, ReadFailure
 from cassandra.query import SimpleStatement
-from .cassandra_tests.porting import assert_rows, assert_row_count, assert_rows_ignoring_order
+from test.cqlpy.cassandra_tests.porting import assert_rows, assert_row_count, assert_rows_ignoring_order
 
-from .util import new_test_table, new_test_keyspace, new_cql, unique_name, unique_key_int, is_scylla, ScyllaMetrics, config_value_context, paging_plan_rederivations
+from test.cqlpy.util import new_test_table, new_test_keyspace, new_cql, unique_name, unique_key_int, is_scylla, ScyllaMetrics, config_value_context, paging_plan_rederivations
 
 # A reproducer for issue #7443: Normally, when the entire table is SELECTed,
 # the partitions are returned sorted by the partitions' token. When there

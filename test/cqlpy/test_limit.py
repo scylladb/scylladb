@@ -28,7 +28,7 @@
 #############################################################################
 
 import pytest
-from .util import unique_key_int, new_test_table, new_function, new_aggregate
+from test.cqlpy.util import unique_key_int, new_test_table, new_function, new_aggregate
 from cassandra.protocol import InvalidRequest
 
 @pytest.fixture(scope="module")

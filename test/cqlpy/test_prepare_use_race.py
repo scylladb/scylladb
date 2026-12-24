@@ -11,8 +11,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
-from .util import new_test_keyspace, new_cql, unique_name
-from .rest_api import scylla_inject_error, wait_for_injection_enter, message_injection
+from test.cqlpy.util import new_test_keyspace, new_cql, unique_name
+from test.cqlpy.rest_api import scylla_inject_error, wait_for_injection_enter, message_injection
 
 INJECTION = "cql_server_process_prepare_before_local_prepare"
 

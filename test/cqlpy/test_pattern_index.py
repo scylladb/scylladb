@@ -13,7 +13,7 @@
 
 import pytest
 from test.pylib.skip_types import skip_env
-from .util import new_test_table, new_test_keyspace, unique_name
+from test.cqlpy.util import new_test_table, new_test_keyspace, unique_name
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 

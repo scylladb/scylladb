@@ -8,7 +8,7 @@
 # Modifications: Copyright 2020-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 from cassandra.protocol import SyntaxException
 from cassandra.util import datetime_from_uuid1

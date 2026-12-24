@@ -9,10 +9,10 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 
-from ...porting import *
+from test.cqlpy.cassandra_tests.porting import *
 from decimal import Decimal, localcontext
 from cassandra.protocol import FunctionFailure, ResultMessage
-from ....util import new_cql
+from test.cqlpy.util import new_cql
 import datetime
 import math
 import sys

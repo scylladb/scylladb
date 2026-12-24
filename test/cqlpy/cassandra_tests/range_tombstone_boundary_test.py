@@ -8,7 +8,7 @@
 # Modifications: Copyright 2026-present ScyllaDB
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .porting import *
+from test.cqlpy.cassandra_tests.porting import *
 
 # The original Java test sets Cassandra's column_index_size to 1 KiB through
 # Cassandra's internal configuration API, so that the 30 rows written by each

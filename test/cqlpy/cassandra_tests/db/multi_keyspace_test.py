@@ -11,8 +11,8 @@
 # This is a translation of MultiKeyspaceTest.java from Cassandra's
 # test/unit/org/apache/cassandra/db directory.
 
-from ..porting import *
-from ...util import new_test_keyspace
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import new_test_keyspace
 
 # The Java test creates two keyspaces with SimpleStrategy, which Scylla
 # doesn't allow with tablets, so we use NetworkTopologyStrategy. It also uses

@@ -11,11 +11,11 @@ from contextlib import ExitStack
 
 import pytest
 import requests
-from .util import new_materialized_view, new_test_keyspace, new_test_table, unique_name, sleep_till_whole_second
-from . import nodetool, rest_api
-from .rest_api import scylla_inject_error, wait_for_injection_parameter, message_injection
-from .test_materialized_view import wait_for_view_built
-from .test_snapshot import table_dir
+from test.cqlpy.util import new_materialized_view, new_test_keyspace, new_test_table, unique_name, sleep_till_whole_second
+from test.cqlpy import nodetool, rest_api
+from test.cqlpy.rest_api import scylla_inject_error, wait_for_injection_parameter, message_injection
+from test.cqlpy.test_materialized_view import wait_for_view_built
+from test.cqlpy.test_snapshot import table_dir
 
 def test_tombstone_gc_with_conflict_in_memtable(scylla_only, cql, test_keyspace):
     """

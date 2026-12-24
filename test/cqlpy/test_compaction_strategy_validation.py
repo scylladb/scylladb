@@ -7,7 +7,7 @@
 #############################################################################
 
 import pytest
-from .util import config_value_context, new_test_table, new_materialized_view, unique_name, is_scylla
+from test.cqlpy.util import config_value_context, new_test_table, new_materialized_view, unique_name, is_scylla
 from cassandra.protocol import ConfigurationException, SyntaxException
 
 @pytest.fixture(scope="module")

@@ -14,10 +14,10 @@ import random
 import re
 import textwrap
 from contextlib import ExitStack
-from .util import new_type, unique_name, new_test_table, new_test_keyspace, new_function, new_aggregate, \
+from test.cqlpy.util import new_type, unique_name, new_test_table, new_test_keyspace, new_function, new_aggregate, \
     new_cql, keyspace_has_tablets, unique_name_prefix, new_session, new_user, new_materialized_view, \
     new_secondary_index, is_scylla
-from .test_service_levels import MAX_USER_SERVICE_LEVELS
+from test.cqlpy.test_service_levels import MAX_USER_SERVICE_LEVELS
 from test.pylib.skip_types import skip_env
 from cassandra.protocol import InvalidRequest, Unauthorized
 from collections.abc import Iterable

@@ -13,7 +13,7 @@
 #############################################################################
 
 import pytest
-from .util import new_test_keyspace, new_test_table, new_materialized_view, unique_name, index_table_name
+from test.cqlpy.util import new_test_keyspace, new_test_table, new_materialized_view, unique_name, index_table_name
 from cassandra.protocol import ConfigurationException, InvalidRequest
 
 from test.pylib.skip_types import skip_env

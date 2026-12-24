@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import pytest
 from cassandra.protocol import InvalidRequest
 
-from .util import new_function, new_test_table
+from test.cqlpy.util import new_function, new_test_table
 
 
 # ---------------------------------------------------------------------------

@@ -8,8 +8,8 @@
 #############################################################################
 
 import pytest
-from . import nodetool
-from .util import new_test_table, new_materialized_view, is_scylla
+from test.cqlpy import nodetool
+from test.cqlpy.util import new_test_table, new_materialized_view, is_scylla
 from cassandra.protocol import ConfigurationException, SyntaxException
 
 # In older Cassandra and Scylla, the name of the compression algorithm was

@@ -6,7 +6,7 @@
 # Various tests for Scylla's ttl feature - USING TTL and DEFAULT_TIME_TO_LIVE
 #############################################################################
 
-from .util import new_test_table, unique_key_int, is_scylla, is_cassandra_older_than
+from test.cqlpy.util import new_test_table, unique_key_int, is_scylla, is_cassandra_older_than
 from test.pylib.skip_types import skip_env
 from cassandra.protocol import InvalidRequest, SyntaxException
 from cassandra.query import UNSET_VALUE

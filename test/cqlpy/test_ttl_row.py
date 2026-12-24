@@ -16,7 +16,7 @@
 import pytest
 import time
 from cassandra.protocol import InvalidRequest, ConfigurationException
-from .util import new_test_table, new_materialized_view, new_secondary_index, ScyllaMetrics
+from test.cqlpy.util import new_test_table, new_materialized_view, new_secondary_index, ScyllaMetrics
 
 # All tests in this file check the Scylla-only per-row TTL feature, so
 # let's mark them all scylla_only with an autouse fixture:

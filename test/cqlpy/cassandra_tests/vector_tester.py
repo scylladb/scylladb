@@ -108,8 +108,8 @@
 # wait for.
 
 from contextlib import contextmanager
-from .porting import *
-from ..util import is_scylla, unique_name, wait_for_vector_index, wait_for_vector_search
+from test.cqlpy.cassandra_tests.porting import *
+from test.cqlpy.util import is_scylla, unique_name, wait_for_vector_index, wait_for_vector_search
 
 # Replaces porting.create_table() for the vector search tests. That one
 # reuses the names of dropped tables, to exercise dropping and re-creating
