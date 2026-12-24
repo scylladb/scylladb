@@ -20,6 +20,7 @@ import pytest
 from cassandra import ConsistencyLevel, WriteFailure
 from cassandra.query import SimpleStatement
 
+from test.cluster.cluster_specs import SharedTwoRacks, use_cluster
 from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
@@ -187,10 +188,11 @@ def _get_supported(host: str) -> dict[str, list[str]]:
         conn.close()
 
 
+@use_cluster(SharedTwoRacks)
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_failure_reason_map(manager: ScyllaClusterManager):
-    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     ip0, ip1 = str(servers[0].ip_addr), str(servers[1].ip_addr)
     # The error message lists the failed replicas by host ID, whether the extension is enabled or not.
     failed_in_message = f"Failed replicas: {await manager.get_host_id(servers[1].server_id)} (UNKNOWN)."
