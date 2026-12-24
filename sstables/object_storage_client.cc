@@ -230,6 +230,10 @@ static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage
 
 class gs_client_wrapper : public sstables::object_storage_client {
     shared_ptr<gcp::storage::client> _client;
+    // Every file piece fills a sink of its own, and the client only limits the chunks
+    // which are already full. A sink sends one chunk at a time, so more pieces than
+    // chunks in flight would take memory without uploading faster.
+    semaphore _file_pieces_sem{gcp::storage::client::max_upload_chunks_in_flight};
     std::function<shared_ptr<gcp::storage::client>()> _shard_client;
     uint64_t _client_id;
     utils::object_storage_metrics_labels _metrics_labels;
@@ -386,6 +390,7 @@ public:
         up.total += size;
 
         auto upload_one = [this, as, &up, &f](object_name name, uint64_t offset, uint64_t size) -> future<> {
+            auto units = co_await (as ? get_units(_file_pieces_sem, 1, *as) : get_units(_file_pieces_sem, 1));
             uint64_t pos = offset;
             co_await with_upload_sink(std::move(name), object_storage_attributes{}, as, [&] (data_sink& sink) -> future<> {
                 while (size > 0) {

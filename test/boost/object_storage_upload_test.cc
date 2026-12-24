@@ -593,3 +593,42 @@ SEASTAR_THREAD_TEST_CASE(test_gs_put_object_aborted_while_waiting_for_its_turn) 
         sink.close().get();
     }
 }
+
+// SCYLLADB-3973: upload_file() limits the pieces it reads into memory at a time.
+SEASTAR_THREAD_TEST_CASE(test_gs_upload_file_pieces_are_limited) {
+    constexpr size_t piece_size = 8_MiB;
+    constexpr size_t limit = gcs_client::max_upload_chunks_in_flight;
+    constexpr size_t pieces = 32;
+    static_assert(pieces > limit);
+
+    tmpdir tmp;
+    const auto path = tmp.path() / "file";
+    auto f = open_file_dma(path.string(), open_flags::wo | open_flags::create).get();
+    f.truncate(pieces * piece_size).get();
+    f.close().get();
+
+    // Holds the requests which start an upload, before any data is sent.
+    holding_gcs_server server("POST");
+    auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
+    semaphore memory(16 << 20);
+    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()), memory,
+            [] { return shared_ptr<sstables::object_storage_client>(); });
+    auto close_client = defer([&] () noexcept { client->close().get(); });
+
+    abort_source as;
+    utils::upload_progress up;
+    auto uploaded = client->upload_file(path, object_name("bucket", "file"), up, &as);
+    BOOST_CHECK(eventually_true([&] { return server.held == limit; }));
+
+    // Wait for the reads to settle. Stopping too early can only hide a failure.
+    for (size_t idle = 0, seen = up.uploaded; idle < 20; ++idle) {
+        seastar::sleep(std::chrono::milliseconds(10)).get();
+        if (std::exchange(seen, up.uploaded) != up.uploaded) {
+            idle = 0;
+        }
+    }
+    BOOST_CHECK_LE(up.uploaded, limit * piece_size);
+
+    as.request_abort();
+    BOOST_CHECK_THROW(uploaded.get(), std::exception);
+}
