@@ -12,24 +12,15 @@
 import pytest
 import requests
 
-from test.cluster_specs import SharedNode, use_cluster
 from test.conftest import dynamic_scope
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.conftest import host, cql, this_dc  # add required fixtures
 from test.cqlpy.util import unique_name, new_test_keyspace, keyspace_has_tablets, is_scylla
 from test.pylib.skip_types import skip_env
 from test.pylib.connect_options import add_host_option, add_cql_connection_options
 
-
-class RestApiNode(SharedNode):
-    """The server that the tests of test/rest_api share."""
-
-    cmdline_options = [
-        "--enable-tablets=true",
-        "--tablets-initial-scale-factor=1",
-    ]
-
-
-pytestmark = use_cluster(RestApiNode)
+# The tests of test/cqlpy and of this directory share a server.
+pytestmark = use_cluster(CqlpyNode)
 
 
 # By default, tests run against a Scylla server listening
