@@ -220,7 +220,7 @@ SEASTAR_THREAD_TEST_CASE(test_dropped_s3_endpoint_with_inflight_credentials_refr
     cfg.object_storage_endpoints({ep});
 
     sharded<sstables::storage_manager> sstm;
-    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    sstm.start(std::ref(cfg)).get();
     auto stop_sstm = deferred_stop(sstm);
 
     // Instantiate the client; its constructor arms the credentials refresh to fire immediately.
@@ -287,7 +287,7 @@ static void test_dropped_endpoint_client_is_closed(make_endpoint_fn make_endpoin
     cfg.object_storage_endpoints({ep});
 
     sharded<sstables::storage_manager> sstm;
-    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    sstm.start(std::ref(cfg)).get();
     bool sstm_stopped = false;
     auto stop_sstm = defer([&] () noexcept {
         if (!sstm_stopped) {
@@ -323,7 +323,7 @@ static void test_readded_endpoint_gets_new_client(make_endpoint_fn make_endpoint
     cfg.object_storage_endpoints({make_endpoint("store", old_server.port())});
 
     sharded<sstables::storage_manager> sstm;
-    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    sstm.start(std::ref(cfg)).get();
     bool sstm_stopped = false;
     auto stop_sstm = defer([&] () noexcept {
         if (!sstm_stopped) {

@@ -263,23 +263,14 @@ static s3::group_connections make_group_connections(const db::config& cfg, std::
     return connections;
 }
 
-storage_manager::storage_manager(const db::config& cfg, config stm_cfg)
-    : _object_storage_clients_memory(stm_cfg.object_storage_clients_memory)
-    , _group_connections(make_group_connections(cfg))
+storage_manager::storage_manager(const db::config& cfg)
+    : _group_connections(make_group_connections(cfg))
     , _config_updater(std::make_unique<config_updater_sync>(cfg, *this))
     , _connections_updater(std::make_unique<connections_updater_sync>(cfg, *this))
 {
     for (auto& e : cfg.object_storage_endpoints()) {
         _object_storage_endpoints.emplace(std::make_pair(e.key(), e));
         add_address(e);
-    }
-
-    if (!stm_cfg.skip_metrics_registration) {
-        namespace sm = seastar::metrics;
-        metrics.add_group("object_storage", {
-            sm::make_gauge("memory_usage", [this, limit = stm_cfg.object_storage_clients_memory] { return limit - _object_storage_clients_memory.available_units(); },
-                    sm::description("Total number of bytes consumed by object storage client"), {}),
-        });
     }
 }
 

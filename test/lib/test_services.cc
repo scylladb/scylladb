@@ -396,7 +396,7 @@ future<> test_env::do_with_async(noncopyable_function<void (test_env&)> func, te
         db_cfg->object_storage_endpoints(make_storage_options_config(cfg.storage));
         return seastar::async([func = std::move(func), cfg = std::move(cfg), db_cfg = std::move(db_cfg)] () mutable {
             sharded<sstables::storage_manager> sstm;
-            sstm.start(std::ref(*db_cfg), sstables::storage_manager::config{}).get();
+            sstm.start(std::ref(*db_cfg)).get();
             auto stop_sstm = defer([&] noexcept { sstm.stop().get(); });
             auto scf = make_sstable_compressor_factory_for_tests_in_thread();
             test_env env(std::move(cfg), *scf, &sstm.local());
