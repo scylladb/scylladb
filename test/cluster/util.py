@@ -470,7 +470,7 @@ async def start_writes(cql: Session, rf: int, cl: ConsistencyLevel, concurrency:
     # In the test we only care about whether operations report success or not
     # and whether they trigger errors in the nodes' logs. Inserting the same
     # value repeatedly is enough for our purposes.
-    stmt = SimpleStatement("INSERT INTO tbl (pk, v) VALUES (0, 0)", consistency_level=cl)
+    stmt = SimpleStatement("INSERT INTO tbl (pk, v) VALUES (0, 0)", consistency_level=cl, is_idempotent=True)
 
     async def do_writes(worker_id: int):
         write_count = 0
