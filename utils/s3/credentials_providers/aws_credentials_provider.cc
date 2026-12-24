@@ -16,8 +16,4 @@ seastar::future<s3::aws_credentials> aws_credentials_provider::get_aws_credentia
     co_return creds;
 }
 
-void aws_credentials_provider::invalidate_credentials() {
-    creds = {};
-}
-
 } // namespace aws

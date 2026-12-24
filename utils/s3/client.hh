@@ -214,7 +214,7 @@ class client : public enable_shared_from_this<client> {
         seastar::metrics::metric_groups metrics;
         std::optional<utils::http_client_metrics> object_storage_metrics;
         group_client(std::unique_ptr<http::connection_factory> f, unsigned max_conn);
-        void register_metrics(std::string class_name, std::string host);
+        void register_metrics(std::string class_name, std::string host, std::string client_id);
     };
     // Several scheduling groups can share one pool (see pool_name()), so _https maps each group to its pool.
     std::unordered_map<sstring, group_client> _pools;
@@ -230,6 +230,7 @@ class client : public enable_shared_from_this<client> {
     // Send brake for this client, shared by every scheduling group on the shard.
     std::unique_ptr<throttling_controller> _request_limiter;
     seastar::metrics::metric_groups _client_metrics;
+    uint64_t _client_id = utils::next_object_storage_client_id();
     void register_client_metrics();
     using global_factory = std::function<shared_ptr<client>(std::string)>;
     global_factory _gf;
@@ -363,6 +364,7 @@ public:
     // client keeps one http client per scheduling group and names the class
     // label after it, so the caller supplies only the type and the endpoint.
     void report_object_storage_metrics(utils::object_storage_metrics_labels labels);
+    uint64_t client_id() const noexcept { return _client_id; }
 
     struct handle {
         std::string _host;

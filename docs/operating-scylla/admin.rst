@@ -211,9 +211,63 @@ address, so they must have the same values in the other options of the entry
 different, ScyllaDB ignores the later entry and logs an error, and a keyspace
 cannot use the name of that entry.
 
-Do not change the ``uri`` of a name that a keyspace uses. ScyllaDB does not
-move the data: the sstables that it writes after the change go to the new
-address, and the sstables that are at the old address stay there.
+.. _object-storage-endpoint-change:
+
+Changing an endpoint
+====================
+
+The sstables of a keyspace stay at the address, and in the bucket and region,
+of the endpoint the keyspace was created with. A running node keeps one client
+per address, and the open sstables and the uploads in progress keep using it.
+So an endpoint that exists can change only its credentials:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Change to an entry that keeps its ``name``
+     - Result
+   * - ``iam_role_arn`` (S3) or ``credentials_file`` (GCS)
+     - Applied. The node fetches credentials with the new values; until it has
+       them, requests can still use the old ones.
+   * - ``type``, ``uri``, the address in ``name``, ``port``, ``https`` or
+       ``aws_region``
+     - Rejected.
+   * - A new entry whose address is that of an existing entry, with another
+       ``aws_region``
+     - Rejected.
+
+You can add an endpoint at any time, and remove an endpoint that no keyspace
+uses.
+
+What happens to a rejected change depends on how you make it:
+
+* ``ALTER CLUSTER`` rejects the statement and stores nothing.
+* An ``UPDATE`` of ``system.config`` fails and the node keeps its list.
+* A reload of ``scylla.yaml`` (``SIGHUP``) keeps the current list and logs an
+  error that names the endpoint. The rest of the file is applied.
+
+ScyllaDB does not check ``scylla.yaml`` when the node starts, because it has
+no earlier list to compare with. A node restarted with a changed endpoint uses
+the new values: the sstables that it writes go to the new address, the sstables
+at the old address stay there, and the node cannot read them. As with a change
+of the data directory, do not change the address or region of an endpoint in
+use in ``scylla.yaml``.
+
+The following are not checked:
+
+* A reload of ``scylla.yaml`` or an ``UPDATE`` of ``system.config`` that
+  removes an endpoint is applied even when a keyspace uses the endpoint. Only
+  ``ALTER CLUSTER`` checks which endpoints the keyspaces use. A reload of
+  ``scylla.yaml`` also ignores an entry it cannot read and logs an error, so an
+  entry with a mistake in it is removed from the list too.
+* ``ALTER CLUSTER`` compares the new list with the list of the node that
+  executes the statement. Until the option has a value, that is the
+  ``scylla.yaml`` list of that node, so a node whose ``scylla.yaml`` gives a
+  name another address or region gets the new values without an error.
+
+``ALTER KEYSPACE`` cannot change the endpoint of a keyspace. To keep data on
+another address, bucket or region, add an endpoint with a new name, create a
+keyspace on it, and move the data to that keyspace.
 
 .. _admin-object-storage-cql:
 
@@ -256,6 +310,8 @@ Obey these rules:
   again. ScyllaDB rejects ``= NULL`` while a keyspace uses object storage,
   because it does not examine the ``scylla.yaml`` lists. Set a list that has
   the endpoints in use instead.
+* An endpoint that stays in the list can change only its credentials; see
+  :ref:`Changing an endpoint <object-storage-endpoint-change>`.
 
 To see the endpoints that a node uses, query ``system.config`` on that node:
 

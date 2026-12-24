@@ -284,6 +284,8 @@ storage_manager::storage_manager(const db::config& cfg, config stm_cfg)
 }
 
 future<> storage_manager::stop() {
+    // A config update must not change the clients while the loops below suspend.
+    _config_updater.reset();
     // Waits until every table_directories_ref is destroyed, and the removals
     // of directories that they started are done.
     co_await _table_directories_gate.close();
@@ -291,6 +293,9 @@ future<> storage_manager::stop() {
         if (ep.second.client != nullptr) {
             co_await ep.second.client->close();
         }
+    }
+    for (auto& client : _retired_clients) {
+        co_await client->close();
     }
 }
 
@@ -513,9 +518,8 @@ storage_manager::config_updater_sync::config_updater_sync(const db::config& cfg,
         // Sync part: runs atomically in the current reactor turn 
         // Update _object_storage_endpoints so that any subsequent call to
         // get_endpoint_client() immediately sees the new configuration.
-        // Each client's update_config_sync() spawns its own async background
-        // work (credential refresh for S3, old client close for GCS) into a
-        // client-local gated fiber.
+        // Each client's update_config_sync() replaces its credentials; S3
+        // fetches the new ones in a client-local gated fiber.
         std::unordered_set<sstring> updates;
         std::unordered_set<sstring> addresses;
         for (auto& e : cfg.object_storage_endpoints()) {
@@ -525,7 +529,8 @@ storage_manager::config_updater_sync::config_updater_sync(const db::config& cfg,
             auto address = client_address(e);
             auto known = sstm._address_clients.find(address);
             if (addresses.insert(address).second && known != sstm._address_clients.end()) {
-                if (known->second.client) {
+                // An update drops the client's credentials and fetches them again.
+                if (known->second.client && !known->second.cfg.same_client_settings(e)) {
                     known->second.client->update_config_sync(e);
                 }
                 known->second.cfg = e;
@@ -537,9 +542,18 @@ storage_manager::config_updater_sync::config_updater_sync(const db::config& cfg,
         std::erase_if(sstm._object_storage_endpoints, [&updates](const auto& e) {
             return !updates.contains(e.first);
         });
-        std::erase_if(sstm._address_clients, [&addresses](const auto& e) {
-            return !addresses.contains(e.first);
-        });
+        for (auto it = sstm._address_clients.begin(); it != sstm._address_clients.end();) {
+            if (addresses.contains(it->first)) {
+                ++it;
+                continue;
+            }
+            // A client is never reused across a drop: an entry added back later, under
+            // this address or this name, gets a new client built from its own config.
+            if (auto& client = it->second.client) {
+                sstm._retired_clients.push_back(std::move(client));
+            }
+            it = sstm._address_clients.erase(it);
+        }
     }))
 {}
 
