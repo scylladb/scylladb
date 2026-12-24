@@ -1615,14 +1615,18 @@ future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_d
     // The table is removed from the metadata, but still running. Lets a test
     // act on it in this state.
     co_await utils::get_local_injector().inject("cleanup_drop_table_wait", utils::wait_for_message(60s));
-    co_await sharded_db.invoke_on_all([&] (database& db) -> future<> {
+    // The table has to be stopped, whatever fails below: destroying a table which
+    // was not stopped aborts the node.
+    auto f = co_await coroutine::as_future(sharded_db.invoke_on_all([&] (database& db) -> future<> {
         auto& cf = *table_shards;
         auto uuid = cf.schema()->id();
+        co_await utils::get_local_injector().inject("cleanup_drop_table_fail_early",
+                [] { return std::make_exception_ptr(std::runtime_error("injected failure in cleanup_drop_table_on_all_shards")); });
         co_await cf.await_pending_ops();
         co_await db.foreach_reader_concurrency_semaphore([uuid] (reader_concurrency_semaphore& sem) -> future<> {
             co_await sem.evict_inactive_reads_for_table(uuid);
         });
-    });
+    }));
     // Use a time point in the far future (9999-12-31T00:00:00+0000)
     // to ensure all sstables are truncated,
     // but be careful to stays within the client's datetime limits.
@@ -1640,16 +1644,15 @@ future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_d
     //   obsolete system.large_* tables on boot, which are recreated and dropped again
     //   on every boot, before the commitlog is replayed.
     const bool persist_truncation_record = false;
-    auto f = co_await coroutine::as_future(truncate_table_on_all_shards(sharded_db, sys_ks, table_shards, truncated_at, with_snapshot, std::move(snapshot_name_opt),
-            persist_truncation_record));
-    co_await smp::invoke_on_all([&] {
-        // Only after the truncate, which takes the pre-drop snapshot: until then, a
-        // compaction group stopped by e.g. a tablet merge must flush its data, so that
-        // the snapshot has it.
-        table_shards->mark_dropped();
-        return table_shards->stop();
-    });
-    f.get(); // re-throw exception from truncate() if any
+    if (!f.failed()) {
+        f = co_await coroutine::as_future(truncate_table_on_all_shards(sharded_db, sys_ks, table_shards, truncated_at, with_snapshot, std::move(snapshot_name_opt),
+                persist_truncation_record));
+    }
+    // Discard what is left in the memtables only if the truncate, which takes the
+    // pre-drop snapshot, succeeded. Otherwise flush it: the directory of the table is
+    // left on disk then, and with it the data.
+    co_await stop_dropped_table_on_all_shards(sharded_db, table_shards, !f.failed());
+    co_await std::move(f);
     co_await sharded_db.invoke_on_all([&] (database& db) {
         if (table_shards->uses_logstor()) {
             db._logstor->drop_table_state(id);
@@ -1670,6 +1673,42 @@ future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_d
     // user on any shard: here if they have none, otherwise when the last user
     // releases them.
     co_await sharded_db.local().get_sstables_manager(*table_shards->schema()).drop_table_directories(id, table_shards->get_storage_options());
+}
+
+future<> database::stop_dropped_table_on_all_shards(sharded<database>& sharded_db, global_table_ptr& table_shards, bool discard_memtables) noexcept {
+    auto f = co_await coroutine::as_future(sharded_db.invoke_on_all([&, discard_memtables] (database& db) -> future<> {
+        const auto& s = *table_shards->schema();
+        auto id = s.id();
+        // The table is no longer in the tables metadata, so no new read can start.
+        // Wait for the running ones: they may still save their querier.
+        co_await table_shards->await_pending_reads();
+        // Stop the table even if this fails: destroying a table which was not stopped aborts
+        // the node. Building the std::function can throw, so futurize_invoke() it.
+        auto evict_f = co_await coroutine::as_future(futurize_invoke([&db, id] {
+            return db.foreach_reader_concurrency_semaphore([id] (reader_concurrency_semaphore& sem) {
+                return sem.evict_inactive_reads_for_table(id);
+            });
+        }));
+        if (evict_f.failed()) {
+            dblog.error("Failed to evict the inactive reads of dropped table {}.{} (id: {}) before stopping it: {}",
+                    s.ks_name(), s.cf_name(), id, evict_f.get_exception());
+        }
+        if (discard_memtables) {
+            table_shards->mark_dropped();
+        }
+        // table::stop() fails only if it could not flush or clear the memtables, and the
+        // table is stopped even then. Log it here, so the stop on the other shards goes on.
+        auto stop_f = co_await coroutine::as_future(table_shards->stop());
+        if (stop_f.failed()) {
+            dblog.error("Failed to {} the memtables of dropped table {}.{} (id: {}) while stopping it: {}",
+                    discard_memtables ? "clear" : "flush", s.ks_name(), s.cf_name(), id, stop_f.get_exception());
+        }
+    }));
+    // Only an allocation failure can get here.
+    if (f.failed()) {
+        const auto& s = *table_shards->schema();
+        dblog.error("Failed to stop dropped table {}.{} (id: {}): {}", s.ks_name(), s.cf_name(), s.id(), f.get_exception());
+    }
 }
 
 future<> database::await_table_directories_unused(std::string_view ks_name, table_id id) {
