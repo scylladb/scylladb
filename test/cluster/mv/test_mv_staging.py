@@ -76,6 +76,39 @@ async def create_table_with_staging_sstables(manager: ScyllaClusterManager, node
     await manager.api.load_new_sstables(node.ip_addr, ks, "tab")
     return os.path.join(tab_dir, "staging")
 
+@pytest.mark.parametrize("registrator_paused", [False, True])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_intranode_migration_of_staging_sstables(manager: ScyllaClusterManager, registrator_paused: bool):
+    """
+    Verifies that view updates are generated from staging sstables of a tablet
+    which moves to another shard of the same node before they are processed.
+    With registrator_paused, the new shard's request to process them is still
+    queued while the tablet is cleaned up on the old shard.
+    Reproduces SCYLLADB-5400.
+    """
+    config = {'error_injections_at_startup': [PAUSE_REGISTRATOR]} if registrator_paused else None
+    node = await manager.server_add(cmdline=["--smp", "2"], config=config)
+    cql, _ = await manager.get_ready_cql([node])
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as ks:
+        rows = 100
+        staging_dir = await create_table_with_staging_sstables(manager, node, ks, rows)
+        host, shard = (await get_tablet_replicas(manager, node, ks, "tab", 0))[0]
+        await manager.api.move_tablet(node.ip_addr, ks, "tab", host, shard, host, 1 - shard, 0)
+        assert os.listdir(staging_dir)
+        await manager.api.disable_injection(node.ip_addr, FAIL_PROCESSING)
+        if registrator_paused:
+            await manager.api.message_injection(node.ip_addr, PAUSE_REGISTRATOR)
+
+        async def left_staging():
+            return not os.listdir(staging_dir) or None
+        await wait_for(left_staging, time.time() + 60, label="staging directory is empty")
+        async def view_complete():
+            return len(await cql.run_async(f"SELECT key FROM {ks}.mv")) == rows or None
+        await wait_for(view_complete, time.time() + 60, label="view has all rows")
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_drop_table_while_staging_sstables_are_registered(manager: ScyllaClusterManager):
     """

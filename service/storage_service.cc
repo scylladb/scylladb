@@ -5528,8 +5528,14 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
         // The sstables are added one at a time. Like the ones which file streaming receives, they
         // are held back from compaction in the maintenance set until all of them are there.
         // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
-        co_await table.add_new_sstables_and_update_cache(std::vector(ssts.begin(), ssts.end()), on_add, sstables::offstrategy::yes);
+        auto new_sstables = co_await table.add_new_sstables_and_update_cache(std::vector(ssts.begin(), ssts.end()), on_add, sstables::offstrategy::yes);
         co_await table.integrate_streamed_sstables(std::move(range));
+
+        std::erase_if(new_sstables, [] (const sstables::shared_sstable& sst) { return !sst->requires_view_building(); });
+        if (!new_sstables.empty()) {
+            // Not to the view update generator, which would drop the updates while this replica is pending.
+            co_await _view_building_worker.local().register_staging_sstable_tasks(std::move(new_sstables), tablet.table);
+        }
     });
     rtlogger.debug("Successfully loaded storage of tablet {} into pending replica {}", tablet, pending);
 }
