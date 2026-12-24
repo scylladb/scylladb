@@ -3377,7 +3377,7 @@ def write_build_file(f,
             )
         )
 
-        headers = find_headers('.', excluded_dirs=['idl', 'build', 'seastar', '.git', '.claude'])
+        headers = find_headers('.', excluded_dirs=['idl', 'build', 'seastar', '.git', '.claude', 'testlog'])
         f.write(
             'build {mode}-headers: phony {header_objs}\n'.format(
                 mode=mode,
