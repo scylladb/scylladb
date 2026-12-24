@@ -11,12 +11,33 @@ import pytest
 from cassandra.cluster import Session as CassandraSession
 from cassandra.protocol import InvalidRequest
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.async_cql import _wrap_future
+from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 logger = logging.getLogger(__name__)
 
-@pytest.mark.parametrize("rf_kind", ["numeric", "rack_list"])
+class ThreeRacksWithRackLists(EmptyCluster):
+    """Three nodes, on racks of their own, that do not require RF-rack-valid keyspaces."""
+    scope = "module"
+    cmdline_options = ['--logger-log-level', 'tablets=debug']
+    config_options = EmptyCluster.config_options | {'rf_rack_valid_keyspaces': False}
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(3, auto_rack_dc="dc1")
+
+
+class ThreeRacksWithNumericRF(ThreeRacksWithRackLists):
+    config_options = ThreeRacksWithRackLists.config_options | {
+        'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+
+
+RF_KINDS = [pytest.param("numeric", marks=use_cluster(ThreeRacksWithNumericRF)),
+            pytest.param("rack_list", marks=use_cluster(ThreeRacksWithRackLists))]
+
+
+@pytest.mark.parametrize("rf_kind", RF_KINDS)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_create_mv_and_index_restrictions_in_tablet_keyspaces(manager: ScyllaClusterManager, rf_kind: str):
     """
@@ -67,15 +88,7 @@ async def test_create_mv_and_index_restrictions_in_tablet_keyspaces(manager: Scy
         finally:
             await cql.run_async("DROP KEYSPACE IF EXISTS ks")
 
-    config = {'rf_rack_valid_keyspaces': False}
-    if rf_kind == "numeric":
-        config = config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
-
-    servers = await manager.servers_add(3, config=config, cmdline=['--logger-log-level', 'tablets=debug'], property_file=[
-        {'dc': 'dc1', 'rack': 'rack1'},
-        {'dc': 'dc1', 'rack': 'rack2'},
-        {'dc': 'dc1', 'rack': 'rack3'},
-    ])
+    servers = await manager.running_servers()
     cql, _ = await manager.get_ready_cql(servers)
 
     for schema_kind in ["view", "index", "vector"]:
@@ -95,7 +108,7 @@ async def test_create_mv_and_index_restrictions_in_tablet_keyspaces(manager: Scy
         await test_create_mv_or_index_with_rf(cql, schema_kind, 2, expected_error=expected_error)
 
 
-@pytest.mark.parametrize("rf_kind", ["numeric", "rack_list"])
+@pytest.mark.parametrize("rf_kind", RF_KINDS)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_alter_keyspace_rf_rack_restriction_with_mv_and_index(manager: ScyllaClusterManager, rf_kind: str):
     """
@@ -109,15 +122,7 @@ async def test_alter_keyspace_rf_rack_restriction_with_mv_and_index(manager: Scy
 
     For vector indexes, ALTER KEYSPACE should not be restricted.
     """
-    config = {'rf_rack_valid_keyspaces': False}
-    if rf_kind == "numeric":
-        config = config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
-
-    servers = await manager.servers_add(3, config=config, cmdline=['--logger-log-level', 'tablets=debug'], property_file=[
-        {'dc': 'dc1', 'rack': 'rack1'},
-        {'dc': 'dc1', 'rack': 'rack2'},
-        {'dc': 'dc1', 'rack': 'rack3'},
-    ])
+    servers = await manager.running_servers()
     cql, _ = await manager.get_ready_cql(servers)
 
     for schema_kind in ["view", "index", "vector"]:
