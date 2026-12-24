@@ -196,8 +196,9 @@ public:
         auto info = co_await _client->get_object_info(name.str(), as);
         co_return std::move(info.metadata);
     }
-    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter) override {
-        return abstract_lister::make<s3::client::bucket_lister>(_client, std::move(bucket), std::move(prefix), std::move(filter));
+    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as) override {
+        return abstract_lister::make<s3::client::bucket_lister>(_client, std::move(bucket), std::move(prefix), std::move(filter),
+                100, 512 / sizeof(std::optional<directory_entry>), as);
     }
     future<> upload_file(std::filesystem::path path, object_name name, utils::upload_progress& up, seastar::abort_source* as) override {
         return _client->upload_file(std::move(path), name.str(), up, as);
@@ -313,7 +314,7 @@ public:
         auto info = co_await _client->get_object_info(name.bucket(), name.object(), as);
         co_return make_attributes(info.metadata);
     }
-    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter) override {
+    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as) override {
         class list_impl : public abstract_lister::impl {
             shared_ptr<gcp::storage::client> _client;
             std::string _bucket, _prefix;
@@ -322,22 +323,42 @@ public:
             utils::chunked_vector<utils::gcp::storage::object_info> _info;
             size_t _pos;
             seastar::abort_source _as;
+            seastar::optimized_optional<seastar::abort_source::subscription> _caller_sub;
 
         public:
-            list_impl(shared_ptr<gcp::storage::client> client, std::string bucket, std::string prefix, lister::filter_type filter)
+            list_impl(shared_ptr<gcp::storage::client> client, std::string bucket, std::string prefix, lister::filter_type filter, seastar::abort_source* as)
                 : _client(std::move(client))
                 , _bucket(std::move(bucket))
                 , _prefix(std::move(prefix))
                 , _filter(std::move(filter))
                 , _paging(1000)
                 , _pos(0)
-            {}
+            {
+                if (as) {
+                    // subscribe() does not call back on a source that is already aborted.
+                    if (as->abort_requested()) {
+                        _as.request_abort_ex(as->abort_requested_exception_ptr());
+                    }
+                    _caller_sub = as->subscribe([this, as] () noexcept {
+                        _as.request_abort_ex(as->abort_requested_exception_ptr());
+                    });
+                }
+            }
             future<std::optional<directory_entry>> get() override {
                 std::filesystem::path dir(_prefix);
                 while (true) {
                     if (_pos == _info.size()) {
+                        _as.check();
                         _info.clear();
-                        _info = co_await _client->list_objects(_bucket, _prefix, _paging, &_as);
+                        try {
+                            _info = co_await _client->list_objects(_bucket, _prefix, _paging, &_as);
+                        } catch (...) {
+                            // A page interrupted by the abort fails with an I/O error; report the abort instead.
+                            if (_as.abort_requested()) {
+                                std::rethrow_exception(_as.abort_requested_exception_ptr());
+                            }
+                            throw;
+                        }
                         _pos = 0;
                     }
                     if (_info.empty()) {
@@ -358,7 +379,7 @@ public:
                 co_return;
             }
         };
-        return abstract_lister::make<list_impl>(_client, std::move(bucket), std::move(prefix), std::move(filter));
+        return abstract_lister::make<list_impl>(_client, std::move(bucket), std::move(prefix), std::move(filter), as);
     }
     future<> upload_file(std::filesystem::path path, object_name name, utils::upload_progress& up, seastar::abort_source* as) override {
         auto f = co_await open_file_dma(path.string(), open_flags::ro);
