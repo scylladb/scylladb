@@ -150,10 +150,9 @@ private:
     // This is used by the compacting reader to determine if a memtable contains entries
     // with timestamps that overlap with those in the SSTables of the compaction group.
     // For this purpose, tracking the maximum seen timestamp is sufficient rather than the
-    // actual maximum across all SSTables. So, the variable is updated only when a new SSTable
-    // is added to the group. While `set_main_sstables` and `set_maintenance_sstables` can
-    // replace entire sstable sets, they are still called only by compaction, so the maximum
-    // seen timestamp remains the same and there is no need to update the variable in those cases.
+    // actual maximum across all SSTables. So, the variable is updated only when an SSTable
+    // is added to the group. `set_main_sstables` and `set_maintenance_sstables` don't update it,
+    // so a caller which brings in SSTables of another group, like a tablet split or merge, has to.
     api::timestamp_type _max_seen_timestamp = api::missing_timestamp;
 public:
     compaction_group(table& t, size_t gid, dht::token_range token_range, repair_classifier_func repair_classifier);

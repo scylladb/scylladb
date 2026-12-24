@@ -2977,6 +2977,7 @@ compaction_group::merge_sstables_from(compaction_group& group) {
     // execute:
     std::invoke([&] noexcept {
         set_main_sstables(std::move(res.new_sstable_set));
+        _max_seen_timestamp = std::max(_max_seen_timestamp, group._max_seen_timestamp);
         group.clear_sstables();
         _t.refresh_pending_compactions_stat();
         // FIXME: backlog adjustment is not exception safe.
@@ -3228,6 +3229,14 @@ compaction_group::do_update_sstable_sets_on_compaction_completion(compaction::co
         virtual void execute() override {
             for (auto&& [cg, d] : _cg_desc) {
                 cg->set_main_sstables(std::move(d.main_sstable_set_builder_result.new_sstable_set));
+                if (cg != &_cg) {
+                    // While a tablet is being split, the output of any compaction of its main group goes
+                    // to a split-ready group if it fits in one half. That group has not seen the
+                    // timestamps of this data.
+                    for (const auto& sst : d.desc.new_sstables) {
+                        cg->_max_seen_timestamp = std::max(cg->_max_seen_timestamp, sst->get_stats_metadata().max_timestamp);
+                    }
+                }
                 if (d.new_maintenance_sstables) {
                     // offstrategy or scrub compaction - replace the maintenance set
                     cg->set_maintenance_sstables(std::move(d.new_maintenance_sstables.value()));
