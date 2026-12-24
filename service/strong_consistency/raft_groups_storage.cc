@@ -160,7 +160,6 @@ mutation raft_groups_storage::make_truncate_record_mutation(raft::group_id gid, 
     // No clustering key: the whole row is one clustered row at the empty key.
     const auto ckey = clustering_key::make_empty();
     const auto ts = next_raft_groups_row_timestamp();
-    m.set_clustered_cell(ckey, "truncated_at", data_value(int64_t(record.truncated_at)), ts);
     m.set_clustered_cell(ckey, "last_truncate_request_id", data_value(record.last_truncate_request_id), ts);
     m.set_clustered_cell(ckey, "truncate_index", data_value(int64_t(record.truncate_index.value())), ts);
     return m;
@@ -274,7 +273,7 @@ future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_sto
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     static const auto load_cql = format(
             "SELECT snapshot_idx, snapshot_term, snapshot_config, "
-            "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
+            "last_truncate_request_id, truncate_index FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
     auto result = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id},
@@ -290,7 +289,6 @@ future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_sto
     if (row.has("snapshot_config")) {
         ret.config = cql3::ser::deserialize_blob_as<raft::configuration>(row, "snapshot_config");
     }
-    ret.truncate.truncated_at = row.get_or<int64_t>("truncated_at", ret.truncate.truncated_at);
     ret.truncate.last_truncate_request_id = row.get_or<utils::UUID>("last_truncate_request_id", ret.truncate.last_truncate_request_id);
     ret.truncate.truncate_index = raft::index_t(row.get_or<int64_t>("truncate_index", ret.truncate.truncate_index.value()));
     co_return ret;

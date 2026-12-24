@@ -818,11 +818,10 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state_isolation) {
     });
 }
 
-// A resize marker and a truncate record carry a timestamp of the group's leader, whose
-// clock can be ahead of this node's by any amount. The row keeps that timestamp as a
-// value and writes the cells at this shard's own timestamp, like every other cell of
-// the row. So the erase removes them with the rest of the row, and the same entries
-// applied after the erase write them again.
+// A resize marker carries a timestamp of the group's leader, whose clock can be ahead of
+// this node's by any amount. The row keeps that timestamp as a value and writes the cell at
+// this shard's own timestamp, like every other cell of the row. So the erase removes it with
+// the rest of the row, and the same entry applied after the erase writes it again.
 SEASTAR_TEST_CASE(test_groups_erase_takes_cells_carrying_a_leaders_timestamp) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
@@ -832,19 +831,16 @@ SEASTAR_TEST_CASE(test_groups_erase_takes_cells_carrying_a_leaders_timestamp) {
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
 
         const resize_marker end_marker{.kind = resize_marker_kind::end_resize, .timestamp = ahead};
-        const truncate_record record{.truncated_at = ahead, .last_truncate_request_id = utils::make_random_uuid(),
-                .truncate_index = raft::index_t(3)};
         // What bootstrap() writes. Only a bootstrapped group applies entries, and a row
         // without a descriptor reads as no row at all.
         const auto bootstrap_row = [&] {
             return raft_groups_storage::store_descriptor(qp, gid, test_shard, raft::index_t(0), raft::term_t(0),
                     raft::configuration{});
         };
-        // What applying a marker entry and a truncate entry writes to the row. The
-        // segment reference they carry in a running group plays no part here.
-        const auto apply_both = [&] {
+        // What applying a marker entry writes to the row. The segment reference it
+        // carries in a running group plays no part here.
+        const auto apply_marker = [&] {
             raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard, end_marker));
-            raft_groups_table.apply(raft_groups_storage::make_truncate_record_mutation(gid, test_shard, record));
         };
         const auto load_end_resize = [&] () -> future<std::optional<api::timestamp_type>> {
             auto rs = co_await qp.execute_internal(
@@ -857,26 +853,18 @@ SEASTAR_TEST_CASE(test_groups_erase_takes_cells_carrying_a_leaders_timestamp) {
         };
 
         co_await bootstrap_row();
-        apply_both();
+        apply_marker();
         BOOST_CHECK(co_await load_end_resize() == ahead);
-        const auto loaded = co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(loaded.truncated_at, ahead);
-        BOOST_CHECK(loaded.last_truncate_request_id == record.last_truncate_request_id);
-        BOOST_CHECK_EQUAL(loaded.truncate_index, record.truncate_index);
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
         BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
         BOOST_CHECK(!(co_await load_end_resize()).has_value());
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncated_at,
-                api::min_timestamp);
 
         // The tombstone is at the local time of the erase, below any later write, so
-        // a new bootstrap and cells holding the same values as before are live again.
+        // a new bootstrap and a cell holding the same value as before are live again.
         co_await bootstrap_row();
-        apply_both();
+        apply_marker();
         BOOST_CHECK(co_await load_end_resize() == ahead);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncate_index,
-                record.truncate_index);
     });
 }
 

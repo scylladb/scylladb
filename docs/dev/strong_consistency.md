@@ -48,7 +48,7 @@ therefore no clustering key, so each group is one ordinary row.
 | `vote_term`, `vote` | Raft's persisted term and vote | by CQL |
 | `snapshot_idx`, `snapshot_term`, `snapshot_config` | the snapshot descriptor: where the group's log starts on this shard | by CQL when the group is bootstrapped and at the end of commitlog replay; by a mutation applied to the memtable only at every release |
 | `start_resize`, `end_resize` | the resize markers a parent group has applied (see Tablet split). `start_resize` is a flag, `end_resize` holds the timestamp its marker entry carries | by a mutation applied to the memtable only, when the marker entry is applied |
-| `truncated_at`, `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied |
+| `last_truncate_request_id`, `truncate_index` | the truncate record: the last truncate entry the group has applied (see Truncate below) | by a mutation applied to the memtable only, when the truncate entry is applied |
 
 - **A set `snapshot_idx` marks that this shard has bootstrapped the group.** A group
   without it is bootstrapped when it starts.
@@ -130,8 +130,7 @@ persists is its row in `system.raft_groups`.
 │  one commitlog entry    │  snapshot_idx / snapshot_term │
 │  per batch              │  snapshot_config              │
 │  (mutations wrapped in  │  start_resize / end_resize    │
-│   raft metadata)        │  truncated_at /               │
-│                         │  last_truncate_request_id /   │
+│   raft metadata)        │  last_truncate_request_id /   │
 │                         │  truncate_index               │
 └─────────────────────────┴───────────────────────────────┘
 ```
@@ -503,7 +502,6 @@ keep the timestamp the leader gave them.
 - **`end_resize` stores the leader's timestamp as its value.** The marker entry carries a
   timestamp from the leader's clock, and the children of the resized group use that
   number. As a cell value it is the same on every replica. `start_resize` is a flag.
-  `truncated_at` of the truncate record is stored as a value in the same way.
 - **An entry applied twice writes the same value at a newer local timestamp.** A shard
   applies a group's entries in log order, at replay too, and an entry that is applied
   again is followed by every later entry applied again. So the order of the local write
@@ -518,10 +516,9 @@ keep the timestamp the leader gave them.
 
 `TRUNCATE TABLE` on a strongly consistent table is serialized in each tablet's Raft log as
 a `truncate_command`, the alternative of `raft_command` next to `write_mutation`. The
-group's leader stamps it with a write timestamp from the same generator as the writes
-(`truncated_at`). The entry's position in the log is the linearization point: applying it
-drops every write ordered before it and keeps every write ordered after it, which `apply()`
-applies to the emptied tablet in log order like any other entry of the batch.
+entry's position in the log is the linearization point: applying it drops every write
+ordered before it and keeps every write ordered after it, which `apply()` applies to the
+emptied tablet in log order like any other entry of the batch.
 
 `apply()` handles the command with `apply_truncate_command()`. Commitlog replay calls the
 same function:
@@ -531,12 +528,12 @@ apply_truncate_command(idx, command, record, entry_ref):
     if record.last_truncate_request_id == command.request_id and record.truncate_index != idx:
         return                               // a retry of a request that was applied
     table::truncate_tablet_locally()         // drops the tablet's data on this shard
-    record = {command.truncated_at, command.request_id, idx}
+    record = {command.request_id, idx}
     apply record to the system.raft_groups memtable, with entry_ref
 ```
 
 - **`record`** is the group's truncate record: the last truncate entry the group applied
-  (`truncated_at`, `last_truncate_request_id`, `truncate_index`). The state machine reads
+  (`last_truncate_request_id`, `truncate_index`). The state machine reads
   it from the group's row before it applies the entry. Replay keeps its own copy, read
   with the row and updated by the truncates it applies.
 - **`entry_ref`** is a clone, under `system.raft_groups`, of the reference of the segment

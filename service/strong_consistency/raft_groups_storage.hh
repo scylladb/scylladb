@@ -44,10 +44,6 @@ namespace service::strong_consistency {
 // The last truncate a group's state machine applied, as recorded in system.raft_groups.
 // A default-constructed record means the group has never been truncated.
 struct truncate_record {
-    // The write timestamp the leader assigned to the truncate. Informational: what a truncate
-    // drops is decided by its position in the group's log. A write ordered after it can have a
-    // lower timestamp, if a leader with a slower clock took over in between.
-    api::timestamp_type truncated_at = api::min_timestamp;
     // The id of the topology request which issued the truncate, null if none did. A retried
     // request can put a second truncate entry in the log; the id lets the state machine apply
     // it as a no-op.

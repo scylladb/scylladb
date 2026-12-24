@@ -373,12 +373,12 @@ future<> apply_truncate_command(replica::database& db, table_id table, raft::gro
                 gid, table, tc.request_id, record.truncate_index, idx);
         co_return;
     }
-    logger.info("group {}: truncating its data in table {} at {} by request {}, index {}",
-            gid, table, tc.truncated_at, tc.request_id, idx);
+    logger.info("group {}: truncating its data in table {} by request {}, index {}",
+            gid, table, tc.request_id, idx);
     // By the group id and not by a tablet id: the group may be a child of a resize, or have
     // lived through one, and then its data is not where the tablet id it started with points.
     co_await db.find_column_family(table).truncate_tablet_locally(db, gid);
-    record = truncate_record{.truncated_at = tc.truncated_at, .last_truncate_request_id = tc.request_id, .truncate_index = idx};
+    record = truncate_record{.last_truncate_request_id = tc.request_id, .truncate_index = idx};
     co_await utils::get_local_injector().inject("truncate_apply_before_record", utils::wait_for_message(5min));
     auto m = raft_groups_storage::make_truncate_record_mutation(gid, this_shard_id(), record);
     co_await db.apply_in_memory(m, m.schema()->table(), std::move(entry_ref), db::no_timeout);

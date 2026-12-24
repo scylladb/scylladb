@@ -1623,12 +1623,11 @@ raft::log_entry_ptr make_mutation_entry(const schema_ptr& schema, raft::term_t t
 
 // A COMMAND entry carrying a truncate of the group's tablet, issued by the topology
 // request `request_id`, encoded as the coordinator does.
-raft::log_entry_ptr make_truncate_entry(raft::term_t term, raft::index_t idx, utils::UUID request_id,
-        api::timestamp_type truncated_at) {
+raft::log_entry_ptr make_truncate_entry(raft::term_t term, raft::index_t idx, utils::UUID request_id) {
     raft::command cmd;
     ser::serialize(cmd, service::strong_consistency::raft_command{
             .change = service::strong_consistency::truncate_command{
-                    .truncated_at = truncated_at, .request_id = request_id}});
+                    .request_id = request_id}});
     return make_lw_shared<raft::log_entry>(raft::log_entry{
             .term = term, .idx = idx, .data = std::move(cmd)});
 }
@@ -2803,7 +2802,7 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         const auto gid = fx.data_group;
 
         const service::strong_consistency::truncate_command request{
-                .truncated_at = 1000, .request_id = utils::UUID_gen::get_time_UUID()};
+                .request_id = utils::UUID_gen::get_time_UUID()};
         // The state machine's copy of the record, which apply_truncate_command() updates.
         service::strong_consistency::truncate_record record;
         const auto apply_at = [&](raft::index_t idx, const service::strong_consistency::truncate_command& tc) {
@@ -2822,10 +2821,8 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE(record.last_truncate_request_id == request.request_id);
         BOOST_REQUIRE_EQUAL(record.truncate_index, raft::index_t(7));
-        BOOST_REQUIRE_EQUAL(record.truncated_at, request.truncated_at);
         BOOST_REQUIRE(persisted().last_truncate_request_id == request.request_id);
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(7));
-        BOOST_REQUIRE_EQUAL(persisted().truncated_at, request.truncated_at);
 
         // A write made after the truncate, then the retry of the request at 9: skipped,
         // and the record still names the entry at 7.
@@ -2843,12 +2840,11 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
         // Another request is a new truncate, at any index.
         fx.insert(3, 3);
         const service::strong_consistency::truncate_command other_request{
-                .truncated_at = 2000, .request_id = utils::UUID_gen::get_time_UUID()};
+                .request_id = utils::UUID_gen::get_time_UUID()};
         apply_at(raft::index_t(9), other_request);
         fx.require_rows_among({1, 2, 3}, {});
         BOOST_REQUIRE(persisted().last_truncate_request_id == other_request.request_id);
         BOOST_REQUIRE_EQUAL(persisted().truncate_index, raft::index_t(9));
-        BOOST_REQUIRE_EQUAL(persisted().truncated_at, other_request.truncated_at);
     }, sc_replay_config_with_sc_tables());
 }
 
@@ -2887,10 +2883,10 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
                         fx.write(term, raft::index_t(5), 5, 5, ts),
                         fx.write(term, raft::index_t(6), 6, 6, ts)}},
                 {raft::index_t(6), {
-                        make_truncate_entry(term, raft::index_t(7), request_id, ts + 1)}},
+                        make_truncate_entry(term, raft::index_t(7), request_id)}},
                 {raft::index_t(7), {
                         fx.write(term, raft::index_t(8), 8, 8, ts + 2),
-                        make_truncate_entry(term, raft::index_t(9), request_id, ts + 1)}},
+                        make_truncate_entry(term, raft::index_t(9), request_id)}},
                 {raft::index_t(9), {
                         make_dummy_entry(term, raft::index_t(10))}},
             };

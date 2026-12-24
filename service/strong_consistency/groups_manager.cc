@@ -718,11 +718,10 @@ future<bool> groups_manager::truncate_tablet_group(table_id table, raft::group_i
             // No suspension between begin_mutate() and add_entry(), see coordinator::mutate().
             raft::command raft_cmd;
             ser::serialize(raft_cmd, raft_command{.change = truncate_command{
-                .truncated_at = ts_with_term.timestamp,
                 .request_id = request_id,
             }});
-            logger.info("truncate_strongly_consistent_tablet: group {}: adding a truncate at {} by request {}, term {}",
-                    gid, ts_with_term.timestamp, request_id, ts_with_term.term);
+            logger.info("truncate_strongly_consistent_tablet: group {}: adding a truncate by request {}, term {}",
+                    gid, request_id, ts_with_term.term);
             auto res = co_await coroutine::as_future(
                     srv.server().add_entry(std::move(raft_cmd), raft::wait_type::committed, &as));
             if (!res.failed()) {

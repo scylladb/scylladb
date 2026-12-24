@@ -10957,7 +10957,6 @@ SEASTAR_THREAD_TEST_CASE(test_truncate_by_raft_group_after_split) {
             auto srv = coordinator.get().get_groups_manager().acquire_server(table, gid, as).get();
             raft::command cmd;
             ser::serialize(cmd, strong_consistency::raft_command{.change = strong_consistency::truncate_command{
-                .truncated_at = api::new_timestamp(),
                 .request_id = utils::UUID_gen::get_time_UUID(),
             }});
             srv.server().add_entry(std::move(cmd), raft::wait_type::applied, &as).get();
