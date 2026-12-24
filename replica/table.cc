@@ -1039,8 +1039,6 @@ private:
 
     storage_group_ptr allocate_storage_group(const locator::tablet_map& tmap, locator::tablet_id tid, dht::token_range range) const {
         auto cg = make_lw_shared<compaction_group>(_t, tid.value(), std::move(range), make_repair_sstable_classifier_func());
-        // Also on a restart, before any update_effective_replication_map() sweep.
-        cg->set_tombstone_gc_enabled(!is_being_restored(tmap, tid));
         auto sg = make_lw_shared<storage_group>(std::move(cg));
         if (tmap.needs_split()) {
             sg->set_split_mode();
@@ -1051,26 +1049,11 @@ public:
     tablet_storage_group_manager(table& t, const locator::effective_replication_map& erm)
         : _t(t)
         , _my_host_id(erm.get_token_metadata().get_my_id())
-        , _tablet_map(&erm.get_token_metadata().tablets().get_tablet_map(schema()->id()))
+        , _tablet_map(nullptr)
         , _merge_completion_fiber(merge_completion_fiber())
         , _merge_fiber_barrier(format("[table {}.{}] merge_fiber_barrier", _t.schema()->ks_name(), _t.schema()->cf_name()))
     {
-        storage_group_map ret;
-
-        auto& tmap = tablet_map();
-        auto local_replica = locator::tablet_replica{_my_host_id, this_shard_id()};
-
-        for (auto tid : tmap.tablet_ids()) {
-            if (locator::get_tablet_storage_state(local_replica, tmap.get_tablet_info(tid), tmap.get_tablet_transition_info(tid))
-                    == locator::tablet_storage_state::absent) {
-                continue;
-            }
-
-            auto range = tmap.get_token_range(tid);
-            tlogger.debug("Tablet with id {} and range {} present for {}.{}", tid, range, schema()->ks_name(), schema()->cf_name());
-            ret[tid.value()] = allocate_storage_group(tmap, tid, std::move(range));
-        }
-        _storage_groups = std::move(ret);
+        update_effective_replication_map(nullptr, erm, [] {});
     }
 
     future<> stop() override {
@@ -3983,6 +3966,7 @@ compaction_group_ptr compaction_group::make_empty_group(const compaction_group& 
     auto cg = make_lw_shared<compaction_group>(base._t, base._group_id, std::move(token_range), base._repair_sstable_classifier);
     // Inherit rather than default: the update_effective_replication_map() sweep may not run.
     cg->set_tombstone_gc_enabled(base.tombstone_gc_enabled());
+    cg->set_counter_id(base.get_counter_id());
     return cg;
 }
 
@@ -4526,6 +4510,22 @@ void tablet_storage_group_manager::update_effective_replication_map(
 {
     auto* new_tablet_map = &erm.get_token_metadata().tablets().get_tablet_map(schema()->id());
     auto* old_tablet_map = std::exchange(_tablet_map, new_tablet_map);
+
+    // Without a previous map, as from the constructor, allocate the storage groups of all tablets
+    // with storage on this replica. From here on that is the same as an update which changes nothing.
+    if (!old_tablet_map) {
+        auto local_replica = locator::tablet_replica{_my_host_id, this_shard_id()};
+        for (auto tid : new_tablet_map->tablet_ids()) {
+            if (locator::get_tablet_storage_state(local_replica, new_tablet_map->get_tablet_info(tid), new_tablet_map->get_tablet_transition_info(tid))
+                    == locator::tablet_storage_state::absent) {
+                continue;
+            }
+            auto range = new_tablet_map->get_token_range(tid);
+            tlogger.debug("Tablet with id {} and range {} present for {}.{}", tid, range, schema()->ks_name(), schema()->cf_name());
+            _storage_groups[tid.value()] = allocate_storage_group(*new_tablet_map, tid, std::move(range));
+        }
+        old_tablet_map = new_tablet_map;
+    }
 
     size_t old_tablet_count = old_tablet_map->tablet_count();
     size_t new_tablet_count = new_tablet_map->tablet_count();

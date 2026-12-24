@@ -428,6 +428,37 @@ SEASTAR_TEST_CASE(test_partitioned_sstable_set_incremental_selector_randomized) 
     });
 }
 
+SEASTAR_TEST_CASE(test_split_compaction_group_inherits_counter_id) {
+    cql_test_config cfg;
+    cfg.db_config->tablets_mode_for_new_keyspaces(db::tablets_mode_t::mode::enabled);
+
+    return do_with_cql_env_thread([&](cql_test_env& env) {
+        env.execute_cql("CREATE KEYSPACE test_split_compaction_group_inherits_counter_id"
+                " WITH REPLICATION = {'class' : 'NetworkTopologyStrategy', 'replication_factor' : 1};").get();
+        env.execute_cql("CREATE TABLE test_split_compaction_group_inherits_counter_id.test (pk int PRIMARY KEY);").get();
+        auto& cf = env.local_db().find_column_family("test_split_compaction_group_inherits_counter_id", "test");
+        auto& sgm = column_family_test::get_storage_group_manager(cf);
+
+        // Split-ready groups appear outside of any effective_replication_map update, so they
+        // must take the counter id of the group they split from.
+        const counter_id cid(utils::make_random_uuid());
+        sgm->for_each_storage_group([&] (size_t, replica::storage_group& sg) {
+            sg.main_compaction_group()->set_counter_id(cid);
+        });
+
+        sgm->split_all_storage_groups(tasks::make_empty_task_info()).get();
+
+        bool checked_any = false;
+        sgm->for_each_storage_group([&] (size_t, replica::storage_group& sg) {
+            for (auto& cg : sg.split_ready_compaction_groups()) {
+                checked_any = true;
+                BOOST_REQUIRE(cg->get_counter_id() == cid);
+            }
+        });
+        BOOST_REQUIRE(checked_any);
+    }, std::move(cfg));
+}
+
 SEASTAR_TEST_CASE(test_sstable_set_fast_forward_by_cache_reader_simulation) {
     return test_env::do_with_async([] (test_env& env) {
         simple_schema ss;
