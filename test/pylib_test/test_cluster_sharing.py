@@ -172,16 +172,35 @@ def test_modules_that_ask_for_a_session_cluster_share_it(pytester: pytest.Pytest
     ]
 
 
+def test_directories_that_ask_for_the_same_cluster_share_it(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests of two directories whose conftest.py files ask for the same session-scoped ClusterSpec run on one cluster.
+
+    A directory that asks for another ClusterSpec gets another cluster.
+    """
+    conftest = "from specs import {0}, use_cluster\npytestmark = use_cluster({0})\n"
+    module = "from specs import *\ndef test_{0}(table): pass\n"
+    result, events = run(pytester, monkeypatch, "-p", "test.pylib.conftest_marks", **{
+        "dir_a/conftest": conftest.format("Shared"), "dir_a/test_a": module.format("a"),
+        "dir_b/conftest": conftest.format("Shared"), "dir_b/test_b": module.format("b"),
+        "dir_c/conftest": conftest.format("Restored"), "dir_c/test_c": module.format("c"),
+    })
+
+    result.assert_outcomes(passed=3)
+    assert [event for event in events if " table " not in event] == [
+        "build cluster1 for test_a", "cluster1 is Shared", "test_a on cluster1", "test_b on cluster1", "stop cluster1",
+        "build cluster2 for test_c", "cluster2 is Restored", "test_c on cluster2", "recycle cluster2", "stop cluster2",
+    ]
+
+
 @pytest.mark.parametrize("other", [
-    "SUITE = 'other suite'\npytestmark = use_cluster(Shared)",
     "BUILD_MODE = 'debug'\npytestmark = use_cluster(Shared)",
     "class Shared(Shared): pass\npytestmark = use_cluster(Shared)",
     "",
-], ids=["another suite", "another build mode", "another ClusterSpec", "no marker"])
+], ids=["another build mode", "another ClusterSpec", "no marker"])
 def test_cluster_stops_unless_the_next_test_asks_for_it(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, other: str) -> None:
     """A session's cluster stops at the end of a module unless the next module asks for it, and does not wait for the next test that takes a cluster.
 
-    The next module asks for another cluster if it is of another suite or build mode, or asks for another ClusterSpec or for none.
+    The next module asks for another cluster if it is of another build mode, or asks for another ClusterSpec or for none.
     """
     result, events = run(
         pytester, monkeypatch,
@@ -526,7 +545,7 @@ def test_cluster_is_recycled_at_the_end_of_each_module(pytester: pytest.Pytester
         pytester, monkeypatch,
         test_a="from specs import *\npytestmark = use_cluster(Restored)\ndef test_a1(table): pass\ndef test_a2(table): pass\n",
         test_b="from specs import *\npytestmark = use_cluster(Restored)\ndef test_b1(table): pass\n",
-        test_c="from specs import *\nSUITE = 'other suite'\npytestmark = use_cluster(Restored)\ndef test_c1(table): pass\n",
+        test_c="from specs import *\nBUILD_MODE = 'debug'\npytestmark = use_cluster(Restored)\ndef test_c1(table): pass\n",
     )
 
     result.assert_outcomes(passed=4)
@@ -558,7 +577,7 @@ def test_cluster_is_recycled_where_its_spec_says(pytester: pytest.Pytester, monk
         pytester, monkeypatch,
         test_a=f"from specs import *\npytestmark = use_cluster({spec})\ndef test_a1(table): pass\ndef test_a2(table): pass\n",
         test_b=f"from specs import *\npytestmark = use_cluster({spec})\ndef test_b1(table): pass\n",
-        test_c=f"from specs import *\nSUITE = 'other suite'\npytestmark = use_cluster({spec})\ndef test_c1(): pass\n",
+        test_c=f"from specs import *\nBUILD_MODE = 'debug'\npytestmark = use_cluster({spec})\ndef test_c1(): pass\n",
     )
 
     result.assert_outcomes(passed=4)

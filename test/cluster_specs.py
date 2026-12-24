@@ -37,9 +37,9 @@ class OneNode(ClusterSpec):
 
 
 class SharedNode(OneNode):
-    """One server shared by the tests of a suite that ask for it.
+    """One server shared by the tests that ask for it, whatever their directory.
 
-    test/conftest.py asks for it.  After each test file, recycle() drops the keyspaces that
+    After each test file, recycle() drops the keyspaces that
     the tests left behind and writes back the values of system.config that they changed, or
     raises.  The server serves the tests after a failed one too, while it runs and answers.
     """

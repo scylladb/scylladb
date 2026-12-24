@@ -113,17 +113,17 @@ HARNESS_CONFTEST = textwrap.dedent("""\
         parser.addoption("--coverage", action="store_true")
         parser.addoption("--extra-scylla-cmdline-options", default="")
 
-    # A module can name its suite and build mode, in SUITE and BUILD_MODE.
-    SUITES = {}
-
     class Suite:
         cfg = {}
+
+    SUITE = Suite()
 
     @pytest.hookimpl(wrapper=True)
     def pytest_collection_modifyitems(items):
         for item in items:
+            # A module can name its build mode, in BUILD_MODE.
             item.stash[BUILD_MODE] = getattr(item.module, "BUILD_MODE", "dev")
-            item.stash[TEST_SUITE] = item.parent.stash[TEST_SUITE] = SUITES.setdefault(getattr(item.module, "SUITE", "suite"), Suite())
+            item.stash[TEST_SUITE] = item.parent.stash[TEST_SUITE] = SUITE
         # The tests run in the order they are written in, so that a module chooses which test follows which.
         written = list(items)
         yield

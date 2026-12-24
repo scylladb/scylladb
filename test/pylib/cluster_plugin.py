@@ -23,7 +23,7 @@ from _pytest.scope import _ScopeName
 
 from test.cluster_specs import OneNode
 from test.pylib.cluster_spec import ClusterSpec, is_spec
-from test.pylib.runner import BUILD_MODE, PHASE_REPORT_KEY, TEST_SUITE, TestSuiteConfig
+from test.pylib.runner import BUILD_MODE, PHASE_REPORT_KEY
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.skip_types import skip_env
 from test.pylib.testpy_logs import save_failed_phase_logs
@@ -135,7 +135,6 @@ class SharingGroup:
     They share it if they also run one after another and each one leaves the cluster reusable.
     """
     spec: type[ClusterSpec]
-    suite: TestSuiteConfig | None
     build_mode: str
 
     # The node of the ClusterSpec's scope.
@@ -144,11 +143,10 @@ class SharingGroup:
     def __init__(self, item: pytest.Item) -> None:
         self.spec = spec_of(item)
         self.node = scope_node(item, self.spec.scope)
-        self.suite = item.stash[TEST_SUITE]
         self.build_mode = item.stash[BUILD_MODE]
 
 
-# After the hook of test.pylib.runner, which gives each test its suite and build mode.
+# After the hook of test.pylib.runner, which gives each test its build mode.
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Move each test up to the first test of its SharingGroup."""

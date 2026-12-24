@@ -13,15 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from test import TEST_RUNNER
-from test import conftest as root_conftest
 from test.cluster_specs import OneNode, OwnNode, SharedNode
 from test.cqlpy import cluster_specs as cqlpy_specs
 from test.cqlpy import conftest as cqlpy_conftest
 from test.cqlpy.test_ssl import TlsNode
-from test.scylla_gdb import conftest as scylla_gdb_conftest
-
-UNDER_TEST_PY = TEST_RUNNER != "runpy"
 
 
 class StubServer:
@@ -81,14 +76,7 @@ async def shared() -> tuple[SharedNode, StubServer]:
     return spec, server
 
 
-def test_suites_ask_for_the_shared_server() -> None:
-    """test/conftest.py asks for SharedNode for the tests of every suite, and test/scylla_gdb for a server for each of its test files."""
-
-    marks = [(mark.name, mark.args) for mark in [getattr(root_conftest, "pytestmark", None)] if mark is not None]
-    assert marks == ([("use_cluster", (SharedNode,))] if UNDER_TEST_PY else [])
-
-    marks = [mark.args for mark in scylla_gdb_conftest.pytestmark if mark.name == "use_cluster"]
-    assert marks == [(OneNode,)]
+def test_specs_live_for_their_scopes() -> None:
     assert (SharedNode.scope, OneNode.scope, OwnNode.scope) == ("session", "module", "function")
 
 

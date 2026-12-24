@@ -9,17 +9,12 @@ import subprocess
 import pytest
 
 from test import DEBUG_AND_SANITIZE_MODES
-from test.cluster_specs import OneNode, use_cluster
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_server import ScyllaServer
 
-pytestmark = [
-    # A server for each test file, not the one that the tests of other suites share.
-    use_cluster(OneNode),
-    # scylla-gdb.py needs full debug info (types, variables). Release is built
-    # as RelWithDebInfo; other modes have none (dev) or only line tables (sanitize).
-    pytest.mark.skip_mode(mode=["dev", *DEBUG_AND_SANITIZE_MODES, "custom_exe"], reason="scylla-gdb.py needs the full debug info of release mode"),
-]
+# scylla-gdb.py needs full debug info (types, variables). Release is built
+# as RelWithDebInfo; other modes have none (dev) or only line tables (sanitize).
+pytestmark = pytest.mark.skip_mode(mode=["dev", *DEBUG_AND_SANITIZE_MODES, "custom_exe"], reason="scylla-gdb.py needs the full debug info of release mode")
 
 
 @pytest.fixture(scope="module")

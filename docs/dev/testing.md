@@ -352,17 +352,19 @@ A test asks for its servers with the `use_cluster` marker. The marker
 takes a `ClusterSpec` subclass (see `test/pylib/cluster_spec.py`), which
 builds the cluster. Its `scope` says how long the cluster lives. The
 tests in that scope that ask for the same `ClusterSpec` share one
-cluster, which saves setup and teardown steps. `test/cluster_specs.py`
-has the `ClusterSpec`s that the tests of any suite can ask for.
+cluster, whatever directories they are in, which saves setup and
+teardown steps. `test/cluster_specs.py` has the `ClusterSpec`s that the
+tests of any directory can ask for.
 
-`test/conftest.py` sets `SharedNode` in its `pytestmark`, so it is the
-default for every test. The suites `cqlpy`, `alternator`, `rest_api` and
-`cql` derive their defaults from it, with the options that their servers
-need: a worker keeps one server while it runs tests of the same
-suite and build mode, from one test file to the next. This is nothing
-new: the `run` scripts of cqlpy and alternator run all test files
-against one server. `scylla_gdb` asks for `OneNode` in its
-`conftest.py`: one server for each test file.
+A directory names the default `ClusterSpec` of its tests in the
+`pytestmark` of its `conftest.py`. In `cqlpy`, `alternator`, `rest_api`
+and `cql` it is one derived from `SharedNode`, with the options that
+their servers need: a worker keeps one server while it runs tests that
+ask for the same `ClusterSpec` in the same build mode, from one test file
+to the next. This is nothing new: the `run` scripts of cqlpy and
+alternator run all test files against one server. A test for which nothing
+names a `ClusterSpec` gets `OneNode`, as in `scylla_gdb`: one server for
+each test file.
 
 While this speeds up execution, sharing servers complicates debugging if
 a test fails.
@@ -410,11 +412,11 @@ net.
 
 So that a shared cluster is not stopped for one test and booted again
 after it, `test.py` runs the tests that can share a cluster in a row.
-The first of them in a suite and build mode keeps its place, and the
-others move up to run right after it. So the tests of a file do not
-always run in the order of the file, or next to each other. In a run
-with several build modes, the tests of a suite run one build mode after
-another.
+The first of them in a build mode keeps its place, and the others move
+up to run right after it, from other directories too. So the tests of a
+file do not always run in the order of the file, or next to each other.
+In a run with several build modes, the tests that share a server run one
+build mode after another.
 
 The module-scoped fixtures of these suites use the server. So when a
 test gets a new server in the middle of a test file, as a test with a

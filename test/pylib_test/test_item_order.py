@@ -31,7 +31,7 @@ class Shared(ClusterSpec):
 
 
 def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A suite's tests that share a session's cluster run in a row in each build mode, its run_first files first.
+    """The tests that share a session's cluster run in a row in each build mode, those of another suite too.  A suite's run_first files are its first.
 
     test.py collects each file once for each build mode, one after another.  The tests that have their
     file's cluster stay in that order: those of a C++ file too, which is not a Module.
@@ -62,19 +62,19 @@ def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch
     cluster_plugin.pytest_collection_modifyitems(items)
 
     assert [item.name for item in items] == [
-        f"{suite}/{test}" for suite in ("first", "second") for test in (
-            "test_b[release]::shared", "test_a[release]::shared", "test_b[release]::plain",
-            "test_b[dev]::shared", "test_a[dev]::shared", "test_b[dev]::plain",
-            "test_a[release]::plain", "test_a[dev]::plain",
-        )
+        "first/test_b[release]::shared", "first/test_a[release]::shared", "second/test_b[release]::shared", "second/test_a[release]::shared",
+        "first/test_b[release]::plain",
+        "first/test_b[dev]::shared", "first/test_a[dev]::shared", "second/test_b[dev]::shared", "second/test_a[dev]::shared",
+        "first/test_b[dev]::plain", "first/test_a[release]::plain", "first/test_a[dev]::plain",
+        "second/test_b[release]::plain", "second/test_b[dev]::plain", "second/test_a[release]::plain", "second/test_a[dev]::plain",
     ]
 
 
 def test_tests_that_share_a_cluster_run_in_a_row(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     """A test runs next to the first test that it can share a cluster with.
 
-    A test that shares with none keeps its place among the others.  The tests of another suite stay apart,
-    and a test with a wrong marker shares with none.
+    A test that shares with none keeps its place among the others.  Tests of different suites can
+    share a cluster too.  A test with a wrong marker shares with none.
     """
     monkeypatch.setattr(runner, "modify_pytest_item", lambda item, run_ids: None)
     pytester.makeini("[pytest]\nmarkers = use_cluster\nasyncio_default_fixture_loop_scope = session\n")
@@ -155,8 +155,8 @@ def test_tests_that_share_a_cluster_run_in_a_row(pytester: pytest.Pytester, monk
     cluster_plugin.pytest_collection_modifyitems(items)
 
     assert [item.name for item in items] == [
-        "test_own_1", "test_session_1", "test_session_2", "test_session_3", "test_other_session",
+        "test_own_1", "test_session_1", "test_session_2", "test_session_3", "test_session_4", "test_other_session",
         "test_own_2", "test_class_1", "test_class_2", "test_module_1", "test_module_2", "test_wrong_marker",
         "test_own_3", "test_no_marker",
-        "test_own_4", "test_session_4",
+        "test_own_4",
     ]
