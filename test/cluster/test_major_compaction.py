@@ -8,8 +8,10 @@ import pytest
 import logging
 import asyncio
 
+from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error_one_shot
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace, reconnect_driver
 
 logger = logging.getLogger(__name__)
@@ -399,9 +401,19 @@ async def test_stop_regular_compaction_does_not_stop_major_compaction(manager: S
         await log.wait_for(f"Major {ks}.{cf} .* Compacted .*", from_mark=mark, timeout=60)
 
 
+class CompactionManagerNode(EmptyCluster):
+    """A node that logs what its compaction manager does."""
+    scope = "module"
+    cmdline_options = ["--logger-log-level", "compaction_manager=debug"]
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.server_add()
+
+
 # The compaction type names accepted by stop_compaction are translated into the set of
 # internal compaction types to stop. COMPACTION covers both regular and major compaction,
 # see https://scylladb.atlassian.net/browse/SCYLLADB-3761.
+@use_cluster(CompactionManagerNode)
 @pytest.mark.parametrize("stop_type,expected_types", [
     ("COMPACTION", "Compact,Major"),
     ("REGULAR", "Compact"),
@@ -413,8 +425,7 @@ async def test_stop_compaction_type_translation(manager: ScyllaClusterManager, s
     Test that each compaction type name accepted by stop_compaction reaches the compaction
     manager as the expected set of internal compaction types.
     """
-    logger.info("Starting a single node cluster")
-    server = await manager.server_add(cmdline=["--logger-log-level", "compaction_manager=debug"])
+    [server] = await manager.running_servers()
 
     log = await manager.server_open_log(server.server_id)
     mark = await log.mark()
