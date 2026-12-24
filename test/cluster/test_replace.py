@@ -7,6 +7,7 @@
 Test replacing node in different scenarios
 """
 import time
+from test import DEBUG_MODES
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import wait_for_token_ring_and_group0_consistency, wait_for_cql_and_get_hosts, wait_for
@@ -18,6 +19,7 @@ from test.pylib.random_tables import RandomTables, Column, TextType
 
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=DEBUG_MODES, reason='too slow in debug modes')
 
 
 async def test_replace_different_ip(manager: ScyllaClusterManager) -> None:

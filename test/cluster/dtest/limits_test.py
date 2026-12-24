@@ -15,6 +15,17 @@ from test import DEBUG_MODES
 from test.pylib.skip_types import skip_env
 
 logger = logging.getLogger(__name__)
+# test_max_cells creates a table with 32K columns and fills 16M cells, which stalls
+# the reactor under the sanitizers for longer than the client timeout. It also puts
+# the host under memory stress: sanitize uses the standard allocator, which ignores
+# the node's --memory 2G limit, so a few of these running in parallel use up the
+# memory that test.py budgeted for its jobs.
+pytestmark = [
+    pytest.mark.skip_mode(mode="release", reason="dev mode is enough for this test"),
+    pytest.mark.skip_mode(mode="sanitize", reason="stalls the reactor for longer than the client timeout and ignores the node's memory limit"),
+]
+
+
 # Those are ideal values according to c* specifications
 # they should pass
 

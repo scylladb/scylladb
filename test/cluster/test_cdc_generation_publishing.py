@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.pylib.rest_client import inject_error
@@ -20,6 +21,7 @@ from typing import Optional
 
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=DEBUG_MODES, reason='too slow in debug modes')
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

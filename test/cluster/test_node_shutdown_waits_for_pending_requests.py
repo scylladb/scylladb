@@ -3,6 +3,7 @@ import pytest
 import logging
 import time
 
+from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error_one_shot
 from cassandra.query import SimpleStatement # type: ignore
@@ -13,6 +14,7 @@ from test.cluster.util import new_test_keyspace, reconnect_driver
 
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=DEBUG_MODES, reason='too slow in debug modes')
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
