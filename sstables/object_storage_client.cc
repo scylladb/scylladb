@@ -288,12 +288,11 @@ public:
     }
 
     future<> put_object(object_name name, ::memory_data_sink_buffers bufs, object_storage_attributes attributes, abort_source* as) override {
-        auto sink = _client->create_upload_sink(name.bucket(), name.object(), make_gcs_metadata(attributes), as);
-        for (auto&& buf : bufs.buffers()) {
-            co_await sink.put(std::move(buf));
-        }
-        co_await sink.flush();
-        co_await sink.close();
+        co_await with_upload_sink(std::move(name), std::move(attributes), as, [&bufs] (data_sink& sink) -> future<> {
+            for (auto&& buf : bufs.buffers()) {
+                co_await sink.put(std::move(buf));
+            }
+        });
     }
     future<> copy_object(object_name src, object_name dst, object_storage_attributes attributes, abort_source* as) override {
         return _client->copy_object(src.bucket(), src.object(), dst.bucket(), dst.object(), make_gcs_metadata(attributes), as);
