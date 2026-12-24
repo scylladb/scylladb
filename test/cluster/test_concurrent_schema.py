@@ -5,12 +5,12 @@
 #
 import asyncio
 import logging
-from test.cluster.cluster_specs import ThreeRacks, use_cluster
+from test.cluster.cluster_specs import SharedThreeRacks, use_cluster
 from test.pylib.random_tables import Column, UUIDType, IntType
 
 
 logger = logging.getLogger('schema-test')
-pytestmark = use_cluster(ThreeRacks)
+pytestmark = use_cluster(SharedThreeRacks)
 
 
 
