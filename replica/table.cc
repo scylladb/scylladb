@@ -2397,7 +2397,10 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
             // dirty memory manager, so it must not be held while waiting for
             // the compaction of one group: that would stop all the flushes of
             // the shard (SCYLLADB-5349). It is reacquired below.
-            co_await _compaction_manager.maybe_wait_for_sstable_count_reduction(cg.view_for_unrepaired_data(), [&permit] {
+            // Wait only for a job that compacts flushed sstables. With LCS, a job made only of the output
+            // of previous compactions, e.g. one of a higher level, can span many runs while L0 is small.
+            co_await _compaction_manager.maybe_wait_for_sstable_count_reduction(cg.view_for_unrepaired_data(),
+                    [] (const sstables::shared_sstable& sst) { return sst->get_origin() == "memtable"; }, [&permit] {
                 if (permit->has_sstable_write_permit()) {
                     permit->release_sstable_write_permit();
                 }
