@@ -18,7 +18,10 @@ from decimal import Decimal
 import pytest
 from cassandra.util import Date, SortedSet, Time, uuid_from_time
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, is_scylla as _is_scylla
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 @pytest.fixture(scope="module")

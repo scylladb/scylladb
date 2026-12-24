@@ -9,7 +9,8 @@ import time
 from typing import Dict
 
 import pytest
-from test.cluster.lwt.lwt_common import (
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+from test.lwt.lwt_common import (
     BaseLWTTester,
     DEFAULT_WORKERS,
     DEFAULT_NUM_KEYS,
@@ -21,6 +22,8 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError
 from test.pylib.tablets import get_tablet_count
 from test.pylib.tablets import get_tablet_replicas
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)

@@ -9,7 +9,8 @@ import logging
 import random
 
 import pytest
-from test.cluster.lwt.lwt_common import (
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+from test.lwt.lwt_common import (
     BaseLWTTester,
     wait_for_tablet_count,
     DEFAULT_WORKERS,
@@ -19,6 +20,8 @@ from test.cluster.util import new_test_keyspace, FeatureConfig
 from test.pylib.object_storage import Storage
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_tablet_count
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)

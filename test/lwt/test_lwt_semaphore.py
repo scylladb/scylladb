@@ -7,11 +7,14 @@
 import asyncio
 import time
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.rest_client import inject_error
 from test.pylib.util import wait_for_cql
 import pytest
 from cassandra.protocol import WriteTimeout
 from test.cluster.util import new_test_keyspace
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='aarch64/debug is unpredictably slow', platform_key='aarch64')

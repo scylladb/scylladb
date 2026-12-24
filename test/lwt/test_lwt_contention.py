@@ -27,10 +27,12 @@ from cassandra.query import SimpleStatement, PreparedStatement
 
 from test import DEBUG_MODES
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
-from test.cluster.lwt.lwt_common import BaseLWTTester, is_uncertainty_timeout
+from test.lwt.lwt_common import BaseLWTTester, is_uncertainty_timeout
 from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

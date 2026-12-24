@@ -116,12 +116,8 @@ vector_search:
 
 lwt:
   - boost/paxos_state_test.cc
-  - cluster/lwt/*
-  - cluster/test_lwt_semaphore.py
-  - cluster/test_tablets_lwt.py
-  - cql/lwt_*
   - cqlpy/cassandra_tests/validation/operations/insert_update_if_condition_*
-  - cqlpy/test_lwt*
+  - lwt/*
 
 cdc:
   - boost/cdc_test.cc

@@ -12,8 +12,8 @@ from cassandra.protocol import InvalidRequest, WriteTimeout, ReadTimeout
 from cassandra import Unauthorized
 
 from test import DEBUG_MODES, SANITIZE_MODE
-from test.cluster.lwt.lwt_common import wait_for_tablet_count
-from test.cluster.cluster_specs import SharedOneNode, use_cluster
+from test.lwt.lwt_common import wait_for_tablet_count
+from test.cluster.cluster_specs import EmptyCluster, SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace, unique_name, reconnect_driver, FeatureConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
@@ -27,6 +27,8 @@ import asyncio
 import logging
 import time
 import re
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 
