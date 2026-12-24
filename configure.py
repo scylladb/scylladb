@@ -1811,7 +1811,6 @@ deps['test/boost/combined_tests'] += [
     'test/boost/cluster_config_manager_test.cc',
     'test/boost/cql_auth_query_test.cc',
     'test/boost/cql_functions_test.cc',
-    'test/boost/cql_query_group_test.cc',
     'test/boost/cql_query_large_test.cc',
     'test/boost/cql_query_test.cc',
     'test/boost/cql_ddl_test.cc',
