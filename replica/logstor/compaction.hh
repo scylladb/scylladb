@@ -141,6 +141,9 @@ public:
     segment_set& operator=(segment_set&&) = delete;
 
     ~segment_set() {
+        if (_reserved_rooms != 0) {
+            on_fatal_internal_error(logstor_logger, "Destroying a segment set that has a reserved room");
+        }
         clear();
     }
 
@@ -163,6 +166,57 @@ public:
             on_internal_error(logstor_logger, "add_segment called for segment that has an owner");
         }
         reserve_one();
+        link(desc);
+        ++desc.ref_count;
+    }
+
+    // Holds the room for one more segment in a segment set. add_segment(desc, room) uses the room
+    // and cannot fail, also when the set gets other segments before that call.
+    // The set must outlive the room.
+    class reserved_room {
+        segment_set* _set;
+
+        friend class segment_set;
+
+        explicit reserved_room(segment_set& set) noexcept
+            : _set(&set) {
+            ++_set->_reserved_rooms;
+        }
+
+        void release() noexcept {
+            if (_set) {
+                --_set->_reserved_rooms;
+                _set = nullptr;
+            }
+        }
+
+    public:
+        reserved_room(reserved_room&& other) noexcept
+            : _set(std::exchange(other._set, nullptr)) {
+        }
+        reserved_room& operator=(reserved_room&&) = delete;
+
+        ~reserved_room() {
+            release();
+        }
+    };
+
+    // Returns the room for one more segment.
+    // Throws std::bad_alloc if the set cannot grow, and then the set does not change.
+    reserved_room reserve_room() {
+        reserve_one();
+        return reserved_room(*this);
+    }
+
+    // Adds the segment in a room that reserve_room() of this set returned.
+    void add_segment(segment_descriptor& desc, reserved_room room) noexcept {
+        if (desc.owner) {
+            on_fatal_internal_error(logstor_logger, "Attempted to add a segment that has an owner to a segment set");
+        }
+        if (room._set != this) {
+            on_fatal_internal_error(logstor_logger, "Attempted to add a segment in the room of another segment set");
+        }
+        room.release();
         link(desc);
         ++desc.ref_count;
     }
@@ -250,6 +304,9 @@ private:
     segment_descriptor_hist _segments;
     // The same segments, in no particular order, so that a walk over them can yield safely.
     utils::chunked_vector<segment_descriptor*> _segment_list;
+    // The count of the rooms of reserve_room() that are not used or destroyed yet. `_segment_list`
+    // has the capacity for its segments and for these rooms.
+    size_t _reserved_rooms = 0;
     // The size of a segment. The set uses it to calculate the live record bytes of a segment from
     // its free space, and the utilization of a segment from its live record bytes.
     size_t _segment_size;
@@ -259,11 +316,12 @@ private:
 
     // Makes room for one more segment, so that the following link() cannot fail. Only useful when
     // nothing can be added to the set in between, since the room is not reserved for a caller.
+    // The rooms of reserve_room() stay free for their owners.
     void reserve_one() {
         static constexpr size_t min_reservation = 16;
         static constexpr size_t chunk_capacity = decltype(_segment_list)::max_chunk_capacity();
         const size_t capacity = _segment_list.capacity();
-        if (_segment_list.size() < capacity) {
+        if (_segment_list.size() + _reserved_rooms < capacity) {
             return;
         }
         // While the list is under one chunk, grow geometrically: reserving a single element
@@ -276,7 +334,7 @@ private:
                 : capacity + chunk_capacity);
     }
 
-    // The caller must have made room for the segment, see reserve_one() and merge().
+    // The caller must have made room for the segment, see reserve_one(), reserve_room() and merge().
     // Linking must not fail, or the segment would be left owned by a set that doesn't hold it.
     void link(segment_descriptor& desc) noexcept {
         _segment_list.push_back(&desc);
@@ -338,11 +396,18 @@ struct separator_buffer {
 
     ~separator_buffer();
 
+    // Writes the record to the buffer. The index update `after_written` runs when the flush of the
+    // buffer wrote the record to a segment.
+    // If the write throws, the caller can write the record again. A write that throws can leave
+    // the guard of the source segment and a copy of the record in the buffer. Both are harmless.
+    // The flush cancels the guard, and only one copy of a record changes the index, because each
+    // index update applies only while the index points at the source.
     template <log_record_writer_concept Writer>
-    void write(segment_ref seg_ref, std::optional<segment_sequence> segment_seq_num, Writer writer, separator_index_update after_written) {
+    void write(segment_ref seg_ref, std::optional<segment_sequence> segment_seq_num, const Writer& writer, separator_index_update after_written) {
         // The separator buffer holds a reference to the source segment until its updates are durable.
         if (held_segments.empty() || held_segments.back().ref().id() != seg_ref.id()) {
-            held_segments.push_back(segment_keep_guard(std::move(seg_ref)));
+            held_segments.emplace_back();
+            held_segments.back() = segment_keep_guard(std::move(seg_ref));
         }
 
         if (segment_seq_num && (!min_seq_num || *segment_seq_num < *min_seq_num)) {
@@ -350,7 +415,7 @@ struct separator_buffer {
         }
 
         pending_updates.push_back(
-            buf->write(std::move(writer)).then_unpack(std::move(after_written))
+            buf->write(writer).then_unpack(std::move(after_written))
         );
     }
 
@@ -418,7 +483,20 @@ class compaction_manager {
 public:
     virtual ~compaction_manager() = default;
 
-    virtual future<> flush_separator_buffer(separator_buffer&, logstor_group&) = 0;
+    // Writes the records of `buf`, a separator buffer of `cg` that takes no more records, to a new
+    // full segment of `cg`, and makes the index point at the records there. Then it gives `buf` back
+    // to the pool.
+    // A failed step is tried again with the policy of the separator flush, so the call fails only
+    // when the table of `cg` stopped or logstor stops. The source segments of the records are then
+    // kept.
+    virtual future<> flush_separator_buffer(separator_buffer& buf, logstor_group& cg) = 0;
+
+    // Runs `wait_for_writes`, which waits until each write that logstor accepted before the call is
+    // in a separator buffer, and then flushes the separator buffers of the group. A caller that
+    // already waited for the writes gives a function that does nothing.
+    // A step that fails is tried again with the policy of the separator flush, also a step that
+    // does not start. So the call fails only when the table of the group stopped or logstor stops.
+    virtual future<> flush_group_separator(logstor_group&, noncopyable_function<future<> ()> wait_for_writes) noexcept = 0;
 
     virtual future<owned_write_buffer> allocate_separator_buffer() = 0;
 
@@ -454,6 +532,10 @@ class logstor_group {
     separator_buffer _flushing_buffer;
     uint64_t _separator_generation{1};
     shared_future<> _separator_flush{make_ready_future<>()};
+    // The first failure of a separator flush of the group. A flush fails only when the table of the
+    // group stopped or logstor stops, and the records of that flush are then in no segment of the
+    // group, so each later flush_separator() call reports the failure.
+    std::exception_ptr _separator_flush_failure;
     shared_future<> _active_buffer_allocation{make_ready_future<>()};
     seastar::gate _separator_flush_calls;
     // Whether the separator may write to this group. The group must be registered with the compaction
@@ -461,6 +543,9 @@ class logstor_group {
     bool _separator_enabled{false};
 
     void switch_active_separator_buffer();
+    // Starts the flush of the flushing buffer, and keeps the first failure of a flush in
+    // `_separator_flush_failure`.
+    future<> start_separator_flush() noexcept;
 
     // Waits for the allocation of the active buffer, and starts the allocation if none is in
     // progress.
@@ -487,6 +572,13 @@ public:
         return false;
     }
 
+    // Returns true after the stop of the table of the group started. The store then does not need
+    // the records of the group in segments of the group, because after a drop the records are dead,
+    // and after a shutdown recovery separates them.
+    virtual bool table_stopped() const noexcept {
+        return false;
+    }
+
     virtual primary_index& logstor_index() noexcept = 0;
     virtual const primary_index& logstor_index() const noexcept = 0;
 
@@ -505,17 +597,34 @@ public:
         _logstor_segments.clear();
     }
 
+    // Writes the record to the active separator buffer of the group, after it waited for room.
+    // Throws if the separator of the group closed, or if a step fails. The record is then not in
+    // the group, and the caller can write it again.
+    // The caller must keep the writer valid until the future resolves.
     template <log_record_writer_concept Writer>
-    future<> write_to_separator(Writer, segment_ref, std::optional<segment_sequence>, separator_index_update);
+    future<> write_to_separator(const Writer&, segment_ref, std::optional<segment_sequence>, separator_index_update);
+    // A temporary writer does not live until the future resolves.
+    template <log_record_writer_concept Writer>
+    future<> write_to_separator(const Writer&&, segment_ref, std::optional<segment_sequence>, separator_index_update) = delete;
 
     // Flushes each separator buffer of the group that holds a record of a segment with a segment_seq
     // lower than `seq_num`, or each separator buffer that holds a record when `seq_num` is not given.
+    // A flush that fails is tried again until it succeeds, so the call fails only when a flush does
+    // not start, or when the table of the group stopped or logstor stops. After a flush of the group
+    // failed, each call reports that failure after it waited for its flushes, because the records of
+    // that flush are in no segment of the group.
     future<> flush_separator(std::optional<segment_sequence> seq_num = std::nullopt);
 
     // Lets the separator write to this group. Called by the compaction manager when the group is
     // registered with it, which is what makes the group's buffers flushable.
     void enable_separator_writes() noexcept {
         _separator_enabled = true;
+    }
+
+    // Returns false before the group is registered with the compaction manager and after
+    // close_separator() started. write_to_separator() then throws.
+    bool separator_writes_enabled() const noexcept {
+        return _separator_enabled;
     }
 
     // Stops the separator writes to the group, waits for the flush_separator() calls, discards the

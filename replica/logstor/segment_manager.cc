@@ -20,6 +20,7 @@
 #include "replica/logstor/compaction_policy.hh"
 #include <absl/container/flat_hash_map.h>
 #include <algorithm>
+#include <ranges>
 #include <array>
 #include <chrono>
 #include <concepts>
@@ -49,7 +50,9 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/lowres_clock.hh>
+#include <seastar/core/memory.hh>
 #include <seastar/core/semaphore.hh>
+#include <seastar/core/timer.hh>
 #include <seastar/util/memory-data-source.hh>
 #include <seastar/util/lazy.hh>
 #include <seastar/util/closeable.hh>
@@ -202,6 +205,7 @@ public:
     void notify_segment_wait() noexcept { _driver.notify_segment_wait(); }
 
     future<> flush_separator_buffer(separator_buffer&, logstor_group&) override;
+    future<> flush_group_separator(logstor_group&, noncopyable_function<future<> ()> wait_for_writes) noexcept override;
     future<owned_write_buffer> allocate_separator_buffer() override;
     future<> flush_all_separator_buffers(std::optional<segment_sequence>);
 
@@ -248,6 +252,11 @@ private:
     // Disables compaction of the group until the returned reenabler is destroyed.
     compaction_reenabler hold_compaction_disabled(logstor_group&, group_compaction_state&);
 
+    // Makes one attempt to write the records of the buffer to a new segment of the group and to
+    // make the index point at the records there.
+    // If it fails, the index is not changed, the buffer keeps its records and the guards of its
+    // source segments, and the caller can call it again.
+    future<> try_write_separator_buffer(separator_buffer&, logstor_group&);
 };
 
 future<> compaction_manager_impl::stop() {
@@ -423,6 +432,77 @@ static constexpr size_t max_scan_buffer_size = 128 * 1024;
 
 // One lasting cause can keep many segments, so the warning of a kept segment has a rate limit.
 static thread_local logger::rate_limit kept_segment_rate_limit{std::chrono::seconds(10)};
+// One lasting cause fails the separator operations of many groups, and each of them logs each
+// failed attempt.
+static thread_local logger::rate_limit separator_retry_rate_limit{std::chrono::seconds(10)};
+
+// The retry policy of one separator operation: one flush of a separator buffer, one separator
+// task, or the writes of one separator task to one compaction group. Each error is tried again,
+// after a sleep that grows up to 10 seconds, until the operation succeeds or its table or logstor
+// stops.
+// One object serves all the steps of one operation, so the steps share the backoff.
+//
+// No error aborts the node here, because the records stay readable in their source segments, and a
+// restart only finds the same records to separate.
+// A broken invariant must abort where the code finds it, because a retry cannot repair it.
+class separator_retry {
+    static constexpr std::chrono::milliseconds max_sleep_time = std::chrono::seconds(10);
+
+    // The log messages name the operation, and its table if it has one table.
+    std::string_view _operation;
+    std::optional<table_id> _table;
+    noncopyable_function<bool ()> _stopped;
+    uint64_t& _failed_attempts;
+    std::chrono::milliseconds _sleep_time{100};
+    // The sleep uses a timer and a promise of the object, because seastar::sleep() allocates, and
+    // the retry must also wait when allocations fail.
+    promise<> _sleep_done;
+    timer<> _sleep_timer{[this] { _sleep_done.set_value(); }};
+
+public:
+    // `stopped` returns true when the operation must not be tried again, because nothing needs its
+    // records in a segment of their group. `failed_attempts` counts each failed attempt.
+    separator_retry(std::string_view operation, std::optional<table_id> table, noncopyable_function<bool ()> stopped, uint64_t& failed_attempts)
+        : _operation(operation)
+        , _table(table)
+        , _stopped(std::move(stopped))
+        , _failed_attempts(failed_attempts)
+    {}
+
+    // The timer points at the object.
+    separator_retry(separator_retry&&) = delete;
+
+    // The caller calls the function after a failed attempt of a step.
+    // The returned future resolves to true, after a sleep, when the caller must try the step again.
+    // It resolves to false when `stopped()` returns true.
+    // The function does not fail, so that the caller cannot take a failure of the retry itself for a
+    // stop.
+    future<bool> after_failed_step(std::exception_ptr ex) noexcept;
+};
+
+future<bool> separator_retry::after_failed_step(std::exception_ptr ex) noexcept {
+    ++_failed_attempts;
+
+    // The logger formats the subject, and it does not throw when the allocation of the text fails.
+    const auto subject = seastar::value_of([this] {
+        return _table ? fmt::format("{} of table {}", _operation, *_table) : fmt::format("{}", _operation);
+    });
+
+    if (_stopped()) {
+        // A caller that stops does not report the failure again, so this message has no rate limit.
+        logstor_logger.warn("Separator {} failed: {}. It is not tried again because of a stop, so its records stay in kept segments", subject, ex);
+        co_return false;
+    }
+
+    logstor_logger.log(log_level::warn, separator_retry_rate_limit,
+            "Separator {} failed: {}. It is tried again in {} ms", subject, ex, _sleep_time.count());
+
+    _sleep_done = {};
+    _sleep_timer.arm(std::exchange(_sleep_time, std::min(_sleep_time * 2, max_sleep_time)));
+    co_await _sleep_done.get_future();
+    utils::get_local_injector().enter("logstor_separator_retry_resumed");
+    co_return true;
+}
 
 class segment_manager_impl {
 
@@ -505,6 +585,20 @@ class segment_manager_impl {
     // free, and when the replenisher must stop.
     seastar::condition_variable _replenisher_wakeup;
 
+    // Returns the wait for the next signal of `_replenisher_wakeup`. The wait with a timeout fails
+    // with condition_variable_timed_out at the timeout.
+    // The replenisher cannot handle a failed allocation of the waiter, and the condition variable
+    // allocates the waiter in a noexcept function. So the allocation is critical, and the
+    // allocation failure injector does not fail it.
+    future<> wait_for_replenisher_wakeup() noexcept {
+        memory::scoped_critical_alloc_section dfg;
+        return _replenisher_wakeup.wait();
+    }
+    future<> wait_for_replenisher_wakeup(timer<>::time_point timeout) noexcept {
+        memory::scoped_critical_alloc_section dfg;
+        return _replenisher_wakeup.wait(timeout);
+    }
+
     // The registry is declared ahead of the buffer pools, because their buffers and writers point
     // into it.
     column_mapping_registry _column_mappings;
@@ -512,6 +606,7 @@ class segment_manager_impl {
     write_buffer_pool _compaction_buffer_pool;
     write_buffer_pool _separator_buffer_pool;
     abort_source _separator_buffer_abort;
+    bool _stopping{false};
 
     static constexpr size_t separator_queue_depth = 16;
 
@@ -535,6 +630,13 @@ public:
     future<> stop();
 
     future<> write(mixed_write_buffer&);
+
+    // Writes the records of `wb` to a new full segment, completes the writes of `wb`, so that the
+    // index points at the records in the segment, and adds the segment to `cg`.
+    // If it fails, the writes of `wb` are not complete, `wb` keeps its records, and the segment is
+    // freed. The caller can then call it again or abort the writes of `wb`.
+    // The first call finishes the chunk of `wb`, so `wb` takes no more records, also when the call
+    // fails.
     future<> write_full_segment(full_write_buffer&, logstor_group&, write_source, abort_source* = nullptr);
 
     future<log_record> read(record_location) noexcept;
@@ -751,6 +853,14 @@ public:
         return _writes_phaser.advance_and_await();
     }
 
+    void begin_stop() noexcept {
+        _stopping = true;
+    }
+
+    bool stopping() const noexcept {
+        return _stopping;
+    }
+
     future<utils::chunked_vector<segment_snapshot>> make_snapshot(logstor_group&);
 
     future<seastar::input_stream<char>> create_segment_input_stream(log_segment_id segment_id, const seastar::file_input_stream_options& opts);
@@ -795,7 +905,14 @@ private:
     }
     future<> run_separator_fiber();
 
-    future<> write_to_separator(std::vector<separator_record>&, segment_position chunk_position, segment_ref, segment_sequence);
+    // Makes one pass over the records that the task still has, and moves each of them to the
+    // separator buffer of its compaction group. The writes to one group try a failed write again
+    // with the policy of separator_retry, and they give up the records of the group that are left
+    // when the table of the group stopped, the separator of the group closed, or logstor stops.
+    // Clears `complete` if it gives up a record.
+    // Fails only for a failure that no group owns, before the writes to the groups start. The caller
+    // can then call it again.
+    future<> write_task_records(separator_task&, bool& complete);
 
     // Returns the header of the first chunk of the segment, or nothing if the header is not valid.
     future<std::optional<ondisk::chunk_header>> read_first_chunk_header(log_segment_id);
@@ -1076,9 +1193,9 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
         sm::make_counter("separator_segments_freed", _compaction_mgr.get_stats().separator_segments_freed,
                        sm::description("Counts number of segments freed by the separator.")),
         sm::make_counter("separator_flush_failures", _compaction_mgr.get_stats().separator_flush_failures,
-                       sm::description("Counts number of logstor separator flush failures.")),
+                       sm::description("Counts the failed attempts of separator flushes. A failed attempt is tried again until the table or logstor stops.")),
         sm::make_counter("separator_task_failures", _stats.separator_task_failures,
-                       sm::description("Counts number of logstor separator task failures.")),
+                       sm::description("Counts the failed attempts of separator tasks to move records to the separator buffers of their compaction groups. A failed attempt is tried again until the table of the records or logstor stops.")),
         sm::make_gauge("separator_buffers_in_use", [this] { return _separator_buffer_pool.used_buffer_count(); },
                        sm::description("Counts number of write buffers currently held by the separator, one per compaction group that has records to separate plus one per flush in flight.")),
         sm::make_gauge("separator_buffers_allocated", [this] { return _separator_buffer_pool.allocated_buffer_count(); },
@@ -1145,6 +1262,7 @@ future<> segment_manager_impl::stop() {
         co_return;
     }
     logstor_logger.info("Stopping segment manager");
+    begin_stop();
 
     // stop admitting new writes and external operations
     co_await _async_gate.close();
@@ -1160,7 +1278,12 @@ future<> segment_manager_impl::stop() {
     _separator_buffer_abort.request_abort();
     co_await std::move(_separator_fiber).handle_exception([] (std::exception_ptr) {});
 
-    co_await _compaction_mgr.flush_all_separator_buffers(std::nullopt);
+    // A flush that fails here is not tried again. The stop goes on, because the records stay
+    // readable in their kept segments, and recovery separates them at the next start.
+    auto final_flush = co_await coroutine::as_future(_compaction_mgr.flush_all_separator_buffers(std::nullopt));
+    if (final_flush.failed()) {
+        logstor_logger.warn("Cannot flush the separator buffers at stop, their records stay in kept segments: {}", final_flush.get_exception());
+    }
 
     if (_active_segment) {
         co_await _active_segment->stop();
@@ -1188,21 +1311,69 @@ future<> segment_manager_impl::stop() {
     logstor_logger.info("Segment manager stopped");
 }
 
+// Returns true when the separator must not try again to write a record to the group, because
+// nothing needs the record in a segment of the group.
+static bool takes_no_separator_writes(const logstor_group& cg) noexcept {
+    return cg.table_stopped() || !cg.separator_writes_enabled();
+}
+
+// Takes the record out of the task. The task then does not write the record, and the record no
+// longer holds its compaction group.
+static void drop_from_task(separator_record& record) noexcept {
+    record.target = {};
+}
+
 future<> segment_manager_impl::run_separator_fiber() {
     while (true) {
-        separator_task task;
-        try {
-            task = co_await _separator_task_queue.pop_eventually();
-        } catch (seastar::abort_requested_exception&) {
-            co_return;
+        auto popped = co_await coroutine::as_future(_separator_task_queue.pop_eventually());
+        if (popped.failed()) {
+            auto ex = popped.get_exception();
+            if (try_catch<seastar::abort_requested_exception>(ex)) {
+                co_return;
+            }
+            co_await coroutine::return_exception_ptr(std::move(ex));
         }
+        auto task = popped.get();
 
         try {
-            co_await write_to_separator(task.records, task.chunk_position, task.keep_guard.ref(), task.seq_num);
-            task.keep_guard.cancel();
+            (co_await coroutine::as_future(futurize_invoke([] {
+                return utils::get_local_injector().inject("logstor_separator_task_wait",
+                        utils::wait_for_message(std::chrono::seconds{60}), false);
+            }))).ignore_ready_future();
+
+            // This loop is the one place that runs a failed pass of the task again, because this
+            // coroutine owns the task.
+            // The retry is for a failure that no group owns, before the writes to the groups start.
+            // The writes to one group have a retry of their own.
+            separator_retry retry("task", std::nullopt, [this, &task] {
+                return _stopping || std::ranges::all_of(task.records, [] (const separator_record& record) {
+                    return !record.target.cg || takes_no_separator_writes(*record.target.cg);
+                });
+            }, _stats.separator_task_failures);
+            bool complete = true;
+            while (true) {
+                auto pass = co_await coroutine::as_future(write_task_records(task, complete));
+                if (!pass.failed()) {
+                    break;
+                }
+                auto ex = pass.get_exception();
+                if (!co_await retry.after_failed_step(ex)) {
+                    std::ranges::for_each(task.records, drop_from_task);
+                    complete = false;
+                    break;
+                }
+            }
+
+            // If the task gave up a record, the index still points at the record in the segment of
+            // the task, so the guard keeps the segment.
+            if (complete) {
+                task.keep_guard.cancel();
+            }
         } catch (...) {
-            ++_stats.separator_task_failures;
-            logstor_logger.debug("Separator task failed: {:t}", std::current_exception());
+            // The loop above handles each failure of a pass, so no exception comes here. If one
+            // does, the task cannot go on, and to drop the task would leave live records in a mixed
+            // segment while the flushes report success. After the abort, recovery separates them.
+            on_fatal_internal_error(logstor_logger, fmt::format("Separator task failed outside its retry: {}", std::current_exception()));
         }
     }
 }
@@ -1282,37 +1453,43 @@ future<> segment_manager_impl::write_full_segment(full_write_buffer& wb, logstor
     const auto chunk_size = wb.finish();
 
     if (chunk_size > _cfg.segment_size) {
-        co_await coroutine::return_exception(std::runtime_error(fmt::format("Chunk size {} exceeds segment size {}", chunk_size, _cfg.segment_size)));
+        // The chunk of the buffer does not change, so a second call fails too.
+        on_fatal_internal_error(logstor_logger, fmt::format("Chunk size {} exceeds segment size {}", chunk_size, _cfg.segment_size));
     }
 
-    auto seg = co_await get_segment(source, as);
+    // After the writes of the buffer complete, the index points into the new segment, so a failure
+    // after that point would leave the segment in no group. The only step after that point that
+    // can fail is the growth of the segment set, so the room in the set is reserved here.
+    utils::get_local_injector().inject("logstor_fail_segment_room_reservation", [] {
+        throw std::bad_alloc();
+    });
+    auto room = cg.logstor_segments().reserve_room();
+
+    auto seg = co_await coroutine::try_future(get_segment(source, as));
     logstor_logger.trace("Write full segment {} seq {} from {}", seg->id(), seg->seq_num(), write_source_to_string(source));
 
     const auto chunk = wb.seal(seg->seq_num(), cg.table_id());
 
     auto append_result = co_await coroutine::as_future(seg->append(chunk));
     if (append_result.failed()) {
-        auto ex = append_result.get_exception();
         ++_stats.write_failures;
-        co_await wb.abort_writes(ex);
-        co_await coroutine::return_exception_ptr(std::move(ex));
+        co_await coroutine::return_exception_ptr(append_result.get_exception());
     }
-    auto pos = append_result.get();
+    const auto chunk_position = append_result.get();
 
     _stats.bytes_written[static_cast<size_t>(source)] += chunk.size();
     _stats.data_bytes_written[static_cast<size_t>(source)] += wb.record_bytes();
 
-    // The index already points into this segment, so if the group cannot take the segment, the
-    // guard keeps the segment.
-    segment_keep_guard keep_guard(seg->ref());
+    auto completed = co_await coroutine::as_future(wb.complete_writes(chunk_position).then([&seg] {
+        return seg->stop();
+    }));
+    if (completed.failed()) {
+        on_fatal_internal_error(logstor_logger, fmt::format("Write to {} failed after the index updates started: {}", seg->id(), completed.get_exception()));
+    }
 
-    co_await wb.complete_writes(pos);
-    co_await seg->stop();
-
-    // add the segment after all index updates are completed.
-    auto& desc = get_segment_descriptor(seg->id());
-    cg.add_logstor_segment(desc);
-    keep_guard.cancel();
+    // The group takes the segment after each index update ran, because the group counts the live
+    // record bytes of a segment one time, when it takes the segment.
+    cg.logstor_segments().add_segment(get_segment_descriptor(seg->id()), std::move(room));
     _compaction_mgr.add_schema_table_size_sample(cg.table_id(), wb.schema_table_size());
 }
 
@@ -1453,7 +1630,9 @@ future<> segment_manager_impl::switch_active_segment() {
 // progress completes, and no new one starts.
 future<> segment_manager_impl::replenish_reserve() {
     while (true) {
-        co_await _replenisher_wakeup.wait([this] { return _replenisher_stopping || !_segment_pool.full(); });
+        while (!_replenisher_stopping && _segment_pool.full()) {
+            co_await wait_for_replenisher_wakeup();
+        }
         if (_replenisher_stopping) {
             break;
         }
@@ -1466,10 +1645,14 @@ future<> segment_manager_impl::replenish_reserve() {
             logstor_logger.log(log_level::warn, replenish_failure_rate_limit, "Cannot allocate a segment for the segment pool: {:t}. Trying again", ex);
             _segment_pool.fail_waiters(std::move(ex));
             // The timeout is the usual result, so the wait does not throw it.
-            auto wait_f = co_await coroutine::as_future(_replenisher_wakeup.wait(std::chrono::seconds(1), [this] {
-                return _replenisher_stopping;
-            }));
-            wait_f.ignore_ready_future();
+            const auto retry_time = timer<>::clock::now() + std::chrono::seconds(1);
+            while (!_replenisher_stopping) {
+                auto wait_f = co_await coroutine::as_future(wait_for_replenisher_wakeup(retry_time));
+                if (wait_f.failed()) {
+                    wait_f.ignore_ready_future();
+                    break;
+                }
+            }
             continue;
         }
 
@@ -1539,13 +1722,15 @@ future<seg_ptr> segment_manager_impl::allocate_segment() {
 
         // No free segment. Compaction can free segments later, so wait and try again.
         // The timeout is the usual result, so the wait does not throw it.
-        auto f = co_await coroutine::as_future(_replenisher_wakeup.wait(std::chrono::seconds(5), [this] {
-            return _replenisher_stopping || !_free_segments.empty();
-        }));
-        if (f.failed()) {
-            auto ep = f.get_exception();
-            if (!try_catch<seastar::condition_variable_timed_out>(ep)) {
-                co_await coroutine::return_exception_ptr(std::move(ep));
+        const auto timeout = timer<>::clock::now() + std::chrono::seconds(5);
+        while (!_replenisher_stopping && _free_segments.empty()) {
+            auto f = co_await coroutine::as_future(wait_for_replenisher_wakeup(timeout));
+            if (f.failed()) {
+                auto ep = f.get_exception();
+                if (!try_catch<seastar::condition_variable_timed_out>(ep)) {
+                    co_await coroutine::return_exception_ptr(std::move(ep));
+                }
+                break;
             }
         }
         if (_replenisher_stopping) {
@@ -2222,8 +2407,7 @@ void separator_index_update::operator()(record_location new_location, seastar::g
     index->update_record_location(key, prev_location, new_location);
 }
 
-future<> segment_manager_impl::write_to_separator(std::vector<separator_record>& records, segment_position chunk_position,
-        segment_ref seg_ref, segment_sequence segment_seq_num) {
+future<> segment_manager_impl::write_task_records(separator_task& task, bool& complete) {
     static constexpr size_t separator_group_write_concurrency = 4;
 
     struct separator_group_records {
@@ -2231,12 +2415,20 @@ future<> segment_manager_impl::write_to_separator(std::vector<separator_record>&
         std::vector<separator_record*> records;
     };
 
-    std::vector<separator_group_records> groups;
-    groups.reserve(records.size());
-    absl::flat_hash_map<logstor_group*, size_t> group_index;
-    group_index.reserve(records.size());
+    utils::get_local_injector().inject("logstor_fail_separator_task", [] {
+        throw std::bad_alloc();
+    });
 
-    for (auto& record : records) {
+    std::vector<separator_group_records> groups;
+    groups.reserve(task.records.size());
+    absl::flat_hash_map<logstor_group*, size_t> group_index;
+    group_index.reserve(task.records.size());
+
+    for (auto& record : task.records) {
+        // A pass before this one wrote the record or gave it up.
+        if (!record.target.cg) {
+            continue;
+        }
         auto [it, inserted] = group_index.emplace(record.target.cg, groups.size());
         if (inserted) {
             groups.push_back(separator_group_records{
@@ -2247,16 +2439,49 @@ future<> segment_manager_impl::write_to_separator(std::vector<separator_record>&
         co_await coroutine::maybe_yield();
     }
 
-    co_await seastar::max_concurrent_for_each(groups, separator_group_write_concurrency,
-            [chunk_position, seg_ref, segment_seq_num] (separator_group_records& group) -> future<> {
-        for (auto* record : group.records) {
-            separator_index_update update {
-                .index = &group.cg->logstor_index(),
-                .key = record->writer.record().header.index_key(),
-                .prev_location = record->location(chunk_position),
-            };
+    auto write_group_records = [this, &task, &complete] (separator_group_records& group) -> future<> {
+        separator_retry retry("task", group.cg->table_id(), [this, cg = group.cg] {
+            return _stopping || takes_no_separator_writes(*cg);
+        }, _stats.separator_task_failures);
 
-            co_await group.cg->write_to_separator(std::move(record->writer), seg_ref, segment_seq_num, std::move(update));
+        for (auto record = group.records.begin(); record != group.records.end(); ) {
+            // A failed write leaves the record with the task, so the next attempt writes the same
+            // record.
+            auto write = co_await coroutine::as_future(group.cg->write_to_separator((*record)->writer, task.keep_guard.ref(), task.seq_num,
+                separator_index_update {
+                    .index = &group.cg->logstor_index(),
+                    .key = (*record)->writer.record().header.index_key(),
+                    .prev_location = (*record)->location(task.chunk_position),
+                }));
+            if (!write.failed()) {
+                // The record is in a separator buffer of its group, so the gate of the group does
+                // not wait for this task any more.
+                drop_from_task(**record);
+                ++record;
+                continue;
+            }
+
+            auto ex = write.get_exception();
+            if (!co_await retry.after_failed_step(ex)) {
+                // The index still points at these records in the segment of the task. Their table
+                // or their group stops, so the records are dead after it, or recovery separates
+                // them at the next start.
+                std::for_each(record, group.records.end(), [] (separator_record* r) { drop_from_task(*r); });
+                complete = false;
+                co_return;
+            }
+        }
+    };
+
+    // Each worker takes the next group that no worker took yet, so the task writes to at most
+    // separator_group_write_concurrency groups at one time.
+    // coroutine::parallel_for_each() returns only when each worker ended, so no worker uses `groups`
+    // or the task after this pass returns.
+    size_t next_group = 0;
+    const auto worker_count = std::min(groups.size(), separator_group_write_concurrency);
+    co_await coroutine::parallel_for_each(std::views::iota(size_t(0), worker_count), [&] (size_t) -> future<> {
+        while (next_group < groups.size()) {
+            co_await write_group_records(groups[next_group++]);
         }
     });
 }
@@ -2264,46 +2489,110 @@ future<> segment_manager_impl::write_to_separator(std::vector<separator_record>&
 future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, logstor_group& cg) {
     logstor_logger.trace("Flushing separator buffer with {} bytes of records", buf.record_bytes());
 
-    auto flush_result = co_await coroutine::as_future([this, &buf, &cg] () -> future<> {
-        utils::get_local_injector().inject("fail_flush_separator_buffer", []() {
-            throw std::runtime_error("flush_separator_buffer failed by injection");
-        });
-        co_await utils::get_local_injector().inject("logstor_separator_flush_wait",
+    // The flush goes on when the wait fails.
+    (co_await coroutine::as_future(futurize_invoke([] {
+        return utils::get_local_injector().inject("logstor_separator_flush_wait",
                 utils::wait_for_message(std::chrono::seconds{60}), false);
+    }))).ignore_ready_future();
 
-        if (!buf.empty()) {
-            co_await with_scheduling_group(_cfg.separator_sg, [&] {
-                return _sm.write_full_segment(*buf.buf, cg, write_source::separator);
-            });
-            _stats.separator_buffers_flushed++;
+    // The loop below is the one place that tries a failed attempt again. A failed attempt does not
+    // change the index or the buffer, so each attempt starts from the first step.
+    separator_retry retry("flush", cg.table_id(), [this, &cg] {
+        return cg.table_stopped() || _sm.stopping();
+    }, _stats.separator_flush_failures);
+    std::exception_ptr failure;
+
+    if (!buf.empty()) {
+        while (true) {
+            auto attempt = co_await coroutine::as_future(with_scheduling_group(_cfg.separator_sg, [&] {
+                return try_write_separator_buffer(buf, cg);
+            }));
+            if (!attempt.failed()) {
+                _stats.separator_buffers_flushed++;
+                break;
+            }
+            auto ex = attempt.get_exception();
+            if (!co_await retry.after_failed_step(ex)) {
+                failure = std::move(ex);
+                break;
+            }
         }
-
-        auto updates = std::move(buf.pending_updates);
-        buf.pending_updates.clear();
-        co_await when_all_succeed(updates.begin(), updates.end());
-        co_await buf.close();
-
-        // wait for read operations that use the old locations before freeing the old segments
-        co_await cg.logstor_index().await_read_guards();
-    }());
-
-    if (flush_result.failed()) {
-        auto ep = flush_result.get_exception();
-        ++_stats.separator_flush_failures;
-        logstor_logger.debug("logstor separator flush failure: {}", ep);
-
-        auto abort_result = co_await coroutine::as_future(buf.abort(ep));
-        if (abort_result.failed()) {
-            logstor_logger.warn("logstor separator buffer abort failed after flush failure: {}", abort_result.get_exception());
-        }
-
-        co_await buf.release();
-
-        co_await coroutine::return_exception_ptr(std::move(ep));
     }
 
-    buf.release_held_segments();
+    if (failure) {
+        // The table of the group stopped or logstor stops, so the flush is not tried again. The
+        // index can still point at the records in their source segments, and the buffer did not
+        // release the guards of those segments, so the guards keep the segments when the release
+        // below drops the guards.
+        auto abort_result = co_await coroutine::as_future(buf.abort(failure));
+        if (abort_result.failed()) {
+            logstor_logger.warn("Cannot abort the separator buffer of table {} after its flush failed: {}", cg.table_id(), abort_result.get_exception());
+        }
+    } else {
+        // The records are in a segment of the group and the index points at them there, so the
+        // flush is complete. A read can still use a location in a source segment, so the flush
+        // waits for the reads before it cancels the guards, which frees the source segments.
+        co_await buf.close();
+        co_await cg.logstor_index().await_read_guards();
+        buf.release_held_segments();
+    }
+
     co_await buf.release();
+
+    if (failure) {
+        co_await coroutine::return_exception_ptr(std::move(failure));
+    }
+}
+
+future<> compaction_manager_impl::try_write_separator_buffer(separator_buffer& buf, logstor_group& cg) {
+    utils::get_local_injector().inject("fail_flush_separator_buffer", [] {
+        throw std::runtime_error("flush_separator_buffer failed by injection");
+    });
+    co_await coroutine::try_future(_sm.write_full_segment(*buf.buf, cg, write_source::separator));
+
+    // The write waited for the gate of the write buffer, which each index update holds until it
+    // ran, so each update is complete. An update does not fail after the writes completed.
+    std::exception_ptr update_failure;
+    for (auto& update : buf.pending_updates) {
+        auto f = co_await coroutine::as_future(std::move(update));
+        if (f.failed()) {
+            update_failure = f.get_exception();
+        }
+    }
+    buf.pending_updates.clear();
+    if (update_failure) {
+        // A retry of the flush cannot repair the index, because the update is used up.
+        on_fatal_internal_error(logstor_logger, fmt::format("Index update of a separator flush of table {} failed: {}", cg.table_id(), update_failure));
+    }
+}
+
+future<> compaction_manager_impl::flush_group_separator(logstor_group& cg, noncopyable_function<future<> ()> wait_for_writes) noexcept {
+    // The retry of flush_separator_buffer() starts only when the flush of a buffer runs. A step of
+    // this function can fail before that, for example when the allocation of the shared future of
+    // a flush fails.
+    auto stopped = [this, &cg] {
+        return cg.table_stopped() || _sm.stopping();
+    };
+    separator_retry retry("flush", cg.table_id(), stopped, _stats.separator_flush_failures);
+
+    while (true) {
+        auto attempt = co_await coroutine::as_future(futurize_invoke(wait_for_writes));
+        if (!attempt.failed()) {
+            attempt = co_await coroutine::as_future(cg.flush_separator());
+        }
+        if (!attempt.failed()) {
+            co_return;
+        }
+        auto ex = attempt.get_exception();
+        // At a stop of the table or of logstor, the failure is usually of a buffer flush that the
+        // stop ended, and that flush counted and logged it, so the failure only goes to the caller.
+        if (stopped()) {
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+        if (!co_await retry.after_failed_step(ex)) {
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+    }
 }
 
 // One recovery of the segments of the shard. do_recovery() makes one and runs it. The steps run in
@@ -2662,6 +2951,20 @@ future<> segment_manager_impl::separate_recovered_segments() {
     logstor_logger.info("Separated the records of {} recovered segments", recovered.to_separate.size());
 }
 
+// Writes a record of a recovered segment to the separator of its group. The write does not take
+// the writer, so this coroutine keeps the writer until the write completes.
+static future<> write_recovered_record_to_separator(logstor_group& cg, const chunk_record& record, segment_ref seg_ref,
+        const schema_mapping& mapping) {
+    const auto writer = log_record_bytes_writer(record.header, record.bytes, mapping);
+    co_await cg.write_to_separator(writer, std::move(seg_ref), std::nullopt,
+        separator_index_update {
+            .index = &cg.logstor_index(),
+            .key = record.header.index_key(),
+            .prev_location = record.location,
+        }
+    );
+}
+
 future<> segment_manager_impl::separate_segment_records(recovery_catalog& catalog, log_segment_id seg_id, recovery_stats& stats) {
     segment_keep_guard keep_guard(make_segment_ref(seg_id));
     // The scan does not register the versions of the segment. The scan that indexed the segment
@@ -2683,15 +2986,7 @@ future<> segment_manager_impl::separate_segment_records(recovery_catalog& catalo
             index->erase(key, record.location);
             return make_ready_future<>();
         }
-        auto writer = log_record_bytes_writer(header, record.bytes, mapping_for_rewrite(header, record.location));
-
-        return cg->write_to_separator(std::move(writer), seg_ref, std::nullopt,
-            separator_index_update {
-                .index = &cg->logstor_index(),
-                .key = key,
-                .prev_location = record.location,
-            }
-        );
+        return write_recovered_record_to_separator(*cg, record, seg_ref, mapping_for_rewrite(header, record.location));
     }, register_mappings::no);
     keep_guard.cancel();
 }
@@ -2747,6 +3042,10 @@ future<> segment_manager::rebuild_index_from_disk(index_resolver resolve) {
 
 future<> segment_manager::start() {
     return _impl->start();
+}
+
+void segment_manager::begin_stop() noexcept {
+    _impl->begin_stop();
 }
 
 future<> segment_manager::stop() {
@@ -2976,9 +3275,8 @@ future<> separator_buffer::release() {
                 std::runtime_error("logstor separator buffer was released before its records were flushed")));
     }
     buf.reset();
-    // A flush hands the updates to when_all_succeed() and leaves nothing here, so the ones still
-    // held are the ones a flush never waited for: writes that were just failed by abort(), or by the
-    // fallback above. Consume them rather than leaving them to be reported as ignored.
+    // A flush consumes the updates of its writes, so the ones that are left are of writes that an
+    // abort failed. Consume them, so that they are not reported as ignored.
     for (auto& update : pending_updates) {
         (void)std::move(update).handle_exception([] (std::exception_ptr) {});
     }
@@ -2991,30 +3289,57 @@ future<> separator_buffer::release() {
 
 void logstor_group::switch_active_separator_buffer() {
     if (!_separator_flush.available()) {
-        on_internal_error(logstor_logger, "Attempted to switch active separator buffer while flush is in progress");
+        on_fatal_internal_error(logstor_logger, "Attempted to switch active separator buffer while flush is in progress");
     }
+
+    utils::get_local_injector().inject("logstor_fail_separator_flush_start", [] {
+        throw std::bad_alloc();
+    });
+    promise<> flush_done;
+    shared_future<> flush(flush_done.get_future());
 
     std::swap(_active_buffer, _flushing_buffer);
     ++_separator_generation;
+    start_separator_flush().forward_to(std::move(flush_done));
+    _separator_flush = std::move(flush);
+}
 
-    _separator_flush = shared_future(logstor_compaction_manager().flush_separator_buffer(_flushing_buffer, *this));
+future<> logstor_group::start_separator_flush() noexcept {
+    return logstor_compaction_manager().flush_separator_buffer(_flushing_buffer, *this).then_wrapped([this] (future<> f) {
+        if (f.failed() && !_separator_flush_failure) {
+            _separator_flush_failure = f.get_exception();
+            return make_exception_future<>(_separator_flush_failure);
+        }
+        return f;
+    });
 }
 
 future<> logstor_group::wait_for_active_separator_buffer() {
     if (_active_buffer_allocation.available()) {
-        _active_buffer_allocation = shared_future(allocate_active_separator_buffer());
+        // The shared future needs an allocation, which can fail, so it is made before the
+        // allocation of the buffer starts. An allocation of a buffer that started with no shared
+        // future would have no owner, so the next writer would start a second one.
+        promise<> allocation_done;
+        shared_future<> allocation(allocation_done.get_future());
+        allocate_active_separator_buffer().forward_to(std::move(allocation_done));
+        _active_buffer_allocation = std::move(allocation);
     }
     return _active_buffer_allocation.get_future();
 }
 
 future<> logstor_group::allocate_active_separator_buffer() {
     auto buf = co_await logstor_compaction_manager().allocate_separator_buffer();
-    co_await utils::get_local_injector().inject("logstor_separator_buffer_allocated",
-            utils::wait_for_message(std::chrono::seconds{60}));
+    // Nothing may fail from here until the group keeps the buffer or closes it, because the pool
+    // takes back only a closed buffer. So a failed wait of the injection does not fail this
+    // function.
+    (co_await coroutine::as_future(futurize_invoke([] {
+        return utils::get_local_injector().inject("logstor_separator_buffer_allocated",
+                utils::wait_for_message(std::chrono::seconds{60}));
+    }))).ignore_ready_future();
     // The other writers of the group wait for this allocation and do not allocate a buffer.
     // A switch needs an active buffer that holds records, so no switch happens during the wait.
     if (_active_buffer.allocated()) {
-        on_internal_error(logstor_logger, fmt::format(
+        on_fatal_internal_error(logstor_logger, fmt::format(
                 "The active separator buffer of table {} got a second pool buffer", table_id()));
     }
     if (_separator_enabled) {
@@ -3026,7 +3351,17 @@ future<> logstor_group::allocate_active_separator_buffer() {
 }
 
 template <log_record_writer_concept Writer>
-future<> logstor_group::write_to_separator(Writer writer, segment_ref seg_ref, std::optional<segment_sequence> segment_seq_num, separator_index_update after_written) {
+future<> logstor_group::write_to_separator(const Writer& writer, segment_ref seg_ref, std::optional<segment_sequence> segment_seq_num, separator_index_update after_written) {
+    // Fails the writes to the groups of the table that the parameter names, or to each group when
+    // it names no table.
+    co_await utils::get_local_injector().inject("logstor_fail_separator_write", [this] (auto& handler) -> future<> {
+        const auto table = handler.template get<std::string_view>("table");
+        if (!table || *table == fmt::to_string(table_id())) {
+            throw std::bad_alloc();
+        }
+        return make_ready_future<>();
+    });
+
     while (!_active_buffer.fits(writer)) {
         if (!_separator_enabled) {
             break;
@@ -3041,12 +3376,14 @@ future<> logstor_group::write_to_separator(Writer writer, segment_ref seg_ref, s
             // The record does not fit a buffer that has nothing in it, so no flush can make room
             // for it and the loop would never end. The write path should bound a record by what a segment
             // of either kind takes.
-            on_internal_error(logstor_logger, fmt::format(
+            on_fatal_internal_error(logstor_logger, fmt::format(
                     "logstor separator record of size {} does not fit a separator buffer of {} bytes",
                     writer.record_size(), _active_buffer.buf->buffer_size()));
         }
 
         if (!_separator_flush.available()) {
+            // This write waits only for room. A failure of the flush belongs to the records of the
+            // flush, which stay in their kept segments.
             auto f = co_await coroutine::as_future(_separator_flush.get_future());
             f.ignore_ready_future();
             continue;
@@ -3064,11 +3401,11 @@ future<> logstor_group::write_to_separator(Writer writer, segment_ref seg_ref, s
                 "logstor separator write to a closed compaction group of table {}", table_id()));
     }
 
-    _active_buffer.write(std::move(seg_ref), segment_seq_num, std::move(writer), std::move(after_written));
+    _active_buffer.write(std::move(seg_ref), segment_seq_num, writer, std::move(after_written));
 }
 
-template future<> logstor_group::write_to_separator(log_record_writer, segment_ref, std::optional<segment_sequence>, separator_index_update);
-template future<> logstor_group::write_to_separator(log_record_bytes_writer, segment_ref, std::optional<segment_sequence>, separator_index_update);
+template future<> logstor_group::write_to_separator(const log_record_writer&, segment_ref, std::optional<segment_sequence>, separator_index_update);
+template future<> logstor_group::write_to_separator(const log_record_bytes_writer&, segment_ref, std::optional<segment_sequence>, separator_index_update);
 
 future<> logstor_group::flush_separator(std::optional<segment_sequence> seq_num) {
     // After close_separator() started, there is nothing to flush, because the close discards what
@@ -3084,9 +3421,7 @@ future<> logstor_group::flush_separator(std::optional<segment_sequence> seq_num)
 
     auto target_generation = _separator_generation;
     if (!should_flush(_active_buffer)) {
-        if (_separator_flush.available()) {
-            co_return;
-        }
+        // The call waits only for the flush in progress, if there is one.
         target_generation--;
     }
 
@@ -3103,6 +3438,11 @@ future<> logstor_group::flush_separator(std::optional<segment_sequence> seq_num)
     if (target_generation == _separator_generation - 1 && !_separator_flush.available()) {
         auto f = co_await coroutine::as_future(_separator_flush.get_future());
         f.ignore_ready_future();
+    }
+
+    // This also reports the failure of a flush that the call did not wait for.
+    if (_separator_flush_failure) {
+        co_await coroutine::return_exception_ptr(_separator_flush_failure);
     }
 }
 
