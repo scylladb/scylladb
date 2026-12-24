@@ -109,6 +109,8 @@ The current migration procedure has the following limitations:
   and views are allowed, except enabling CDC, which is not supported. The
   snapshots that DROP and TRUNCATE take when ``auto_snapshot`` is enabled are
   local copies of the dropped data and are not affected by the migration.
+  Changing the replication of the migrating keyspace with ``ALTER KEYSPACE``
+  is rejected as well.
 * **No planned topology changes** during the migration. Do not add, remove,
   decommission, or rebuild nodes while a migration is in progress. Replacing
   a dead node is supported as an emergency recovery operation.
@@ -203,7 +205,9 @@ Procedure
 
    #. Pick a node and open a shell on it to run the following commands.
 
-   #. Mark the node for upgrade to tablets:
+   #. Mark the node for upgrade to tablets. Delete any local live snapshots of
+      the migrating tables first, i.e. snapshots that still share SSTables with
+      the table. Otherwise, the command is rejected.
 
       .. caution::
 

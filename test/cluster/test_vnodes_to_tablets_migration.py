@@ -1589,6 +1589,35 @@ async def test_migration_overlapping_migrations(manager: ScyllaClusterManager):
         await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks1)
 
 
+async def test_repair_rejected_during_migration(manager: ScyllaClusterManager):
+    """Verify that a keyspace cannot be repaired while it is migrating to tablets.
+
+    Both the vnode repair API and the tablet repair API must reject it, before
+    and after the node restarts into tablets. Once the migration is finalized,
+    the tablet repair API accepts the table.
+    """
+    server, cql = await setup_single_node(manager)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, ks)
+
+        async def check_repair_rejected():
+            expected_error = "is undergoing vnodes-to-tablets migration"
+            with pytest.raises(HTTPError, match=expected_error):
+                await manager.api.repair(server.ip_addr, ks, "t")
+            with pytest.raises(HTTPError, match=expected_error):
+                await manager.api.tablet_repair(server.ip_addr, ks, "t", "all")
+
+        await check_repair_rejected()
+        await upgrade_node_storage_to_tablets(manager, [server], server)
+        await check_repair_rejected()
+
+        logger.info("Finalizing the migration")
+        await finalize_keyspace_migration(manager, server, ks, ["t"])
+        await manager.api.tablet_repair(server.ip_addr, ks, "t", "all")
+
+
 async def test_migration_finalize_before_upgrade(manager: ScyllaClusterManager):
     """Verify that finalizing migration before the node has finished upgrading fails."""
     server, cql = await setup_single_node(manager)
@@ -3524,6 +3553,55 @@ async def test_replace_during_migration_rejects_shard_count_mismatch(manager: Sc
         assert len(matches) == 1
 
 
+async def test_topology_operations_rejected_during_migration(manager: ScyllaClusterManager):
+    """Verify that a vnodes-to-tablets migration rejects every node operation other than a replace.
+
+    Bootstrap, decommission, rebuild and removenode must fail while a keyspace
+    is migrating, and work again once the migration is over. The replace tests
+    above cover the operation that stays allowed.
+    """
+    cfg = {'num_tokens': 1}
+    expected_error = "is undergoing vnodes-to-tablets migration"
+
+    # We need at least 3 nodes: removenode requires the removed node to be dead,
+    # and the remaining nodes must still form a group0 majority.
+    logger.info("Starting a 3-node cluster")
+    property_files = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
+    servers = await manager.servers_add(3, config=cfg, property_file=property_files)
+    s0, _, s2 = servers
+
+    cql, _ = await manager.get_ready_cql(servers)
+
+    async with new_migrating_test_keyspace(manager,
+            "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
+            "AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+
+        logger.info("Starting vnodes-to-tablets migration")
+        await manager.api.create_vnode_tablet_migration(s0.ip_addr, ks)
+
+        logger.info("Adding a node (expected to fail)")
+        await manager.server_add(config=cfg, property_file=s2.property_file(), expected_error=expected_error)
+
+        logger.info("Decommissioning a node (expected to fail)")
+        await manager.decommission_node(s2.server_id, expected_error=expected_error)
+
+        logger.info("Rebuilding a node (expected to fail)")
+        await manager.rebuild_node(s2.server_id, expected_error=expected_error)
+
+        logger.info("Removing a dead node (expected to fail)")
+        await manager.server_stop_gracefully(s2.server_id)
+        await manager.remove_node(s0.server_id, s2.server_id, expected_error=expected_error)
+        await manager.server_start(s2.server_id)
+
+        logger.info("Rolling back the migration")
+        await manager.api.finalize_vnode_tablet_migration(s0.ip_addr, ks)
+
+        logger.info("Adding and decommissioning a node after the migration")
+        new_server = await manager.server_add(config=cfg, property_file=s2.property_file())
+        await manager.decommission_node(new_server.server_id)
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_replace_during_migration_chunked_updates(manager: ScyllaClusterManager):
     """Verify that tablet-map updates for migrating tables can be chunked.
@@ -5274,6 +5352,8 @@ async def test_restore_pre_migration_backup_after_migration(manager: ScyllaClust
         snap_name, sstables = await take_snapshot(ks, servers, manager, logger)
         prefix = f'pre-migration/{snap_name}'
         await asyncio.gather(*(do_backup(s, snap_name, f'{prefix}/{s.server_id}', ks, 'test', object_storage, manager, logger) for s in servers))
+        # A node refuses to upgrade its storage while a snapshot shares sstables with the table.
+        await asyncio.gather(*(manager.api.delete_snapshot(s.ip_addr, snap_name, ks) for s in servers))
 
         cql = await migrate_keyspace_to_tablets(manager, servers, ks, ['test'])
         await verify_data_integrity(cql, ks, 'test', BACKUP_NUM_KEYS)
@@ -5337,6 +5417,8 @@ async def test_backup_during_migration(manager: ScyllaClusterManager, object_sto
         logger.info("Backing up the per-node snapshots to object storage")
         prefix = f'mid-migration/{snap_name}'
         await asyncio.gather(*(do_backup(s, snap_name, f'{prefix}/{s.server_id}', src_ks, 'test', object_storage, manager, logger) for s in servers))
+        # A node refuses to upgrade its storage while a snapshot shares sstables with the table.
+        await asyncio.gather(*(manager.api.delete_snapshot(s.ip_addr, snap_name, src_ks) for s in servers))
 
         logger.info("Checking that a cluster snapshot is rejected during the migration")
         # storage_proxy::snapshot_keyspace() checks the keyspace schema, which switches
@@ -5373,6 +5455,61 @@ async def test_backup_during_migration(manager: ScyllaClusterManager, object_sto
             await asyncio.gather(*(do_restore_server(manager, logger, dst_ks, 'test_ls', s, sstables[s], None, False, f'{prefix}/{s.server_id}', object_storage) for s in servers))
             await verify_data_integrity(cql, dst_ks, 'test_ls', BACKUP_NUM_KEYS)
             await check_table_replicas(cql, servers, dst_ks, 'test_ls', BACKUP_NUM_KEYS)
+
+
+async def test_storage_mode_change_rejected_while_snapshot_shares_sstables(manager: ScyllaClusterManager):
+    """Verify that a node cannot be marked for upgrade to tablets, or for
+    downgrade to vnodes, while a snapshot shares sstables with a migrating table.
+
+    In both directions, the node rewrites the sstables of the table, and the
+    snapshot would keep the old ones on disk. Each request is accepted once the
+    snapshot is deleted.
+    """
+    server, cql = await setup_single_node(manager)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await create_vnode_table(cql, ks, 't', 10)
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, ks)
+
+        for change_storage_mode in [manager.api.upgrade_node_to_tablets, manager.api.downgrade_node_to_vnodes]:
+            snap_name = unique_name('snap_')
+            await manager.api.take_snapshot(server.ip_addr, ks, snap_name)
+            with pytest.raises(HTTPError, match=f"snapshot '{snap_name}' shares sstables with table '{ks}.t'"):
+                await change_storage_mode(server.ip_addr)
+            await manager.api.delete_snapshot(server.ip_addr, snap_name, ks)
+            await change_storage_mode(server.ip_addr)
+
+        await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
+
+
+async def test_restore_rejected_during_migration(manager: ScyllaClusterManager):
+    """Verify that sstables cannot be loaded into a keyspace while it is migrating to tablets.
+
+    Restoring into a migrating keyspace is not supported, so every API that
+    loads sstables into a table must reject it: refresh, with and without
+    load-and-stream, and the two restore APIs. Refresh is accepted again once
+    the migration is over.
+    """
+    server, cql = await setup_single_node(manager)
+    expected_error = "is undergoing vnodes-to-tablets migration"
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, ks)
+
+        for load_and_stream in [False, True]:
+            with pytest.raises(HTTPError, match=expected_error):
+                await manager.api.load_new_sstables(server.ip_addr, ks, 't', load_and_stream=load_and_stream)
+        # The rejection comes before any look at the backup location, so a made-up one will do.
+        with pytest.raises(HTTPError, match=expected_error):
+            await manager.api.restore(server.ip_addr, ks, 't', 'no-such-endpoint', 'bucket', 'prefix', ['me-1-big-TOC.txt'])
+        with pytest.raises(HTTPError, match=expected_error):
+            await manager.api.restore_tablets(server.ip_addr, ks, 't', 'snap', server.datacenter, 'no-such-endpoint', 'bucket')
+
+        logger.info("Rolling back the migration")
+        await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
+        await manager.api.load_new_sstables(server.ip_addr, ks, 't')
 
 
 async def test_backup_during_pow2_convergence(manager: ScyllaClusterManager, object_storage: Storage):

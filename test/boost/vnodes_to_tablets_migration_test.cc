@@ -660,6 +660,38 @@ SEASTAR_TEST_CASE(test_prepare_rejects_simple_strategy) {
     });
 }
 
+// Repair is not allowed during the migration, so only the 'repair' tombstone_gc
+// mode keeps tombstones from being purged while it lasts. Starting the migration
+// warns about tables with another mode, except for CDC log tables, which don't
+// support 'repair'.
+SEASTAR_TEST_CASE(test_prepare_warns_about_tombstone_gc_mode) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        // Creates table "t", which gets the 'repair' mode by default.
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("CREATE TABLE {}.with_timeout (pk int PRIMARY KEY)"
+                " WITH tombstone_gc = {{'mode': 'timeout'}}", ks)).get();
+        e.execute_cql(format("CREATE TABLE {}.with_cdc (pk int PRIMARY KEY)"
+                " WITH cdc = {{'enabled': true}}", ks)).get();
+
+        std::ostringstream captured;
+        seastar::logger::set_ostream(captured);
+        auto restore_ostream = defer([] noexcept {
+            seastar::logger::set_ostream(std::cerr);
+        });
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        const auto log = captured.str();
+        auto warned = [&] (std::string_view table) {
+            return log.contains(fmt::format("Table '{}.{}' uses tombstone_gc mode", ks, table));
+        };
+        BOOST_REQUIRE(warned("with_timeout"));
+        BOOST_REQUIRE(!warned("t"));
+        BOOST_REQUIRE(!warned("with_cdc"));
+        BOOST_REQUIRE(!warned("with_cdc_scylla_cdc_log"));
+    });
+}
+
 // Vnode keyspaces allow an RF larger than the number of token-owning nodes in
 // a datacenter, but tablet allocation rejects it, so the migration must reject
 // such keyspaces, whether RF-rack-validity is enforced or not.
@@ -896,6 +928,34 @@ SEASTAR_TEST_CASE(test_prepare_rejects_unbuilt_view) {
 #endif
 }
 
+// A node operation which is queued when the migration starts could start in the
+// middle of it, so the migration must be rejected while one is pending. A replace
+// is the exception: it is supported during the migration.
+// The check is called directly, on a copy of the topology with the request added:
+// a request added to the real topology would be picked up by the coordinator.
+SEASTAR_TEST_CASE(test_prepare_rejects_pending_node_request) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks_name = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks_name);
+
+        auto topo = e.get_topology_state_machine().local()._topology;
+        BOOST_REQUIRE(!topo.normal_nodes.empty());
+        const auto node = topo.normal_nodes.begin()->first;
+
+        for (auto request : {service::topology_request::join, service::topology_request::leave,
+                service::topology_request::remove, service::topology_request::rebuild}) {
+            topo.requests[node] = request;
+            BOOST_REQUIRE_EXCEPTION(
+                    service::validate_keyspace_for_migration(e.local_db(), ks_name, topo),
+                    std::runtime_error,
+                    exception_predicate::message_contains(fmt::format("has a pending '{}' request", request)));
+        }
+
+        topo.requests[node] = service::topology_request::replace;
+        BOOST_REQUIRE(service::validate_keyspace_for_migration(e.local_db(), ks_name, topo));
+    });
+}
+
 // Creates a vnode keyspace holding a table, a materialized view and a local
 // secondary index, and starts its migration.
 static sstring start_migration_with_views(cql_test_env& e, const sstring& ks_name) {
@@ -958,6 +1018,45 @@ SEASTAR_TEST_CASE(test_block_index_schema_changes_during_migration) {
         e.execute_cql(format("ALTER MATERIALIZED VIEW {}.local_idx_index WITH gc_grace_seconds = 3600", ks)).get();
         // Creating an index that already exists doesn't change the set of tables.
         e.execute_cql(format("CREATE INDEX IF NOT EXISTS local_idx ON {}.t ((pk), v)", ks)).get();
+    });
+}
+
+SEASTAR_TEST_CASE(test_block_keyspace_replication_change_during_migration) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        const auto alter_replication = format("ALTER KEYSPACE {} WITH replication = "
+                "{{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}", ks);
+
+        // Allowed before the migration starts.
+        e.execute_cql(alter_replication).get();
+
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+        require_rejected_during_migration(e, alter_replication);
+        // Other keyspace properties don't affect the replicas.
+        e.execute_cql(format("ALTER KEYSPACE {} WITH durable_writes = true", ks)).get();
+    });
+}
+
+// The tablet maps of a migrating keyspace must keep mirroring its vnodes, so the
+// tablet replicas cannot be moved, added or removed until the migration is
+// finalized.
+SEASTAR_TEST_CASE(test_block_tablet_replica_changes_during_migration) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        auto& ss = e.get_storage_service().local();
+        ss.prepare_for_tablets_migration(ks).get();
+
+        const auto table = e.local_db().find_schema(ks, "t")->id();
+        const auto& tmap = e.local_db().get_token_metadata().tablets().get_tablet_map(table);
+        const auto token = tmap.get_last_token(tmap.first_tablet());
+        const auto replica = tmap.get_tablet_info(tmap.first_tablet()).replicas.front();
+
+        const auto rejected = exception_predicate::message_contains("undergoing vnodes-to-tablets migration");
+        BOOST_REQUIRE_EXCEPTION(ss.move_tablet(table, token, replica, replica).get(), std::invalid_argument, rejected);
+        BOOST_REQUIRE_EXCEPTION(ss.add_tablet_replica(table, token, replica).get(), std::invalid_argument, rejected);
+        BOOST_REQUIRE_EXCEPTION(ss.del_tablet_replica(table, token, replica).get(), std::invalid_argument, rejected);
     });
 }
 

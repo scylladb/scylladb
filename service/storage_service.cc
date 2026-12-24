@@ -98,6 +98,7 @@
 #include <seastar/core/metrics.hh>
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
+#include "cdc/log.hh"
 #include "repair/repair.hh"
 #include "repair/row_level.hh"
 #include "gms/generation-number.hh"
@@ -2819,6 +2820,17 @@ static size_t count_normal_token_owners(const topology& topology) {
     });
 }
 
+// Returns a keyspace which is undergoing vnodes-to-tablets migration, if there is one.
+std::optional<sstring> storage_service::find_keyspace_migrating_to_tablets() const {
+    const auto& tablet_metadata = get_token_metadata().tablets();
+    for (const auto& ks_name : _db.local().get_non_system_keyspaces()) {
+        if (locator::is_keyspace_undergoing_tablets_migration(tablet_metadata, *_db.local().find_keyspace(ks_name).metadata())) {
+            return ks_name;
+        }
+    }
+    return std::nullopt;
+}
+
 future<> storage_service::raft_decommission() {
     auto& raft_server = _group0->group0_server();
     auto holder = _group0->hold_group0_gate();
@@ -2850,6 +2862,11 @@ future<> storage_service::raft_decommission() {
         if (std::holds_alternative<node_validation_failure>(validation_result)) {
             throw std::runtime_error(fmt::format("Decommission failed: node decommission rejected: {}",
                                                  std::get<node_validation_failure>(validation_result).reason));
+        }
+
+        if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+            throw std::runtime_error(fmt::format("Cannot decommission a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                    " Finish the migration and retry.", *ks_name));
         }
 
         rtlogger.info("request decommission for: {}", raft_server.id());
@@ -2984,6 +3001,11 @@ future<> storage_service::raft_removenode(locator::host_id host_id, locator::hos
         if (std::holds_alternative<node_validation_failure>(validation_result)) {
             throw std::runtime_error(fmt::format("Removenode failed: node remove rejected: {}",
                                                  std::get<node_validation_failure>(validation_result).reason));
+        }
+
+        if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+            throw std::runtime_error(fmt::format("Cannot remove a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                    " Finish the migration and retry.", *ks_name));
         }
 
         auto ignored_ids = find_raft_nodes_from_hoeps(ignore_nodes_params);
@@ -3600,6 +3622,11 @@ future<> storage_service::raft_rebuild(utils::optional_param sdc_param) {
 
         if (_topology_state_machine._topology.normal_nodes.size() == 1) {
             throw std::runtime_error("Cannot rebuild a single node");
+        }
+
+        if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+            throw std::runtime_error(fmt::format("Cannot rebuild a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                    " Finish the migration and retry.", *ks_name));
         }
 
         rtlogger.info("request rebuild for: {} source_dc={}", raft_server.id(), sdc_param);
@@ -4275,6 +4302,15 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
                     " factor doesn't match the rack count in at least one datacenter. A rack failure may reduce"
                     " availability.", ks_name);
         }
+        for (const auto& [name, schema] : cf_meta_data) {
+            const auto gc_mode = schema->tombstone_gc_options().mode();
+            if (gc_mode != tombstone_gc_mode::repair && gc_mode != tombstone_gc_mode::disabled
+                    && !cdc::is_log_for_some_table(db, ks_name, name)) {
+                slogger.warn("Table '{}.{}' uses tombstone_gc mode '{}', which may purge tombstones during the"
+                        " migration to tablets. Consider setting the mode to 'repair' before restarting any node.",
+                        ks_name, name, gc_mode);
+            }
+        }
         co_await validate_keyspace_views_for_tablets_migration(db, get_system_keyspace(), _topology_state_machine._topology, ks_name);
 
         // A keyspace whose tables all have a map has nothing left to prepare, so don't
@@ -4364,6 +4400,35 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
     slogger.info("Successfully prepared vnodes-to-tablets migration for keyspace '{}'", ks_name);
 }
 
+future<> storage_service::check_no_snapshot_shares_sstables_of_migrating_tables() {
+    auto& db = _db.local();
+    // Learn about a migration which has just started through another node.
+    co_await _group0->group0_server().read_barrier(&_group0_as);
+    std::vector<schema_ptr> migrating_tables;
+    for (const auto& ks_name : db.get_non_system_keyspaces()) {
+        const auto ksm = db.find_keyspace(ks_name).metadata();
+        if (locator::is_keyspace_undergoing_tablets_migration(get_token_metadata().tablets(), *ksm)) {
+            std::ranges::copy(ksm->cf_meta_data() | std::views::values, std::back_inserter(migrating_tables));
+        }
+    }
+    for (const auto& schema : migrating_tables) {
+        if (!db.column_family_exists(schema->id())) {
+            continue;
+        }
+        // Keep the table alive in case it is dropped during the scan.
+        const auto table = db.find_column_family(schema->id()).shared_from_this();
+        const auto snapshots = co_await table->get_snapshot_details();
+        for (const auto& [name, details] : snapshots) {
+            // 'live' is the size of the files which only the snapshot holds.
+            const bool shares_sstables_with_table = details.total > details.live;
+            if (shares_sstables_with_table) {
+                throw std::runtime_error(fmt::format("Cannot set the intended storage mode: snapshot '{}' shares sstables with"
+                        " table '{}.{}'. Delete the snapshot and retry.", name, schema->ks_name(), schema->cf_name()));
+            }
+        }
+    }
+}
+
 future<> storage_service::set_node_intended_storage_mode(storage_mode mode) {
     // Called via run_with_no_api_lock (forwards to shard 0).
     SCYLLA_ASSERT(this_shard_id() == 0);
@@ -4372,6 +4437,8 @@ future<> storage_service::set_node_intended_storage_mode(storage_mode mode) {
     auto holder = _group0->hold_group0_gate();
 
     slogger.info("Setting intended storage mode for node {} to {}", raft_server.id(), mode);
+
+    co_await check_no_snapshot_shares_sstables_of_migrating_tables();
 
     while (true) {
         auto guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
@@ -5982,6 +6049,15 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
         while (true) {
             auto guard = co_await get_guard_for_tablet_update();
 
+            auto table_schema = _db.local().find_schema(table);
+            auto ksm = _db.local().find_keyspace(table_schema->ks_name()).metadata();
+            if (locator::is_keyspace_undergoing_tablets_migration(get_token_metadata().tablets(), *ksm)) {
+                throw std::invalid_argument(::format(
+                    "Cannot repair table '{}'.'{}': the table is undergoing vnodes-to-tablets migration. "
+                    "Finish the migration and retry.",
+                    table_schema->ks_name(), table_schema->cf_name()));
+            }
+
             // we don't allow requesting repair on tablets of colocated tables, because the repair task info
             // is stored on the base table's tablet map which is shared by all the tables that are colocated with it.
             // we don't have a way currently to store the repair task info for a specific colocated table.
@@ -6619,6 +6695,15 @@ future<bool> storage_service::try_transit_tablet(table_id table, dht::token toke
             guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
         }
 
+        auto table_schema = _db.local().find_schema(table);
+        auto ksm = _db.local().find_keyspace(table_schema->ks_name()).metadata();
+        if (locator::is_keyspace_undergoing_tablets_migration(get_token_metadata().tablets(), *ksm)) {
+            throw std::invalid_argument(::format(
+                "Cannot change the tablet replicas of table '{}'.'{}': the table is undergoing vnodes-to-tablets migration. "
+                "Finish the migration and retry.",
+                table_schema->ks_name(), table_schema->cf_name()));
+        }
+
         auto& tmap = get_token_metadata().tablets().get_tablet_map(table);
         auto tid = tmap.get_tablet_id(token);
         if (tmap.get_tablet_transition_info(tid)) {
@@ -7239,6 +7324,17 @@ future<join_node_request_result> storage_service::join_node_request_handler(join
                           "Please clear the data directory and restart.",
             };
             co_return result;
+        }
+
+        if (!params.replaced_id) {
+            if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+                rtlogger.warn("the node {} attempted to join during a vnodes-to-tablets migration. Rejecting the node", params.host_id);
+                result.result = join_node_request_result::rejected{
+                    .reason = fmt::format("Cannot add a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                            " Finish the migration and retry.", *ks_name),
+                };
+                co_return result;
+            }
         }
 
         utils::UUID old_request_id;

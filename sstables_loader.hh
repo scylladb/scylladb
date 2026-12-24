@@ -120,6 +120,7 @@ private:
     // ever arise.
     bool _loading_new_sstables = false;
 
+    void check_not_migrating_to_tablets(const schema& s) const;
     future<> load_and_stream(table_id, std::vector<sstables::shared_sstable> sstables,
             bool_class<struct primary_replica_only_tag> primary_replica_only, bool unlink_sstables, stream_scope scope,
             shared_ptr<stream_progress> progress);
