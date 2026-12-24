@@ -742,6 +742,16 @@ public:
     void set_rpc_server(class rpc *rpc) { rpc->_client = this; }
 };
 
+// A replacement of the end of the log. Describes the last entry that stays,
+// the one right before the first replacing entry.
+struct log_truncation {
+    // The term of that entry, or of the snapshot if no entry stays.
+    term_t prev_term;
+    // The configuration in force at that entry: the last configuration
+    // entry at or below it, or the snapshot's configuration.
+    configuration prev_conf;
+};
+
 // This class represents persistent storage state for the internal fsm. If any of the
 // function returns an error the Raft instance will be aborted.
 class persistence {
