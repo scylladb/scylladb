@@ -180,7 +180,7 @@ class LiveCluster:
     used_by_module_fixtures: bool = False
 
 
-# The cluster of scylla_cluster that runs, in the session's stash: one at a time.
+# The cluster of scylla_cluster or manager that runs, in the session's stash: one at a time.
 LIVE_CLUSTER_KEY = pytest.StashKey[LiveCluster | None]()
 
 # Set in the session's stash when the release of the cluster fails, for the report of the teardown that it fails.
@@ -269,7 +269,7 @@ async def scylla_cluster(request: pytest.FixtureRequest,
     """The cluster that the test asks for: see cluster_for().
 
     It does not call the ClusterSpec's start_test() and finish_test().  Only test/cluster's
-    scylla_cluster fixture calls them.
+    manager fixture calls them.
 
     The fixture has module scope, because module-scoped fixtures depend on it, such as
     test/cqlpy's host and cql.  When a test of the module gets another cluster, the
@@ -366,7 +366,7 @@ def release_cluster_after_test(item: pytest.Item, nextitem: pytest.Item | None, 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Generator[None]:
-    """Release the scylla_cluster fixture's cluster after the test's teardown.
+    """Release the cluster of the scylla_cluster or manager fixture after the test's teardown.
 
     See release_cluster_after_test().
 

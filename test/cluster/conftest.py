@@ -60,14 +60,13 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture
-async def scylla_cluster(request: pytest.FixtureRequest,
-                         testpy_cluster_factory: ClusterFactory,
-                         testpy_uname: str,
-                         release_last_cluster: None) -> AsyncGenerator[ScyllaClusterManager]:
+async def manager(request: pytest.FixtureRequest,
+                  testpy_cluster_factory: ClusterFactory,
+                  testpy_uname: str,
+                  release_last_cluster: None) -> AsyncGenerator[ScyllaClusterManager]:
     """The cluster that the test asks for, with the steps of its ClusterSpec around the test.
 
-    Overrides the module-scoped fixture of the same name: a test of test/cluster gets a cluster
-    of its own, with the command line's driver options.
+    The driver connects to it with the command line's options.
     """
     cluster = (await cluster_for(request.node, testpy_cluster_factory, testpy_uname)).cluster
 
@@ -86,7 +85,7 @@ async def scylla_cluster(request: pytest.FixtureRequest,
 
 
 @pytest.fixture
-def scylla_cluster_teardowns(request: pytest.FixtureRequest, scylla_cluster: ScyllaClusterManager) -> list[TeardownCallback]:
+def scylla_cluster_teardowns(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> list[TeardownCallback]:
     """Cleanups to run once the test's cluster is gone.
 
     A resource that the servers use, such as an object storage bucket, must not be disposed of
@@ -102,7 +101,7 @@ async def object_storage_factory(request: pytest.FixtureRequest,
                                  scylla_cluster_teardowns: list[TeardownCallback]) -> StorageFactory:
     """A factory of object-storage backends for a test.
 
-    The bucket is destroyed and the server stopped by the scylla_cluster teardowns, that is after the
+    The bucket is destroyed and the server stopped by scylla_cluster_teardowns, that is after the
     cluster is gone.
     """
     async def make_object_storage(kind: StorageKind) -> Storage:
@@ -143,13 +142,6 @@ async def s3_storage(object_storage_factory: StorageFactory) -> Storage:
 @pytest.fixture
 async def gs_storage(object_storage_factory: StorageFactory) -> Storage:
     return await object_storage_factory("gs")
-
-
-@pytest.fixture
-def manager(scylla_cluster: ScyllaClusterManager) -> ScyllaClusterManager:
-    """The test's cluster: another name for scylla_cluster."""
-
-    return scylla_cluster
 
 
 # "random_tables" fixture: Creates and returns a temporary RandomTables object

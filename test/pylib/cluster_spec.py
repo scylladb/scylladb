@@ -70,10 +70,9 @@ class ClusterSpec:
     async def reusable_after_test(self, cluster: ScyllaCluster, *, failed: bool) -> bool:
         """Return True if the next test can use the cluster.
 
-        Only for the cluster of the scylla_cluster fixture.  Called after each test's teardown.
-        `failed` says that the test's setup, call or teardown failed.  A cluster that is not reusable
-        stops.  If the test failed too, the rest of the tests of the recycle_after scope that share
-        the cluster are skipped.
+        Called after each test's teardown.  `failed` says that the test's setup, call or teardown
+        failed.  A cluster that is not reusable stops.  If the test failed too, the rest of the tests
+        of the recycle_after scope that share the cluster are skipped.
 
         By default the cluster is reusable while none of its servers has exited.
         """
@@ -82,9 +81,9 @@ class ClusterSpec:
     async def recycle(self, cluster: ScyllaCluster) -> None:
         """Undo what the tests changed in the cluster, or raise.
 
-        Only for the cluster of the scylla_cluster fixture.  Called after the last test of the
-        recycle_after scope, and before the cluster stops for another test.  Fixtures of a wider
-        scope are still set up then.  Not called on a cluster that is not reusable.
+        Called after the last test of the recycle_after scope, and before the cluster stops for
+        another test.  Fixtures of a wider scope are still set up then.  Not called on a cluster
+        that is not reusable.
         """
 
 
