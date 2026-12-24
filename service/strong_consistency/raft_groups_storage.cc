@@ -68,12 +68,16 @@ void raft_group_row::set_vote(raft::term_t term, raft::server_id vote) {
     _state.vote = vote;
 }
 
-mutation raft_group_row::set_descriptor(raft::index_t idx, raft::term_t term, const raft::configuration* config) {
+void raft_group_row::advance_descriptor(raft::index_t idx, raft::term_t term, const raft::configuration* config) {
     _state.idx = idx;
     _state.term = term;
     if (config) {
         _state.config = *config;
     }
+}
+
+mutation raft_group_row::set_descriptor(raft::index_t idx, raft::term_t term, const raft::configuration* config) {
+    advance_descriptor(idx, term, config);
 
     auto schema = db::system_keyspace::raft_groups();
     mutation m(schema, _key);

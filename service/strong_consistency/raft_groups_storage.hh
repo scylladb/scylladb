@@ -110,7 +110,11 @@ public:
     // Returns no mutation: the vote is written by CQL, because it has to be on disk before raft
     // acts on it. To be called once it is.
     void set_vote(raft::term_t term, raft::server_id vote);
-    // The configuration stays as it is if `config` is null.
+    // Returns no mutation: commitlog replay moves the descriptor with every entry it applies
+    // above it, and writes the row once, at its end. The configuration stays as it is if
+    // `config` is null.
+    void advance_descriptor(raft::index_t idx, raft::term_t term, const raft::configuration* config);
+    // The same, for a caller which writes the row right away.
     [[nodiscard]] mutation set_descriptor(raft::index_t idx, raft::term_t term, const raft::configuration* config);
     [[nodiscard]] mutation set_truncate(raft::index_t idx, const truncate_command& truncate);
     [[nodiscard]] mutation set_resize_marker(const resize_marker& marker);

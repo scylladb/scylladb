@@ -814,6 +814,7 @@ add_batch(g, batch):
     if st is new:
         st.row = the group's row                    // load_persisted_state(), read once
         internal error unless the row exists
+        st.persisted_idx = st.row.snapshot_idx      // the index on disk
         st.c = 0                                    // the latest commit index from a header
         st.top = none                               // the last index of the latest batch
         st.buf = []                                 // entries above st.c, oldest first
@@ -827,14 +828,12 @@ add_batch(g, batch):
     st.top = batch.entries.back().idx
 
 finalize(), after the pass, for each group:
-    S = max(st.c, st.row.snapshot_idx)
-    apply and drop the buffered entries with idx <= S
-    accounted = max(st.row.snapshot_idx, the last entry applied)
+    apply and drop the buffered entries with idx <= st.persisted_idx
     next = st.buf.front().idx, or st.top + 1 if st.buf is empty
-    hole unless next == accounted + 1               // then accounted == S
-    if S > st.row.snapshot_idx:
-        store_descriptor(S, the term of entry S, the newest configuration applied)   // CQL
-    write st.buf as one batch with header S into the new commitlog
+    hole unless next == st.row.snapshot_idx + 1
+    if st.row.snapshot_idx > st.persisted_idx:
+        store_descriptor(the descriptor in st.row)  // CQL
+    write st.buf as one batch with header st.row.snapshot_idx into the new commitlog
 
 then: flush all memtables, delete the replayed segments, drop the cleanup records.
 finalize() returns each group's rewritten entries with the reference of their batch
@@ -844,11 +843,13 @@ the references of the groups the shard does not host. A log whose group has not 
 yet when the node shuts down is detached, never released.
 ```
 
-"Apply" an entry (`apply_committed()`): it must be at or below
-`max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a command goes
-through `apply_command()`, as in a running group; a configuration is remembered for the row
-that `finalize()` writes. No write made by replay carries a segment reference: all
-memtables are flushed before any replayed segment is deleted.
+"Apply" an entry (`apply_committed()`): it must be at or below `st.row.snapshot_idx + 1`, or
+it is a hole; an entry above `st.row.snapshot_idx` moves the descriptor of `st.row` to its
+index, its term and, if it is a configuration entry, its configuration; a command goes
+through `apply_command()`, as in a running group. `st.row` is a `raft_group_row`, and its
+descriptor moves in memory only, until `finalize()` writes it. No write made by replay
+carries a segment reference: all memtables are flushed before any replayed segment is
+deleted.
 
 The checks and rules, one by one:
 
@@ -895,14 +896,12 @@ The checks and rules, one by one:
   uncommitted tail which an earlier replay rewrote before the node crashed while deleting
   the old segments; the rewritten copy comes later in the commitlog. So replay checks
   only where the missing entries are needed: an entry is applied right after what is
-  accounted for, the row's index or the last entry applied, and the log handed to Raft
-  in `finalize()` continues right after what is accounted for.
+  accounted for, which is `st.row.snapshot_idx`, and the log handed to Raft in
+  `finalize()` continues right after it.
 - **The log handed to Raft continues right after what is accounted for.** It is a hole
   when it starts further on: a header committed entries that are in no segment. It is a
-  hole too when the log read ends at or below the row's index: once one batch is read,
-  every later segment is on disk, and a segment that held the rest is gone. When the
-  check passes, what is accounted for is `S`, so the last entry applied is entry `S`
-  whenever `S` is above the row's index.
+  hole too when the log read ends below `st.row.snapshot_idx`: once one batch is read,
+  every later segment is on disk, and a segment that held the rest is gone.
 - **A refusal can come after a truncate was applied again.** Replay applies the
   entries in log order and finds a hole only when it reaches it, so a truncate before
   the hole may already have deleted the tablet's sstables, which held writes made after

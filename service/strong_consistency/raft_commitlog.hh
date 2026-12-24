@@ -316,8 +316,8 @@ private:
     schema_store _schemas;
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
-    // to the group's row in system.raft_groups, a truncate to the tablet. A
-    // configuration is remembered for the row that finalize() writes.
+    // to the group's row in system.raft_groups, a truncate to the tablet. An entry
+    // above the row's index moves the row's descriptor, which finalize() writes.
     future<> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
     // Apply and drop the buffered entries at or below `up_to`.
