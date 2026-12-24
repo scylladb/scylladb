@@ -134,8 +134,37 @@ host_id_vector_replica_set vnode_effective_replication_map::get_replicas_for_rea
     return *endpoints | std::ranges::to<host_id_vector_replica_set>();
 }
 
-std::optional<tablet_routing_info> vnode_effective_replication_map::check_locality(const token&, unsigned) const {
-    return {};
+std::optional<tablet_routing_info> vnode_effective_replication_map::check_locality(const token& search_token, unsigned) const {
+    // For strategies where all tokens map to the same set of endpoints
+    // (e.g. EverywhereStrategy), every node is a replica, so routing is always correct.
+    if (!_rs->natural_endpoints_depend_on_token()) {
+        return std::nullopt;
+    }
+
+    auto my_host = _tmptr->get_topology().my_host_id();
+    auto replicas = do_get_replicas(search_token, false);
+
+    // Check if we're a natural replica for this token.
+    bool am_i_a_replica = std::ranges::any_of(replicas, [my_host](const auto& r) { return r == my_host; });
+    if (am_i_a_replica) {
+        return std::nullopt; // correctly routed
+    }
+
+    // Not a natural replica. Return the vnode range (start, end] that holds
+    // search_token. The vnode of sorted[0] wraps around the ring. For it,
+    // return only the part that holds search_token, so that start < end, as
+    // for tablets.
+    const auto& sorted = _tmptr->sorted_tokens();
+    const auto idx = _tmptr->first_token_index(search_token);
+    auto token_range = idx > 0 ? std::pair(sorted[idx - 1], sorted[idx])
+            : search_token > sorted.back() ? std::pair(sorted.back(), dht::last_token())
+            : std::pair(dht::minimum_token(), sorted[0]);
+
+    // For vnodes, shard routing is not supported, so shard=0 is a placeholder.
+    auto replica_set = replicas
+            | std::views::transform([] (host_id h) { return tablet_replica{h, 0}; })
+            | std::ranges::to<tablet_replica_set>();
+    return tablet_routing_info{std::move(replica_set), std::move(token_range)};
 }
 
 std::optional<tablet_routing_info_v2> vnode_effective_replication_map::check_tablet_version(const token&, tablet_version_block) const {

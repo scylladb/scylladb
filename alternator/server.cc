@@ -98,7 +98,7 @@ static void handle_CORS(const request& req, reply& rep, bool preflight) {
         rep.add_header("Access-Control-Allow-Origin", "*");
         // This is the list that DynamoDB returns for expose headers. I am
         // not sure why not just return "*" here, what's the risk?
-        rep.add_header("Access-Control-Expose-Headers", "x-amzn-RequestId,x-amzn-ErrorType,x-amzn-ErrorMessage,Date");
+        rep.add_header("Access-Control-Expose-Headers", "x-amzn-RequestId,x-amzn-ErrorType,x-amzn-ErrorMessage,Date,X-Scylla-Alternator-Routing-V1");
         if (preflight) {
             sstring s = req.get_header("Access-Control-Request-Headers");
             if (!s.empty()) {
@@ -145,6 +145,9 @@ public:
          return seastar::futurize_invoke(_handle, std::move(req)).then_wrapped(
             [this, rep = std::move(rep), accept_encoding=std::move(accept_encoding)](future<executor::request_return_type> resf) mutable {
              auto res = !resf.failed() ? resf.get() : convert_exception_ptr_to_api_error(resf.get_exception());
+             for (auto& [name, value] : res.extra_headers) {
+                 rep->add_header(name, value);
+             }
              return std::visit(overloaded_functor {
                 [&] (std::string&& str) {
                     return _response_compressor.generate_reply(std::move(rep), std::move(accept_encoding),
@@ -158,7 +161,7 @@ public:
                     generate_error_reply(*rep, err);
                     return make_ready_future<std::unique_ptr<reply>>(std::move(rep));
                 }
-             }, std::move(res));
+             }, std::move(res.response));
          });
     }) { }
 
@@ -897,7 +900,7 @@ future<executor::request_return_type> server::handle_api_request(std::unique_ptr
         );
         auto ret = ret_fut.failed() ? convert_exception_ptr_to_api_error(ret_fut.get_exception()) : ret_fut.get();
         if (audit_info) {
-            bool has_error = std::holds_alternative<api_error>(ret);
+            bool has_error = std::holds_alternative<api_error>(ret.response);
             co_await audit::inspect(*audit_info, client_state, has_error);
         }
         co_return ret;
