@@ -30,6 +30,8 @@ import glob
 import re
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.run_first
+
 
 async def await_api_task(task, allowed_exception: Optional[Type[Exception]]=None, allowed_error: Optional[str]=None):
     try:

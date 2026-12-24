@@ -17,7 +17,10 @@ from test.cluster.util import get_current_group0_config, wait_for_token_ring_and
 
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.skip_mode(mode=['release', *DEBUG_MODES, 'custom_exe'], reason='dev and sanitize modes are enough for this test')
+pytestmark = [
+    pytest.mark.skip_mode(mode=['release', *DEBUG_MODES, 'custom_exe'], reason='dev and sanitize modes are enough for this test'),
+    pytest.mark.run_first,
+]
 
 
 async def make_servers(manager: ScyllaClusterManager, servers_num: int,

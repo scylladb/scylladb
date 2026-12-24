@@ -5,14 +5,3 @@ extra_scylla_config_options:
     rf_rack_valid_keyspaces: True
     tablets_mode_for_new_keyspaces: enabled
     force_effective_capacity_to_raw_disk_capacity: True
-run_first:
-  - test_tablets_migration
-  - test_zero_token_nodes_topology_ops
-  - test_raft_cluster_features
-  - test_raft_ignore_nodes
-  - test_tablets
-  - test_tablets2
-  - test_cluster_features
-  - test_topology_remove_decom
-  - test_mutation_schema_change
-  - test_keyspace_rf

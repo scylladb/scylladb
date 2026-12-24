@@ -35,21 +35,26 @@ def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch
 
     test.py collects each file once for each build mode, one after another.  The tests that have their
     file's cluster stay in that order: those of a C++ file too, which is not a Module.
+
+    The first suite's config lists its run_first file, and the second suite's file has the run_first marker.
     """
     monkeypatch.setattr(runner, "modify_pytest_item", lambda item, run_ids: None)
     shared = use_cluster(Shared).mark
     items = []
-    for suite_name, suite in (("first", StubSuite()), ("second", StubSuite())):
+    for suite_name, suite in (("first", StubSuite()), ("second", PlainSuite())):
         for file in ("test_a", "test_b"):
             for mode in ("release", "dev"):
                 file_node = object()
                 for kind, marker in (("shared", shared), ("plain", None)):
+                    markers = {"use_cluster": marker}
+                    if (suite_name, file) == ("second", "test_b"):
+                        markers["run_first"] = pytest.mark.run_first.mark
                     items.append(SimpleNamespace(
                         name=f"{suite_name}/{file}[{mode}]::{kind}",
                         path=pathlib.Path(f"{file}.py"),
                         stash={TEST_SUITE: suite, BUILD_MODE: mode},
                         session=None,
-                        get_closest_marker=lambda name, marker=marker: marker,
+                        get_closest_marker=markers.get,
                         getparent=lambda cls, file=file_node: file if cls is pytest.File else None,
                     ))
 

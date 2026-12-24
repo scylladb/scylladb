@@ -29,6 +29,7 @@ import itertools
 import re
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.run_first
 
 
 async def inject_error_one_shot_on(manager, error_name, servers):

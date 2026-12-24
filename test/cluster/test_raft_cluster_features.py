@@ -14,7 +14,10 @@ from test.pylib.util import wait_for_cql_and_get_hosts, wait_for_feature
 from test.cluster import test_cluster_features
 import pytest
 
-pytestmark = pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+pytestmark = [
+    pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode'),
+    pytest.mark.run_first,
+]
 
 
 async def test_rolling_upgrade_happy_path(manager: ScyllaClusterManager) -> None:

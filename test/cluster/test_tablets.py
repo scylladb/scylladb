@@ -35,6 +35,8 @@ import glob
 import shutil
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.run_first
+
 
 # The glob below is designed to match the version-generation-format-component.extension format, e.g.
 # da-3gqu_1hke_4919c2kfgur9y2bm77-bti-Data.db

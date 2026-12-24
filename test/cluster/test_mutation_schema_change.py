@@ -18,7 +18,10 @@ from cassandra.query import SimpleStatement              # type: ignore # pylint
 
 
 logger = logging.getLogger(__name__)
-pytestmark = use_cluster(ThreeRacks)
+pytestmark = [
+    use_cluster(ThreeRacks),
+    pytest.mark.run_first,
+]
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

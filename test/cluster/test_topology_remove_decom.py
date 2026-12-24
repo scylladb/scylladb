@@ -21,7 +21,10 @@ import pytest
 
 
 logger = logging.getLogger(__name__)
-pytestmark = use_cluster(ThreeRacks)
+pytestmark = [
+    use_cluster(ThreeRacks),
+    pytest.mark.run_first,
+]
 
 
 async def test_remove_node_add_column(manager: ScyllaClusterManager, random_tables: RandomTables):

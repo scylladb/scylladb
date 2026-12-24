@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 pytestmark = [
     use_cluster(ThreeRacks),
     pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode'),
+    pytest.mark.run_first,
 ]
 
 

@@ -386,7 +386,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item], config: pytest.Confi
 
     def sort_key(item: pytest.Item) -> tuple[int, bool]:
         suite = item.stash[TEST_SUITE]
-        return suites_order[suite], suite and item.path.stem not in suite.cfg.get("run_first", [])
+        # C++ files cannot carry the marker, so the suite config lists them.
+        run_first = item.get_closest_marker("run_first") or (suite and item.path.stem in suite.cfg.get("run_first", []))
+        return suites_order[suite], not run_first
 
     items.sort(key=sort_key)
 
