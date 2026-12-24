@@ -10,6 +10,7 @@
 import pytest
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.cluster.cluster_specs import SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace
 from cassandra.protocol import ConfigurationException, InvalidRequest
 
@@ -36,12 +37,13 @@ async def test_counter_table_creation_during_upgrade(manager: ScyllaClusterManag
             await cql.run_async(f"CREATE TABLE {ks}.counters (pk int PRIMARY KEY, c counter)")
 
 
+@use_cluster(SharedOneNode)
 async def test_logstor_table_in_sc_keyspace(manager: ScyllaClusterManager):
     """
     logstor tables are not supported in strongly consistent keyspaces yet
     (SCYLLADB-5759).
     """
-    server = await manager.server_add()
+    [server] = await manager.running_servers()
     cql, _ = await manager.get_ready_cql([server])
 
     logstor_msg = "The 'logstor' storage engine is not supported in strongly consistent keyspaces"
