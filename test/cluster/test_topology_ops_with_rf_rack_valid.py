@@ -9,8 +9,11 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 import asyncio
 import logging
 import pytest
+import time
 
 from cassandra.protocol import InvalidRequest
+
+from test.pylib.util import wait_for
 
 
 logger = logging.getLogger(__name__)
@@ -433,6 +436,59 @@ async def test_remove_last_node_in_listed_rack_without_rf_rack_valid_keyspaces(m
 
     await cql.run_async("ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']}")
     await manager.decommission_node(servers[2].server_id)
+
+
+@pytest.mark.parametrize("op, leaving_racks", [("remove", ["r1"]), ("decommission", ["r1"]), ("decommission", ["r1", "r2"])])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_remove_node_rejected_when_its_rack_becomes_listed(manager: ScyllaClusterManager, scale_timeout, op: str, leaving_racks: list[str]):
+    """
+    Test that removing the last node of a rack is rejected if a keyspace starts to list
+    the rack after the removal was requested.
+
+    The ALTER KEYSPACE that adds the racks of dc2 is accepted before the removals are
+    requested, and executed after that. The keyspace has no tables, so there is nothing
+    to drain. If the removal succeeds, the nodes can't start anymore, because the keyspace
+    lists a rack without nodes.
+
+    Reproduces SCYLLADB-7765.
+    """
+    servers = await manager.servers_add(4, config={'rf_rack_valid_keyspaces': False}, property_file=[
+        {"dc": "dc1", "rack": "r1"},
+        {"dc": "dc1", "rack": "r2"},
+        {"dc": "dc2", "rack": "r1"},
+        {"dc": "dc2", "rack": "r2"},
+    ])
+    leaving = servers[2:2 + len(leaving_racks)]
+    cql, hosts = await manager.get_ready_cql(servers)
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']} AND tablets = {'enabled': true}")
+
+    if op == "remove":
+        await manager.server_stop_gracefully(leaving[0].server_id)
+        await manager.others_not_see_server(leaving[0].ip_addr)
+    running = [s for s in servers if op == "decommission" or s not in leaving]
+
+    # Start an ALTER KEYSPACE that lists the racks of the leaving nodes, and hold it before it is executed.
+    injection = "pause-before-handling-keyspace-rf-change"
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, injection, one_shot=True) for s in running])
+    alter = cql.run_async(f"ALTER KEYSPACE ks WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2'], 'dc2': {leaving_racks}}}", host=hosts[0])
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in running], injection, deadline=time.time() + scale_timeout(60))
+
+    # Request the removals. They are accepted, because no keyspace lists these racks yet.
+    error = f"node {op} rejected: Cannot remove the node because its removal would make some existing keyspace RF-rack-invalid"
+    if op == "remove":
+        removals = [asyncio.create_task(manager.remove_node(servers[0].server_id, leaving[0].server_id, expected_error=error))]
+    else:
+        removals = [asyncio.create_task(manager.decommission_node(s.server_id, expected_error=error)) for s in leaving]
+
+    async def removals_requested():
+        rows = await cql.run_async("SELECT topology_request FROM system.topology WHERE key = 'topology'", host=hosts[0])
+        return len([row for row in rows if row.topology_request in ('leave', 'remove')]) == len(leaving) or None
+    await wait_for(removals_requested, time.time() + scale_timeout(60))
+
+    # Let the ALTER KEYSPACE finish. The removals start only after it, so they are rejected.
+    await asyncio.gather(*[manager.api.message_injection(s.ip_addr, injection) for s in running])
+    await alter
+    await asyncio.gather(*removals)
 
 
 async def test_alter_to_rack_without_normal_nodes_without_rf_rack_valid_keyspaces(manager: ScyllaClusterManager):
