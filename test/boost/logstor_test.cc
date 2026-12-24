@@ -46,6 +46,7 @@
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/thread_test_case.hh>
 
+#include "replica/logstor/record_stream.hh"
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/segment_scanner.hh"
 #include "replica/database.hh"
@@ -4276,6 +4277,46 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_hit_survives_allocation_
         BOOST_REQUIRE_EQUAL(rows, 1);
         BOOST_REQUIRE(rd.is_end_of_stream());
     });
+}
+
+// Checks that a make_record_stream_source() that fails at an allocation leaves no reference to a
+// segment of the group. Each round fails one allocation of the function.
+SEASTAR_THREAD_TEST_CASE(test_logstor_failed_record_source_leaves_no_segment_reference) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    // The group holds the one reference.
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_at(0).ref_count, 1);
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        alloc_injector.fail_after(round);
+        try {
+            ls.get_segment_manager().make_record_stream_source(cg).get();
+        } catch (const std::bad_alloc&) {
+        }
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_at(0).ref_count, 1);
+        if (!injected) {
+            break;
+        }
+    }
 }
 
 // The schema registry of the shard, initialized the way a node's is: what a reversed read needs,
