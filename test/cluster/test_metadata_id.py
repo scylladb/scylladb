@@ -7,14 +7,16 @@
 import logging
 import pytest
 
+from test.cluster.cluster_specs import SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace, new_test_table
 
 from cassandra.policies import WhiteListRoundRobinPolicy
 
 logger = logging.getLogger(__name__)
+pytestmark = use_cluster(SharedOneNode)
 
 async def create_server_and_cqls(manager, cqls_num):
-    server = await manager.server_add()
+    [server] = await manager.running_servers()
 
     def create_cluster_connection():
         return manager.con_gen([server.ip_addr],
