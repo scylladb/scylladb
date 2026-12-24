@@ -286,6 +286,7 @@ static std::unordered_map<global_topology_request, sstring> global_topology_requ
     {global_topology_request::quiesce, "quiesce"},
     {global_topology_request::restore_tablets, "restore_tablets"},
     {global_topology_request::prepare_migration, "prepare_migration"},
+    {global_topology_request::switch_cdc_logs_to_tablet_streams, "switch_cdc_logs_to_tablet_streams"},
 };
 
 global_topology_request global_topology_request_from_string(const sstring& s) {
@@ -394,6 +395,22 @@ future<sstring> topology_state_machine::wait_for_request_completion(db::system_k
     }
 
     co_return sstring();
+}
+
+future<std::optional<utils::UUID>> topology_state_machine::find_queued_prepare_migration(db::system_keyspace& sys_ks,
+        std::optional<std::string_view> ks) const {
+    // A prepare_migration request always goes through the queue, never through
+    // global_request_id.
+    const auto queue = _topology.global_requests_queue;
+    for (const auto request_id : queue) {
+        auto entry = co_await sys_ks.get_topology_request_entry(request_id);
+        const auto* req = std::get_if<global_topology_request>(&entry.request_type);
+        if (req && *req == global_topology_request::prepare_migration
+                && (!ks || (entry.prepare_migration_ks_name && std::string_view(*entry.prepare_migration_ks_name) == *ks))) {
+            co_return request_id;
+        }
+    }
+    co_return std::nullopt;
 }
 
 void topology_state_machine::generate_cancel_request_update(utils::chunked_vector<canonical_mutation>& muts,
