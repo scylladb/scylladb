@@ -36,8 +36,11 @@ import requests
 import pytest
 from botocore import UNSIGNED
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, get_cert
 from test.alternator.test_manual_requests import get_signed_request
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # The compressed_req fixture is like the dynamodb fixture - providing a
 # connection to a DynamDB-API server. But the unique feature of compressed_req

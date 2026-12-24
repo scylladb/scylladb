@@ -18,9 +18,12 @@ import pytest
 from botocore.exceptions import ClientError
 import re
 import time
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import multiset, new_test_table, random_string, scylla_config_temporary
 
 import requests
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test that DescribeTable correctly returns the table's name and state
 def test_describe_table_basic(test_table):

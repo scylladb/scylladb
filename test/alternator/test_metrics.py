@@ -36,12 +36,15 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.test_cql_rbac import new_dynamodb, new_dynamodb_streams, new_role
 from test.alternator.test_import import delete_table_afterwards
 from test.alternator.util import random_string, new_test_table, is_aws, scylla_config_read, scylla_config_temporary, get_signed_request, unique_table_name, metrics, get_metrics, get_metric, check_increases_metric, check_increases_metric_exact, check_increases_operation, check_table_increases_operation
 from test.pylib.skip_types import skip_env
 from test.alternator.test_streams import wait_for_active_stream
 from test.alternator.test_export import accepted_export_row, export_metadata, unstarted_export_arn
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 @lru_cache
 def histogram_bucket_offsets(size, ratio=1.2):

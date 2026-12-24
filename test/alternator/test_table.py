@@ -14,7 +14,10 @@ from re import fullmatch
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import list_tables, unique_table_name, create_test_table, random_string, new_test_table, is_aws, scylla_config_read
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # Utility function for create a table with a given name and some valid

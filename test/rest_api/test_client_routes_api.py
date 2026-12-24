@@ -3,6 +3,10 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 import uuid
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+
+pytestmark = use_cluster(CqlpyNode)
+
 def make_entry(key_seed, data_seed):
     connection_id = str(uuid.UUID(int=key_seed + 1))
     host_id = str(uuid.UUID(int=(key_seed + 100)))

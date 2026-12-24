@@ -5,6 +5,10 @@
 import re
 import time
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+
+pytestmark = use_cluster(CqlpyNode)
+
 def test_failure_detector_endpoints(rest_api):
     resp = rest_api.send('GET', "failure_detector/endpoints")
     resp.raise_for_status()

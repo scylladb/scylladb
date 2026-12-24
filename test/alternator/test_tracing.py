@@ -21,8 +21,11 @@ import re
 import pytest
 import requests
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, full_scan, full_query, create_test_table, scylla_config_temporary
 from test.pylib.skip_types import skip_env
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # The "with_tracing" fixture ensures that tracing is enabled throughout

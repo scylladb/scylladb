@@ -42,7 +42,10 @@ from decimal import Decimal
 
 import pytest
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import new_test_table, random_string
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # All tests in this file are scylla-only (they access CQL internals)
 @pytest.fixture(scope="function", autouse=True)

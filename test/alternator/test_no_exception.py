@@ -26,8 +26,11 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.test_streams import create_stream_test_table, wait_for_active_stream
 from test.alternator.util import multiset, new_test_table, random_string, scylla_inject_error, check_increases_metric_exact, metrics
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test for checking that returning partial results as UnprocessedKeys
 # is properly handled. This test relies on error injection available

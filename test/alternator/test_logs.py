@@ -33,9 +33,12 @@ import urllib.parse
 from contextlib import contextmanager
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
 
 from test.alternator.util import new_test_table, scylla_config_temporary, new_role, new_dynamodb
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Utility function for trying to find a local process which is listening to
 # the given local IP address and port. If such a process exists, return its

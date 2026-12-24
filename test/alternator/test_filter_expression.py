@@ -9,7 +9,10 @@
 import pytest
 from botocore.exceptions import ClientError
 import random
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import full_query, full_query_and_counts, full_scan, random_string, random_bytes, multiset
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # The test_table_sn_with_data fixture is the regular test_table_sn fixture
 # with a partition inserted with many items. The sort key 'c' of the items

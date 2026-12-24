@@ -4,7 +4,12 @@
 
 # Test for operations on items with *nested* attributes.
 
+import pytest
+
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test that we can write a top-level attribute that is a nested document, and
 # read it back correctly.

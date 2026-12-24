@@ -16,7 +16,10 @@ import pytest
 import time
 import itertools
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import create_test_table, random_string, random_bytes, full_scan, full_query, multiset, list_tables, new_test_table, wait_for_gsi, unique_table_name, scylla_config_temporary
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # GSIs only support eventually consistent reads, so tests that involve
 # writing to a table and then expect to read something from it cannot be

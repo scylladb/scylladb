@@ -272,8 +272,8 @@ def dynamodbstreams(request, get_valid_alternator_role):
 
 # A function-scoped fixture allows us to test after every test that the server
 # is still alive - and if not report the test which crashed it and stop running
-# any more tests. The tests of test/alternator all use it: see pytestmark in
-# conftest.py.
+# any more tests. The tests that have the alternator_api marker all use it: see
+# their pytestmark.
 @pytest.fixture(scope="function")
 def dynamodb_test_connection(dynamodb, request, optional_rest_api):
     scylla_log(optional_rest_api, f'test/alternator: Starting {request.node.parent.name}::{request.node.name}', 'info')

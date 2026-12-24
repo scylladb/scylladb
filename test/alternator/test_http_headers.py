@@ -15,8 +15,11 @@ import time
 import pytest
 import socket
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import scylla_config_temporary, is_aws
 from test.cqlpy.util import config_value_context
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test that the Server header value is controlled by alternator_http_response_server_header:
 # by default the header is absent (empty config value), a non-empty value

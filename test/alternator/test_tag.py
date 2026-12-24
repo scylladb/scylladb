@@ -14,10 +14,13 @@ import time
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
 from packaging.version import Version
 
 from test.alternator.util import multiset, create_test_table, get_table_arn, unique_table_name, random_string
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Until August 2024, TagResource was a synchronous operation in DynamoDB -
 # when it returned, the new tags were readable by ListTagsOfResource.

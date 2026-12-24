@@ -26,8 +26,11 @@ import json
 import string
 import pytest
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import full_query, global_random, new_test_table
 from test.alternator.test_scylla import this_dc
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # All tests in this file are scylla-only
 @pytest.fixture(scope="function", autouse=True)

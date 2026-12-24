@@ -8,6 +8,10 @@ import requests
 import threading
 import time
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+
+pytestmark = use_cluster(CqlpyNode)
+
 
 def test_gossiper_live_endpoints(cql, rest_api):
     resp = rest_api.send("GET", f"gossiper/endpoint/live")

@@ -14,9 +14,12 @@ import pytest
 from cassandra import ConsistencyLevel, InvalidRequest
 from cassandra.query import SimpleStatement
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import new_test_table, unique_table_name
 from test.alternator.test_import import delete_table_afterwards
 from test.alternator.test_vector import need_vector_search_in_botocore, need_tablets_for_vector_search
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # Skip the entire module when running against AWS DynamoDB.

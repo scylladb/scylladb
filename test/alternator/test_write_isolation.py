@@ -51,7 +51,10 @@
 
 import pytest
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import create_test_table, random_string, new_test_table
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 @pytest.fixture(scope="function", autouse=True)
 def all_tests_are_scylla_only(alternator_only):

@@ -14,7 +14,10 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import create_test_table, new_test_table, random_string, full_scan, full_query, multiset, unique_table_name, scylla_config_temporary
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # LSIs support strongly-consistent reads, so the following functions do not

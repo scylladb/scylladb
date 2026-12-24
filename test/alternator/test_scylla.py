@@ -10,7 +10,10 @@ import requests
 import json
 import urllib.parse
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import get_cert
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test that the "/localnodes" request works, returning at least the one node.
 # See more elaborate tests for /localnodes, requiring multiple nodes,

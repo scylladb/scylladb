@@ -4,6 +4,10 @@
 
 import json
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+
+pytestmark = use_cluster(CqlpyNode)
+
 
 def get_json(rest_api, path):
     resp = rest_api.send("GET", path)

@@ -34,6 +34,7 @@ from decimal import Decimal
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.test_gsi import assert_index_query, assert_index_scan
 from test.alternator.util import (
     create_test_table,
@@ -46,6 +47,8 @@ from test.alternator.util import (
     wait_for_gsi,
     wait_for_gsi_gone,
 )
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 ###############################################################################
 

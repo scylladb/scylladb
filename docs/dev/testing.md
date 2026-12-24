@@ -377,21 +377,28 @@ directory has what is true of the directory: its `pytestmark`, and the
 fixtures that make no sense elsewhere, as in `nodetool`.
 
 The fixtures do not start the server that they need: a test asks for it,
-see "Sharing servers" below. The `pytestmark` of `cqlpy` and
-`alternator` does that for their tests, and also asks for the fixture
-that checks after each test that the server still answers. A test file
-in a directory of another kind does it itself:
+see "Sharing servers" below. A test file does that in its `pytestmark`:
 
 ```python
 from test.alternator.cluster_specs import AlternatorNode, use_cluster
 
-pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection")]
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 ```
 
-For a test that uses the fixtures of cqlpy these are `CqlpyNode` and
-`cql_test_connection`. A test of the REST API asks for `CqlpyNode` only,
-and one that uses `manager` for `EmptyCluster` or another `ClusterSpec`
-of `test/cluster/cluster_specs.py`.
+The second mark asks for the fixture that checks after each test that
+the server still answers, and the third one is for the run scripts. For
+a test that uses the fixtures of cqlpy the marks are:
+
+```python
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
+```
+
+A test of the REST API asks for `CqlpyNode` only, and one that uses
+`manager` for `EmptyCluster` or another `ClusterSpec` of
+`test/cluster/cluster_specs.py`. The `conftest.py` of `cqlpy` and
+`cluster` has these marks for the test files that are still there.
 
 ## Sharing servers
 
@@ -407,17 +414,15 @@ cluster, whatever directories they are in, which saves setup and
 teardown steps. `test/cluster_specs.py` has the `ClusterSpec`s that the
 tests of any directory can ask for.
 
-A directory names the default `ClusterSpec` of its tests in the
-`pytestmark` of its `conftest.py`. In `cqlpy`, `alternator` and
-`rest_api` it is one derived from `SharedNode`, with the options that
-their servers need: a worker keeps one server while it runs tests that
-ask for the same `ClusterSpec` in the same build mode, from one test file
-to the next. A `.cql` file, which cannot have markers, gets such a one,
-`CqlNode`, in any directory. `rest_api` asks for the one of `cqlpy`, so their tests
-share a server. This is nothing new: the `run` scripts of cqlpy and
-alternator run all test files against one server. A test for which nothing
-names a `ClusterSpec` gets `OneNode`, as in `scylla_gdb`: one server for
-each test file.
+`CqlpyNode` and `AlternatorNode` derive from `SharedNode`, with the
+options that the tests need: a worker keeps one server while it runs
+tests that ask for the same `ClusterSpec` in the same build mode, from
+one test file to the next. A `.cql` file, which cannot have markers, gets
+such a one, `CqlNode`, in any directory. The tests of the REST API ask
+for `CqlpyNode`, so they share a server with those of cqlpy. This is
+nothing new: the `run` scripts run all test files against one server. A
+test for which nothing names a `ClusterSpec` gets `OneNode`, as in
+`scylla_gdb`: one server for each test file.
 
 While this speeds up execution, sharing servers complicates debugging if
 a test fails.

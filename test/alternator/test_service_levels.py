@@ -6,7 +6,10 @@ import pytest
 from contextlib import contextmanager
 import time
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, unique_table_name, metrics, get_metrics, check_increases_metric, new_role, new_dynamodb
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # new_service_level() is a context manager for temporarily creating a new
 # service level with a unique name and attaching it to the given role.

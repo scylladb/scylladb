@@ -15,7 +15,10 @@ import pytest
 import urllib3
 from botocore.exceptions import ClientError, HTTPClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, full_query, multiset, scylla_inject_error, client_no_transform
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # Test ensuring that items inserted by a batched statement can be properly extracted

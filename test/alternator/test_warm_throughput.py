@@ -12,7 +12,10 @@
 import pytest
 import time
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import is_aws, new_test_table, unique_table_name, wait_for_gsi
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # The warm throughput every table starts with in DynamoDB, which is also the
 # least it can be configured with - see

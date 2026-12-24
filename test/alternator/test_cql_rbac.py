@@ -21,12 +21,15 @@ from functools import cache
 
 import re
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
 from test.alternator.util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn
 from test.alternator.test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
 from test.alternator.test_gsi import assert_index_query
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore, need_tablets_for_vector_search
 from test.alternator.test_export import unknown_export_id
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 @contextmanager
 def new_dynamodb_streams(dynamodb, role, key):

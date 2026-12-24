@@ -7,7 +7,10 @@
 import time, random, collections
 
 import pytest
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.test_streams import create_stream_test_table, wait_for_active_stream
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 TABLET_TAGS = [{'Key': 'system:initial_tablets', 'Value': '0'}]
 

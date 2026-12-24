@@ -32,10 +32,13 @@ import string
 import pytest
 from contextlib import contextmanager
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, is_aws
 from test.alternator.util import scylla_config_temporary
 import urllib3
 from botocore.exceptions import ClientError
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # The threshold for response compression in DynamoDB is 4KB.
 DDB_RESPONSE_COMPRESSION_THRESHOLD = 4096

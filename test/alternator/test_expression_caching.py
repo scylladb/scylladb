@@ -9,8 +9,11 @@ from itertools import count
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, metrics, get_metrics, get_metric
 from test.cqlpy.util import config_value_context
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # This file contains tests for the Alternator expression caching.
 # It tests caching for UpdateExpression, ConditionExpression and ProjectionExpression, based on the metrics: 

@@ -13,8 +13,11 @@ from decimal import Decimal
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_bug, skip_env
 from test.alternator.util import new_test_table, random_string, full_query, unique_table_name, is_aws, client_no_transform, multiset, scylla_config_read, scylla_inject_error, wait_for_injection_enter, message_injection, metrics, get_metrics
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # The following fixture is to ensure that Alternator TTL is being tested with both vnodes and tablets.
 # This fixture will run automatically for every test in the module.

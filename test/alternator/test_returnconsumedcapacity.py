@@ -6,8 +6,12 @@
 
 import pytest
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, random_bytes, new_test_table
 from decimal import Decimal
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
+
 KB = 1024
 
 # A basic test that gets an item from a table with and without consistency
