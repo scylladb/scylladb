@@ -8,8 +8,11 @@
 from aiohttp import ServerDisconnectedError
 import pytest
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import get_coordinator_host
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

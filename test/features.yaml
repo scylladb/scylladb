@@ -306,7 +306,7 @@ backup:
 
 gossip:
   - boost/endpoint_state_merge_test.cc
-  - cluster/test_gossip*
+  - gossip/*
 
 schema:
   - boost/column_mapping_test.cc

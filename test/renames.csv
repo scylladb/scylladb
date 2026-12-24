@@ -1,1 +1,10 @@
 old,new
+test/cluster/test_gossip_shutdown_stalled_peer.py,test/gossip/test_gossip_shutdown_stalled_peer.py
+test/cluster/test_gossiper.py,test/gossip/test_gossiper.py
+test/cluster/test_gossiper_apply_backlog.py,test/gossip/test_gossiper_apply_backlog.py
+test/cluster/test_gossiper_empty_self_id_on_shadow_round.py,test/gossip/test_gossiper_empty_self_id_on_shadow_round.py
+test/cluster/test_gossiper_orphan_remover.py,test/gossip/test_gossiper_orphan_remover.py
+test/cluster/test_gossiper_partial_apply.py,test/gossip/test_gossiper_partial_apply.py
+test/cluster/test_gossiper_race.py,test/gossip/test_gossiper_race.py
+test/cluster/test_gossiper_reenable.py,test/gossip/test_gossiper_reenable.py
+test/cluster/test_gossiper_state_coalescing.py,test/gossip/test_gossiper_state_coalescing.py

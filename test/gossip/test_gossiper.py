@@ -7,12 +7,15 @@
 import logging
 
 from test import DEBUG_AND_SANITIZE_MODES
-from test.cluster.cluster_specs import ThreeRacks, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, ThreeRacks, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 import pytest
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.skip_mode(mode=['dev', *DEBUG_AND_SANITIZE_MODES, 'custom_exe'], reason='release mode is enough for this test')
+pytestmark = [
+    use_cluster(EmptyCluster),
+    pytest.mark.skip_mode(mode=['dev', *DEBUG_AND_SANITIZE_MODES, 'custom_exe'], reason='release mode is enough for this test'),
+]
 
 
 @use_cluster(ThreeRacks)
