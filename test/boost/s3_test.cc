@@ -1817,8 +1817,9 @@ SEASTAR_THREAD_TEST_CASE(test_throttling_controller_freeze_stops_admission_on_su
 }
 
 // Read a single S3 metric value out of the seastar metrics registry, matching on
-// the "operation" label only. The other label the client attaches is "endpoint",
-// which depends on the test host, so we iterate the family rather than hardcode it.
+// the "operation" label only. The other labels the client attaches, "endpoint" and
+// "client_id", depend on the test host and the client, so we iterate the family
+// rather than hardcode them.
 //
 // Returns std::nullopt if the family has no matching series, which is what a
 // client that never registered these metrics looks like.

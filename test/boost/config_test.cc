@@ -1245,6 +1245,98 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_command_line) {
     }
 }
 
+// A validator sees the current value, the new one and the source of each write, and a
+// write it refuses leaves the value as it was. Allowed values are checked the same way.
+SEASTAR_THREAD_TEST_CASE(test_named_value_validator) {
+    using utils::config_file;
+    using source = config_file::config_source;
+    config_file file;
+
+    config_file::named_value<sstring> mode(&file, "mode", config_file::value_status::Used, "a", "", {"a", "b"});
+    mode("b");
+    BOOST_REQUIRE_THROW(mode("c"), std::invalid_argument);
+    BOOST_CHECK_EQUAL(mode(), "b");
+
+    std::vector<std::tuple<sstring, sstring, source>> writes;
+    config_file::named_value<sstring> name(&file, "name", config_file::liveness::LiveUpdate, config_file::value_status::Used, "first", "",
+            [&writes] (const sstring& current, const sstring& next, source src) {
+                writes.emplace_back(current, next, src);
+                if (next == "refused") {
+                    throw std::invalid_argument("refused");
+                }
+            });
+    name("second", source::CQL);
+    BOOST_REQUIRE_THROW(name("refused", source::API), std::invalid_argument);
+    BOOST_CHECK_EQUAL(name(), "second");
+    BOOST_REQUIRE_EQUAL(writes.size(), 2);
+    BOOST_CHECK(writes[0] == std::make_tuple(sstring("first"), sstring("second"), source::CQL));
+    BOOST_CHECK(writes[1] == std::make_tuple(sstring("second"), sstring("refused"), source::API));
+}
+
+// An entry that keeps its name, or its address under another name, can change only its
+// credentials: the client of an address serves the sstables open through it, and S3 signs
+// requests for the region of the bucket.
+SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_update_changes_only_credentials) {
+    tests::tmp_unset_env no_region_env("AWS_DEFAULT_REGION");
+    auto list = &object_storage_endpoint_param::parse_list;
+    const auto current = list(R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"},)"
+                              R"( {"name": "archive", "type": "gs", "uri": "https://storage.googleapis.com"}])");
+    auto check = [&] (std::string_view next) {
+        object_storage_endpoint_param::check_update(current, list(next));
+    };
+
+    check(R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"}])");
+    check(R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1", "iam_role_arn": "arn:aws:iam::1:role/r"},)"
+          R"( {"name": "archive", "type": "gs", "uri": "https://storage.googleapis.com", "credentials_file": "none"},)"
+          R"( {"name": "alias", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1", "iam_role_arn": "arn:aws:iam::1:role/r"},)"
+          R"( {"name": "new", "uri": "https://s3.eu-west-1.amazonaws.com", "aws_region": "eu-west-1"}])");
+
+    for (auto next : {
+            R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "eu-west-1"}])",
+            R"([{"name": "store", "uri": "https://s3.eu-west-1.amazonaws.com", "aws_region": "us-east-1"}])",
+            R"([{"name": "store", "type": "gs", "uri": "https://s3.us-east-1.amazonaws.com"}])",
+            R"([{"name": "archive", "type": "gs", "uri": "https://storage.example.com"}])",
+            R"([{"name": "alias", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "eu-west-1"}])"}) {
+        BOOST_REQUIRE_THROW(check(next), std::invalid_argument);
+    }
+}
+
+// A reload of scylla.yaml or an UPDATE of system.config that changes more than the credentials
+// of an endpoint is refused and leaves the value as it was.
+SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_live_update_changes_only_credentials) {
+    tests::tmp_unset_env no_region_env("AWS_DEFAULT_REGION");
+    auto cfg_ptr = std::make_unique<config>();
+    config& cfg = *cfg_ptr;
+    auto yaml = [] (std::string_view region, std::string_view role) {
+        return seastar::format("object_storage_endpoints:\n"
+                               "  - name: store\n"
+                               "    uri: https://s3.us-east-1.amazonaws.com\n"
+                               "    aws_region: {}\n"
+                               "    iam_role_arn: {}\n", region, role);
+    };
+    auto store = [&] {
+        BOOST_REQUIRE_EQUAL(cfg.object_storage_endpoints().size(), 1);
+        return cfg.object_storage_endpoints().front().get_s3_storage();
+    };
+    cfg.read_from_yaml(yaml("us-east-1", "first"), throw_on_error);
+
+    std::vector<sstring> errors;
+    cfg.read_from_yaml(yaml("eu-west-1", "first"), [&] (const sstring&, const sstring& msg, std::optional<utils::config_file::value_status>) {
+        errors.push_back(msg);
+    });
+    BOOST_REQUIRE_EQUAL(errors.size(), 1);
+    BOOST_CHECK_NE(errors[0].find("changes its type, address or region"), sstring::npos);
+    BOOST_CHECK_EQUAL(store().region, "us-east-1");
+
+    cfg.read_from_yaml(yaml("us-east-1", "second"), throw_on_error);
+    BOOST_CHECK_EQUAL(store().iam_role_arn, "second");
+
+    BOOST_REQUIRE_THROW(cfg.object_storage_endpoints.set_value(
+            R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "eu-west-1"}])",
+            utils::config_file::config_source::CQL), std::invalid_argument);
+    BOOST_CHECK_EQUAL(store().region, "us-east-1");
+}
+
 // Checks that a config that isn't broadcast to all shards can be used on a
 // shard other than 0, even after another config was broadcast on that shard.
 SEASTAR_THREAD_TEST_CASE(test_config_not_broadcast_on_other_shard) {

@@ -63,12 +63,23 @@ future<> backup_state::worker::upload_component(sstring name) {
     //  - s3::client::claim_memory semaphore
     //  - http::client::max_connections limitation
     try {
+        if (auto shard = utils::get_local_injector().inject_parameter<unsigned>("backup_task_upload_failure", "shard")) {
+            if (*shard == this_shard_id()) {
+                throw std::runtime_error("injected upload failure");
+            }
+            co_await utils::get_local_injector().inject("backup_task_upload_failure", utils::wait_for_message(std::chrono::minutes(2)));
+        }
         co_await _client->upload_file(component_name, std::move(destination), _state._progress_per_shard[this_shard_id()], &_as);
     } catch (const abort_requested_exception&) {
         snap_log.info("Upload aborted per requested: {}", component_name.native());
         throw;
     } catch (...) {
-        snap_log.error("Error uploading {}: {:t}", component_name.native(), std::current_exception());
+        // The storage client reports an aborted upload wrapped in its own error.
+        if (_as.abort_requested()) {
+            snap_log.info("Upload aborted per requested: {}: {:t}", component_name.native(), std::current_exception());
+        } else {
+            snap_log.error("Error uploading {}: {:t}", component_name.native(), std::current_exception());
+        }
         throw;
     }
 
@@ -106,13 +117,8 @@ future<> backup_state::do_backup(abort_source& as) {
 
     co_await _sharded_worker.start(std::ref(_snap_ctl.db()), std::ref(*this));
 
-    gate abort_gate;
-    auto abort_sub = as.subscribe([&] () noexcept {
-        if (auto gh = abort_gate.try_hold()) {
-            std::ignore = _sharded_worker.invoke_on_all([] (worker& m) {
-                m.abort();
-            }).finally([gh = std::move(gh)] {});
-        }
+    auto abort_sub = as.subscribe([this] () noexcept {
+        abort_workers();
     });
 
     try {
@@ -120,10 +126,14 @@ future<> backup_state::do_backup(abort_source& as) {
             return m.start_uploading();
         });
     } catch (...) {
-        _ex = std::current_exception();
+        // An upload failure aborts the other workers, whose aborted
+        // uploads must not hide it.
+        if (!_ex) {
+            _ex = std::current_exception();
+        }
     }
 
-    co_await abort_gate.close();
+    co_await _abort_gate.close();
     abort_sub = {};
     snap_log.debug("backup_task: stopping workers");
     co_await _sharded_worker.stop();
@@ -131,6 +141,22 @@ future<> backup_state::do_backup(abort_source& as) {
     if (_ex) {
         co_await coroutine::return_exception_ptr(std::move(_ex));
     }
+}
+
+void backup_state::abort_workers() {
+    if (auto gh = _abort_gate.try_hold()) {
+        std::ignore = _sharded_worker.invoke_on_all([] (worker& m) {
+            m.abort();
+        }).finally([gh = std::move(gh)] {});
+    }
+}
+
+void backup_state::on_upload_failure(std::exception_ptr ex) {
+    if (!_ex) {
+        _ex = std::move(ex);
+    }
+    // Nothing retries a failed file, so the backup has failed already.
+    abort_workers();
 }
 
 future<> backup_state::process_snapshot_dir() {
@@ -218,14 +244,22 @@ future<> backup_state::worker::start_uploading() {
 }
 
 future<> backup_state::worker::backup_file(sstring name, upload_permit permit) {
+    std::exception_ptr ex;
     try {
         co_await upload_component(name);
     } catch (...) {
-        snap_log.debug("backup_file {} failed: {:t}", name, std::current_exception());
+        ex = std::current_exception();
+        snap_log.debug("backup_file {} failed: {:t}", name, ex);
         // keep the first exception
         if (!_ex) {
-            _ex = std::current_exception();
+            _ex = ex;
         }
+    }
+    // An upload failing after the abort is its consequence, not its cause.
+    if (ex && !_as.abort_requested()) {
+        co_await smp::submit_to(_state._backup_shard, [this, ex] {
+            _state.on_upload_failure(ex);
+        });
     }
 }
 
@@ -289,6 +323,7 @@ backup_state::worker::worker(const replica::database& db, backup_state& state)
 backup_state::worker::~worker() = default;
 
 void backup_state::worker::abort() {
+    snap_log.debug("Aborting the backup worker");
     _as.request_abort();
 }
 

@@ -112,6 +112,21 @@ static group_connections resolve_group_connections(group_connections connections
     return connections;
 }
 
+static aws::aws_credentials_provider_chain make_credentials_provider_chain(const endpoint_config& cfg) {
+    aws::aws_credentials_provider_chain own_creds;
+    own_creds
+        .add_credentials_provider(std::make_unique<aws::environment_aws_credentials_provider>())
+        .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>());
+    if (cfg.role_arn.empty()) {
+        return own_creds;
+    }
+    // The node's own credentials only sign AssumeRole; S3 requests use the role's.
+    aws::aws_credentials_provider_chain chain;
+    chain.add_credentials_provider(
+            std::make_unique<aws::sts_assume_role_credentials_provider>(cfg.region, cfg.role_arn, std::move(own_creds)));
+    return chain;
+}
+
 client::client(std::string host, endpoint_config_ptr cfg, global_factory gf, private_tag, std::unique_ptr<http::retry_strategy> rs,
                std::unique_ptr<throttling_controller> tc)
         : _host(std::move(host))
@@ -126,17 +141,7 @@ client::client(std::string host, endpoint_config_ptr cfg, global_factory gf, pri
         , _request_limiter(std::move(tc))
         , _gf(std::move(gf))
         , _retry_strategy(std::move(rs)) {
-    aws::aws_credentials_provider_chain own_creds;
-    own_creds
-        .add_credentials_provider(std::make_unique<aws::environment_aws_credentials_provider>())
-        .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>());
-    if (_cfg->role_arn.empty()) {
-        _creds_provider_chain = std::move(own_creds);
-    } else {
-        // The node's own credentials only sign AssumeRole; S3 requests use the role's.
-        _creds_provider_chain.add_credentials_provider(
-                std::make_unique<aws::sts_assume_role_credentials_provider>(_cfg->region, _cfg->role_arn, std::move(own_creds)));
-    }
+    _creds_provider_chain = make_credentials_provider_chain(*_cfg);
 
     _group_connections = resolve_group_connections({}, *_cfg);
     _creds_update_timer.arm(lowres_clock::now());
@@ -160,7 +165,9 @@ void client::update_config_sync(std::string region, std::string ira) {
             s3l.info("Invalidating credentials");
             
             auto units = f.get();
-            _creds_provider_chain.invalidate_credentials();
+            // The STS provider holds the role and region it was made with. Every user of the
+            // chain holds _creds_sem, and the providers keep no connections between fetches.
+            _creds_provider_chain = make_credentials_provider_chain(*_cfg);
             _credentials = {};
             _creds_update_timer.rearm(lowres_clock::now());
         } catch (...) {
@@ -204,6 +211,7 @@ void client::report_object_storage_metrics(utils::object_storage_metrics_labels 
     for (auto& [name, gc] : _pools) {
         auto group_labels = *_object_storage_metrics_labels;
         group_labels.class_name = name;
+        group_labels.client_id = fmt::to_string(_client_id);
         gc.object_storage_metrics.emplace(gc.http, std::move(group_labels));
     }
 }
@@ -309,45 +317,46 @@ static future<semaphore_units<>> claim_unit(semaphore& sem, seastar::abort_sourc
 client::group_client::group_client(std::unique_ptr<http::connection_factory> f, unsigned max_conn) : http(std::move(f), max_conn), max_connections(max_conn) {
 }
 
-void client::group_client::register_metrics(std::string class_name, std::string host) {
+void client::group_client::register_metrics(std::string class_name, std::string host, std::string client_id) {
     namespace sm = seastar::metrics;
     auto ep_label = sm::label("endpoint")(host);
     auto sg_label = sm::label("class")(class_name);
+    auto id_label = sm::label("client_id")(client_id);
     auto method_label = sm::label("method");
 
     std::vector<sm::metric_definition> defs;
 
     defs.emplace_back(sm::make_gauge("nr_connections", [this] { return http.connections_nr(); },
-            sm::description("Total number of connections"), {ep_label, sg_label}));
+            sm::description("Total number of connections"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_gauge("nr_active_connections", [this] { return http.connections_nr() - http.idle_connections_nr(); },
-            sm::description("Total number of connections with running requests"), {ep_label, sg_label}));
+            sm::description("Total number of connections with running requests"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_new_connections", [this] { return http.total_new_connections_nr(); },
-            sm::description("Total number of new connections created so far"), {ep_label, sg_label}));
+            sm::description("Total number of new connections created so far"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_read_requests", [this] { return http.get_stats()[httpd::GET].ops; },
-            sm::description("Total number of object read requests"), {ep_label, sg_label}));
+            sm::description("Total number of object read requests"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_write_requests",
             [this] { return http.get_stats()[httpd::PUT].ops; },
-            sm::description("Total number of object write requests"), {ep_label, sg_label}));
+            sm::description("Total number of object write requests"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_read_bytes", [this] { return read_bytes; },
-            sm::description("Total number of bytes read from objects"), {ep_label, sg_label}));
+            sm::description("Total number of bytes read from objects"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_write_bytes",
             [this] { return write_bytes; },
-            sm::description("Total number of bytes written to objects"), {ep_label, sg_label}));
+            sm::description("Total number of bytes written to objects"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_read_latency_sec", [this] { return http.get_stats()[httpd::GET].latency.count(); },
-            sm::description("Total time spent reading data from objects"), {ep_label, sg_label}));
+            sm::description("Total time spent reading data from objects"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_write_latency_sec",
             [this] { return http.get_stats()[httpd::PUT].latency.count(); },
-            sm::description("Total time spend writing data to objects"), {ep_label, sg_label}));
+            sm::description("Total time spend writing data to objects"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("total_read_prefetch_bytes", [this] { return prefetch_bytes; },
-            sm::description("Total number of bytes requested from object"), {ep_label, sg_label}));
+            sm::description("Total number of bytes requested from object"), {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("downloads_starving_on_max_concurrency",
                       [this] { return downloads_starving_on_max_concurrency; },
                       sm::description("Counts the number of times S3 client downloads were starving on max concurrency limit"),
-                      {ep_label, sg_label}));
+                      {ep_label, sg_label, id_label}));
     defs.emplace_back(sm::make_counter("integrated_request_queue_length",
                           [this] { return http.integrated_requests_queued().integral(); },
                           sm::description("The number of queued HTTP requests integrated over time (measured in request-seconds)"),
-                          {ep_label, sg_label}));
+                          {ep_label, sg_label, id_label}));
 
     // Per HTTP method metrics
     for (size_t i = 0; i < httpd::operation_type::NUM_OPERATION; ++i) {
@@ -358,15 +367,15 @@ void client::group_client::register_metrics(std::string class_name, std::string 
         auto ml = method_label(method_name);
         defs.emplace_back(sm::make_counter(format("total_{}_requests", lower_method_name),
                 [this, method] { return http.get_stats()[method].ops; },
-                sm::description(format("Total number of HTTP {} requests", method_name)), {ep_label, sg_label, ml})
+                sm::description(format("Total number of HTTP {} requests", method_name)), {ep_label, sg_label, id_label, ml})
                 (sm::skip_when_empty::yes));
         defs.emplace_back(sm::make_counter(format("total_{}_latency_sec", lower_method_name),
                 [this, method] { return http.get_stats()[method].latency.count(); },
-                sm::description(format("Total time in seconds spent in HTTP {} requests", method_name)), {ep_label, sg_label, ml})
+                sm::description(format("Total time in seconds spent in HTTP {} requests", method_name)), {ep_label, sg_label, id_label, ml})
                 (sm::skip_when_empty::yes));
         defs.emplace_back(sm::make_counter(format("total_{}_retries", lower_method_name),
                 [this, method] { return http.get_stats()[method].retries; },
-                sm::description(format("Total number of HTTP {} retries", method_name)), {ep_label, sg_label, ml})
+                sm::description(format("Total number of HTTP {} retries", method_name)), {ep_label, sg_label, id_label, ml})
                 (sm::skip_when_empty::yes));
     }
 
@@ -375,14 +384,7 @@ void client::group_client::register_metrics(std::string class_name, std::string 
     // object_storage group. Once the dashboards read that group, shrink this one
     // to those two, which describe the S3 client alone. Note that the bytes lose
     // the class label on the way, being reported above the scheduling groups.
-    try {
-        metrics.add_group("s3", defs);
-    } catch (const seastar::metrics::double_registration& e) {
-        // Reached when a second client serves one endpoint on this shard, which
-        // happens while an endpoint dropped from the configuration is still
-        // referenced. This runs on the request path, so it must not throw.
-        s3l.warn("Not reporting s3 metrics for {}: {}", host, e.what());
-    }
+    metrics.add_group("s3", defs);
 }
 
 // Per-client metrics, as opposed to the per-scheduling-group ones in
@@ -392,24 +394,25 @@ void client::group_client::register_metrics(std::string class_name, std::string 
 void client::register_client_metrics() {
     namespace sm = seastar::metrics;
     auto ep_label = sm::label("endpoint")(_host);
+    auto id_label = sm::label("client_id")(fmt::to_string(_client_id));
     auto op_label = sm::label("operation");
     auto request_op = op_label("request");
 
     std::vector<sm::metric_definition> defs;
     defs.emplace_back(sm::make_counter("throttles", [this] { return _request_limiter->throttles(); },
-            sm::description("Total number of throttling responses (503 SlowDown etc.) from S3"), {ep_label, request_op})
+            sm::description("Total number of throttling responses (503 SlowDown etc.) from S3"), {ep_label, id_label, request_op})
             (sm::skip_when_empty::yes));
     defs.emplace_back(sm::make_counter("send_freezes", [this] { return _request_limiter->freezes(); },
-            sm::description("Times sending was held back after a throttling response"), {ep_label, request_op})
+            sm::description("Times sending was held back after a throttling response"), {ep_label, id_label, request_op})
             (sm::skip_when_empty::yes));
     // The input the brake decides on, so that the threshold it is compared against can
     // be checked against a real workload.
     defs.emplace_back(sm::make_gauge("refused_request_ratio", [this] { return _request_limiter->refused_ratio(); },
-            sm::description("Smoothed share of S3 requests the endpoint is refusing"), {ep_label, request_op}));
+            sm::description("Smoothed share of S3 requests the endpoint is refusing"), {ep_label, id_label, request_op}));
     // Deliberately not skip_when_empty: monitoring alerts on this leaving zero, so it
     // has to be exported while it still is zero.
     defs.emplace_back(sm::make_counter("unclassified_groups", [this] { return _unclassified_groups; },
-            sm::description("Scheduling groups with no object_storage_connections entry, which fell back to the shared pool"), {ep_label}));
+            sm::description("Scheduling groups with no object_storage_connections entry, which fell back to the shared pool"), {ep_label, id_label}));
 
     _client_metrics.add_group("s3", defs);
 }
@@ -461,10 +464,11 @@ client::group_client& client::find_or_create_client_slow() {
             std::forward_as_tuple(name),
             std::forward_as_tuple(std::move(factory), *max_conn)
         ).first;
-        it->second.register_metrics(it->first, _host);
+        it->second.register_metrics(it->first, _host, fmt::to_string(_client_id));
         if (_object_storage_metrics_labels) {
             auto labels = *_object_storage_metrics_labels;
             labels.class_name = it->first;
+            labels.client_id = fmt::to_string(_client_id);
             it->second.object_storage_metrics.emplace(it->second.http, std::move(labels));
         }
         s3l.debug("Created connection pool '{}' for scheduling group '{}': max_connections={}", it->first, sg.name(), *max_conn);

@@ -15,7 +15,6 @@
 #include <span>
 
 #include <seastar/core/future.hh>
-#include <seastar/core/semaphore.hh>
 #include <fmt/core.h>
 
 #include "utils/lister.hh"
@@ -112,7 +111,7 @@ public:
 
 using shard_client_factory = std::function<shared_ptr<object_storage_client>()>;
 
-shared_ptr<object_storage_client> make_object_storage_client(const db::object_storage_endpoint_param&, semaphore&, shard_client_factory, s3::group_connections connections = {});
+shared_ptr<object_storage_client> make_object_storage_client(const db::object_storage_endpoint_param&, shard_client_factory, s3::group_connections connections = {});
 
 }
 

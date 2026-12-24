@@ -1912,7 +1912,14 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , ldap_bind_passwd(this, "ldap_bind_passwd", value_status::Used, "", "Password used by LDAPRoleManager for binding to LDAP server.")
     , saslauthd_socket_path(this, "saslauthd_socket_path", value_status::Used, "", "UNIX domain socket on which saslauthd is listening.")
     , object_storage_endpoints(this, "object_storage_endpoints", liveness::LiveUpdate, value_status::Used, {}, "Object storage endpoints configuration. "
-        "In YAML, use a list of maps. On the command line or in an update of the system.config table, use the same list in YAML or JSON syntax, as a single string.")
+        "In YAML, use a list of maps. On the command line or in an update of the system.config table, use the same list in YAML or JSON syntax, as a single string.",
+        // ALTER CLUSTER checks a cluster config write, and the command line sets the value
+        // at startup, when there is no earlier one to compare with.
+        [] (const std::vector<object_storage_endpoint_param>& current, const std::vector<object_storage_endpoint_param>& next, config_source src) {
+            if (src == config_source::SettingsFile || src == config_source::CQL || src == config_source::API) {
+                object_storage_endpoint_param::check_update(current, next);
+            }
+        })
     , object_storage_connections(this, "object_storage_connections", liveness::LiveUpdate, value_status::Used, {},
         "Maximum number of S3 connections per shard for each connection pool, as a map from the pool name to a positive count. "
         "A scheduling group uses the pool named after it, except that every service-level group uses service_levels and a group "
@@ -1923,8 +1930,6 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "the built-in per-pool values are scaled to land on that total, up or down, keeping their proportions and "
         "at least one connection per pool. Ignored once object_storage_connections names any pool, which gives "
         "the caps itself.")
-    , object_storage_clients_memory_fraction(this, "object_storage_clients_memory_fraction", value_status::Unused, 0.01,
-        "Fraction of shard memory used as the buffer budget shared by all object storage clients.")
     , error_injections_at_startup(this, "error_injections_at_startup", error_injection_value_status, {}, "List of error injections that should be enabled on startup.")
     , topology_barrier_stall_detector_threshold_seconds(this, "topology_barrier_stall_detector_threshold_seconds", value_status::Used, 2, "Report sites blocking topology barrier if it takes longer than this.")
     , enable_tablets(this, "enable_tablets", value_status::Used, false, "Enable tablets for newly created keyspaces. (deprecated)")
