@@ -8,3 +8,7 @@ test/cluster/test_gossiper_partial_apply.py,test/gossip/test_gossiper_partial_ap
 test/cluster/test_gossiper_race.py,test/gossip/test_gossiper_race.py
 test/cluster/test_gossiper_reenable.py,test/gossip/test_gossiper_reenable.py
 test/cluster/test_gossiper_state_coalescing.py,test/gossip/test_gossiper_state_coalescing.py
+test/cluster/test_cluster_features.py,test/upgrade/test_cluster_features.py
+test/cluster/test_deprecating_cluster_features.py,test/upgrade/test_deprecating_cluster_features.py
+test/cluster/test_raft_cluster_features.py,test/upgrade/test_raft_cluster_features.py
+test/cluster/test_sstable_compression_dictionaries_upgrade.py,test/upgrade/test_sstable_compression_dictionaries_upgrade.py

@@ -349,10 +349,7 @@ rest_api:
 
 # Cluster features and upgrades.
 upgrade:
-  - cluster/test_cluster_features.py
-  - cluster/test_deprecating_cluster_features.py
-  - cluster/test_raft_cluster_features.py
-  - cluster/test_sstable_compression_dictionaries_upgrade.py
+  - upgrade/*
 
 # No product feature: utilities, allocators, configuration, RPC, the test
 # framework's examples.

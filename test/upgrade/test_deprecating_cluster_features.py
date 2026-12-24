@@ -6,9 +6,12 @@
 import asyncio
 import time
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts
 import pytest
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 TEST_FEATURE_ENABLE_ERROR_INJECTION = "features_enable_test_feature"

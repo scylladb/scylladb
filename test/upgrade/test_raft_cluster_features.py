@@ -9,12 +9,14 @@ Tests that are specific to the raft-based cluster feature implementation.
 import asyncio
 import time
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for_feature
-from test.cluster import test_cluster_features
+from test.upgrade import test_cluster_features
 import pytest
 
 pytestmark = [
+    use_cluster(EmptyCluster),
     pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode'),
     pytest.mark.run_first,
 ]
