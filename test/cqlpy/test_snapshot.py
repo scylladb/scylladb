@@ -632,7 +632,8 @@ def test_snapshot_delete_by_tag_and_keyspace(cql, scylla_data_dir, scylla_only):
             directory = os.path.join(table_dir(cql, scylla_data_dir, table), 'snapshots', tag)
             return sorted(os.listdir(directory)) if os.path.isdir(directory) else None
         files = {(ks, tag): snapshot_files(ks, tag) for ks in tables for tag in tags}
-        assert all(files.values())
+        # Each snapshot must hold sstables, not just manifest.json and schema.cql
+        assert all(fs and any(f.endswith('-Data.db') for f in fs) for fs in files.values())
         try:
             # Delete the first tag in all keyspaces
             rest_request(cql, 'DELETE', 'storage_service/snapshots', tag=tags[0])
