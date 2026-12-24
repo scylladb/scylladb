@@ -7,6 +7,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <fmt/ranges.h>
+
 #include <seastar/core/coroutine.hh>
 
 #include "exceptions.hh"
@@ -39,12 +41,17 @@ future<> default_credentials::detect(const resource_type& resource_uri) {
     if (_creds) {
         co_return;
     }
+    // A failure reason may be text from Azure that contains line breaks.
+    // Quote and escape it to keep the message on one line.
+    std::vector<sstring> failures;
     if (_sources.contains<source::Env>()) {
         az_creds_logger.info("[{}] Detecting credentials in environment", *this);
         if (auto creds = co_await get_credentials_from_env(resource_uri)) {
             az_creds_logger.info("[{}] Credentials found in environment!", *this);
             _creds = std::move(*creds);
             co_return;
+        } else {
+            failures.push_back(seastar::format("Environment variables: {:?}", creds.error()));
         }
     }
     if (_sources.contains<source::AzureCli>()) {
@@ -53,6 +60,8 @@ future<> default_credentials::detect(const resource_type& resource_uri) {
             az_creds_logger.info("[{}] Credentials found in CLI!", *this);
             _creds = std::move(*creds);
             co_return;
+        } else {
+            failures.push_back(seastar::format("Azure CLI: {:?}", creds.error()));
         }
     }
     if (_sources.contains<source::Imds>()) {
@@ -61,12 +70,17 @@ future<> default_credentials::detect(const resource_type& resource_uri) {
             az_creds_logger.info("[{}] Credentials found in IMDS!", *this);
             _creds = std::move(*creds);
             co_return;
+        } else {
+            failures.push_back(seastar::format("IMDS: {:?}", creds.error()));
         }
     }
-    throw auth_error("No credentials found in any source.");
+    if (failures.empty()) {
+        throw auth_error("No credentials found in any source.");
+    }
+    throw auth_error(fmt::format("No credentials found in any source. {}", fmt::join(failures, "; ")));
 }
 
-future<default_credentials::credentials_opt> default_credentials::get_credentials_from_env(const resource_type& resource_uri) {
+future<default_credentials::credentials_or_reason> default_credentials::get_credentials_from_env(const resource_type& resource_uri) {
     auto tenant_id = std::getenv("AZURE_TENANT_ID");
     auto client_id = std::getenv("AZURE_CLIENT_ID");
     auto client_secret = std::getenv("AZURE_CLIENT_SECRET");
@@ -76,7 +90,7 @@ future<default_credentials::credentials_opt> default_credentials::get_credential
     auto creds_complete = tenant_id && client_id && (client_secret || client_certificate_path);
     if (!creds_found) {
         az_creds_logger.info("[{}] No credentials found in environment", *this);
-        co_return std::nullopt;
+        co_return std::unexpected("not set");
     } else if (!creds_complete) {
         az_creds_logger.info("[{}] Incomplete credentials. Both 'AZURE_TENANT_ID' and 'AZURE_CLIENT_ID', and at least one of 'AZURE_CLIENT_SECRET', 'AZURE_CLIENT_CERTIFICATE_PATH' must be provided. Currently:\n"
                 "Tenant ID is {}set\n"
@@ -90,7 +104,7 @@ future<default_credentials::credentials_opt> default_credentials::get_credential
                 client_secret ? "" : "NOT ",
                 client_certificate_path ? "" : "NOT ",
                 authority ? "" : "NOT ");
-        co_return std::nullopt;
+        co_return std::unexpected("incomplete");
     }
     auto creds = std::make_unique<service_principal_credentials>(
         tenant_id,
@@ -105,18 +119,18 @@ future<default_credentials::credentials_opt> default_credentials::get_credential
         co_await creds->get_access_token(resource_uri);
     } catch (auth_error& e) {
         az_creds_logger.info("[{}] Failed to obtain token from environment: {}", *this, e.what());
-        co_return std::nullopt;
+        co_return std::unexpected(e.what());
     }
     co_return creds;
 }
 
-future<default_credentials::credentials_opt> default_credentials::get_credentials_from_azure_cli(const resource_type& resource_uri) {
+future<default_credentials::credentials_or_reason> default_credentials::get_credentials_from_azure_cli(const resource_type& resource_uri) {
     auto creds = std::make_unique<azure_cli_credentials>(_logctx);
     try {
         co_await creds->get_access_token(resource_uri);
     } catch (auth_error& e) {
         az_creds_logger.info("[{}] Failed to obtain token from Azure CLI: {}", *this, e.what());
-        co_return std::nullopt;
+        co_return std::unexpected(e.what());
     }
     co_return creds;
 }
@@ -135,13 +149,13 @@ future<default_credentials::credentials_opt> default_credentials::get_credential
  * If it is an Azure VM and it has a system-assigned managed identity, or exactly
  * one user-assigned managed identity, the request will succeed.
  */
-future<default_credentials::credentials_opt> default_credentials::get_credentials_from_imds(const resource_type& resource_uri) {
+future<default_credentials::credentials_or_reason> default_credentials::get_credentials_from_imds(const resource_type& resource_uri) {
     auto creds = std::make_unique<managed_identity_credentials>(_imds_endpoint, _logctx);
     try {
         co_await creds->get_access_token(resource_uri);
     } catch (timed_out_error& e) {
         az_creds_logger.info("[{}] Failed to connect to IMDS: timed out", *this);
-        co_return std::nullopt;
+        co_return std::unexpected("connect timed out");
     } catch (std::system_error& e) {
         az_creds_logger.info("[{}] System error while accessing IMDS: {}", *this, e.what());
         switch (e.code().value()) {
@@ -151,13 +165,13 @@ future<default_credentials::credentials_opt> default_credentials::get_credential
         case static_cast<int>(std::errc::connection_reset):
         case static_cast<int>(std::errc::connection_aborted):
         case static_cast<int>(std::errc::timed_out):
-            co_return std::nullopt;
+            co_return std::unexpected(e.what());
         default:
             throw;
         }
     } catch (auth_error& e) {
         az_creds_logger.info("[{}] Got unexpected return from IMDS: {}", *this, e.what());
-        co_return std::nullopt;
+        co_return std::unexpected(e.what());
     }
     co_return creds;
 }

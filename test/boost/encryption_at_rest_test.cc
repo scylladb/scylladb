@@ -63,6 +63,7 @@
 #include "utils/rjson.hh"
 #include "utils/http.hh"
 #include "utils/azure/identity/exceptions.hh"
+#include "utils/azure/identity/default_credentials.hh"
 #include "utils/azure/identity/managed_identity_credentials.hh"
 #include "utils/azure/identity/service_principal_credentials.hh"
 #include "replica/database.hh"
@@ -2136,6 +2137,32 @@ SEASTAR_FIXTURE_TEST_CASE(test_imds, fake_azure, *check_azure_mock_test_decorato
             azure::creds_auth_error
         );
     }
+}
+
+/**
+ * Verify that when the default credentials find no usable source, the error
+ * says why each source failed.
+ *
+ * Skip the Azure CLI source. Its failure reason depends on whether the machine
+ * running the test has `az` installed.
+ */
+SEASTAR_FIXTURE_TEST_CASE(test_default_credentials_report_source_failures, fake_azure, *check_azure_mock_test_decorator()) {
+    using source = azure::default_credentials::source;
+    auto info = utils::http::parse_simple_url(imds_endpoint);
+    auto host = info.host;
+    auto port = info.port;
+
+    azure::default_credentials creds { azure::default_credentials::source_set::of<source::Env, source::Imds>(), imds_endpoint };
+    co_await configure_azure_mock_server(host, port, "imds", "NoIdentity", 1);
+    BOOST_REQUIRE_EXCEPTION(
+        co_await creds.get_access_token("https://vault.azure.net"),
+        azure::auth_error, [](const azure::auth_error& e) {
+            testlog.info("Error: {}", e.what());
+            return std::string_view(e.what()) ==
+                    R"(No credentials found in any source. Environment variables: "not set"; )"
+                    R"(IMDS: "401 Unauthorized (invalid_request): Identity not found.")";
+        }
+    );
 }
 
 SEASTAR_FIXTURE_TEST_CASE(test_entra_sts, fake_azure, *check_azure_mock_test_decorator()) {
