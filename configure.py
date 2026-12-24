@@ -1567,6 +1567,7 @@ alternator = [
        'alternator/ttl.cc',
        'alternator/http_compression.cc',
        'alternator/export.cc',
+       'alternator/export_service.cc',
        'alternator/import.cc'
 ]
 
