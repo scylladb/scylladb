@@ -924,6 +924,10 @@ static sstring join_path(std::string_view prefix, std::string_view relative_path
     if (prefix.empty()) {
         return sstring(relative_path);
     }
+    // Empty for the directory of a manifest that is right at the prefix.
+    if (relative_path.empty()) {
+        return sstring(prefix);
+    }
     return fmt::format("{}/{}", prefix, relative_path);
 }
 
