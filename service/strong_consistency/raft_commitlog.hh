@@ -265,6 +265,14 @@ public:
     segment_record* front_releasable(raft::index_t commit_idx, raft::index_t apply_idx);
     void pop_released();
 
+    // The segment of the newest record. No entry this group has stored is in a later
+    // one. An internal error if there is no record.
+    db::segment_id_type newest_segment() const;
+    // The oldest segment whose file a crash would replay.
+    db::segment_id_type oldest_segment() const {
+        return _commit_log.min_position().id;
+    }
+
     // Give up every reference this group holds, for good: for a group destroyed
     // deliberately, whose log nothing will ever replay. Call only after the raft
     // server has been aborted.
@@ -296,6 +304,13 @@ public:
 // starting commit index. Every committed command that is read is applied again, in
 // log order. The row's index only bounds where applying may start, and is taken
 // into account again at the end.
+//
+// Replay stops applying a group at the first committed entry it cannot apply yet:
+// a write whose schema version is announced at a group0 schema version this node
+// has not reached, which takes a group0 barrier, or an entry that does not follow
+// what was applied. From there on nothing of the group is applied. Raft gets that
+// entry and the rest of the log back, and the state machine applies them after
+// startup.
 class raft_replay_consumer {
 public:
     // A raft group this shard hosts, and where its tablet is.
@@ -318,16 +333,19 @@ private:
     const std::unordered_map<raft::group_id, hosted_group> _hosted_groups;
     std::unordered_map<raft::group_id, group_state> _groups;
     uint64_t _total_entries = 0;
-    // One schema store for the whole replay, so each schema version resolves once
-    // across all groups.
-    schema_store _schemas;
+    db::system_keyspace& _sys_ks;
+    // This node's group0 schema version, read at the first write that needs it. Replay
+    // changes no schema.
+    std::optional<table_schema_version> _group0_schema_version;
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
     // to the group's row in system.raft_groups, a truncate to the tablet. A
-    // configuration is remembered for the row that finalize() writes.
-    future<> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
+    // configuration and a schema_changed are remembered for the row that finalize()
+    // writes. False, with nothing applied, if the entry cannot be applied yet.
+    future<bool> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
-    // Apply and drop the buffered entries at or below `up_to`.
+    // Apply and drop the buffered entries at or below `up_to`, until one cannot be
+    // applied yet.
     future<> apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to);
 
 public:
@@ -340,15 +358,16 @@ public:
     // dropped, and the segments stay on disk until their other users let them go.
     const hosted_group* find_hosted_group(raft::group_id group_id) const;
 
-    // Called once per raft batch of a hosted group during replay, in write order.
-    // The caller has checked that the batch is not covered by a commitlog cleanup
-    // record of the group's tablet, that is, that it does not belong to an earlier
-    // stay of the tablet on this shard.
+    // Called once per raft batch of a hosted group during replay, in write order,
+    // with the segment the batch was read from. The caller has checked that the
+    // batch is not covered by a commitlog cleanup record of the group's tablet, that
+    // is, that it does not belong to an earlier stay of the tablet on this shard.
     //
     // An internal error if part of the group's log is missing: the batch starts
-    // beyond the end of the previous one, or it commits an entry that does not
-    // follow what was applied before.
-    future<> add_batch(::raft_commitlog_batch batch, const hosted_group& hosted);
+    // beyond the end of the previous one. A committed entry that does not follow
+    // what was applied is left for finalize() to judge: a later batch may bring
+    // the entries in between.
+    future<> add_batch(::raft_commitlog_batch batch, const hosted_group& hosted, db::segment_id_type segment);
 
     // Called after commitlog replay completes, but before the old segments are
     // deleted and the memtables flushed. Writes each group's row if replay moved

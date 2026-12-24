@@ -16,6 +16,7 @@
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "db/config.hh"
+#include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "db/timeout_clock.hh"
 #include "mutation/frozen_mutation.hh"
@@ -214,6 +215,13 @@ void raft_commitlog::pop_released() {
     _segment_queue.pop_front();
 }
 
+db::segment_id_type raft_commitlog::newest_segment() const {
+    if (_segment_queue.empty()) {
+        on_internal_error(logger, fmt::format("group_id={}: no record to take the newest segment from", _group_id));
+    }
+    return _segment_queue.back().segment();
+}
+
 void raft_commitlog::release_all() {
     // Destroying the handles decrements the segments' use counts, and the emptied
     // queue leaves the destructor nothing to detach.
@@ -310,6 +318,9 @@ struct raft_replay_consumer::group_state {
     // The last entry applied in this pass.
     raft::index_t applied_idx{0};
     raft::term_t applied_term{0};
+    // Set at the first committed entry that cannot be applied yet. Nothing of the
+    // group is applied from then on, see raft_replay_consumer.
+    bool apply_stopped = false;
     // The newest configuration applied in this pass, or the row's if there was
     // none above the row's index; and the index it belongs to.
     raft::configuration config;
@@ -322,6 +333,11 @@ struct raft_replay_consumer::group_state {
     // The last truncate the group applied: the row's record, advanced by the
     // truncates applied in this pass.
     truncate_record truncate;
+    // The row's schema_changes list, plus the schema_changed entries applied above
+    // the row's index in this pass.
+    std::vector<schema_changed_record> schema_changes;
+    // The segment of the latest batch. No entry read is in a later one.
+    db::segment_id_type segment{0};
 
     uint64_t applied = 0;
     uint64_t replaced = 0;
@@ -335,6 +351,7 @@ raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
     , config(row.config)
     , config_idx(row.idx)
     , truncate(row.truncate)
+    , schema_changes(row.schema_changes)
 {}
 
 raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_processor& qp,
@@ -342,7 +359,7 @@ raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_pr
     : _db(db)
     , _qp(qp)
     , _hosted_groups(build_hosted_groups_map(db))
-    , _schemas(db, sys_ks)
+    , _sys_ks(sys_ks)
 {}
 
 raft_replay_consumer::~raft_replay_consumer() = default;
@@ -352,18 +369,19 @@ const raft_replay_consumer::hosted_group* raft_replay_consumer::find_hosted_grou
     return it == _hosted_groups.end() ? nullptr : &it->second;
 }
 
-future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_state& group,
+future<bool> raft_replay_consumer::apply_committed(raft::group_id group_id, group_state& group,
         const raft::log_entry_ptr& entry) {
     // An entry is applied right after what is accounted for: the row's index, or
-    // the last entry applied. Everything up to the row's index is committed, and so
-    // is this entry, so the indexes in between are committed entries in no segment.
+    // the last entry applied. The indexes in between are committed, and a later
+    // batch may still bring them: the tail that a replay which stopped applying
+    // rewrote, read after old segments that a crash during their deletion left
+    // behind. finalize() refuses the boot if no batch does.
     const auto accounted = std::max(group.row_idx, group.applied_idx);
     if (entry->idx > accounted + raft::index_t{1}) {
-        on_missing_entries(group_id, accounted + raft::index_t{1}, entry->idx - raft::index_t{1});
+        replay_logger.info("group {}: entry {} does not follow entry {}, the last one accounted for",
+                group_id, entry->idx, accounted);
+        co_return false;
     }
-    group.applied_idx = entry->idx;
-    group.applied_term = entry->term;
-    ++group.applied;
     if (std::holds_alternative<raft::configuration>(entry->data)) {
         // The row's configuration belongs to the row's index, so only a configuration
         // entry at or above that index replaces it.
@@ -371,10 +389,10 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
             group.config = std::get<raft::configuration>(entry->data);
             group.config_idx = entry->idx;
         }
-        co_return;
+        co_return true;
     }
     if (!std::holds_alternative<raft::command>(entry->data)) {
-        co_return;
+        co_return true;
     }
     // No write below carries a segment reference: every memtable is flushed before
     // the replayed segments are deleted.
@@ -383,8 +401,48 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         replay_logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
         auto m = make_resize_marker_mutation(group_id, this_shard_id(), *marker);
         co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+    } else if (auto* changed = std::get_if<schema_changed>(&cmd.change)) {
+        // The row already lists the versions announced at or below its index.
+        if (entry->idx > group.row_idx) {
+            replay_logger.debug("group {}: replaying the announcement of schema version {} at {}",
+                    group_id, changed->version, entry->idx);
+            // finalize() sets the segment.
+            apply_schema_changed(group.schema_changes, {.change = std::move(*changed)});
+        }
     } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
-        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
+        // The write is looked up by its version, not applied under the last schema_changed:
+        // the writes at or below the row's index come without the entries before them.
+        const auto version = write->mutation.schema_version();
+        const auto announced = std::ranges::find(group.schema_changes, version,
+                [] (const schema_changed_record& r) { return r.change.version; });
+        if (announced == group.schema_changes.end()) {
+            // The state machine skips such a write under the override too.
+            if (_db.get_config().strongly_consistent_tables_start_on_damaged_commitlog()) {
+                replay_logger.warn("group {}: skipping the write at index {}, of schema version {} which no "
+                        "schema_changed before it announced, because "
+                        "strongly_consistent_tables_start_on_damaged_commitlog is set",
+                        group_id, entry->idx, version);
+                co_return true;
+            }
+            on_internal_error(replay_logger, fmt::format("group {}: the write at index {} has schema version {}, "
+                    "which no schema_changed before it announced. Setting "
+                    "strongly_consistent_tables_start_on_damaged_commitlog starts the node without the write",
+                    group_id, entry->idx, version));
+        }
+        // Only an entry above the row's index can wait for the state machine: raft
+        // starts its log after the row's index. The state machine applied the entries
+        // at or below it, so the node had reached their group0 schema version.
+        if (entry->idx > group.row_idx) {
+            if (!_group0_schema_version) {
+                _group0_schema_version = co_await db::schema_tables::get_group0_schema_version(_sys_ks);
+            }
+            if (!group0_schema_version_reached(*_group0_schema_version, announced->change)) {
+                replay_logger.info("group {}: entry {} writes in schema version {}, announced at group0 schema version {}, "
+                        "which this node has not reached", group_id, entry->idx, version, announced->change.group0_schema_version);
+                co_return false;
+            }
+        }
+        auto schema = upgrade_to_table_schema(_db, announced->change, write->mutation);
         co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
     } else {
@@ -394,17 +452,26 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         co_await apply_truncate_command(_db, group.tablet, group_id, entry->idx,
                 std::get<truncate_command>(cmd.change), group.truncate, db::rp_handle());
     }
+    co_return true;
 }
 
 future<> raft_replay_consumer::apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to) {
-    while (!group.buf.empty() && group.buf.front()->idx <= up_to) {
-        co_await apply_committed(group_id, group, group.buf.front());
+    while (!group.apply_stopped && !group.buf.empty() && group.buf.front()->idx <= up_to) {
+        const auto& entry = group.buf.front();
+        if (!co_await apply_committed(group_id, group, entry)) {
+            group.apply_stopped = true;
+            co_return;
+        }
+        group.applied_idx = entry->idx;
+        group.applied_term = entry->term;
+        ++group.applied;
         group.buf.pop_front();
         co_await seastar::coroutine::maybe_yield();
     }
 }
 
-future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hosted_group& hosted) {
+future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hosted_group& hosted,
+        db::segment_id_type segment) {
     const auto group_id = batch.group_id;
     const auto commit_idx = batch.commit_idx;
     auto& entries = batch.entries;
@@ -435,6 +502,7 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         group_it = _groups.try_emplace(group_id, hosted, *row).first;
     }
     auto& group = group_it->second;
+    group.segment = segment;
     _total_entries += entries.size();
 
     const raft::index_t first = entries.front()->idx;
@@ -443,8 +511,12 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
     // commit index, and never replaces a committed entry, so the header is below
     // the batch's first index. The commit index never goes back while the group
     // runs, and the group restarts only through a replay, which leaves the row at
-    // or above every header it read.
-    if (commit_idx < group.commit_idx || commit_idx >= first) {
+    // or above every header it read, unless it stopped applying the group. Then it
+    // rewrites the log from right after the last entry applied, with that entry's
+    // index as the header, and the next replay may read the rewrite after higher
+    // headers. Every rewrite's header is right below its first index.
+    const bool rewritten_tail = commit_idx + raft::index_t{1} == first;
+    if ((commit_idx < group.commit_idx && !rewritten_tail) || commit_idx >= first) {
         on_internal_error(replay_logger, fmt::format(
                 "group {}: a raft batch of indexes {} to {} carries commit index {}, after one that carried {}",
                 group_id, first, entries.back()->idx, commit_idx, group.commit_idx));
@@ -455,20 +527,20 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
     //
     // The first batch read is not judged here. The entries before it were in
     // segments that are deleted, and two kinds of entries can be there: those at or
-    // below the row's index, and the start of an uncommitted tail that an earlier
-    // replay rewrote before the node crashed while deleting the old segments. The
-    // rewritten copy comes later in the commitlog. Whether anything is missing in
-    // front of the first batch shows when an entry is applied, see
-    // apply_committed(), and at the end, see finalize().
+    // below the row's index, and the start of a tail that an earlier replay rewrote
+    // before the node crashed while deleting the old segments. That tail is
+    // uncommitted, unless the replay stopped applying the group. The rewritten
+    // copy comes later in the commitlog. Whether anything is missing in
+    // front of the first batch shows at the end, see finalize().
     if (group.top != raft::index_t{0} && first > group.top + raft::index_t{1}) {
         on_missing_entries(group_id, group.top + raft::index_t{1}, first - raft::index_t{1});
     }
 
-    group.commit_idx = commit_idx;
+    group.commit_idx = std::max(group.commit_idx, commit_idx);
     // Raft never replaces a committed entry, so every index at or below this
     // header's commit index had its current copy written before the batch and
     // already read by replay. The entries the buffer holds there are final.
-    co_await apply_buffered(group_id, group, commit_idx);
+    co_await apply_buffered(group_id, group, group.commit_idx);
 
     // What is still buffered at the batch's first index or above is replaced by it.
     // A buffered entry with the term of the batch's entry at the same index is that
@@ -499,19 +571,16 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
 
     const auto raft_groups_id = db::system_keyspace::raft_groups()->id();
     for (auto& [group_id, group] : _groups) {
-        // Where raft's log starts after this replay. Everything at or below the row's
-        // index is committed too, and by now every replacement of a stale copy has
-        // been read, so what the buffer still holds there is current.
-        const raft::index_t floor = std::max(group.commit_idx, group.row_idx);
-        co_await apply_buffered(group_id, group, floor);
+        // Apply what is committed. Everything at or below the row's index is committed
+        // too, and by now every replacement of a stale copy has been read, so what the
+        // buffer still holds there is current.
+        co_await apply_buffered(group_id, group, std::max(group.commit_idx, group.row_idx));
 
         // Raft gets what is left as its log, which must continue right after what
         // is accounted for: the row's index, or the last entry applied. A gap there
         // means a header committed entries that are in no segment. A log read that
         // ends at or below the row's index means a segment that held the rest is
         // gone: once one batch of the group is read, every later segment is on disk.
-        // Passing also means that what is accounted for reaches the floor, so the
-        // last entry applied is the floor's when the floor is above the row's index.
         // Checked before the row is written, so that a refused boot leaves the row
         // as the next replay needs it.
         const raft::index_t accounted = std::max(group.row_idx, group.applied_idx);
@@ -520,10 +589,19 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
             on_missing_entries(group_id, std::min(next, accounted + raft::index_t{1}),
                     std::max(next - raft::index_t{1}, accounted));
         }
+        // Where raft's log starts after this replay. Passing the check means it is
+        // the commit index read, unless applying stopped below it: raft hands the
+        // state machine only the entries above the row's index. Above the row's
+        // index the floor is the last entry applied, whose term the row takes.
+        const raft::index_t floor = accounted;
 
         if (floor > group.row_idx) {
+            // A write of a listed version, or a copy of one, may be in any segment read.
+            for (auto& listed : group.schema_changes) {
+                listed.segment = std::max(listed.segment, group.segment);
+            }
             co_await raft_groups_storage::store_descriptor(
-                    _qp, group_id, this_shard_id(), floor, group.applied_term, group.config);
+                    _qp, group_id, this_shard_id(), floor, group.applied_term, group.config, group.schema_changes);
         }
 
         replay_logger.info("group {}: floor={}, row={}, applied={}, replaced={}, in_log={}",

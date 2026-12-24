@@ -12,14 +12,18 @@
 #include "db/system_keyspace.hh"
 #include "raft/raft.hh"
 #include "replica/database.hh"
+#include "types/list.hh"
+#include "types/tuple.hh"
 #include "utils/UUID.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/log.hh"
 
 #include "serializer.hh"
 #include "idl/raft_storage.dist.hh"
+#include "idl/mutation.dist.hh"
 #include "serializer_impl.hh"
 #include "idl/raft_storage.dist.impl.hh"
+#include "idl/mutation.dist.impl.hh"
 
 #include "cql3/query_processor.hh"
 
@@ -60,7 +64,71 @@ partition_key make_row_key(raft::group_id gid, shard_id shard) {
             {short_type->decompose(int16_t(shard)), timeuuid_type->decompose(gid.id)});
 }
 
+// The type of the schema_changes column: a frozen list of (version, column_mapping,
+// group0_schema_version, segment), so a release sets it as one cell. The mapping is
+// serialized as in a schema_changed log entry (idl/mutation.idl.hh).
+data_type schema_changes_type() {
+    return db::system_keyspace::raft_groups()->get_column_definition("schema_changes")->type;
+}
+
+data_value serialize_schema_changes(const std::vector<schema_changed_record>& records) {
+    const auto list = schema_changes_type();
+    const auto element = static_pointer_cast<const list_type_impl>(list)->get_elements_type();
+    std::vector<data_value> values;
+    values.reserve(records.size());
+    for (const auto& record : records) {
+        bytes_ostream mapping;
+        ser::serialize(mapping, record.change.mapping);
+        values.push_back(make_tuple_value(element, tuple_type_impl::native_type{
+                data_value(record.change.version.uuid()),
+                data_value(bytes(mapping.linearize())),
+                data_value(record.change.group0_schema_version.uuid()),
+                data_value(int64_t(record.segment))}));
+    }
+    return make_list_value(list, std::move(values));
+}
+
+std::vector<schema_changed_record> deserialize_schema_changes(const managed_bytes_view& blob) {
+    std::vector<schema_changed_record> ret;
+    const auto list = value_cast<list_type_impl::native_type>(schema_changes_type()->deserialize(blob));
+    ret.reserve(list.size());
+    for (const auto& element : list) {
+        const auto& fields = value_cast<tuple_type_impl::native_type>(element);
+        auto mapping = ser::as_input_stream(value_cast<bytes>(fields[1]));
+        ret.push_back(schema_changed_record{
+                .change = schema_changed{
+                        .version = table_schema_version(value_cast<utils::UUID>(fields[0])),
+                        .mapping = ser::deserialize(mapping, std::type_identity<column_mapping>()),
+                        .group0_schema_version = table_schema_version(value_cast<utils::UUID>(fields[2]))},
+                .segment = db::segment_id_type(value_cast<int64_t>(fields[3]))});
+    }
+    return ret;
+}
+
+// How many records at the front of `records` have no write left in a segment file.
+// `oldest_segment` is the oldest file a crash would replay. The version in effect is
+// never counted.
+size_t count_stale_schema_changes(const std::vector<schema_changed_record>& records,
+        db::segment_id_type oldest_segment) {
+    // The writes of records[i]'s version are in segments up to records[i + 1].segment.
+    size_t stale = 0;
+    while (stale + 1 < records.size() && records[stale + 1].segment < oldest_segment) {
+        ++stale;
+    }
+    return stale;
+}
+
 } // namespace
+
+void apply_schema_changed(std::vector<schema_changed_record>& records, schema_changed_record record) {
+    if (!records.empty() && records.back().change.version == record.change.version) {
+        return;
+    }
+    // Versions interleave while writes built before an ALTER TABLE are in flight, so a
+    // version announced again moves to the end, as the one in effect.
+    std::erase_if(records, [&] (const schema_changed_record& r) { return r.change.version == record.change.version; });
+    records.push_back(std::move(record));
+}
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
@@ -193,6 +261,7 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
     // to decide whether to bootstrap, raft::server reads it again as it starts.
     // The seeding below must stay idempotent.
     _snapshot_config = snap.config;
+    _persisted_schema_changes = std::move(row->schema_changes);
     _commit_index = std::max(_commit_index, snap.idx);
     _apply_index = std::max(_apply_index, snap.idx);
     rgslog.debug("loaded descriptor for group_id={}: idx={}, term={}", _group_id, snap.idx, snap.term);
@@ -230,6 +299,11 @@ void raft_groups_storage::note_applied(raft::index_t idx) {
     maybe_release();
 }
 
+void raft_groups_storage::note_schema_changed(raft::index_t idx, const schema_changed& change) {
+    // The record holding `idx` is in the queue until note_applied(idx) releases it.
+    _applied_schema_changes.push_back({idx, {.change = change, .segment = _raft_commitlog.newest_segment()}});
+}
+
 void raft_groups_storage::release_all() {
     _raft_commitlog.release_all();
 }
@@ -262,6 +336,20 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
     m.set_clustered_cell(ckey, "snapshot_idx", data_value(int64_t(record.max_index.value())), ts);
     m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(record.max_term().value())), ts);
     m.set_clustered_cell(ckey, "snapshot_config", data_value(serialize_config(_snapshot_config)), ts);
+    // The schema_changed entries at or below the new snapshot_idx join the list. Those
+    // above it are applied again after a restart, starting from the list's last version,
+    // so they wait for a later release.
+    bool announced = false;
+    for (; !_applied_schema_changes.empty() && _applied_schema_changes.front().idx <= record.max_index;
+            _applied_schema_changes.pop_front()) {
+        apply_schema_changed(_persisted_schema_changes, std::move(_applied_schema_changes.front().record));
+        announced = true;
+    }
+    const auto stale = count_stale_schema_changes(_persisted_schema_changes, _raft_commitlog.oldest_segment());
+    _persisted_schema_changes.erase(_persisted_schema_changes.begin(), _persisted_schema_changes.begin() + stale);
+    if (announced || stale > 0) {
+        m.set_clustered_cell(ckey, "schema_changes", serialize_schema_changes(_persisted_schema_changes), ts);
+    }
     m.partition().clustered_row(*schema, ckey).apply(row_marker(ts));
 
     // Read before the apply below, which empties record.ref.
@@ -277,7 +365,7 @@ future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_sto
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     static const auto load_cql = format(
             "SELECT snapshot_idx, snapshot_term, snapshot_config, "
-            "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
+            "truncated_at, last_truncate_request_id, truncate_index, schema_changes FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
     auto result = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id},
@@ -296,18 +384,25 @@ future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_sto
     ret.truncate.truncated_at = row.get_or<int64_t>("truncated_at", ret.truncate.truncated_at);
     ret.truncate.last_truncate_request_id = row.get_or<utils::UUID>("last_truncate_request_id", ret.truncate.last_truncate_request_id);
     ret.truncate.truncate_index = raft::index_t(row.get_or<int64_t>("truncate_index", ret.truncate.truncate_index.value()));
+    if (row.has("schema_changes")) {
+        ret.schema_changes = deserialize_schema_changes(row.get_view("schema_changes"));
+    }
     co_return ret;
 }
 
 future<> raft_groups_storage::store_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
-        raft::index_t idx, raft::term_t term, const raft::configuration& config) {
+        raft::index_t idx, raft::term_t term, const raft::configuration& config,
+        const std::vector<schema_changed_record>& schema_changes) {
     static const auto store_cql = format(
-            "INSERT INTO system.{} (shard, group_id, snapshot_idx, snapshot_term, snapshot_config) "
-            "VALUES (?, ?, ?, ?, ?) USING TIMESTAMP ?",
+            "INSERT INTO system.{} (shard, group_id, snapshot_idx, snapshot_term, snapshot_config, schema_changes) "
+            "VALUES (?, ?, ?, ?, ?, ?) USING TIMESTAMP ?",
             db::system_keyspace::RAFT_GROUPS);
     co_await qp.execute_internal(store_cql,
             {int16_t(shard), gid.id, int64_t(idx.value()), int64_t(term.value()),
-             data_value(serialize_config(config)), next_raft_groups_row_timestamp()},
+             data_value(serialize_config(config)),
+             // Null stands for an empty list.
+             schema_changes.empty() ? data_value::make_null(schema_changes_type()) : serialize_schema_changes(schema_changes),
+             next_raft_groups_row_timestamp()},
             cql3::query_processor::cache_internal::yes);
 }
 

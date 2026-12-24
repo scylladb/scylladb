@@ -10,9 +10,11 @@
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/on_internal_error.hh>
 #include "state_machine.hh"
+#include "cql3/query_processor.hh"
+#include "cql3/untyped_result_set.hh"
+#include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema_registry.hh"
 #include "serializer_impl.hh"
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
@@ -20,12 +22,12 @@
 #include "service/migration_manager.hh"
 #include "db/system_keyspace.hh"
 #include "utils/error_injection.hh"
-#include "schema/schema_registry.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
 #include "utils/latency.hh"
 #include "utils/exponential_backoff_retry.hh"
+#include "utils/UUID_gen.hh"
 
 using namespace std::chrono_literals;
 
@@ -65,6 +67,50 @@ class state_machine : public raft_state_machine {
 
     abort_source _as;
 
+    // The schema_changed the writes are applied under: the last one applied or, until one
+    // is, the last one the group's row lists.
+    std::optional<schema_changed> _announced;
+    // Whether wait_for_announced_schema() has returned for _announced.
+    bool _announced_reached = false;
+
+    future<> trigger_group0_barrier() {
+        ++_stats->schema_barrier_waits;
+        if (utils::get_local_injector().enter("disable_raft_drop_append_entries_for_specified_group")) {
+            utils::get_local_injector().disable("raft_drop_incoming_append_entries_for_specified_group");
+        }
+        logger.debug("apply(): waiting for the group0 barrier for tablet {}, group_id={}", _tablet, _group_id);
+        co_await wait_for_group0_barrier();
+    }
+
+    // Whether the table in memory is the one the schema tables hold.
+    future<bool> table_schema_is_persisted() {
+        static const auto version_cql = format("SELECT version FROM {}.{} WHERE keyspace_name = ? AND table_name = ?",
+                db::schema_tables::NAME, db::schema_tables::SCYLLA_TABLES);
+        const auto schema = _db.find_schema(_tablet.table);
+        const auto rows = co_await _sys_ks.query_processor().execute_internal(version_cql,
+                {schema->ks_name(), schema->cf_name()}, cql3::query_processor::cache_internal::yes);
+        // The table as it is now: it may have changed during the read.
+        co_return !rows->empty()
+                && rows->one().get_opt<utils::UUID>("version") == _db.find_schema(_tablet.table)->version().uuid();
+    }
+
+    // Returns once the writes under _announced may be applied: the node has durably reached
+    // the announced group0 schema version, and the table's schema is no older than the
+    // announced version. See "Schema versions in the log" in docs/dev/strong_consistency.md.
+    future<> wait_for_announced_schema() {
+        // The injection stands for a node that has not reached the announced group0 schema version.
+        if (!utils::get_local_injector().enter("sc_state_machine_return_empty_schema")
+                && group0_schema_version_reached(co_await db::schema_tables::get_group0_schema_version(_sys_ks), *_announced)) {
+            // The schema tables are no older than the announced version now, but the table in
+            // memory may lag them: a schema change writes the schema tables, and the group0
+            // schema version last (migration_manager::announce()), before it changes the table.
+            if (_db.find_schema(_tablet.table)->version() == _announced->version || co_await table_schema_is_persisted()) {
+                co_return;
+            }
+        }
+        co_await trigger_group0_barrier();
+    }
+
 public:
     state_machine(locator::global_tablet_id tablet,
         raft::group_id gid,
@@ -85,8 +131,8 @@ public:
     {
     }
 
-    // Report a batch as applied when it never will be, because its table or
-    // keyspace is gone. A record is released only once its last command applies,
+    // Report a batch as applied when it never will be, because its table is
+    // gone. A record is released only once its last command applies,
     // so without the report the record stays at the front of the queue for good.
     // Releases are front-first, so the whole queue freezes behind it and every segment
     // the group holds stays dirty. Safe: no memtable holds this batch's data.
@@ -122,16 +168,9 @@ public:
             co_await utils::get_local_injector().inject("strong_consistency_state_machine_wait_before_apply", utils::wait_for_message(20min));
             logger.trace("Tablet {}, raft group {}, applies {} entries, indexes {} to {}.",
                 _tablet, _group_id, command.size(), command.front()->idx, command.back()->idx);
-            // One store for the whole batch, so that commands written with the same
-            // schema version resolve their schema only once.
-            schema_store schemas(_db, _sys_ks, [this]() -> future<> {
-                ++_stats->schema_barrier_waits;
-                if (utils::get_local_injector().enter("disable_raft_drop_append_entries_for_specified_group")) {
-                    utils::get_local_injector().disable("raft_drop_incoming_append_entries_for_specified_group");
-                }
-                logger.debug("apply(): waiting for the group0 barrier for tablet {}, group_id={}", _tablet, _group_id);
-                co_await wait_for_group0_barrier();
-            });
+            if (!_announced) {
+                _announced = _persistence.persisted_schema_changed();
+            }
             // Apply the commands sequentially to preserve linearizability.
             // E.g., for writes A-B-C-D, a reader must observe
             // them in that order and never see A-C or A-D skipping intermediate values.
@@ -160,10 +199,44 @@ public:
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
+                if (auto* changed = std::get_if<schema_changed>(&cmd.change)) {
+                    // A new term announces the version in effect again, which changes nothing.
+                    if (!_announced || _announced->version != changed->version) {
+                        logger.debug("apply(): group {} switches to schema version {}", _group_id, changed->version);
+                        // Before note_applied(), whose release may persist the announcement.
+                        _persistence.note_schema_changed(command[i]->idx, *changed);
+                        _announced = std::move(*changed);
+                        _announced_reached = false;
+                    }
+                    _persistence.note_applied(command[i]->idx);
+                    continue;
+                }
                 auto& mut = std::get<write_mutation>(cmd.change).mutation;
-                auto schema = co_await schemas.resolve_and_upgrade(mut);
-                // Taken after the schema resolution, which may yield on the
-                // group0 barrier.
+                if (!_announced || _announced->version != mut.schema_version()) {
+                    // Throws if the table was dropped, which discards the batch, see the catch
+                    // arms below. A batch discarded that way may have held the schema_changed
+                    // of this write.
+                    (void)_db.find_schema(_tablet.table);
+                    const auto in_effect = _announced ? fmt::to_string(_announced->version) : "none";
+                    // Commitlog replay skips such a write under the same option.
+                    if (_db.get_config().strongly_consistent_tables_start_on_damaged_commitlog()) {
+                        logger.warn("tablet {}, group {}: skipping the write at index {}, of schema version {} while the "
+                            "schema_changed in effect announces {}, because "
+                            "strongly_consistent_tables_start_on_damaged_commitlog is set",
+                            _tablet, _group_id, command[i]->idx, mut.schema_version(), in_effect);
+                        _persistence.note_applied(command[i]->idx);
+                        continue;
+                    }
+                    on_internal_error(logger, fmt::format("tablet {}, group {}: the write at index {} has schema version {}, "
+                        "but the schema_changed in effect announces {}",
+                        _tablet, _group_id, command[i]->idx, mut.schema_version(), in_effect));
+                }
+                if (!_announced_reached) {
+                    co_await wait_for_announced_schema();
+                    _announced_reached = true;
+                }
+                auto schema = upgrade_to_table_schema(_db, *_announced, mut);
+                // Taken after the wait above, which may yield on the group0 barrier.
                 auto commitlog_pin = _persistence.pin_target_table_for_apply(command[i]->idx);
                 if (utils::get_local_injector().enter("strong_consistency_state_machine_abort_before_apply_in_memory")) {
                     throw std::runtime_error("strong_consistency_state_machine_abort_before_apply_in_memory");
@@ -190,24 +263,11 @@ public:
             // In this case, we should just ignore mutations without throwing an error.
             logger.log(log_level::warn, rate_limit, "apply(): table {} was already dropped, ignoring mutations", _tablet.table);
             note_batch_discarded(command);
-        } catch (replica::no_such_keyspace&) {
-            // Thrown when DROP KEYSPACE races with the raft applier fiber.
-            // The path: schema_store::resolve_and_upgrade() calls
-            // local_schema_registry().get_or_null(schema_version), which may
-            // trigger lazy unfreezing of a cached frozen_schema. Unfreezing
-            // re-parses column types via cql_type_parser::parse(), which
-            // consults db_user_types_storage::get(ks_name), which calls
-            // database::find_keyspace() — and that throws no_such_keyspace
-            // if the keyspace was concurrently dropped.
-            // Safe to ignore: the table's raft group is about to be destroyed
-            // by schedule_raft_group_deletion() anyway.
-            logger.log(log_level::warn, rate_limit, "apply(): keyspace for table {} was already dropped, ignoring mutations", _tablet.table);
-            note_batch_discarded(command);
         } catch (const abort_requested_exception& ex) {
-            // The exception can be thrown by schema_store::resolve_and_upgrade.
+            // The exception can be thrown by the group0 barrier.
             // It means that the Raft group is being removed.
             //
-            // No note_batch_discarded() here, unlike the two arms above. abort() is
+            // No note_batch_discarded() here, unlike the arm above. abort() is
             // called only while the group is torn down, and the teardown gives up the
             // whole queue (raft_commitlog::release_all(), or the destructor), so no
             // record is left waiting for the batch.
@@ -262,92 +322,27 @@ public:
         return make_ready_future<>();
     }
 
-    // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
+    // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers,
+    // schema_changes) stored in system.raft_groups
     future<> transfer_snapshot(raft::server_id from_id, raft::snapshot_descriptor snp) override {
         throw std::runtime_error("transfer_snapshot() not implemented");
     }
 };
 
-thread_local schema_store::column_mappings_cache schema_store::_column_mapping_cache(
-        std::numeric_limits<size_t>::max(), 1h, logger);
+bool group0_schema_version_reached(table_schema_version local, const schema_changed& announced) {
+    return utils::UUID_gen::micros_timestamp(local.uuid())
+            >= utils::UUID_gen::micros_timestamp(announced.group0_schema_version.uuid());
+}
 
-future<schema_store::schema_entry> schema_store::get_schema(table_id table, table_schema_version schema_version) {
-    if (utils::get_local_injector().enter("sc_state_machine_return_empty_schema")) {
-        co_return schema_entry{nullptr, nullptr};
-    }
-
-    auto schema = local_schema_registry().get_or_null(schema_version);
-    if (schema) {
-        co_return schema_entry{std::move(schema), nullptr};
-    }
-
+schema_ptr upgrade_to_table_schema(replica::database& db, const schema_changed& announced, frozen_mutation& m) {
     // `db.find_schema()` may throw `replica::no_such_column_family` if the table was already dropped.
-    schema = _db.find_schema(table);
-    // The column mapping may be already present in the cache from another call
-    auto cm_ptr = _column_mapping_cache.find(schema_version);
-    if (cm_ptr) {
-        co_return schema_entry{std::move(schema), std::move(cm_ptr)};
+    auto schema = db.find_schema(m.column_family_id());
+    if (schema->version() != announced.version) {
+        logger.trace("Upgrading writes of table {} from schema version {} to {}.",
+                m.column_family_id(), announced.version, schema->version());
+        m = freeze(m.unfreeze_upgrading(schema, announced.mapping));
     }
-
-    // We may not find the column mapping if the mutation schema is newer than the present schema.
-    // In this case, we should trigger the barrier to wait for the schema to be updated and then try again.
-    auto cm_opt = co_await db::schema_tables::get_column_mapping_if_exists(_sys_ks, table, schema_version);
-    if (!cm_opt) {
-        co_return schema_entry{nullptr, nullptr};
-    }
-
-    cm_ptr = co_await _column_mapping_cache.get_ptr(schema_version, [cm = std::move(*cm_opt)](auto schema_version) -> future<column_mapping> {
-        co_return std::move(cm);
-    });
-    co_return schema_entry{std::move(schema), std::move(cm_ptr)};
-}
-
-schema_store::schema_store(replica::database& db, db::system_keyspace& sys_ks, std::function<future<>()> barrier_trigger)
-    : _db(db)
-    , _sys_ks(sys_ks)
-    , _barrier_trigger(std::move(barrier_trigger))
-{
-}
-
-future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
-    const auto schema_version = m.schema_version();
-
-    auto it = _schema_mappings.find(schema_version);
-    if (it == _schema_mappings.end()) {
-        const auto table = m.column_family_id();
-        auto [schema, cm_ptr] = co_await get_schema(table, schema_version);
-        if (!schema) {
-            if (const auto trigger = std::exchange(_barrier_trigger, nullptr)) {
-                logger.debug("Table {} has no local schema version {}, running a group0 read barrier.",
-                    table, schema_version);
-                co_await trigger();
-                std::tie(schema, cm_ptr) = co_await get_schema(table, schema_version);
-                if (schema) {
-                    logger.debug("Table {} has schema version {} after the group0 read barrier.", table, schema_version);
-                }
-            }
-        }
-        if (!schema) {
-            // Old schema are TTLed after 10 days (see comment in `schema_applier::finalize_tables_and_views()`),
-            // so this error theoretically may be triggered if a node is stuck longer than this.
-            // But in practice we should do a snapshot much earlier, that's why `on_internal_error()` here.
-            // And if the table or keyspace was already dropped, `no_such_column_family`
-            // or `no_such_keyspace` will be thrown earlier.
-            on_internal_error(logger, fmt::format("couldn't find schema for table {} and mutation schema version {}",
-                    table, schema_version));
-        }
-        if (cm_ptr) {
-            logger.trace("Upgrading mutations of table {} from schema version {} to {}.",
-                table, schema_version, schema->version());
-        }
-        it = _schema_mappings.insert({schema_version, {std::move(schema), cm_ptr}}).first;
-    }
-
-    const auto& [schema, cm_ptr] = it->second;
-    if (cm_ptr) {
-        m = freeze(m.unfreeze_upgrading(schema, *cm_ptr));
-    }
-    co_return schema;
+    return schema;
 }
 
 std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,

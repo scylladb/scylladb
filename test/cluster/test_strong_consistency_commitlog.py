@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-from test.cluster.test_strong_consistency import wait_for_leader
+from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, get_table_raft_group_id, wait_for_leader
 from test.cluster.util import new_test_keyspace, reconnect_driver
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
@@ -885,3 +885,61 @@ async def test_fragmented_raft_batch_survives_crash(manager: ScyllaClusterManage
         cql = manager.get_cql()
         got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = 0")
         assert len(got) == 1 and got[0].c == value, "the row did not survive the crash"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restart_with_committed_entries_in_an_unknown_schema_version(manager: ScyllaClusterManager):
+    """A replica restarts holding committed entries in a schema version that group0
+    has not delivered to it yet (SCYLLADB-5027).
+
+    A tablet's raft group and group0 are independent, so a replica persists and commits
+    the group's entries whatever schema version they carry. Replay runs before group0
+    starts, so nothing can fetch the version then: replay leaves the entries to the
+    state machine, which applies them after startup.
+
+    The third node runs avoid_being_raft_leader, so it follows both group0 and the
+    table's group, and drops group0 append entries, so an ALTER TABLE reaches only the
+    other two nodes. Writes through one of those reach the third node as committed
+    entries in the new version, and its applier waits in the group0 barrier. The node
+    is then restarted gracefully and must come back and serve the rows.
+    """
+    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
+    follower = await manager.server_add(config={'error_injections_at_startup': ['avoid_being_raft_leader']},
+                                        cmdline=DEFAULT_CMDLINE, property_file={'dc': 'my_dc', 'rack': 'rack3'})
+    servers.append(follower)
+    cql, hosts = await manager.get_ready_cql(servers)
+    follower_host_id = await manager.get_host_id(follower.server_id)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', "
+                                 "'replication_factor': 3} AND tablets = {'initial': 1} "
+                                 "AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+        group_id = await get_table_raft_group_id(manager, ks, 'test')
+        assert await wait_for_leader(manager, servers[0], group_id) != follower_host_id
+
+        group0_id = (await cql.run_async("SELECT value FROM system.scylla_local WHERE key = 'raft_group0_id'"))[0].value
+        await manager.api.enable_injection(follower.ip_addr, "raft_drop_incoming_append_entries_for_specified_group",
+                                           one_shot=False, parameters={'value': group0_id})
+        # The follower never gets the new version: the driver's schema agreement wait
+        # times out and the ALTER returns anyway.
+        await cql.run_async(f"ALTER TABLE {ks}.test ADD v int", host=hosts[0])
+
+        log = await manager.server_open_log(follower.server_id)
+        mark = await log.mark()
+        # The follower learns each commit index from the next append, so all but the
+        # last entry are committed in its batch headers.
+        rows = 5
+        for pk in range(rows):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, c, v) VALUES ({pk}, {pk * 10}, {pk})", host=hosts[0])
+        await log.wait_for(r"apply\(\): waiting for the group0 barrier for tablet", from_mark=mark, timeout=60)
+
+        mark = await log.mark()
+        await manager.server_stop_gracefully(follower.server_id)
+        await manager.server_start(follower.server_id)
+        await log.wait_for("writes in schema version .*, which this node has not reached",
+                           from_mark=mark, timeout=60)
+        cql, hosts = await manager.get_ready_cql(servers)
+        for pk in range(rows):
+            got = await cql.run_async(f"SELECT c, v FROM {ks}.test WHERE pk = {pk}", host=hosts[2])
+            assert len(got) == 1 and (got[0].c, got[0].v) == (pk * 10, pk), f"pk={pk} did not survive the restart"

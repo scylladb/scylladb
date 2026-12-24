@@ -138,6 +138,14 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
         // The last timestamp used for mutations in this term.
         api::timestamp_type last_timestamp;
+
+        // The schema version of the last schema_changed started in this term, and that
+        // entry's way to the log. Only writes of this version are appended, and only once
+        // the entry is committed: an earlier write would land behind a schema_changed that
+        // is on its way, or behind none if it fails. A new term starts with none, so the
+        // leader announces again before its first write.
+        std::optional<table_schema_version> announced_schema;
+        shared_future<> schema_announcement = make_ready_future<>();
     };
 
     // A group can be deleted and started again while its entry exists (the
@@ -433,6 +441,9 @@ public:
     future<> wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout);
 
     tablet_group_leader_cache& leader_cache() { return _leader_cache; }
+
+    // This node's group0 schema version, which the leader puts in a schema_changed.
+    future<table_schema_version> group0_schema_version();
 };
 
 /// A temporary, RAII-style handle to an active Raft group server instance,
@@ -475,6 +486,23 @@ public:
     };
     using begin_mutate_result = std::variant<timestamp_with_term, raft::not_a_leader, need_wait_for_leader>;
     begin_mutate_result begin_mutate(abort_source&);
+
+    // A write of `version` may be appended only if the last schema announcement of the term
+    // announced `version` and is committed. Otherwise the caller starts one with
+    // announce_schema(), unless one is running, waits for it and calls begin_mutate() again.
+    // All four may be called only right after begin_mutate() returned a timestamp, with no
+    // suspension in between, since they act on the current term's leader_info.
+    bool schema_announcement_running() const {
+        return !_state.leader_info->schema_announcement.available();
+    }
+    bool schema_announced(table_schema_version version) const {
+        const auto& info = *_state.leader_info;
+        return info.announced_schema == version && info.schema_announcement.available() && !info.schema_announcement.failed();
+    }
+    // Appends `cmd`, the schema_changed of `version`. The caller waits for it right away.
+    void announce_schema(table_schema_version version, raft::command cmd);
+    // Resolves when the last announcement started ends, with its failure if it failed.
+    future<> wait_for_schema_announcement(abort_source&);
 
     // Possible results:
     //   ok - this node is the leader, proceed with read_barrier() locally

@@ -27,6 +27,7 @@
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
+#include "db/schema_tables.hh"
 #include "service/topology_state_machine.hh"
 #include "serializer_impl.hh"
 #include "idl/strong_consistency/state_machine.dist.hh"
@@ -217,6 +218,28 @@ auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
     const auto new_ts = std::max(leader_clock_now(), _state.leader_info->last_timestamp + 1);
     _state.leader_info->last_timestamp = new_ts;
     return timestamp_with_term{new_ts, term};
+}
+
+future<table_schema_version> groups_manager::group0_schema_version() {
+    return db::schema_tables::get_group0_schema_version(_sys_ks);
+}
+
+void raft_server::announce_schema(table_schema_version version, raft::command cmd) {
+    auto& info = *_state.leader_info;
+    // None if what follows throws, since the entry may be in the log by then.
+    info.announced_schema.reset();
+    // No abort source: other requests wait for it too. The wait ends when the entry is
+    // committed, the term ends or the server stops.
+    // Test-only: the entry does not reach the log while the term goes on, as when it is
+    // added during a leadership transfer that is later cancelled.
+    info.schema_announcement = utils::get_local_injector().enter("sc_schema_announcement_not_appended")
+            ? make_exception_future<>(raft::not_a_leader{raft::server_id{}})
+            : _state.server->add_entry(std::move(cmd), raft::wait_type::committed, nullptr);
+    info.announced_schema = version;
+}
+
+future<> raft_server::wait_for_schema_announcement(abort_source& as) {
+    return _state.leader_info->schema_announcement.get_future(as);
 }
 
 auto raft_server::begin_read(abort_source& as) -> begin_read_result {
@@ -514,6 +537,9 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         logger.debug("schedule_raft_group_deletion(): group id {}: gate closed", id);
 
         co_await std::move(state.leader_info_updater);
+        // A restarted group may reach the same term again, and would then take the old
+        // server's leader_info, with the schema it announced, for its own.
+        state.leader_info = std::nullopt;
 
         if (state.metrics) {
             state.metrics->remove_server(*state.server);

@@ -56,6 +56,17 @@ struct truncate_record {
     raft::index_t truncate_index = raft::index_t(0);
 };
 
+// A schema_changed as the group's row lists it; see make_tablet_raft_groups_schema().
+struct schema_changed_record {
+    schema_changed change;
+    // The writes of the version listed before this one are in this segment or older
+    // ones: it was the group's newest segment when this version was last announced.
+    db::segment_id_type segment{0};
+};
+
+// Makes `record`'s version the one in effect in `records`. A no-op if it already is.
+void apply_schema_changed(std::vector<schema_changed_record>& records, schema_changed_record record);
+
 // The write timestamp for a cell or a tombstone of a system.raft_groups row.
 //
 // A group's row is written by the one shard that hosts the group: by CQL (bootstrap,
@@ -101,6 +112,15 @@ class raft_groups_storage : public raft::persistence {
     // The configuration the last release persisted, so that a record carrying
     // no configuration of its own re-persists it.
     raft::configuration _snapshot_config;
+    // The schema_changes list as the row holds it.
+    std::vector<schema_changed_record> _persisted_schema_changes;
+    // The applied schema_changed entries, ascending by index, that no release has
+    // written to the row yet.
+    struct applied_schema_changed {
+        raft::index_t idx;
+        schema_changed_record record;
+    };
+    std::deque<applied_schema_changed> _applied_schema_changes;
 
 public:
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
@@ -143,6 +163,20 @@ public:
     // May release records, so call it after the apply.
     void note_applied(raft::index_t idx);
 
+    // Tell the storage that the schema_changed at `idx` has been applied. Call it before
+    // note_applied(idx), so that the release of the record holding `idx` adds it to the
+    // row's list.
+    void note_schema_changed(raft::index_t idx, const schema_changed& change);
+
+    // The last schema_changed of the row's list, which is the one in effect at
+    // snapshot_idx, or nullopt if the list is empty. Raft loads the row before it applies.
+    std::optional<schema_changed> persisted_schema_changed() const {
+        if (_persisted_schema_changes.empty()) {
+            return std::nullopt;
+        }
+        return _persisted_schema_changes.back().change;
+    }
+
     // Give up every segment reference this group holds, for a group being destroyed
     // deliberately; see raft_commitlog::release_all().
     void release_all();
@@ -170,6 +204,7 @@ public:
         raft::term_t term{0};
         raft::configuration config;
         truncate_record truncate;
+        std::vector<schema_changed_record> schema_changes;
     };
 
     // The statics below read and write a group's row without a raft_groups_storage,
@@ -206,7 +241,8 @@ public:
     // Persist a descriptor by CQL: the initial one at bootstrap(), and the one commitlog
     // replay recovers, which replay writes only above the row's index.
     static future<> store_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
-        raft::index_t idx, raft::term_t term, const raft::configuration& config);
+        raft::index_t idx, raft::term_t term, const raft::configuration& config,
+        const std::vector<schema_changed_record>& schema_changes = {});
     // The last truncate applied by the group `gid` hosted on `shard`, a default record if none.
     // Static like load_descriptor(), so that the commitlog replay can read it without a
     // raft_groups_storage instance.
