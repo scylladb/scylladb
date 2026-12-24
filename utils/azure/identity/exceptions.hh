@@ -40,7 +40,7 @@ public:
         , _code("")
     {}
     creds_auth_error(const http::reply::status_type& status, std::string_view code, std::string_view desc)
-        : auth_error(fmt::format("{}: {}", code, desc))
+        : auth_error(fmt::format("{} ({}): {}", status, code, desc))
         , _status(status)
         , _code(code)
     {}
