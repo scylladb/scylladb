@@ -147,6 +147,10 @@ WRITE_MAY_HAVE_APPLIED = (
 # cheaper than an extra branch for the checker to explore.
 READ_SAFE_TO_DROP = (ReadTimeout, ReadFailure, OperationTimedOut)
 
+# What the coordinator says when the node serving a read fails to read the data (SCYLLADB-6020).
+# That is an error inside the node, not a missing replica.
+READ_FAILED_WHERE_SERVED = "Strongly consistent read from"
+
 
 def strict(exc: BaseException, ctx: FailureContext) -> Optional[Outcome]:
     """Tolerate nothing: any exception fails the test."""
@@ -202,6 +206,8 @@ def tolerate_unavailability(
     OperationTimedOut (write)   unknown    no response at all
     ReadTimeout / ReadFailure   fail       a read changes no state
     OperationTimedOut (read)    fail       same
+    ReadFailure on the node     rejected   an error inside the node, not a
+      serving the read                     missing replica
     ==========================  =========  ===============================
 
     Every ``unknown`` write costs the checker a branch (its register model is
@@ -214,7 +220,7 @@ def tolerate_unavailability(
     if ctx.is_write:
         if isinstance(exc, WRITE_MAY_HAVE_APPLIED):
             return Outcome.UNKNOWN
-    elif isinstance(exc, READ_SAFE_TO_DROP):
+    elif isinstance(exc, READ_SAFE_TO_DROP) and READ_FAILED_WHERE_SERVED not in str(exc):
         return Outcome.FAIL
     return None
 

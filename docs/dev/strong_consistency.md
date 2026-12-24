@@ -966,9 +966,14 @@ The application can retry a write that is safe to apply twice. A plain
 overwrite is safe to apply twice only if nothing, not even the same client,
 later overwrites or deletes what it wrote.
 
-Timeouts and write failures report the consistency level of the original
-request, so a retry policy that retries at the reported level keeps it. Do
-not use a retry policy that lowers the consistency level.
+If the node serving a strongly consistent read fails to read the data, for
+example because the result is too large, the error is a read failure. An
+unexpected error before that, for example in the Raft read barrier, is a
+server error.
+
+Timeouts and failures report the consistency level of the original request,
+so a retry policy that retries at the reported level keeps it. Do not use a
+retry policy that lowers the consistency level.
 
 Timeouts, failures and Unavailable errors give the number of replicas the
 request requires: a majority of the tablet's Raft voters for a write or a
