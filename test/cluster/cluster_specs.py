@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from test.pylib.scylla_cluster import ScyllaCluster
 
 # use_cluster is here for a test to import it along with its ClusterSpec.
-__all__ = ["EmptyCluster", "RepairNodes", "ThreeNodes", "ThreeRacks", "use_cluster"]
+__all__ = ["EmptyCluster", "RepairNodes", "SharedThreeRacks", "ThreeNodes", "ThreeRacks", "use_cluster"]
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +288,11 @@ class ThreeRacks(EmptyCluster):
 
     async def setup(self, cluster: ScyllaCluster) -> None:
         await cluster.servers_add(3, auto_rack_dc="dc1")
+
+
+class SharedThreeRacks(ThreeRacks):
+    """ThreeRacks for tests of any file that leave no trace on it."""
+    scope = "session"
 
 
 class RepairNodes(EmptyCluster):

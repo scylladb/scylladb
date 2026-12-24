@@ -8,10 +8,10 @@ import time
 import pytest
 from cassandra.protocol import InvalidRequest, ReadFailure                         # type: ignore
 from cassandra.query import SimpleStatement                                        # type: ignore
-from test.cluster.cluster_specs import ThreeRacks, use_cluster
+from test.cluster.cluster_specs import SharedThreeRacks, use_cluster
 from test.cluster.util import wait_for_token_ring_and_group0_consistency
 
-pytestmark = use_cluster(ThreeRacks)
+pytestmark = use_cluster(SharedThreeRacks)
 
 
 # Simple test of schema helper

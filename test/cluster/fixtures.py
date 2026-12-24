@@ -23,7 +23,7 @@ from cassandra.cluster import Session
 from test import MODES_TIMEOUT_FACTOR
 from test.cluster.util import FeatureConfig
 from test.pylib.async_cql import run_async
-from test.pylib.cluster_plugin import LIVE_CLUSTER_KEY, ClusterFactory, TeardownCallback, cluster_for
+from test.pylib.cluster_plugin import LIVE_CLUSTER_KEY, ClusterFactory, TeardownCallback, cluster_for, spec_of
 from test.pylib.encryption_provider import KeyProvider, make_key_provider_factory
 from test.pylib.object_storage import Storage, StorageFactory, StorageKind, create_gs_server, create_s3_server, format_tuples
 from test.pylib.random_tables import RandomTables
@@ -136,16 +136,20 @@ async def gs_storage(object_storage_factory: StorageFactory) -> Storage:
 
 
 # "random_tables" fixture: Creates and returns a temporary RandomTables object
-# used in tests to make schema changes.  Nothing is dropped afterwards: the
-# cluster lives only as long as the test.
+# used in tests to make schema changes.  Its keyspace is dropped afterwards if
+# the cluster serves other tests too.
 @pytest.fixture(scope="function")
 async def random_tables(request, manager):
     rf_marker = request.node.get_closest_marker("replication_factor")
     replication_factor = rf_marker.args[0] if rf_marker is not None else 3  # Default 3
     enable_tablets = request.node.get_closest_marker("enable_tablets")
     enable_tablets = enable_tablets.args[0] if enable_tablets is not None else None
-    yield RandomTables(request.node.name, manager, unique_name(),
-                       replication_factor, None, enable_tablets)
+    tables = RandomTables(request.node.name, manager, unique_name(),
+                          replication_factor, None, enable_tablets)
+    yield tables
+    call_report = request.node.stash[PHASE_REPORT_KEY].get("call")
+    if spec_of(request.node).scope != "function" and call_report is not None and call_report.passed:
+        tables.drop_all()
 
 
 @pytest.fixture(scope="function")
