@@ -5,6 +5,7 @@
 #
 import os
 import resource
+import signal
 
 import pytest
 
@@ -136,6 +137,40 @@ def test_kernel_check(scripts, monkeypatch, distro, iotune_rc, capsys):
     ]
     assert not os.path.exists('/var/tmp/mnt') and not os.path.exists('/var/tmp/kernel-check.img')
     assert ('supported kernel' in capsys.readouterr().out) == (iotune_rc == 0)
+
+
+def test_kernel_check_iotune_abort(scripts, monkeypatch, capsys):
+    """ScyllaDB #15692: an iotune abort is not a filesystem qualification result."""
+    monkeypatch.setattr('shutil.which', lambda _: '/usr/sbin/mkfs.xfs')
+    scripts.file('/var/tmp/kernel-check.img')
+    scripts.cmd.set('iotune --fs-check', returncode=-signal.SIGABRT)
+
+    assert scripts.run('scylla_kernel_check') == 128 + signal.SIGABRT
+    output = capsys.readouterr()
+    assert 'iotune was terminated by signal' in output.err
+    assert 'available memory' in output.err
+    assert 'upgrade to a newer kernel' not in output.out
+    assert 'umount /var/tmp/mnt' in scripts.cmd
+    assert not os.path.exists('/var/tmp/mnt') and not os.path.exists('/var/tmp/kernel-check.img')
+
+
+def test_kernel_check_iotune_launch_failure(scripts, monkeypatch, capsys):
+    """A failed iotune launch is reported and the temporary filesystem is cleaned up."""
+    monkeypatch.setattr('shutil.which', lambda _: '/usr/sbin/mkfs.xfs')
+    scripts.file('/var/tmp/kernel-check.img')
+
+    def run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and cmd[0] == 'iotune':
+            raise FileNotFoundError('iotune')
+        return scripts.cmd.run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr('subprocess.run', run)
+    assert scripts.run('scylla_kernel_check') == 1
+    output = capsys.readouterr()
+    assert 'Could not run iotune' in output.err
+    assert 'upgrade to a newer kernel' not in output.out
+    assert 'umount /var/tmp/mnt' in scripts.cmd
+    assert not os.path.exists('/var/tmp/mnt') and not os.path.exists('/var/tmp/kernel-check.img')
 
 
 @pytest.mark.parametrize('status', ['enabled', 'disabled'])

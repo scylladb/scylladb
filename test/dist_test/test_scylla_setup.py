@@ -4,7 +4,6 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 import stat
-import subprocess
 
 import pytest
 
@@ -291,9 +290,11 @@ def test_interactive_choose_nic(scripts, monkeypatch, nics, expected):
         assert choose() == expected
 
 
-def test_interactive_setup_script_failure(root, monkeypatch):
-    """In interactive mode a failing step raises with the command that failed."""
-    root.cmd.set('scylla_kernel_check', returncode=1)
+@pytest.mark.parametrize('check_status', [1, 134])
+def test_interactive_kernel_check_failure(root, monkeypatch, capsys, check_status):
+    """ScyllaDB #15692: stop setup and leave the kernel check diagnostic visible."""
+    root.cmd.set('scylla_kernel_check', returncode=check_status)
     answer(monkeypatch, 'y')
-    with pytest.raises(subprocess.CalledProcessError, match='scylla_kernel_check'):
-        root.run('scylla_setup')
+    assert root.run('scylla_setup') == check_status
+    assert 'Kernel check failed. See the output above.' in capsys.readouterr().err
+    assert setup_calls(root) == ['scylla_kernel_check']
