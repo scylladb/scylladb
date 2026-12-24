@@ -20,6 +20,7 @@ tablets:
   - cluster/test_group0_replay_tablets.py
   - cluster/test_intranode_migration_restart.py
   - cluster/test_preferred_rack_leaders.py
+  - cluster/test_quiesce_topology.py
   - cluster/test_resurrection.py
   - cluster/test_scale.py
   - cluster/test_size_based_load_balancing.py
@@ -50,6 +51,7 @@ raft:
   - cluster/test_different_group0_ids.py
   - cluster/test_ensure_committed_by_group0.py
   - cluster/test_error_becoming_voter.py
+  - cluster/test_failure_after_group0_server_registration.py
   - cluster/test_group0_*
   - cluster/test_raft_*
   - raft/*
@@ -266,6 +268,7 @@ storage:
   - cluster/test_bti_index.py
   - cluster/test_commitlog*
   - cluster/test_compaction_*
+  - cluster/test_data_resurrection_after_cleanup.py
   - cluster/test_data_resurrection_in_memtable.py
   - cluster/test_encryption.py
   - cluster/test_logstor*
@@ -312,6 +315,7 @@ schema:
   - boost/lock_tables_metadata_test.cc
   - boost/schema_*
   - cluster/dtest/schema_management_test.py
+  - cluster/test_change_replication_factor_1_to_0.py
   - cluster/test_concurrent_schema.py
   - cluster/test_create_table_during_node_shutdown.py
   - cluster/test_flush_during_table_creation.py
@@ -320,6 +324,7 @@ schema:
   - cluster/test_random_tables.py
   - cluster/test_schema_*
   - cluster/test_table_*
+  - cluster/test_topology_schema.py
   - cluster/test_truncate_*
   - cqlpy/cassandra_tests/schema/*
 
