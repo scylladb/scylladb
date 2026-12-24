@@ -1368,8 +1368,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_config_update_keeps_the_client, local
         .credentials_file = "none",
     });
 
-    seastar::semaphore memory{16 * 1024 * 1024};
-    auto client = sstables::make_object_storage_client(ep, memory, [] {
+    auto client = sstables::make_object_storage_client(ep, [] {
         return seastar::shared_ptr<sstables::object_storage_client>{};
     });
 

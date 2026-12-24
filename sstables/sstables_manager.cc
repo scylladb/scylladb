@@ -310,7 +310,7 @@ shared_ptr<sstables::object_storage_client> storage_manager::get_address_client(
     }
     auto& ac = found->second;
     if (ac.client == nullptr) {
-        ac.client = make_object_storage_client(ac.cfg, _object_storage_clients_memory, [&ct = container(), address] {
+        ac.client = make_object_storage_client(ac.cfg, [&ct = container(), address] {
             return ct.local().get_address_client(address);
         }, _group_connections);
     }

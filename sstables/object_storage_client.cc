@@ -219,13 +219,13 @@ static std::optional<gcp::google_credentials> make_gcs_credentials(const db::obj
         ;
 }
 
-static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage_endpoint_param& ep, semaphore& memory) {
+static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage_endpoint_param& ep) {
     auto& epc = ep.get_gs_storage();
     auto host = epc.endpoint.empty() || epc.endpoint == "default"
         ? gcp::storage::client::DEFAULT_ENDPOINT
         : epc.endpoint
         ;
-    return seastar::make_shared<gcp::storage::client>(host, make_gcs_credentials(ep), memory);
+    return seastar::make_shared<gcp::storage::client>(host, make_gcs_credentials(ep));
 }
 
 class gs_client_wrapper : public sstables::object_storage_client {
@@ -239,8 +239,8 @@ class gs_client_wrapper : public sstables::object_storage_client {
     utils::object_storage_metrics_labels _metrics_labels;
     object_storage_byte_metrics _byte_metrics;
 public:
-    gs_client_wrapper(const db::object_storage_endpoint_param& ep, semaphore& memory, shard_client_factory cf)
-        : _client(make_gcs_client(ep, memory))
+    gs_client_wrapper(const db::object_storage_endpoint_param& ep, shard_client_factory cf)
+        : _client(make_gcs_client(ep))
         , _shard_client([cf = std::move(cf), endpoint = ep.key()] {
             auto lc = cf();
             if (!lc) {
@@ -487,12 +487,12 @@ public:
     }
 };
 
-shared_ptr<object_storage_client> sstables::make_object_storage_client(const db::object_storage_endpoint_param& ep, semaphore& memory, shard_client_factory cf, s3::group_connections connections) {
+shared_ptr<object_storage_client> sstables::make_object_storage_client(const db::object_storage_endpoint_param& ep, shard_client_factory cf, s3::group_connections connections) {
     if (ep.is_s3_storage()) {
         return seastar::make_shared<s3_client_wrapper>(ep, std::move(cf), std::move(connections));
     }
     if (ep.is_gs_storage()) {
-        return seastar::make_shared<gs_client_wrapper>(ep, memory, std::move(cf));
+        return seastar::make_shared<gs_client_wrapper>(ep, std::move(cf));
     }
     throw std::invalid_argument(fmt::format("Not implemented: {}", ep));
 }

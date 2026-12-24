@@ -401,7 +401,6 @@ static void test_two_clients_of_one_endpoint_report_metrics(make_endpoint_fn mak
     auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
 
     auto ep = make_endpoint("", server.port());
-    semaphore memory(16 << 20);
     std::vector<shared_ptr<sstables::object_storage_client>> clients;
     auto close_clients = defer([&] () noexcept {
         for (auto& c : clients) {
@@ -409,7 +408,7 @@ static void test_two_clients_of_one_endpoint_report_metrics(make_endpoint_fn mak
         }
     });
     for (int i = 0; i < 2; ++i) {
-        clients.push_back(sstables::make_object_storage_client(ep, memory, [] { return shared_ptr<sstables::object_storage_client>(); }));
+        clients.push_back(sstables::make_object_storage_client(ep, [] { return shared_ptr<sstables::object_storage_client>(); }));
     }
     // The S3 client registers the http metrics of a pool when the pool serves its
     // first request.
@@ -566,8 +565,7 @@ SEASTAR_THREAD_TEST_CASE(test_gs_upload_aborted_while_waiting_for_its_turn) {
 SEASTAR_THREAD_TEST_CASE(test_gs_put_object_aborted_while_waiting_for_its_turn) {
     holding_gcs_server server("PUT");
     auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
-    semaphore memory(16 << 20);
-    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()), memory,
+    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()),
             [] { return shared_ptr<sstables::object_storage_client>(); });
     auto close_client = defer([&] () noexcept { client->close().get(); });
 
@@ -594,6 +592,44 @@ SEASTAR_THREAD_TEST_CASE(test_gs_put_object_aborted_while_waiting_for_its_turn) 
     }
 }
 
+// SCYLLADB-3973: past the limit of buffered downloads a source reads less at a time,
+// but it never waits for the others.
+SEASTAR_THREAD_TEST_CASE(test_gs_buffered_downloads_are_limited) {
+    holding_gcs_server server;
+    auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
+    gcs_client client(server.url(), std::nullopt);
+    auto close_client = defer([&] () noexcept { client.close().get(); });
+
+    auto read_rest = [] (seekable_data_source& source) {
+        size_t size = 0;
+        while (auto buf = source.get(holding_gcs_server::object_size).get()) {
+            size += buf.size();
+        }
+        return size;
+    };
+
+    std::vector<seekable_data_source> sources;
+    for (size_t i = 0; i < gcs_client::max_buffered_downloads_in_flight; ++i) {
+        sources.push_back(client.create_download_source("bucket", "object"));
+        // Leaves the rest of the object in the source's buffers.
+        BOOST_REQUIRE_LT(sources.back().get(server.object_size).get().size(), server.object_size);
+        BOOST_REQUIRE_EQUAL(server.read_sizes.back(), server.object_size);
+    }
+
+    auto extra = client.create_download_source("bucket", "object");
+    server.read_sizes.clear();
+    BOOST_REQUIRE_EQUAL(read_rest(extra), server.object_size);
+    BOOST_REQUIRE_EQUAL(server.read_sizes.size(), server.object_size / min_gcs_chunk);
+    BOOST_REQUIRE(std::ranges::all_of(server.read_sizes, [] (size_t size) { return size == min_gcs_chunk; }));
+
+    // A source which has drained its buffers makes room for another one.
+    read_rest(sources.front());
+    auto next = client.create_download_source("bucket", "object");
+    server.read_sizes.clear();
+    BOOST_REQUIRE_EQUAL(read_rest(next), server.object_size);
+    BOOST_REQUIRE_EQUAL(server.read_sizes.front(), server.object_size);
+}
+
 // SCYLLADB-3973: upload_file() limits the pieces it reads into memory at a time.
 SEASTAR_THREAD_TEST_CASE(test_gs_upload_file_pieces_are_limited) {
     constexpr size_t piece_size = 8_MiB;
@@ -610,8 +646,7 @@ SEASTAR_THREAD_TEST_CASE(test_gs_upload_file_pieces_are_limited) {
     // Holds the requests which start an upload, before any data is sent.
     holding_gcs_server server("POST");
     auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
-    semaphore memory(16 << 20);
-    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()), memory,
+    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()),
             [] { return shared_ptr<sstables::object_storage_client>(); });
     auto close_client = defer([&] () noexcept { client->close().get(); });
 

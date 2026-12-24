@@ -17,7 +17,6 @@
 #include <seastar/core/file.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/iostream.hh>
-#include <seastar/core/semaphore.hh>
 #include <seastar/net/tls.hh>
 
 #include "utils/rjson.hh"
@@ -84,9 +83,11 @@ namespace utils::gcp::storage {
         shared_ptr<impl> _impl;
     public:
         static const std::string DEFAULT_ENDPOINT;
-        // Uploads are buffered in chunks of 8 MiB, so 160 MiB, which is what s3::client
-        // allows for them (32 * 5 MiB), is 160 / 8 = 20 chunks.
+
+        // Uploads and downloads are buffered in chunks of 8 MiB, so 160 MiB, which is what
+        // s3::client allows for each of them (32 * 5 MiB), is 160 / 8 = 20 chunks.
         static constexpr size_t max_upload_chunks_in_flight = 20;
+        static constexpr size_t max_buffered_downloads_in_flight = 20;
 
         /// Factory for obtaining a shard-local client (used for cross-shard dup)
         using shard_client_factory = std::function<shared_ptr<client>()>;
@@ -100,12 +101,6 @@ namespace utils::gcp::storage {
          * using system trust iff endpoint is a https url)
          */
         client(std::string_view endpoint, std::optional<google_credentials> credentials, shared_ptr<seastar::tls::certificate_credentials> certs={});
-
-        /**
-         * Same as above, but with an additional memory limiting semaphore which will be shared across all up/download source/sinks to
-         * limit buffer memory usage.
-         */
-        client(std::string_view endpoint, std::optional<google_credentials> credentials, seastar::semaphore& memory_limit, shared_ptr<seastar::tls::certificate_credentials> certs={});
 
         ~client();
 
