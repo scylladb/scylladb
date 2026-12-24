@@ -2392,9 +2392,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             if (error.empty()) {
                 const bool has_tables = !ks.metadata()->cf_meta_data().empty();
                 try {
-                cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{completion.saved_ks_props.begin(), completion.saved_ks_props.end()}};
-                new_ks_props.validate(_db.features());
-                auto new_ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *get_token_metadata_ptr(), _db.features(), _db.get_config());
+                    cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{completion.saved_ks_props.begin(), completion.saved_ks_props.end()}};
+                    new_ks_props.validate(_db.features());
+                    auto new_ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *get_token_metadata_ptr(), _db.features(), _db.get_config());
                     _db.validate_keyspace_update(*new_ks_md);
                     if (!has_tables) {
                         // No replicas keep the nodes of a new rack in the cluster. Reject a rack whose last node is leaving.
@@ -2414,12 +2414,12 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     rtlogger.error("Couldn't complete the RF change of keyspace {}: {}", completion.ks_name, error);
                 }
             }
-                ks_md->clear_next_strategy_options();
+            ks_md->clear_next_strategy_options();
 
-                auto schema_muts = prepare_keyspace_update_announcement(_db, ks_md, guard.write_timestamp());
-                for (auto& m: schema_muts) {
-                    out.add_small(std::move(m));
-                }
+            auto schema_muts = prepare_keyspace_update_announcement(_db, ks_md, guard.write_timestamp());
+            for (auto& m: schema_muts) {
+                out.add_small(std::move(m));
+            }
         }
 
         out.emplace_back(topology_mutation_builder(guard.write_timestamp())
