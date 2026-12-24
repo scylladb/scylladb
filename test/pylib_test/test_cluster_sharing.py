@@ -32,6 +32,7 @@ class NumberedCluster:
         self.name = f"cluster{sum(event.startswith("build ") for event in events) + 1}"
         self.vardir = vardir
         self.servers = self.running = {}
+        self.server_starts = 0
         self.options = [kwargs[name] for name in ("cmdline_options", "config_options", "cmdline_options_override")]
         events.append(f"build {self.name} for {test_name}")
 

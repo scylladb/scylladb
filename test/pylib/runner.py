@@ -73,7 +73,7 @@ _pytest_config: pytest.Config | None = None
 
 
 # Loaded by name once the runner is registered: these plugins import the runner.
-pytest_plugins = ["test.pylib.cluster_plugin"]
+pytest_plugins = ["test.pylib.cluster_boots", "test.pylib.cluster_plugin"]
 
 
 class RunnerHooks:

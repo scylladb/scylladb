@@ -39,6 +39,7 @@ class StubCluster:
         self.vardir = vardir
         self.mode = mode
         self.servers: dict[ServerNum, SimpleNamespace] = {}
+        self.server_starts = 0
         self.history: list[Any] = []
         self.cql: object | None = None
         self.port = 9042
@@ -69,6 +70,7 @@ class StubCluster:
         self.record(f"servers_add({", ".join([str(servers_num), *(f"{k}={v!r}" for k, v in kwargs.items())])})")
         self.vardir.mkdir(parents=True, exist_ok=True)
         added = []
+        self.server_starts += servers_num
         for _ in range(servers_num):
             server_id = ServerNum(len(self.servers) + 1)
             workdir = self.vardir / f"{self.name}-server{server_id}"

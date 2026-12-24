@@ -30,7 +30,7 @@ CONFTEST = textwrap.dedent("""\
     from test.cluster import cluster_specs
     from test.cluster.conftest import pytestmark
     from test.cluster.fixtures import manager, scylla_cluster_teardowns
-    from test.pylib import cluster_plugin, connect_options
+    from test.pylib import cluster_boots, cluster_plugin, connect_options
     from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, coverage_env, pytest_addhooks, pytest_runtest_makereport
     from test.pylib_test._stub_cluster import StubCluster, record_event
 
@@ -46,6 +46,7 @@ CONFTEST = textwrap.dedent("""\
 
     def pytest_configure(config):
         # Not in pytest_plugins, which warns about a plugin module that is imported already.
+        config.pluginmanager.register(cluster_boots)
         config.pluginmanager.register(cluster_plugin)
 
     def pytest_addoption(parser):

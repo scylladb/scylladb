@@ -156,6 +156,7 @@ class LogWritingCluster:
         self.name = logger.name
         self.workdir = vardir / self.name
         self.servers = self.running = {}
+        self.server_starts = 0
         self.history = []
 
     async def add_server(self) -> None:

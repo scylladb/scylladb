@@ -472,6 +472,13 @@ server of its own does, `test.py` tears down the module-scoped fixtures
 of the file before the old server stops, and the next test sets them up
 again. A module-scoped fixture can run more than once for a test file.
 
+A run ends with a table that shows how much is shared: for each
+`ClusterSpec` and build mode, the clusters that the run built, the
+starts of their servers, restarts by the tests included, and the tests
+that ran on them. The same numbers are in
+`testlog/cluster_boots_{HOST_ID}.json`. Those of an xdist worker that
+died are missing.
+
 ### Debugging a pytest.
 
 To have a full picture for a failing pytest it is necessary to identify

@@ -254,6 +254,8 @@ class ScyllaCluster:
         self.servers = Servers(self.running, self.stopped)
         self.removed: set[ServerNum] = set()                    # removed servers (might be running)
         self.starting: dict[ServerNum, ScyllaServer] = {}       # servers starting right now, not yet running (and not included in "servers").
+        # How many times a server was started, restarts included.
+        self.server_starts = 0
         # The first IP assigned to a server added to the cluster.
         self.initial_seed: IPAddress | None = None
         # cluster is started (but it might not have running servers);
@@ -521,6 +523,7 @@ class ScyllaCluster:
             await server.install()
             if start:
                 self.logger.info("starting server at host %s in %s...", server.ip_addr, server.workdir.name)
+                self.server_starts += 1
                 try:
                     await server.start(self.api, expected_error, expected_server_up_state)
                 except:
@@ -785,6 +788,7 @@ class ScyllaCluster:
 
         if auth_provider is not None:
             server.auth_provider = instance_auth_provider(auth_provider)
+        self.server_starts += 1
         await server.start(
             api=self.api,
             expected_error=expected_error,

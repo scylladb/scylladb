@@ -22,6 +22,7 @@ import pytest
 from _pytest.scope import _ScopeName
 
 from test.cluster_specs import OneNode
+from test.pylib.cluster_boots import count_boots
 from test.pylib.cluster_spec import ClusterSpec, is_spec
 from test.pylib.runner import BUILD_MODE, PHASE_REPORT_KEY
 from test.pylib.scylla_cluster import ScyllaCluster
@@ -81,6 +82,7 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
             scylla_exe=scylla_binary,
         )
         testpy_logger.info("Created Scylla cluster %s for test %s", cluster, test_name)
+        count_boots(node.config, spec, build_mode, "clusters")
         try:
             yield cluster
         except Exception as exc:
@@ -88,6 +90,7 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
             raise
         finally:
             testpy_logger.info("Test %s finished", test_name)
+            count_boots(node.config, spec, build_mode, "server_starts", cluster.server_starts)
             await cluster.recycle()
             node.stash[CLUSTER_KEY] = None
             node.config.stash.setdefault(RECYCLED_CLUSTERS_KEY, []).append(cluster)
@@ -236,6 +239,13 @@ async def stop_cluster(session: pytest.Session) -> None:
         raise RuntimeError("; ".join(exits))
 
 
+def ran_on(item: pytest.Item, live: LiveCluster) -> bool:
+    """Return True if the test got past its setup and asks for the cluster that runs."""
+
+    setup = item.stash.get(PHASE_REPORT_KEY, {}).get("setup")
+    return setup is not None and setup.passed and SharingGroup(item) == live.group
+
+
 def has_failed_phase(item: pytest.Item) -> bool:
     return any(report.failed for report in item.stash.get(PHASE_REPORT_KEY, {}).values())
 
@@ -374,6 +384,11 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
     fixture that uses the cluster, whatever the fixture's scope, and knows whether one of them
     failed.  An error here fails the test's teardown, unless the teardown has already failed.
     """
+    # Before the teardown, which stops the cluster after the last test.
+    live = item.session.stash.get(LIVE_CLUSTER_KEY, None)
+    if live is not None and ran_on(item, live):
+        count_boots(item.config, live.group.spec, live.group.build_mode, "tests")
+
     session_ends = (KeyboardInterrupt, SystemExit, pytest.exit.Exception)
     teardown_error = None
     try:
