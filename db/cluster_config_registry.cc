@@ -126,6 +126,15 @@ constexpr std::array registry_options = {
         .kind = option_kind::db_config,
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<uint32_t>::max()},
     },
+    option{
+        .name = "alternator_tablet_routing_wait_timeout_in_ms",
+        .description = "Maximum additional wait in milliseconds for strongly consistent tablet routing metadata after an Alternator data operation succeeds. "
+                "Zero includes only metadata that is already available. The metadata backend deadline is at most one second",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(50),
+        .kind = option_kind::db_config,
+        .valid_range = integer_range{.min = 0, .max = std::numeric_limits<uint32_t>::max()},
+    },
     // Selects the controller of the shares of regular compaction, for the whole cluster.
     option{
         .name = option_name::compaction_controller,

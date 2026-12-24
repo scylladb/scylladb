@@ -1228,6 +1228,35 @@ SEASTAR_TEST_CASE(test_db_config_backed_option_applies_to_db_config_and_restores
     });
 }
 
+SEASTAR_TEST_CASE(test_alternator_tablet_routing_wait_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& entry = e.db_config().alternator_tablet_routing_wait_timeout_in_ms;
+        auto& mgr = e.cluster_config_manager();
+        auto value_on_every_shard = [&] (uint32_t expected) {
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE_EQUAL(smp::submit_to(shard, [&] { return entry(); }).get(), expected);
+            }
+        };
+
+        value_on_every_shard(50);
+        for (auto budget : {uint32_t(0), uint32_t(250), std::numeric_limits<uint32_t>::max()}) {
+            e.execute_cql(format("ALTER CLUSTER WITH alternator_tablet_routing_wait_timeout_in_ms = {}", budget)).get();
+            mgr.local().refresh().get();
+            value_on_every_shard(budget);
+            BOOST_REQUIRE(entry.source() == utils::config_file::config_source::ClusterConfig);
+        }
+        for (auto bad : {"-1", "4294967296", "'fast'"}) {
+            BOOST_REQUIRE_THROW(e.execute_cql(format("ALTER CLUSTER WITH alternator_tablet_routing_wait_timeout_in_ms = {}", bad)).get(),
+                    exceptions::invalid_request_exception);
+        }
+        value_on_every_shard(std::numeric_limits<uint32_t>::max());
+
+        e.execute_cql("ALTER CLUSTER WITH alternator_tablet_routing_wait_timeout_in_ms = null").get();
+        mgr.local().refresh().get();
+        value_on_every_shard(50);
+    });
+}
+
 // object_storage_endpoints is a db::config-backed option whose value is a list, registered at
 // the CLUSTER scope: an override replaces the node's own list on every shard, the
 // node-oriented forms and a value that is not a list of valid endpoints are rejected, and
