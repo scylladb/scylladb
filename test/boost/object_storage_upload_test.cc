@@ -18,6 +18,9 @@
 #include <seastar/testing/test_fixture.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/http/httpd.hh>
+#include <seastar/http/function_handlers.hh>
+#include <seastar/core/metrics_api.hh>
 
 #include "db/config.hh"
 #include "sstables/sstables_manager.hh"
@@ -35,6 +38,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/gcs_fixture.hh"
+#include "test/lib/eventually.hh"
 
 namespace fs = std::filesystem;
 
@@ -187,3 +191,193 @@ SEASTAR_THREAD_TEST_CASE(test_dropped_s3_endpoint_with_inflight_credentials_refr
     seastar::sleep(std::chrono::seconds(1)).get();
 }
 #endif
+
+// Answers every request, so object_exists() returns true for both backends.
+struct test_object_server {
+    httpd::function_handler handler{[] (httpd::const_req req, http::reply&) -> sstring {
+        return req._method == "HEAD" ? "" : "{}";
+    }, "json"};
+    httpd::http_server server;
+
+    explicit test_object_server(sstring name) : server(std::move(name)) {
+        server._routes.add_default_handler(&handler);
+        listen_options lo;
+        lo.set_fixed_cpu(this_shard_id());
+        server.listen(socket_address(net::inet_address("127.0.0.1"), 0), lo).get();
+    }
+    uint16_t port() const {
+        return server.listening_addresses().at(0).port();
+    }
+};
+
+using make_endpoint_fn = std::function<db::object_storage_endpoint_param(std::string name, uint16_t port)>;
+
+static db::object_storage_endpoint_param make_s3_endpoint(std::string name, uint16_t port) {
+    return db::object_storage_endpoint_param(db::object_storage_endpoint_param::s3_storage{
+            .endpoint = fmt::format("http://127.0.0.1:{}", port), .region = "us-east-1", .iam_role_arn = "", .legacy_format = false, .name = std::move(name)});
+}
+
+static db::object_storage_endpoint_param make_gs_endpoint(std::string name, uint16_t port) {
+    return db::object_storage_endpoint_param(db::object_storage_endpoint_param::gs_storage{
+            .endpoint = fmt::format("http://127.0.0.1:{}", port), .credentials_file = "none", .name = std::move(name)});
+}
+
+// SCYLLADB-6881: dropping an endpoint from the config destroyed its client without
+// close(). The connections in the client's pool outlived it, and the first one the
+// server shut down wrote into the destroyed http client.
+static void test_dropped_endpoint_client_is_closed(make_endpoint_fn make_endpoint) {
+    // Static credentials keep the S3 provider chain off IMDS/STS.
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+
+    test_object_server server("dropped_endpoint_test");
+    auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
+
+    db::config cfg;
+    auto ep = make_endpoint("", server.port());
+    cfg.object_storage_endpoints({ep});
+
+    sharded<sstables::storage_manager> sstm;
+    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    bool sstm_stopped = false;
+    auto stop_sstm = defer([&] () noexcept {
+        if (!sstm_stopped) {
+            sstm.stop().get();
+        }
+    });
+
+    // The request leaves its connection in the client's pool.
+    BOOST_REQUIRE(sstm.local().get_endpoint_client(ep.key())->object_exists(object_name("bucket", "object")).get());
+    BOOST_REQUIRE_EQUAL(server.server.current_connections(), 1);
+
+    cfg.object_storage_endpoints({});
+    BOOST_REQUIRE(!sstm.local().is_known_endpoint(ep.key()));
+
+    sstm_stopped = true;
+    sstm.stop().get();
+    // A closed client has closed its connections.
+    BOOST_CHECK(eventually_true([&] { return server.server.current_connections() == 0; }));
+}
+
+// SCYLLADB-6881: a name dropped and added back at another address must get a new
+// client, while whoever took the old client before the drop keeps using it.
+static void test_readded_endpoint_gets_new_client(make_endpoint_fn make_endpoint) {
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+
+    test_object_server old_server("readded_endpoint_old");
+    auto stop_old_server = defer([&] () noexcept { old_server.server.stop().get(); });
+    test_object_server new_server("readded_endpoint_new");
+    auto stop_new_server = defer([&] () noexcept { new_server.server.stop().get(); });
+
+    db::config cfg;
+    cfg.object_storage_endpoints({make_endpoint("store", old_server.port())});
+
+    sharded<sstables::storage_manager> sstm;
+    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    bool sstm_stopped = false;
+    auto stop_sstm = defer([&] () noexcept {
+        if (!sstm_stopped) {
+            sstm.stop().get();
+        }
+    });
+
+    const object_name object("bucket", "object");
+    // Stands for an sstable opened before the drop.
+    auto old_client = sstm.local().get_endpoint_client("store");
+    BOOST_REQUIRE(old_client->object_exists(object).get());
+
+    cfg.object_storage_endpoints({});
+    cfg.object_storage_endpoints({make_endpoint("store", new_server.port())});
+
+    auto new_client = sstm.local().get_endpoint_client("store");
+    BOOST_REQUIRE(new_client != old_client);
+    BOOST_REQUIRE(new_client->object_exists(object).get());
+    BOOST_REQUIRE_EQUAL(new_server.server.current_connections(), 1);
+    BOOST_REQUIRE(old_client->object_exists(object).get());
+    BOOST_REQUIRE_EQUAL(old_server.server.current_connections(), 1);
+
+    old_client = {};
+    new_client = {};
+    sstm_stopped = true;
+    sstm.stop().get();
+    BOOST_CHECK(eventually_true([&] {
+        return old_server.server.current_connections() == 0 && new_server.server.current_connections() == 0;
+    }));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_dropped_s3_endpoint_client_is_closed) {
+    test_dropped_endpoint_client_is_closed(make_s3_endpoint);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_dropped_gs_endpoint_client_is_closed) {
+    test_dropped_endpoint_client_is_closed(make_gs_endpoint);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_readded_s3_endpoint_gets_new_client) {
+    test_readded_endpoint_gets_new_client(make_s3_endpoint);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_readded_gs_endpoint_gets_new_client) {
+    test_readded_endpoint_gets_new_client(make_gs_endpoint);
+}
+
+// The number of series of an object_storage metric for one endpoint.
+static size_t object_storage_series(const sstring& metric, const sstring& type, const sstring& endpoint) {
+    size_t series = 0;
+    const auto& value_map = seastar::metrics::impl::get_value_map();
+    auto family = value_map.find(metric);
+    if (family == value_map.end()) {
+        return series;
+    }
+    for (const auto& [holder, reg] : family->second) {
+        if (!reg || !reg->is_enabled()) {
+            continue;
+        }
+        const auto& labels = reg->get_id().labels();
+        if (labels.at("type").value() == type && labels.at("endpoint").value() == endpoint) {
+            ++series;
+        }
+    }
+    return series;
+}
+
+// Two clients of one endpoint on a shard both report their metrics, as the client of
+// a dropped endpoint and the one made after the endpoint is added back must.
+static void test_two_clients_of_one_endpoint_report_metrics(make_endpoint_fn make_endpoint) {
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+
+    test_object_server server("two_clients_test");
+    auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
+
+    auto ep = make_endpoint("", server.port());
+    semaphore memory(16 << 20);
+    std::vector<shared_ptr<sstables::object_storage_client>> clients;
+    auto close_clients = defer([&] () noexcept {
+        for (auto& c : clients) {
+            c->close().get();
+        }
+    });
+    for (int i = 0; i < 2; ++i) {
+        clients.push_back(sstables::make_object_storage_client(ep, memory, [] { return shared_ptr<sstables::object_storage_client>(); }));
+    }
+    // The S3 client registers the http metrics of a pool when the pool serves its
+    // first request.
+    for (auto& c : clients) {
+        BOOST_REQUIRE(c->object_exists(object_name("bucket", "object")).get());
+    }
+
+    const auto endpoint = fmt::format("127.0.0.1:{}", server.port());
+    for (const auto* metric : {"object_storage_total_read_bytes", "object_storage_nr_connections"}) {
+        BOOST_CHECK_EQUAL(object_storage_series(metric, ep.type(), endpoint), 2);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_two_s3_clients_of_one_endpoint_report_metrics) {
+    test_two_clients_of_one_endpoint_report_metrics(make_s3_endpoint);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_two_gs_clients_of_one_endpoint_report_metrics) {
+    test_two_clients_of_one_endpoint_report_metrics(make_gs_endpoint);
+}

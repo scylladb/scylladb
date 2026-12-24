@@ -117,29 +117,20 @@ static std::string endpoint_label(const db::object_storage_endpoint_param& ep) {
     return fmt::format("{}:{}", url.host, url.port);
 }
 
-// Bytes moved to and from objects. The backends count them, and the storage
-// manager keeps one client wrapper per endpoint per shard, so the labels are
-// unique here.
+// Bytes moved to and from objects. The backends count them.
 class object_storage_byte_metrics {
     seastar::metrics::metric_groups _metrics;
 public:
-    object_storage_byte_metrics(const db::object_storage_endpoint_param& ep, std::function<utils::object_storage_bytes()> bytes) {
+    object_storage_byte_metrics(const db::object_storage_endpoint_param& ep, uint64_t client_id, std::function<utils::object_storage_bytes()> bytes) {
         namespace sm = seastar::metrics;
-        std::vector<sm::label_instance> labels{sm::label("type")(ep.type()), sm::label("endpoint")(endpoint_label(ep))};
-        try {
-            _metrics.add_group("object_storage", {
-                sm::make_counter("total_read_bytes", [bytes] { return bytes().read; },
-                        sm::description("Total number of bytes read from objects"), labels),
-                sm::make_counter("total_write_bytes", [bytes] { return bytes().written; },
-                        sm::description("Total number of bytes written to objects"), labels),
-            });
-        } catch (const seastar::metrics::double_registration& e) {
-            // An endpoint dropped from the configuration keeps its client for as
-            // long as sstables reference it, so a client created after the same
-            // endpoint is added back can find the labels taken. Losing the metrics
-            // is not a reason to fail the operation that created the client.
-            osclog.warn("Not reporting object storage bytes for {}: {}", ep.key(), e.what());
-        }
+        std::vector<sm::label_instance> labels{sm::label("type")(ep.type()), sm::label("endpoint")(endpoint_label(ep)),
+                sm::label("client_id")(fmt::to_string(client_id))};
+        _metrics.add_group("object_storage", {
+            sm::make_counter("total_read_bytes", [bytes] { return bytes().read; },
+                    sm::description("Total number of bytes read from objects"), labels),
+            sm::make_counter("total_write_bytes", [bytes] { return bytes().written; },
+                    sm::description("Total number of bytes written to objects"), labels),
+        });
     }
 };
 
@@ -156,7 +147,7 @@ public:
     s3_client_wrapper(const db::object_storage_endpoint_param& ep, shard_client_factory cf, s3::group_connections connections)
         : _client(make_s3_client(ep, std::bind_front(&s3_client_wrapper::shard_client, this), std::move(connections)))
         , _cf(std::move(cf))
-        , _byte_metrics(ep, [this] { return _client->bytes(); })
+        , _byte_metrics(ep, _client->client_id(), [this] { return _client->bytes(); })
     {
         _client->report_object_storage_metrics({.type = ep.type(), .endpoint = endpoint_label(ep)});
     }
@@ -214,38 +205,35 @@ public:
     }
 };
 
+static std::optional<gcp::google_credentials> make_gcs_credentials(const db::object_storage_endpoint_param& ep) {
+    auto& epc = ep.get_gs_storage();
+    if (epc.credentials_file == "none") {
+        return std::nullopt;
+    }
+    return epc.credentials_file.empty()
+        ? gcp::google_credentials::uninitialized_default_credentials()
+        : gcp::google_credentials::uninitialized_from_file(epc.credentials_file)
+        ;
+}
+
 static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage_endpoint_param& ep, semaphore& memory) {
     auto& epc = ep.get_gs_storage();
     auto host = epc.endpoint.empty() || epc.endpoint == "default"
         ? gcp::storage::client::DEFAULT_ENDPOINT
         : epc.endpoint
         ;
-    if (epc.credentials_file == "none") {
-        return seastar::make_shared<gcp::storage::client>(host, std::nullopt, memory);
-    }
-    auto credentials = epc.credentials_file.empty()
-        ? gcp::google_credentials::uninitialized_default_credentials()
-        : gcp::google_credentials::uninitialized_from_file(epc.credentials_file)
-        ;
-    return seastar::make_shared<gcp::storage::client>(host, std::move(credentials), memory);
+    return seastar::make_shared<gcp::storage::client>(host, make_gcs_credentials(ep), memory);
 }
 
 class gs_client_wrapper : public sstables::object_storage_client {
     shared_ptr<gcp::storage::client> _client;
-    semaphore& _memory;
     std::function<shared_ptr<gcp::storage::client>()> _shard_client;
-    seastar::gate _config_update_gate;
-    // What the replaced clients moved, kept so that the reported total only grows
-    // across a config update. Shared with the fibers that close those clients:
-    // an endpoint dropped from the configuration takes this wrapper with it,
-    // while a client replaced a moment earlier can still be draining.
-    seastar::lw_shared_ptr<utils::object_storage_bytes> _replaced_bytes = seastar::make_lw_shared<utils::object_storage_bytes>();
+    uint64_t _client_id;
     utils::object_storage_metrics_labels _metrics_labels;
     object_storage_byte_metrics _byte_metrics;
 public:
     gs_client_wrapper(const db::object_storage_endpoint_param& ep, semaphore& memory, shard_client_factory cf)
         : _client(make_gcs_client(ep, memory))
-        , _memory(memory)
         , _shard_client([cf = std::move(cf), endpoint = ep.key()] {
             auto lc = cf();
             if (!lc) {
@@ -253,14 +241,9 @@ public:
             }
             return dynamic_pointer_cast<gs_client_wrapper>(lc)->_client;
         })
-        , _metrics_labels{.type = ep.type(), .endpoint = endpoint_label(ep), .class_name = "all"}
-        , _byte_metrics(ep, [this] {
-            auto bytes = _client->bytes();
-            return utils::object_storage_bytes{
-                .read = _replaced_bytes->read + bytes.read,
-                .written = _replaced_bytes->written + bytes.written,
-            };
-        })
+        , _client_id(utils::next_object_storage_client_id())
+        , _metrics_labels{.type = ep.type(), .endpoint = endpoint_label(ep), .class_name = "all", .client_id = fmt::to_string(_client_id)}
+        , _byte_metrics(ep, _client_id, [this] { return _client->bytes(); })
     {
         // One http client serves every scheduling group on this shard, hence the
         // fixed class label.
@@ -446,47 +429,14 @@ public:
 
     }
     void update_config_sync(const db::object_storage_endpoint_param& ep) override {
-        if (_config_update_gate.is_closed()) {
-            osclog.info("config update gate is closed");
-            return;
-        }
-
-        osclog.info("Updating GCS client config");
-
-        auto holder = _config_update_gate.hold();
-        auto new_client = make_gcs_client(ep, _memory);
-        auto old_client = std::exchange(_client, std::move(new_client));
-        // Both clients carry the same metric labels and the old one closes in
-        // the background, so it has to release them before the new one takes
-        // them over.
-        old_client->unregister_metrics();
-        _client->register_metrics(_metrics_labels);
-        // Folded in before the close, so that the reported total does not dip
-        // while the replaced client drains.
-        auto snapshot = old_client->bytes();
-        _replaced_bytes->read += snapshot.read;
-        _replaced_bytes->written += snapshot.written;
-        (void)old_client->close()
-                .handle_exception([](std::exception_ptr ex) {
-                    osclog.error("Failed to close old GCS client during config update: {}", ex);
-                })
-                .finally([old_client = std::move(old_client), replaced = _replaced_bytes, snapshot, h = std::move(holder)] {
-                    // Whatever it finished while draining goes on top. Its counters
-                    // only grow, so the delta cannot be negative. The counters are
-                    // held by reference rather than through the wrapper, which this
-                    // fiber can outlive.
-                    auto drained = old_client->bytes();
-                    replaced->read += drained.read - snapshot.read;
-                    replaced->written += drained.written - snapshot.written;
-                    osclog.info("Old GCS client cleanup done, use_count={}", old_client.use_count());
-                });
+        osclog.info("Updating GCS client credentials");
+        _client->update_credentials(make_gcs_credentials(ep));
     }
     void update_group_connections(const s3::group_connections&) override {
         // GCS client does not support per-scheduling-group connection budgeting
     }
     future<> close() override {
         osclog.info("Closing GCS client...");
-        co_await _config_update_gate.close();
         co_await _client->close();
         osclog.info("Closed GCS client");
     }

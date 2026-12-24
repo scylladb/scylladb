@@ -224,12 +224,29 @@ const void* utils::config_file::named_value<T>::current_value() const {
 
 template<typename T>
 utils::config_file::named_value<T>::named_value(config_file* file, std::string_view name, std::string_view alias, liveness liveness_, value_status vs, const T& t, std::string_view desc,
-        std::initializer_list<T> allowed_values)
+        validator v)
     : config_src(file, name, alias, &config_type_for<T>(), desc)
     , _value_status(vs)
     , _liveness(liveness_)
-    , _allowed_values(std::move(allowed_values)) {
+    , _validator(std::move(v)) {
     file->add(*this, std::make_unique<the_value_type>(std::move(t)));
+}
+
+template<typename T>
+utils::config_file::named_value<T>::named_value(config_file* file, std::string_view name, liveness liveness_, value_status vs, const T& t, std::string_view desc,
+        validator v)
+    : named_value(file, name, {}, liveness_, vs, t, desc, std::move(v)) {
+}
+
+template<typename T>
+utils::config_file::named_value<T>::named_value(config_file* file, std::string_view name, std::string_view alias, liveness liveness_, value_status vs, const T& t, std::string_view desc,
+        std::initializer_list<T> allowed_values)
+    : named_value(file, name, alias, liveness_, vs, t, desc, allowed_values.size() == 0 ? validator() :
+            validator([name = std::string(name), allowed = std::vector<T>(allowed_values)] (const T&, const T& next, config_source) {
+                if (std::ranges::find(allowed, next) == allowed.end()) {
+                    throw std::invalid_argument(fmt::format("Invalid value for {}: got {} which is not inside the set of allowed values {}", name, next, allowed));
+                }
+            })) {
 }
 
 template<typename T>
@@ -272,13 +289,13 @@ bool utils::config_file::named_value<T>::is_set() const {
 
 template<typename T>
 void utils::config_file::named_value<T>::check_write_allowed(const T& t, config_source src) const {
-    if (!_allowed_values.empty() && std::find(_allowed_values.begin(), _allowed_values.end(), t) == _allowed_values.end()) {
-        throw std::invalid_argument(fmt::format("Invalid value for {}: got {} which is not inside the set of allowed values {}", name(), t, _allowed_values));
-    }
     if (_source == config_source::ClusterConfig && (src == config_source::API || src == config_source::CQL)) {
         throw std::invalid_argument(fmt::format("{} is managed by cluster config on this node; change it with "
                 "ALTER ... WITH {} = <value> at the scope that sets it, or remove that override with = NULL",
                 name(), name()));
+    }
+    if (_validator) {
+        _validator(the_value().get(), t, src);
     }
 }
 
@@ -353,7 +370,7 @@ void utils::config_file::named_value<T>::set_value(const YAML::Node& node, confi
     if (previous_src == config_source::SettingsFile && _liveness != liveness::LiveUpdate) {
         return;
     }
-    (*this)(node.as<T>());
+    (*this)(node.as<T>(), config_source::SettingsFile);
     _source = config_source::SettingsFile;
 }
 
