@@ -91,6 +91,11 @@ public:
         // the scan loads it.
         bool skip_vanished_sstables = false;
         sstables::sstable_open_config sstable_open_config;
+        // The sstables with these generations are deleted instead of being processed.
+        // The set is read on every shard and must outlive the processing.
+        const std::unordered_set<generation_type>* sstables_to_delete = nullptr;
+        // Process only the sstables to delete and leave all the others alone.
+        bool only_sstables_to_delete = false;
 
         // The flags of a caller which must not modify the storage it processes,
         // like the offline tools: nothing is rewritten or collected, and every

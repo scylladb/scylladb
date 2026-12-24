@@ -77,6 +77,9 @@ struct segment_record {
     // Drop everything at or above `idx` after a truncation, and clamp `max_index`.
     void trim_from(raft::index_t idx);
 
+    // Drop everything at or below `idx`, which is below `max_index`.
+    void trim_up_to(raft::index_t idx) noexcept;
+
     // Give up the reference without decrementing, so the segment outlives this
     // record and the next replay reads it. Shutdown paths only.
     void detach() {
@@ -180,8 +183,9 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
 //    +- APPLY   state_machine::apply()
 //    |            a write:    ref.clone(tablet table) --> the TABLET TABLE's
 //    |                        memtable
-//    |            a marker or a truncate: ref.clone(raft_groups) --> the
-//    |                        raft_groups memtable, with the cells it writes
+//    |            a marker, a truncate, a seal or a promote:
+//    |                        ref.clone(raft_groups) --> the raft_groups
+//    |                        memtable, with the cells it writes
 //    |            note_applied(idx) --> _apply_index --> maybe_release()
 //    |
 //    +- CLOSE   commitlog round --> groups_manager handler
@@ -205,8 +209,8 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
 //  +------------------------------------------------------------------+
 //  | segment now held ONLY by memtable contents:                      |
 //  |   tablet table  <- the per-command clones                        |
-//  |   raft_groups   <- the descriptor's ref, the marker and truncate |
-//  |                    clones                                        |
+//  |   raft_groups   <- the descriptor's ref, the marker, truncate,   |
+//  |                    seal and promote clones                       |
 //  +------------------------------------------------------------------+
 //    |
 //    v
@@ -251,8 +255,8 @@ public:
     // applied, so the command being applied is always there.
     db::rp_handle pin_target_table_for_apply(raft::index_t idx) const;
     // Like pin_target_table_for_apply(), but accounted to system.raft_groups, for
-    // an entry whose apply writes to the group's row there: a resize marker or a
-    // truncate.
+    // an entry whose apply writes to the group's row there: a resize marker, a
+    // truncate, a seal or a promote.
     db::rp_handle pin_raft_groups_for_apply(raft::index_t idx) const;
 
     // Report a flush round's position: every segment at or below its segment is
@@ -264,6 +268,10 @@ public:
     // calls pop_released().
     segment_record* front_releasable(raft::index_t commit_idx, raft::index_t apply_idx);
     void pop_released();
+
+    // Forget the entries at or below `idx`, which a received snapshot replaced, and give up
+    // the references of the records which hold nothing else.
+    void forget_up_to(raft::index_t idx) noexcept;
 
     // Give up every reference this group holds, for good: for a group destroyed
     // deliberately, whose log nothing will ever replay. Call only after the raft
@@ -296,11 +304,16 @@ public:
 // starting commit index. Every committed command that is read is applied again, in
 // log order. The row's index only bounds where applying may start, and is taken
 // into account again at the end.
+//
+// A group which took the data of another replica jumped ahead in its log, to the
+// index its row records as received_snapshot_idx. Its own entries at or below that
+// index are dropped as they are read: their effects are in the received data and
+// state, or they were never committed. The log starts again right above it.
 class raft_replay_consumer {
 public:
     // A raft group this shard hosts, and where its tablet is.
     struct hosted_group {
-        locator::global_tablet_id tablet;
+        table_id table;
         // The last token of the tablet. Commitlog cleanup records are kept per
         // token range of a table, and the tablet's record covers this token.
         dht::token last_token;
@@ -322,8 +335,11 @@ private:
     // across all groups.
     schema_store _schemas;
 
-    // Apply one committed entry: a write to its table's memtable, a resize marker
-    // to the group's row in system.raft_groups, a truncate to the tablet. A
+    // Cuts the tablet's memtables at the newest seal below `idx`, unless already cut there.
+    void cut_at_seals_before(raft::group_id group_id, group_state& group, raft::index_t idx);
+
+    // Apply one committed entry: a write to its table's memtable, a resize marker,
+    // a seal or a promote to the group's row in system.raft_groups, a truncate to the tablet. A
     // configuration is remembered for the row that finalize() writes.
     future<> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 

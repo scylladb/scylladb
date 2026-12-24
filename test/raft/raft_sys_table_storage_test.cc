@@ -8,7 +8,10 @@
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
+#include <array>
 #include <deque>
+#include <unordered_set>
+#include <ranges>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/smp.hh>
 
@@ -27,6 +30,7 @@
 
 #include "test/lib/cql_test_env.hh"
 #include "cql3/query_processor.hh"
+#include "transport/messages/result_message.hh"
 #include "cql3/untyped_result_set.hh"
 #include "replica/database.hh"
 #include "db/system_keyspace.hh"
@@ -1044,6 +1048,98 @@ SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
     });
 }
 
+// The state machine reads the truncate record from memory, so a restarted group has to load it
+// with its descriptor.
+SEASTAR_TEST_CASE(test_groups_truncate_record_survives_reload) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto storage = make_groups_storage(env, gid);
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        co_await storage.bootstrap(raft::configuration({srv}), false);
+        BOOST_CHECK(storage.last_truncate() == truncate_record{});
+
+        truncate_record record{.truncated_at = api::new_timestamp(), .last_truncate_request_id = utils::make_random_uuid(),
+                .truncate_index = raft::index_t(7)};
+        env.local_db().find_column_family(db::system_keyspace::raft_groups()->id())
+                .apply(raft_groups_storage::make_truncate_record_mutation(gid, test_shard, record));
+
+        auto restarted = make_groups_storage(env, gid);
+        co_await restarted.load_snapshot_descriptor();
+        BOOST_CHECK(restarted.last_truncate() == record);
+    });
+}
+
+// The sstables to delete are added to and removed from the row one by one: a write leaves
+// the ones it doesn't name as they were.
+SEASTAR_TEST_CASE(test_groups_sstables_to_delete) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto storage = make_groups_storage(env, gid);
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        co_await storage.bootstrap(raft::configuration({srv}), false);
+        using generations = std::vector<sstables::generation_type>;
+        auto load = [&] () -> future<std::unordered_set<sstables::generation_type>> {
+            co_return (co_await raft_groups_storage::load_descriptor(env.local_qp(), gid, test_shard))->sstables_to_delete;
+        };
+        auto store = [&] (const generations& added, const generations& removed) {
+            auto m = make_sstables_to_delete_mutation(gid, test_shard, added, removed, next_raft_groups_row_timestamp());
+            return env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        };
+        auto as_set = [] (const generations& sstables) {
+            return std::unordered_set<sstables::generation_type>(sstables.begin(), sstables.end());
+        };
+        BOOST_CHECK((co_await load()).empty());
+
+        const generations received{
+                sstables::generation_type(utils::UUID_gen::get_time_UUID()),
+                sstables::generation_type(utils::UUID_gen::get_time_UUID())};
+        co_await store(received, {});
+        BOOST_CHECK(co_await load() == as_set(received));
+
+        // One write adds some and removes others.
+        const generations other{sstables::generation_type(utils::UUID_gen::get_time_UUID())};
+        co_await store(other, {received[0]});
+        BOOST_CHECK(co_await load() == as_set({received[1], other[0]}));
+
+        co_await store({}, {received[1], other[0]});
+        BOOST_CHECK((co_await load()).empty());
+    });
+}
+
+// A starting node reads the lists of all its groups, and empties them once the sstables are
+// deleted. A group can record sstables again afterwards.
+SEASTAR_TEST_CASE(test_groups_load_and_forget_sstables_to_delete) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        using generations = std::vector<sstables::generation_type>;
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        const std::array gids{raft::group_id{utils::UUID_gen::get_time_UUID()}, raft::group_id{utils::UUID_gen::get_time_UUID()}};
+        auto first = make_groups_storage(env, gids[0]);
+        auto second = make_groups_storage(env, gids[1]);
+        co_await first.bootstrap(raft::configuration({srv}), false);
+        co_await second.bootstrap(raft::configuration({srv}), false);
+        auto store = [&] (raft_groups_storage& storage, raft::group_id gid, const generations& added) {
+            auto m = make_sstables_to_delete_mutation(gid, test_shard, added, {}, next_raft_groups_row_timestamp());
+            return env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        };
+        auto new_generation = [] { return sstables::generation_type(utils::UUID_gen::get_time_UUID()); };
+        BOOST_CHECK((co_await load_sstables_to_delete(env.qp())).empty());
+
+        const generations of_first{new_generation(), new_generation()};
+        const generations of_second{new_generation()};
+        co_await store(first, gids[0], of_first);
+        co_await store(second, gids[1], of_second);
+        BOOST_CHECK(co_await load_sstables_to_delete(env.qp())
+                == std::unordered_set<sstables::generation_type>({of_first[0], of_first[1], of_second[0]}));
+
+        co_await forget_sstables_to_delete(env.qp(), env.db());
+        BOOST_CHECK((co_await load_sstables_to_delete(env.qp())).empty());
+
+        const generations later{new_generation()};
+        co_await store(first, gids[0], later);
+        BOOST_CHECK(co_await load_sstables_to_delete(env.qp()) == std::unordered_set<sstables::generation_type>({later[0]}));
+    });
+}
+
 // Every stored index is held by a record, and the reference it hands out is a
 // clone at the start of the segment the batch was written to.
 SEASTAR_TEST_CASE(test_groups_store_and_get_replay_positions) {
@@ -1864,9 +1960,8 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
 
         service::strong_consistency::raft_resize_tracker resize_tracker;
         auto state_machine = service::strong_consistency::make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
-                env.get_system_keyspace().local(), storage, resize_tracker,
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
+                env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                 make_lw_shared<service::strong_consistency::state_machine_stats>());
 
         std::vector<raft::log_entry_ptr> batch = {
@@ -1909,9 +2004,8 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
 
         raft_resize_tracker resize_tracker;
         auto state_machine = make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
-                env.get_system_keyspace().local(), storage, resize_tracker,
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
+                env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                 make_lw_shared<state_machine_stats>());
 
         // An hour ahead of this node's clock, as a leader with a faster clock stamps it.
@@ -1942,6 +2036,237 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
     });
 }
 
+// The seals written into the group's row are loaded with the snapshot descriptor,
+// and a later write replaces them all. In memory, only a seal newer than the last
+// one is added.
+SEASTAR_TEST_CASE(test_groups_seals_are_loaded_with_the_descriptor) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        {
+            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                    cl, dummy_table, {});
+            raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+            co_await storage.bootstrap(raft::configuration({srv}), false);
+        }
+
+        for (const std::vector<raft_seal>& seals : {std::vector<raft_seal>{{.idx = raft::index_t(1), .ts = 10}},
+                                                     std::vector<raft_seal>{{.idx = raft::index_t(2), .ts = 20},
+                                                                            {.idx = raft::index_t(3), .ts = 30}}}) {
+            auto m = make_seals_mutation(gid, test_shard, seals);
+            co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        }
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        co_await storage.load_snapshot_descriptor();
+        BOOST_CHECK(storage.seals() == (std::vector<raft_seal>{
+            {.idx = raft::index_t(2), .ts = 20},
+            {.idx = raft::index_t(3), .ts = 30},
+        }));
+
+        storage.add_seal({.idx = raft::index_t(3), .ts = 30});
+        storage.add_seal({.idx = raft::index_t(1), .ts = 10});
+        storage.add_seal({.idx = raft::index_t(4), .ts = 40});
+        BOOST_CHECK(storage.seals() == (std::vector<raft_seal>{
+            {.idx = raft::index_t(2), .ts = 20},
+            {.idx = raft::index_t(3), .ts = 30},
+            {.idx = raft::index_t(4), .ts = 40},
+        }));
+    });
+}
+
+// Installing a snapshot moves the row's snapshot index to it and forgets the stored entries
+// it covers: what they said about terms and configurations is not written by a later release.
+SEASTAR_TEST_CASE(test_groups_update_snapshot_on_disk) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        const auto snapshot_config = make_single_voter_config();
+        co_await storage.bootstrap(snapshot_config, false);
+        // The snapshot at 3 covers a configuration and two terms which the group must forget.
+        std::vector<raft::log_entry_ptr> entries{
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_config_entry(raft::term_t(1), raft::index_t(2), make_single_voter_config()),
+            make_dummy_entry(raft::term_t(2), raft::index_t(3)),
+            make_command_entry(raft::term_t(3), raft::index_t(4)),
+            make_command_entry(raft::term_t(3), raft::index_t(5)),
+        };
+        co_await storage.store_log_entries(entries);
+        auto load = [&] {
+            return raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        };
+        auto holds = [&] (raft::index_t idx) {
+            seastar::testing::scoped_no_abort_on_internal_error no_abort;
+            try {
+                storage.pin_target_table_for_apply(idx);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
+
+        // Across the only record: the entries above the snapshot stay.
+        int row_writes = 0;
+        co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(3), .term = raft::term_t(2),
+                .config = snapshot_config}, [&] (mutation&) { ++row_writes; });
+        BOOST_CHECK_EQUAL(row_writes, 1);
+        auto persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(3));
+        BOOST_CHECK_EQUAL(persisted->term, raft::term_t(2));
+        BOOST_CHECK_EQUAL(persisted->received_snapshot_idx, raft::index_t(3));
+        BOOST_CHECK(!holds(raft::index_t(3)));
+        BOOST_CHECK(holds(raft::index_t(4)));
+
+        // The release of what is left writes its own term, and the configuration of the
+        // snapshot: the one in the log was below it.
+        co_await release_everything(storage, entries);
+        persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(5));
+        BOOST_CHECK_EQUAL(persisted->term, raft::term_t(3));
+        BOOST_CHECK(persisted->config == snapshot_config);
+        // A release leaves it alone.
+        BOOST_CHECK_EQUAL(persisted->received_snapshot_idx, raft::index_t(3));
+
+        // Above the whole log. A release which becomes possible while the row is written
+        // has to wait: its write would be the newer one and move the index back to 7.
+        const std::vector<raft::log_entry_ptr> more{
+            make_command_entry(raft::term_t(3), raft::index_t(6)),
+            make_command_entry(raft::term_t(3), raft::index_t(7)),
+        };
+        co_await storage.store_log_entries(more);
+        co_await storage.store_commit_idx(raft::index_t(7));
+        co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(10), .term = raft::term_t(3),
+                .config = snapshot_config}, [&] (mutation&) {
+            storage.note_applied(raft::index_t(7));
+            storage.mark_segment_closed(round_past_every_segment());
+        });
+        BOOST_CHECK(!holds(raft::index_t(7)));
+        persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(10));
+        BOOST_CHECK_EQUAL(persisted->received_snapshot_idx, raft::index_t(10));
+    });
+}
+
+// Replacing the seals leaves only the given ones, in the row and in memory: the pending
+// seals and the promoted one. A seal above the applied index is not reported as applied.
+SEASTAR_TEST_CASE(test_groups_replace_seals) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        const std::vector<raft_seal> own{
+            {.idx = raft::index_t(2), .ts = 20},
+            {.idx = raft::index_t(3), .ts = 30},
+        };
+        const raft_seal promoted{.idx = raft::index_t(5), .ts = 50};
+        const std::vector<raft_seal> taken{
+            {.idx = raft::index_t(6), .ts = 60},
+            {.idx = raft::index_t(8), .ts = 80},
+        };
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        co_await storage.bootstrap(raft::configuration({srv}), false);
+        for (const auto& seal : own) {
+            storage.add_seal(seal);
+            auto m = make_seals_mutation(gid, test_shard, storage.seals());
+            co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        }
+        auto load = [&] {
+            return raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        };
+
+        auto m = make_replace_seals_mutation(gid, test_shard, taken, promoted);
+        co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        storage.replace_seals(taken, promoted);
+        BOOST_CHECK(storage.seals() == taken);
+        BOOST_CHECK(storage.promoted_seal() == promoted);
+        auto persisted = co_await load();
+        BOOST_CHECK(persisted->ledger.seals() == taken);
+        BOOST_CHECK(persisted->ledger.promoted_seal() == promoted);
+
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), promoted.ts);
+        storage.note_applied(raft::index_t(7));
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), taken[0].ts);
+        storage.note_applied(raft::index_t(8));
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), taken[1].ts);
+
+        // No seals at all.
+        m = make_replace_seals_mutation(gid, test_shard, {}, std::nullopt);
+        co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        storage.replace_seals({}, std::nullopt);
+        BOOST_CHECK(storage.seals().empty());
+        BOOST_CHECK(!storage.promoted_seal());
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), api::min_timestamp);
+        persisted = co_await load();
+        BOOST_CHECK(persisted->ledger.seals().empty());
+        BOOST_CHECK(!persisted->ledger.promoted_seal());
+    });
+}
+
+// Promoting a seal records it and removes it and every older seal, from the row and
+// from memory. An older promotion applied again changes neither, and neither does
+// adding a seal at or below the promoted one again.
+SEASTAR_TEST_CASE(test_groups_promote_a_seal) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        const std::vector<raft_seal> seals{
+            {.idx = raft::index_t(2), .ts = 20},
+            {.idx = raft::index_t(3), .ts = 30},
+            {.idx = raft::index_t(4), .ts = 40},
+        };
+        const std::vector<raft_seal> expected_seals{seals.back()};
+        const raft_seal expected_promoted = seals[1];
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        co_await storage.bootstrap(raft::configuration({srv}), false);
+        for (const auto& seal : seals) {
+            storage.add_seal(seal);
+            auto m = make_seals_mutation(gid, test_shard, storage.seals());
+            co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        }
+
+        auto m = make_promote_seal_mutation(gid, test_shard, seals[1], storage.seals());
+        co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        storage.promote_seal(seals[1].idx);
+        // The row is written only for a promotion memory accepts; see apply_promote().
+        storage.promote_seal(seals[0].idx);
+        BOOST_CHECK(storage.seals() == expected_seals);
+        BOOST_CHECK(storage.promoted_seal() == expected_promoted);
+
+        raft_groups_storage restarted(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        co_await restarted.load_snapshot_descriptor();
+        BOOST_CHECK(restarted.seals() == expected_seals);
+        BOOST_CHECK(restarted.promoted_seal() == expected_promoted);
+
+        // With no seals left, only the promoted one tells that an older seal is old.
+        restarted.promote_seal(seals[2].idx);
+        restarted.add_seal(seals[1]);
+        BOOST_CHECK(restarted.seals().empty());
+
+        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK(persisted->ledger.seals() == expected_seals);
+        BOOST_CHECK(persisted->ledger.promoted_seal() == expected_promoted);
+    });
+}
+
 // A TRUNCATE entry is told from a retry of its request by its log index. The same
 // request at the same index is the same entry applied a second time, which happens
 // after a restart. It truncates again: the writes ahead of it in the log were applied
@@ -1955,38 +2280,37 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_the_same_entry_from_a_retry)
     cql_test_config cfg(std::move(db_cfg_ptr));
     // One tablet, so that the whole table is the tablet being truncated.
     cfg.initial_tablets = 1;
+    // The truncate finds the tablet by its raft group.
+    cfg.strongly_consistent_tables = true;
 
     return do_with_cql_env([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
         co_await env.execute_cql("CREATE TABLE ks.sc_truncated (pk int PRIMARY KEY, v int)");
         const auto schema = env.local_db().find_schema("ks", "sc_truncated");
-        const locator::global_tablet_id tablet{.table = schema->id(), .tablet = locator::tablet_id(0)};
+        const auto table = schema->id();
         // The tablet's data is on the shard hosting the tablet, and the truncate record
         // goes to the group's row of that shard.
-        const auto owner = env.local_db().get_token_metadata().tablets().get_tablet_map(schema->id())
-                .get_tablet_info(tablet.tablet).replicas.front().shard;
-
-        // As bootstrap() does: a group applies entries only after it has its row, and a
-        // row without a descriptor reads as no row at all.
-        co_await raft_groups_storage::store_descriptor(qp, gid, owner, raft::index_t(0), raft::term_t(0),
-                raft::configuration{});
+        const auto& tmap = env.local_db().get_token_metadata().tablets().get_tablet_map(table);
+        const auto owner = tmap.get_tablet_info(locator::tablet_id(0)).replicas.front().shard;
+        const auto gid = tmap.get_tablet_raft_info(locator::tablet_id(0)).group_id;
+        // The first tablet goes to shard 0, so the queries below can run here.
+        BOOST_REQUIRE_EQUAL(owner, this_shard_id());
 
         truncate_record record;
         const auto apply_at = [&] (raft::index_t idx, const truncate_command& tc) -> future<> {
             co_await env.db().invoke_on(owner, [&] (replica::database& db) {
                 // No segment reference: the entry is not in the commitlog here.
-                return apply_truncate_command(db, tablet, gid, idx, tc, record, db::rp_handle());
+                return apply_truncate_command(db, table, gid, idx, tc, record, db::rp_handle());
             });
         };
         const auto write_row = [&] () -> future<> {
-            co_await env.execute_cql("INSERT INTO ks.sc_truncated (pk, v) VALUES (1, 1)");
+            co_await env.execute_cql("INSERT INTO ks.sc_truncated (pk, v) VALUES (1, 1)",
+                    std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>{}));
         };
         const auto count_rows = [&] () -> future<size_t> {
-            auto rs = co_await qp.execute_internal("SELECT pk FROM ks.sc_truncated",
-                    cql3::query_processor::cache_internal::no);
-            co_return rs->size();
+            auto msg = co_await env.execute_cql("SELECT pk FROM ks.sc_truncated WHERE pk = 1");
+            co_return dynamic_pointer_cast<cql_transport::messages::result_message::rows>(msg)->rs().result_set().size();
         };
 
         const truncate_command request{.truncated_at = api::new_timestamp(), .request_id = utils::make_random_uuid()};

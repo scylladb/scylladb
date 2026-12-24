@@ -290,6 +290,24 @@ sstable_directory::do_process_descriptor(sstables::entry_descriptor desc,
     }
 
     auto storage_handle = get_storage_handle();
+    if (flags.sstables_to_delete && flags.sstables_to_delete->contains(desc.generation)) {
+        auto sst = co_await load_sstable(desc, storage_handle, flags.sstable_open_config);
+        dirlog.info("Deleting SSTable {}, which is recorded as one to delete", sst->get_filename());
+        co_await sst->unlink();
+        // unlink() doesn't report a failure, and whoever recorded the sstable takes it as gone.
+        // Object storage removes the objects with the last reference, and keeps the mark for it
+        // unless the removal could not be recorded.
+        const bool failed = sst->get_storage().is_object_storage()
+                ? !sst->marked_for_deletion()
+                : co_await sst->get_storage().exists(*sst, component_type::TOC);
+        if (failed) {
+            throw std::runtime_error(format("Failed to delete SSTable {}, which is recorded as one to delete", sst->get_filename()));
+        }
+        co_return;
+    }
+    if (flags.only_sstables_to_delete) {
+        co_return;
+    }
     auto shards = co_await get_shards_for_this_sstable(desc, storage_handle, flags);
     if (flags.sort_sstables_according_to_owner && shards.size() == 1 && shards[0] != this_shard_id()) {
         // identified a remote unshared sstable
