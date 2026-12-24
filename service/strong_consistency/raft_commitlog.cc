@@ -131,10 +131,9 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
     }
 }
 
-raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_log, table_id target_table_id,
+raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_log,
         db::cf_id_type raft_groups_table_id, recovered_raft_log recovered)
     : _group_id(group_id)
-    , _table_id(target_table_id)
     , _raft_groups_table_id(raft_groups_table_id)
     , _commit_log(commit_log)
     , _replayed_entries(std::move(recovered.entries)) {
@@ -178,11 +177,7 @@ const db::rp_handle& raft_commitlog::front_ref(raft::index_t idx) const {
     return front.ref;
 }
 
-db::rp_handle raft_commitlog::pin_target_table_for_apply(raft::index_t idx) const {
-    return front_ref(idx).clone(_table_id);
-}
-
-db::rp_handle raft_commitlog::pin_raft_groups_for_apply(raft::index_t idx) const {
+db::rp_handle raft_commitlog::pin_for_apply(raft::index_t idx) const {
     return front_ref(idx).clone(_raft_groups_table_id);
 }
 
@@ -374,24 +369,7 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
     if (!std::holds_alternative<raft::command>(entry->data)) {
         co_return;
     }
-    // No write below carries a segment reference: every memtable is flushed before
-    // the replayed segments are deleted.
-    auto cmd = detail::deserialize_raft_command(entry);
-    if (auto* marker = std::get_if<resize_marker>(&cmd.change)) {
-        replay_logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
-        const auto m = group.row.set_resize_marker(*marker);
-        co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
-    } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
-        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
-        co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
-                db::noop_large_data_guardrail::instance());
-    } else {
-        // The same code the state machine runs, against this pass's copy of the
-        // group's row. It drops the writes applied above, like the truncate did
-        // before the crash, and every later entry is applied again after it.
-        co_await apply_truncate_command(_db, group.table, group.row, entry->idx,
-                std::get<truncate_command>(cmd.change), db::rp_handle());
-    }
+    co_await apply_command(_db, group.table, group.row, entry, _schemas, db::rp_handle());
 }
 
 future<> raft_replay_consumer::apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to) {

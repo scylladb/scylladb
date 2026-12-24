@@ -321,17 +321,25 @@ writes use:
 
 ```
 state_machine::apply(), for the entry at index N:
+  apply_command(), with pin_for_apply(N):        // ref.clone(the system.raft_groups id)
     a write:
         apply the mutation to the memtable of the tablet's table,
-        with pin_target_table_for_apply(N)     // ref.clone(the tablet's table id)
+        with pin.clone(the tablet's table id)
     a resize marker:
         apply the marker's cell to the system.raft_groups memtable,
-        with pin_raft_groups_for_apply(N)      // ref.clone(the system.raft_groups id)
+        with the pin
     a truncate:
-        apply_truncate_command(..., pin_raft_groups_for_apply(N))   // see Truncate
-    note_applied(N)                            // may release segment records
+        drop the group's data, then apply the truncate record to the
+        system.raft_groups memtable,
+        with the pin                           // see Truncate
+  note_applied(N)                              // may release segment records
 ```
 
+- **Commitlog replay applies commands with `apply_command()` too,** so a command has the
+  same effect whichever of them applies it. Replay passes an empty reference: all
+  memtables are flushed before any replayed segment is deleted. What only a running group
+  needs stays in `state_machine::apply()`: the write counter, the apply latency, the resize
+  tracker and `note_applied()`.
 - **A clone is counted under the table whose memtable gets it,** because a memtable flush
   drops its references under its own table id.
 - **A cell derived from a log entry travels with that entry's segment.** A resize marker
@@ -343,8 +351,8 @@ state_machine::apply(), for the entry at index N:
 - **The entry being applied is always in the front record.** Entries are applied in index
   order, after `store_commit_idx()` has reported them committed. Every older record is by
   then closed, because a newer record exists, and committed and applied, so it has been
-  released. `pin_target_table_for_apply()` and `pin_raft_groups_for_apply()` raise an
-  internal error for an index outside the front record.
+  released. `pin_for_apply()` raises an internal error for an index outside the front
+  record.
 - **An exception in `apply()` loses nothing.** The clone goes away with the failed
   apply. The record keeps its own reference, so the entry stays on disk.
 - **A batch that will never be applied** because its table or keyspace is gone is
@@ -530,24 +538,23 @@ entry's position in the log is the linearization point: applying it drops every 
 ordered before it and keeps every write ordered after it, which `apply()` applies to the
 emptied tablet in log order like any other entry of the batch.
 
-`apply()` handles the command with `apply_truncate_command()`. Commitlog replay calls the
-same function:
+`apply_command()` applies the command, for a running group and for commitlog replay:
 
 ```
-apply_truncate_command(idx, command, record, entry_ref):
+apply_command(), for a truncate at idx:
     if record.last_truncate_request_id == command.request_id and record.truncate_index != idx:
         return                               // a retry of a request that was applied
     table::truncate_tablet_locally()         // drops the tablet's data on this shard
     record = {command.request_id, idx}
-    apply record to the system.raft_groups memtable, with entry_ref
+    apply record to the system.raft_groups memtable, with pin_for_apply(idx)
 ```
 
 - **`record`** is the group's truncate record: the last truncate entry the group applied
   (`last_truncate_request_id`, `truncate_index`). It is a part of the group's
   row, and `raft_group_row` keeps it in memory.
-- **`entry_ref`** is a clone, under `system.raft_groups`, of the reference of the segment
-  that holds the truncate entry (`pin_raft_groups_for_apply()`). It is empty during
-  replay, where no write carries a reference.
+- **`pin_for_apply()`** gives a clone, under `system.raft_groups`, of the
+  reference of the segment that holds the truncate entry. Replay takes none: no write it
+  makes carries a reference.
 - **`truncate_tablet_locally()`** drops memtables without flushing them and deletes
   sstables. The storage group stays writable for the entries that follow.
 - **The record is written after the drop.** It is a receipt, not the intent; the intent
@@ -838,10 +845,9 @@ yet when the node shuts down is detached, never released.
 ```
 
 "Apply" an entry (`apply_committed()`): it must be at or below
-`max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a write goes to the
-memtable of its table; a resize marker goes to the group's row; a truncate runs
-`apply_truncate_command()`; a configuration is remembered for the row that
-`finalize()` writes. No write made by replay carries a segment reference: all
+`max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a command goes
+through `apply_command()`, as in a running group; a configuration is remembered for the row
+that `finalize()` writes. No write made by replay carries a segment reference: all
 memtables are flushed before any replayed segment is deleted.
 
 The checks and rules, one by one:

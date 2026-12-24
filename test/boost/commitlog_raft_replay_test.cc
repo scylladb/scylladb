@@ -1175,11 +1175,10 @@ SEASTAR_TEST_CASE(test_raft_commitlog_release_all_frees_the_segments) {
     cfg.commitlog_segment_size_in_mb = 1;
     return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
         auto gid = make_group_id();
-        auto tid = make_table_id();
         auto rg_tid = make_table_id();
 
         {
-            service::strong_consistency::raft_commitlog rc(gid, log, tid, rg_tid, {});
+            service::strong_consistency::raft_commitlog rc(gid, log, rg_tid, {});
 
             // Fill past one segment: only sealed ones are dirty and reclaimable.
             raft::index_t next{1};
@@ -1192,7 +1191,7 @@ SEASTAR_TEST_CASE(test_raft_commitlog_release_all_frees_the_segments) {
                 co_await rc.store_log_entries(batch, raft::index_t(0));
             }
             BOOST_REQUIRE_GT(log.get_num_dirty_segments(), 0);
-            BOOST_REQUIRE(bool(rc.pin_target_table_for_apply(raft::index_t(1))));
+            BOOST_REQUIRE(bool(rc.pin_for_apply(raft::index_t(1))));
 
             rc.release_all();
 
@@ -1200,7 +1199,7 @@ SEASTAR_TEST_CASE(test_raft_commitlog_release_all_frees_the_segments) {
             {
                 seastar::testing::scoped_no_abort_on_internal_error no_abort;
                 try {
-                    rc.pin_target_table_for_apply(raft::index_t(1));
+                    rc.pin_for_apply(raft::index_t(1));
                     BOOST_FAIL("Expected the records to have been released");
                 } catch (...) {
                     // Expected.
@@ -1220,12 +1219,11 @@ SEASTAR_TEST_CASE(test_raft_commitlog_destructor_detaches_the_segments) {
     cfg.commitlog_segment_size_in_mb = 1;
     return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
         auto gid = make_group_id();
-        auto tid = make_table_id();
         auto rg_tid = make_table_id();
 
         uint64_t dirty = 0;
         {
-            service::strong_consistency::raft_commitlog rc(gid, log, tid, rg_tid, {});
+            service::strong_consistency::raft_commitlog rc(gid, log, rg_tid, {});
 
             raft::index_t next{1};
             while (log.get_num_dirty_segments() == 0) {
@@ -1257,9 +1255,8 @@ SEASTAR_TEST_CASE(test_raft_commitlog_release_gate_and_front_record_references) 
     cfg.commitlog_segment_size_in_mb = 1;
     return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
         auto gid = make_group_id();
-        auto tid = make_table_id();
         auto rg_tid = make_table_id();
-        service::strong_consistency::raft_commitlog rc(gid, log, tid, rg_tid, {});
+        service::strong_consistency::raft_commitlog rc(gid, log, rg_tid, {});
 
         // Batches of four 64KB commands until one lands in a second segment. Only a
         // sealed segment reports as dirty, so the group then has two records: one for
@@ -1290,19 +1287,16 @@ SEASTAR_TEST_CASE(test_raft_commitlog_release_gate_and_front_record_references) 
         BOOST_REQUIRE(rc.front_releasable(front_max, front_max));
 
         // References for apply come from the oldest record only.
-        BOOST_REQUIRE(bool(rc.pin_target_table_for_apply(front_max)));
-        BOOST_REQUIRE(bool(rc.pin_raft_groups_for_apply(front_max)));
+        BOOST_REQUIRE(bool(rc.pin_for_apply(front_max)));
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
-            BOOST_REQUIRE_THROW((void)rc.pin_target_table_for_apply(front_max + raft::index_t{1}),
-                    std::runtime_error);
-            BOOST_REQUIRE_THROW((void)rc.pin_raft_groups_for_apply(front_max + raft::index_t{1}),
+            BOOST_REQUIRE_THROW((void)rc.pin_for_apply(front_max + raft::index_t{1}),
                     std::runtime_error);
         }
 
         // Once the oldest record is released, the next one takes its place.
         rc.pop_released();
-        const auto segment = rc.pin_target_table_for_apply(front_max + raft::index_t{1}).rp().id;
+        const auto segment = rc.pin_for_apply(front_max + raft::index_t{1}).rp().id;
         // It is the group's newest record, so only a flush round can tell that its
         // segment is closed.
         BOOST_REQUIRE(!rc.front_releasable(newest, newest));
@@ -2803,10 +2797,12 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
 
         const service::strong_consistency::truncate_command request{
                 .request_id = utils::UUID_gen::get_time_UUID()};
+        service::strong_consistency::schema_store schemas(env.local_db(), env.get_system_keyspace().local());
         // No segment references, as in commitlog replay.
         service::strong_consistency::raft_group_row row(gid, this_shard_id(), {});
         const auto apply_at = [&](raft::index_t idx, const service::strong_consistency::truncate_command& tc) {
-            service::strong_consistency::apply_truncate_command(env.local_db(), fx.schema->id(), row, idx, tc, db::rp_handle()).get();
+            service::strong_consistency::apply_command(env.local_db(), fx.schema->id(), row,
+                    make_truncate_entry(raft::term_t(1), idx, tc.request_id), schemas, db::rp_handle()).get();
         };
         const auto persisted = [&] {
             return service::strong_consistency::raft_groups_storage::load_persisted_state(
@@ -2966,7 +2962,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                 const auto gid = make_group_id();
                 service::strong_consistency::raft_groups_storage storage(
                         env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(),
-                        this_shard_id(), log, schema->id(),
+                        this_shard_id(), log,
                         service::strong_consistency::recovered_raft_log{}, {});
                 auto stop_storage = defer([&] noexcept { storage.abort().get(); });
 
@@ -3138,7 +3134,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 const auto gid = make_group_id();
                 service::strong_consistency::raft_groups_storage storage(
                         env.qp().local(), db, gid, raft::server_id::create_random_id(),
-                        this_shard_id(), *db.commitlog(), table,
+                        this_shard_id(), *db.commitlog(),
                         service::strong_consistency::recovered_raft_log{}, {});
                 auto stop_storage = defer([&] noexcept { storage.abort().get(); });
                 storage.store_log_entries(entries).get();

@@ -117,14 +117,14 @@ mutation raft_group_row::set_resize_marker(const resize_marker& marker) {
 }
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
-        raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
+        raft::server_id server_id, shard_id shard, db::commitlog& commit_log,
         recovered_raft_log recovered, persisted_group_state state)
     : _server_id(std::move(server_id))
     , _row(gid, shard, std::move(state))
     , _qp(qp)
     , _db(db)
     , _raft_groups_table_id(db::system_keyspace::raft_groups()->id())
-    , _raft_commitlog(gid, commit_log, target_table_id, _raft_groups_table_id, std::move(recovered))
+    , _raft_commitlog(gid, commit_log, _raft_groups_table_id, std::move(recovered))
     , _commit_index(_row.state().idx)
     , _apply_index(_row.state().idx)
 {
@@ -214,12 +214,8 @@ future<> raft_groups_storage::abort() {
     return make_ready_future<>();
 }
 
-db::rp_handle raft_groups_storage::pin_target_table_for_apply(raft::index_t idx) {
-    return _raft_commitlog.pin_target_table_for_apply(idx);
-}
-
-db::rp_handle raft_groups_storage::pin_raft_groups_for_apply(raft::index_t idx) {
-    return _raft_commitlog.pin_raft_groups_for_apply(idx);
+db::rp_handle raft_groups_storage::pin_for_apply(raft::index_t idx) {
+    return _raft_commitlog.pin_for_apply(idx);
 }
 
 void raft_groups_storage::note_applied(raft::index_t idx) {

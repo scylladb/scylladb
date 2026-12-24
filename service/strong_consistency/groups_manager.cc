@@ -373,7 +373,7 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
     }
 
     auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
-        *commitlog, tablet.table, std::move(recovered), std::move(*persisted_state));
+        *commitlog, std::move(recovered), std::move(*persisted_state));
 
     auto state_machine = make_state_machine(tablet.table, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
 

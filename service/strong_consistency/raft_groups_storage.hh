@@ -145,7 +145,7 @@ public:
     // `state` is what the group's row holds: as load_persisted_states() read it or, for a
     // group this shard has not hosted before, the result of bootstrap().
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
-        raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
+        raft::server_id server_id, shard_id shard, db::commitlog& commit_log,
         recovered_raft_log recovered, persisted_group_state state);
 
     raft_group_row& row() noexcept {
@@ -171,14 +171,11 @@ public:
     future<> truncate_log(raft::index_t idx) override;
     future<> abort() override;
 
-    // Take a reference for the command at `idx`, for the mutation apply() puts
-    // in the target table's memtable: the segment lives until that flush.
-    db::rp_handle pin_target_table_for_apply(raft::index_t idx);
-    // The same for a resize marker or a truncate, whose cells apply() puts in the
-    // system.raft_groups memtable. The entry then stays on disk until its cells are
-    // in an sstable, so after a crash either the cells are durable or the entry is
-    // replayed and writes them again.
-    db::rp_handle pin_raft_groups_for_apply(raft::index_t idx);
+    // Take a reference to the segment of the command at `idx`, accounted to
+    // system.raft_groups, for apply_command(). The entry then stays on disk until what
+    // the apply wrote is in an sstable, so after a crash either that is durable or the
+    // entry is replayed and applied again.
+    db::rp_handle pin_for_apply(raft::index_t idx);
 
     // Tell the storage that the command at `idx` has been handed to a memtable.
     // May release records, so call it after the apply.
