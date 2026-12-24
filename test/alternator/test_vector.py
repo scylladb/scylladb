@@ -189,7 +189,7 @@ def test_createtable_vectorindexes(dynamodb):
 # are mandatory: IndexName, VectorAttribute, Dimensions, DistanceFunction
 # and Projection. None of these have defaults, and if any one of these is
 # missing, we get a ValidationException.
-# Note: in new_dynamodb_session in conftest.py, we used
+# Note: in new_dynamodb_session in fixtures.py, we used
 # parameter_validation=False by default, so boto3 doesn't do the validation
 # of missing parameters for us, which is good, because it allows us to send
 # requests with missing fields and see the server catch that error.

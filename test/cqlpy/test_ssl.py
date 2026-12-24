@@ -52,7 +52,7 @@ pytestmark = use_cluster(TlsNode)
 @pytest.fixture(scope="module")
 def cql(cql, host, scylla_cluster):
     if scylla_cluster is None:
-        # A run script: conftest's session.
+        # A run script: the session of fixtures.py.
         yield cql
         return
     try:
@@ -61,7 +61,7 @@ def cql(cql, host, scylla_cluster):
             yield session
             session.shutdown()
     except cassandra.cluster.NoHostAvailable:
-        # Like conftest's cql: one clear exit instead of every test failing.
+        # Like the cql of fixtures.py: one clear exit instead of every test failing.
         pytest.exit(f"Cannot connect to Scylla over TLS at {host}:{_TLS_PORT}", returncode=pytest.ExitCode.INTERNAL_ERROR)
 
 
@@ -70,7 +70,7 @@ def cql(cql, host, scylla_cluster):
 # result in the expected error message and not in some mysterious
 # disconnection. Reproduces #8827.
 def test_tls_versions(cql):
-    # To reduce code duplication, we let conftest.py set up 'cql', and then
+    # To reduce code duplication, we let fixtures.py set up 'cql', and then
     # learn from cql.cluster whether SSL is used, and if so which contact
     # points, ports, and other parameters, we should use to connect.
     if not cql.cluster.ssl_context:

@@ -210,7 +210,7 @@ and practices be followed when writing new tests:
    instead of hard-coded keys that can break if another test accidentally
    uses the same key. Because the DynamoDB data model is mostly schema-less,
    we can often reuse the same table in many - even hundreds - of different
-   tests. test/alternator/conftest.py contains a few common fixtures like
+   tests. test/alternator/fixtures.py contains a few common fixtures like
    that - for example `test_table_ss` is a table with a string hash key
    and string sort key which many tests reuse.
    The heavy use of fixtures - instead of creating a new table in each

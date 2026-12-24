@@ -4,7 +4,7 @@
 ##################################################################
 
 # Various utility functions which are useful for multiple tests.
-# Note that fixtures aren't here - they are in conftest.py.
+# Note that fixtures aren't here - they are in fixtures.py.
 
 import string
 import random
@@ -205,7 +205,7 @@ def keyspace_has_tablets(cql, keyspace):
 # A utility function for creating a new temporary keyspace with given options.
 # It can be used in a "with", as:
 #   with new_test_keyspace(cql, '...') as keyspace:
-# This is not a fixture - see those in conftest.py.
+# This is not a fixture - see those in fixtures.py.
 @contextmanager
 def new_test_keyspace(cql, opts):
     keyspace = unique_name()
@@ -590,7 +590,7 @@ def paging_plan_rederivations(cql):
 #  2. Updating system.config only affects the node we are connected to, so
 #     this only works on a single-node cluster - which is what cqlpy tests.
 #
-# The "clock" fixture itself is defined in conftest.py, using this class.
+# The "clock" fixture itself is defined in fixtures.py, using this class.
 OFFSET_CONFIG = 'test_clocks_offset_seconds'
 
 class Clock:

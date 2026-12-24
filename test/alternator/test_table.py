@@ -254,7 +254,7 @@ def test_create_table_invalid_attribute_definitions(dynamodb):
         )
 
     # I'm not sure why, but even though we tried to disable boto3's parameter
-    # validation in conftest.py, boto3 still doesn't us test the case of
+    # validation in fixtures.py, boto3 still doesn't us test the case of
     # extra fields in AttributeDefinitions, and catches such errors itself.
 
 # Creation of a table without AttributeDefinitions is illegal
@@ -700,7 +700,7 @@ def test_create_table_spurious_attribute_definitions(dynamodb):
 # DynamoDB supports many different types, but the documentation claims that
 # for keys, "The only data types allowed for primary key attributes are
 # string, number, or binary.". We have many tests for these types (and
-# shared test tables with those key types defined in conftest.py) - in this
+# shared test tables with those key types defined in fixtures.py) - in this
 # test we verify that indeed all other types are NOT allowed - for neither
 # partition key nor sort key.
 # See also test_gsi.py::test_gsi_invalid_key_types which checks that the

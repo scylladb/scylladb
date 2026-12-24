@@ -20,10 +20,11 @@
 from contextlib import contextmanager
 import pytest
 from .util import unique_name, new_cql, new_function, new_test_table
-from .conftest import scylla_only
 from cassandra.protocol import InvalidRequest, SyntaxException
 
-want_lua = scylla_only
+@pytest.fixture
+def want_lua(scylla_only):
+    pass
 
 def test_simple_literal_selectors(cql, test_keyspace, want_lua):
     @contextmanager

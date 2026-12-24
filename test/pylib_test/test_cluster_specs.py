@@ -18,6 +18,7 @@ from test import TOP_SRC_DIR
 from test.cluster_specs import OneNode, OwnNode, SharedNode
 from test.cqlpy import cluster_specs as cqlpy_specs
 from test.cqlpy import conftest as cqlpy_conftest
+from test.cqlpy import fixtures as cqlpy_fixtures
 from test.cqlpy.test_ssl import TlsNode
 from test.pylib.cluster_spec import is_spec
 from test.pylib_test._scan_py_files import iter_test_py_files
@@ -113,10 +114,10 @@ def test_test_that_takes_the_clock_asks_for_the_server_of_clock_tests() -> None:
     """Only a test that takes the clock fixture gets the marker of the clock tests' server, which is closer to it than the suite's."""
 
     marks = []
-    cqlpy_conftest.pytest_itemcollected(SimpleNamespace(fixturenames=["cql", "clock"], add_marker=marks.append))
+    cqlpy_fixtures.pytest_itemcollected(SimpleNamespace(fixturenames=["cql", "clock"], add_marker=marks.append))
     assert [(mark.name, mark.args) for mark in marks] == [("use_cluster", (cqlpy_specs.ClockNode,))]
 
-    cqlpy_conftest.pytest_itemcollected(SimpleNamespace(fixturenames=["cql", "test_keyspace"], add_marker=marks.append))
+    cqlpy_fixtures.pytest_itemcollected(SimpleNamespace(fixturenames=["cql", "test_keyspace"], add_marker=marks.append))
     assert len(marks) == 1
 
 

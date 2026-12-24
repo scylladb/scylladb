@@ -273,7 +273,7 @@ def test_rewrite_multiple_cells_using_same_timestamp(cql, table1):
 # rightly never uses a timestamp lower than an earlier one on the same
 # partition.
 # Under test.py, the test runs on the server of the tests that take the
-# clock fixture: see pytest_itemcollected() in conftest.py.
+# clock fixture: see pytest_itemcollected() in fixtures.py.
 @use_cluster(ClockNode)
 def test_clocks_offset_undo(scylla_only, cql, test_keyspace):
     offset = cql.execute("SELECT value FROM system.config WHERE name = 'test_clocks_offset_seconds'").one()

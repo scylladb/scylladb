@@ -332,7 +332,7 @@ def run_scylla_cmd(pid, dir):
         # on a very slow setup (but without network losses). Note that these
         # are server-side timeouts: The client should also avoid timing out
         # its own requests - for this reason we increase the CQL driver's
-        # client-side timeout in conftest.py.
+        # client-side timeout in fixtures.py.
         '--range-request-timeout-in-ms', '300000',
         '--read-request-timeout-in-ms', '300000',
         '--counter-write-request-timeout-in-ms', '300000',

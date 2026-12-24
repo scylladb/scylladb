@@ -192,9 +192,9 @@ when Jenkins collects them into a single directory.
 
 Test discovery, collection and execution are handled entirely by pytest
 and its collectors (defined in `test/pylib/`). They locate the test files
-by name: files ending with `_test.cc` or `_test.cql` for C++ and CQL
-tests, in the directories whose `conftest.py` has the collector for them,
-and `*_test.py` / `test_*.py` for Python tests.
+by name: files ending with `_test.cc` for C++ tests, in the directories
+whose `conftest.py` has the collector for them, files ending with
+`_test.cql` for CQL tests, and `*_test.py` / `test_*.py` for Python tests.
 
 A directory needs no configuration file. What its tests need is next to
 them: the servers in the `ClusterSpec` that they ask for (see "Sharing
@@ -346,6 +346,45 @@ pytest itself ignores a `pytestmark` there; `test.py` applies it. A mark
 closer to the test wins: one on the test, its class, its module, or a
 `conftest.py` deeper in the tree.
 
+### Fixtures
+
+The fixtures that tests share are in the `fixtures.py` of the directory
+that they were written for. `test/conftest.py` loads these files for the
+tests of every directory, so what a test can use does not depend on
+where it is:
+
+- `test/cqlpy/fixtures.py`: `cql`, `test_keyspace` and the other
+  fixtures of tests that send CQL to a server. `scylla_only` skips a test
+  on Cassandra.
+- `test/alternator/fixtures.py`: `dynamodb`, `test_table` and the other
+  fixtures of tests that use the DynamoDB API. `alternator_only` skips a
+  test on AWS, `alternator_cql` and `rest_api_url` are for what Alternator
+  has besides the DynamoDB API.
+- `test/rest_api/fixtures.py`: `rest_api`, for tests that also use the
+  fixtures of cqlpy.
+- `test/cql/fixtures.py`: the fixtures of the `.cql` tests.
+
+A fixture there must not be `autouse`, or it would apply to every test
+of `test.py`. A name must mean the same thing in all of them: if a test
+file needs something else, define it in the file. The `conftest.py` of a
+directory has what is true of the directory: its `pytestmark`, and the
+fixtures that make no sense elsewhere, as in `nodetool`.
+
+The fixtures do not start the server that they need: a test asks for it,
+see "Sharing servers" below. The `pytestmark` of `cqlpy` and
+`alternator` does that for their tests, and also asks for the fixture
+that checks after each test that the server still answers. A test file
+in a directory of another kind does it itself:
+
+```python
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection")]
+```
+
+For a test that uses the fixtures of cqlpy these are `CqlpyNode` and
+`cql_test_connection`. A test of the REST API asks for `CqlpyNode` only.
+
 ## Sharing servers
 
 Since there can be many pytests in a single directory (e.g. cqlpy)
@@ -411,7 +450,7 @@ def test_enable_disable_binary(cql, test_keyspace):
 
 The tests of cqlpy that take the `clock` fixture move the server's
 clocks. They share a second server among themselves: a hook in
-`test/cqlpy/conftest.py` gives them `ClockNode`. No test is known to
+`test/cqlpy/fixtures.py` gives them `ClockNode`. No test is known to
 break after one that moved the clocks; the second server is a safety
 net.
 
