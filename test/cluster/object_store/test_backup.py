@@ -3107,7 +3107,7 @@ async def test_cluster_snapshot_and_backup_reject_bad_table_list(manager: Scylla
                 await manager.api.client.post("/storage_service/tablets/backup/list", host=server.ip_addr,
                                               params={'keyspace': ks}, json=body)
             assert e.value.code == 400, f"listing with body {body}: {e.value}"
-        # Listing takes the backup's locations as they are: it ignores 'datacenter'.
+        # Listing takes the backup's locations as they are.
         listed = await manager.api.client.post_json("/storage_service/tablets/backup/list", host=server.ip_addr,
                                                     params={'keyspace': ks}, json=locations)
         assert len(listed) == len(locations), f"{listed}"
@@ -3550,6 +3550,87 @@ async def test_list_cluster_snapshot_backup_multi_snapshots(manager: ScyllaClust
     Tests several cluster snapshot backups can be listed via API
     """
     await do_test_snapshot_on_all_nodes(manager, partial(run_and_list_cluster_backup_multi, object_storage, unique_name('bk_')), object_storage)
+
+
+async def test_list_cluster_backup_per_dc_buckets(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that backups can be listed when only the nodes of a datacenter can access its backup location.
+
+    Every node has the endpoints of both datacenters configured, but the endpoint of the other
+    datacenter points to an address nothing listens on. The node that handles the request must
+    therefore have the location of the other datacenter listed there. Reproduces SCYLLADB-5862.
+    """
+    base = object_storage.create_endpoint_conf()[0]
+    dcs = ['dc1', 'dc2']
+
+    def endpoints(local_dc):
+        # Nothing listens on port 1. The host differs from the mock's because two S3 clients
+        # of one shard cannot have the same host.
+        return [{**base, 'name': f'{dc}-store', 'uri': base['name'] if dc == local_dc else 'http://127.0.0.2:1'} for dc in dcs]
+
+    servers = {}
+    for dc in dcs:
+        servers[dc] = await manager.server_add(config={'object_storage_endpoints': endpoints(dc), 'task_ttl_in_seconds': 300},
+                                               cmdline=['--logger-log-level', 'snapshots=debug'],
+                                               property_file={'dc': dc, 'rack': 'rack1'})
+    cql = manager.get_cql()
+    prefix = unique_name('bk_')
+    snapshots = {dc: unique_name(f'snap_{dc}_') for dc in dcs}
+    locations = {dc: {'datacenter': dc, 'endpoint': f'{dc}-store', 'bucket': object_storage.bucket_name, 'prefix': f'{prefix}/{dc}'} for dc in dcs}
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}") as ks1, \
+               new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc2': 1}") as ks2:
+        keyspaces = {'dc1': ks1, 'dc2': ks2}
+
+        # The node that runs a backup uploads the manifests of all its locations, so each
+        # datacenter backs up a keyspace of its own.
+        for dc, server in servers.items():
+            ks = keyspaces[dc]
+            await cql.run_async(f"CREATE TABLE {ks}.cf (pk int PRIMARY KEY, value int)")
+            insert_stmt = cql.prepare(f"INSERT INTO {ks}.cf (pk, value) VALUES (?, ?)")
+            insert_stmt.consistency_level = ConsistencyLevel.ALL
+            await asyncio.gather(*(cql.run_async(insert_stmt, (i, i)) for i in range(10)))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=snapshots[dc], tables=['cf'])
+            tid = await manager.api.backup_cluster_snapshot_to_locations(server.ip_addr, ks, snapshots[dc], [locations[dc]], tables=['cf'])
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status['state'] == 'done', f'Backup of {dc} failed: {status}'
+
+        def summary(listed):
+            return {entry['location']['endpoint']: [(m['name'], m['table']['keyspace'], m['table']['table'], m['datacenters'])
+                                                    for m in entry.get('manifests', [])] for entry in listed}
+
+        api_node = servers['dc1'].ip_addr
+        expected = {f'{dc}-store': [(snapshots[dc], keyspaces[dc], 'cf', [dc])] for dc in dcs}
+
+        listed = await manager.api.list_cluster_backup_at_locations(api_node, None, list(locations.values()))
+        assert summary(listed) == expected
+        for entry in listed:
+            assert entry['location']['prefix'] in [loc['prefix'] for loc in locations.values()]
+            manifest = entry['manifests'][0]
+            assert manifest['size'] > 0 and manifest['num_sstables'] > 0 and manifest['num_nodes'] == 1, f'{entry}'
+
+        # The node of the other datacenter gets the snapshot and table filters too.
+        listed = await manager.api.list_cluster_backup_at_locations(api_node, ks2, list(locations.values()), tables=['cf'], snapshot=snapshots['dc2'])
+        assert summary(listed) == {**expected, 'dc1-store': []}
+        for filters in ({'ks': ks2, 'snapshot': snapshots['dc1']}, {'ks': ks2, 'tables': ['other']}, {'ks': ks1}):
+            listed = await manager.api.list_cluster_backup_at_locations(api_node, locations=[locations['dc2']], **filters)
+            assert summary(listed) == {'dc2-store': []}, f'{filters}'
+
+        # A location without a datacenter is listed by the node that handles the request.
+        for dc, server in servers.items():
+            location = {k: v for k, v in locations[dc].items() if k != 'datacenter'}
+            listed = await manager.api.list_cluster_backup_at_locations(server.ip_addr, None, [location])
+            assert summary(listed) == {f'{dc}-store': expected[f'{dc}-store']}
+
+        for bad_dc in ('no-such-dc', 5):
+            with pytest.raises(HTTPError) as e:
+                await manager.api.list_cluster_backup_at_locations(api_node, None, [{**locations['dc2'], 'datacenter': bad_dc}])
+            assert e.value.code == 400, f'datacenter {bad_dc}: {e.value}'
+
+        # The reason the listing failed on the other datacenter's node reaches the caller.
+        object_storage.put_object(f'{prefix}/dc2/snapshots/{ks2}/cf/broken/manifest.json', b'not json')
+        with pytest.raises(HTTPError, match='datacenter dc2 .*Malformed manifest'):
+            await manager.api.list_cluster_backup_at_locations(api_node, None, list(locations.values()))
 
 
 async def test_cluster_backup_holds_its_own_references(manager: ScyllaClusterManager, object_storage):

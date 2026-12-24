@@ -677,6 +677,27 @@ struct serializer<sstring> {
     }
 };
 
+// Binary-compatible with serializer<sstring>.
+template<>
+struct serializer<std::string> {
+    template<typename Input>
+    static std::string read(Input& in) {
+        auto sz = deserialize(in, std::type_identity<uint32_t>());
+        std::string v(sz, '\0');
+        in.read(v.data(), sz);
+        return v;
+    }
+    template<typename Output>
+    static void write(Output& out, const std::string& v) {
+        safe_serialize_as_uint32(out, v.size());
+        out.write(v.data(), v.size());
+    }
+    template<typename Input>
+    static void skip(Input& in) {
+        in.skip(deserialize(in, std::type_identity<size_type>()));
+    }
+};
+
 // Binary-compatible with serializer<sstring>: wire format is [uint32_t length][raw UTF-8 bytes].
 // This is intentional: forward_cql IDL uses utils::chunked_string for query_string, and a node
 // running old code will deserialize it using serializer<sstring>. The formats must match exactly.

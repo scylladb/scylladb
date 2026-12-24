@@ -1889,7 +1889,10 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
 
     using namespace std::string_literals;
 
-    static auto parse_locations_array = [](const http::request& req, const rjson::value& locations, std::vector<std::string>* dcs) {
+    using datacenter_required = bool_class<struct datacenter_required_tag>;
+
+    // Fills dcs with the datacenter of each returned location, empty for a location without one.
+    static auto parse_locations_array = [](const http::request& req, const rjson::value& locations, std::vector<std::string>& dcs, datacenter_required dc_required) {
         if (!locations.IsArray()) {
             throw httpd::bad_param_exception("backup locations (in body) must be a JSON array");
         }
@@ -1909,7 +1912,8 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
             };
             require_string("endpoint");
             require_string("bucket");
-            if (dcs) {
+            const bool has_dc = location.HasMember("datacenter");
+            if (dc_required || has_dc) {
                 require_string("datacenter");
             }
             auto endpoint = rjson::to_string(location["endpoint"]);
@@ -1921,22 +1925,19 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
                 .bucket = bucket,
                 .prefix = prefix,
             });
-            if (dcs) {
-                auto dc = rjson::to_string(location["datacenter"]);
-                dcs->emplace_back(dc);
-            }
+            dcs.emplace_back(has_dc ? rjson::to_string(location["datacenter"]) : ""s);
         }
         return dclocs;
     };
 
-    static auto parse_locations = [](const http::request& req, const rjson::value& parsed, std::vector<std::string>* dcs = nullptr) {
+    static auto parse_locations = [](const http::request& req, const rjson::value& parsed, std::vector<std::string>& dcs, datacenter_required dc_required) {
         if (auto locations = rjson::find(parsed, "locations"); locations) {
-            return parse_locations_array(req, *locations, dcs);
+            return parse_locations_array(req, *locations, dcs, dc_required);
         }
         throw httpd::bad_param_exception("No backup locations found in body");
     };
 
-    static auto parse_cluster_snapshot_tables_and_locations = [](const http::request& req, std::vector<std::string>* dcs = nullptr) -> future<std::tuple<std::unordered_multimap<sstring, sstring>, std::vector<db::snapshot_dc_location>>> {
+    static auto parse_cluster_snapshot_tables_and_locations = [](const http::request& req, std::vector<std::string>& dcs, datacenter_required dc_required) -> future<std::tuple<std::unordered_multimap<sstring, sstring>, std::vector<db::snapshot_dc_location>>> {
         std::unordered_multimap<sstring, sstring> ks_tables;
         std::vector<db::snapshot_dc_location> locations;
 
@@ -1946,12 +1947,12 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         // The body is the array of locations, or an object that holds it as 'locations'.
         if (parsed.IsArray()) {
             ks_tables = parse_cluster_snapshot_tables_params(req);
-            locations = parse_locations_array(req, parsed, dcs);
+            locations = parse_locations_array(req, parsed, dcs, dc_required);
         } else if (!parsed.IsObject()) {
             throw httpd::bad_param_exception("backup locations (in body) must be a JSON array");
         } else {
             ks_tables = parse_cluster_snapshot_tables(req, &parsed);
-            locations = parse_locations(req, parsed, dcs);
+            locations = parse_locations(req, parsed, dcs, dc_required);
         }
 
         co_return std::make_tuple(std::move(ks_tables), std::move(locations));
@@ -1962,7 +1963,7 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         auto move_files = get_query_param<bool>(*req, "move_files");
 
         std::vector<std::string> dcs;
-        auto [ks_tables, locations] = co_await parse_cluster_snapshot_tables_and_locations(*req, &dcs);
+        auto [ks_tables, locations] = co_await parse_cluster_snapshot_tables_and_locations(*req, dcs, datacenter_required::yes);
 
         SCYLLA_ASSERT(dcs.size() == locations.size());
         std::unordered_map<sstring, db::snapshot_dc_location> dclocs;
@@ -1982,9 +1983,20 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
 
     ss::list_global_backup.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
         auto snapshot_name = req->get_query_param("snapshot");
-        auto [ks_tables, dclocs] = co_await parse_cluster_snapshot_tables_and_locations(*req);
+        std::vector<std::string> dcs;
+        auto [ks_tables, locations] = co_await parse_cluster_snapshot_tables_and_locations(*req, dcs, datacenter_required::no);
+
+        std::vector<std::pair<sstring, db::snapshot_dc_location>> dclocs;
+        for (auto&& [dc, loc] : std::views::zip(dcs, locations)) {
+            dclocs.emplace_back(dc, std::move(loc));
+        }
         auto& ctl = snap_ctl.local();
-        auto infos = co_await ctl.list_global_backups(std::move(dclocs), std::move(ks_tables), std::move(snapshot_name));
+        std::vector<db::snapshot::backup_location_info> infos;
+        try {
+            infos = co_await ctl.list_global_backups(std::move(dclocs), std::move(ks_tables), std::move(snapshot_name));
+        } catch (const std::invalid_argument& e) {
+            throw httpd::bad_param_exception(e.what());
+        }
 
         using namespace seastar::httpd::storage_service_json;
 
