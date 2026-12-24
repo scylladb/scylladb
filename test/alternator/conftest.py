@@ -43,7 +43,7 @@ import faulthandler
 faulthandler.enable(all_threads=True)
 
 
-pytestmark = use_cluster(AlternatorNode)
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection")]
 
 
 # By default, tests run against a local Scylla installation on localhost:8080/.
@@ -275,10 +275,11 @@ def dynamodbstreams(request, get_valid_alternator_role):
     yield res
     res.close()
 
-# A function-scoped autouse=True fixture allows us to test after every test
-# that the server is still alive - and if not report the test which crashed
-# it and stop running any more tests.
-@pytest.fixture(scope="function", autouse=True)
+# A function-scoped fixture allows us to test after every test that the server
+# is still alive - and if not report the test which crashed it and stop running
+# any more tests. The tests of test/alternator all use it: see pytestmark in
+# conftest.py.
+@pytest.fixture(scope="function")
 def dynamodb_test_connection(dynamodb, request, optional_rest_api):
     scylla_log(optional_rest_api, f'test/alternator: Starting {request.node.parent.name}::{request.node.name}', 'info')
     if dynamodb_test_connection.scylla_crashed:

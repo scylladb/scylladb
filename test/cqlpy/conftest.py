@@ -32,7 +32,7 @@ from .vector_store_mock import VectorStoreMock
 
 print(f"Driver name {DRIVER_NAME}, version {DRIVER_VERSION}")
 
-pytestmark = use_cluster(CqlpyNode)
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection")]
 
 
 # Under test.py the tests that move the server's clocks share a server apart
@@ -99,10 +99,11 @@ def cql(request, host):
         # each individual test failed, let's just exit immediately.
         pytest.exit(f"Cannot connect to Scylla at --host={host} --port={port}", returncode=pytest.ExitCode.INTERNAL_ERROR)
 
-# A function-scoped autouse=True fixture allows us to test after every test
-# that the CQL connection is still alive - and if not report the test which
-# crashed Scylla and stop running any more tests.
-@pytest.fixture(scope="function", autouse=True)
+# A function-scoped fixture allows us to test after every test that the CQL
+# connection is still alive - and if not report the test which crashed Scylla
+# and stop running any more tests. The tests of test/cqlpy all use it: see
+# pytestmark in conftest.py.
+@pytest.fixture(scope="function")
 def cql_test_connection(cql, request):
     scylla_log(cql, f'test/cqlpy: Starting {request.node.parent.name}::{request.node.name}', 'info')
     if cql_test_connection.scylla_crashed:
