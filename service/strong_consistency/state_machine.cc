@@ -350,8 +350,8 @@ future<raft_command> apply_command(replica::database& db, table_id table, raft_g
     //    applies again every committed entry it reads. The entry truncates again. Nothing is
     //    lost: the commitlog keeps every batch written after a batch it still holds, so every
     //    write that followed the truncate is applied again after it.
-    //  - another index: the coordinator retried the request without knowing that its first
-    //    attempt was committed. Skipped, or it would delete the writes made in between.
+    //  - another index: the request was retried without knowing that its first attempt was
+    //    committed. Skipped, or it would delete the writes made in between.
     //
     // A retry is never replayed without the record: either the record is in an sstable, or the
     // first attempt's entry is still on disk and is applied, and recorded, before the retry.

@@ -728,14 +728,12 @@ future<bool> groups_manager::truncate_tablet_group(table_id table, raft::group_i
             }
 
             auto ex = res.get_exception();
-            if (try_catch<raft::not_a_leader>(ex) || try_catch<raft::dropped_entry>(ex)) {
+            // With commit_status_unknown the entry may have been committed. The retry carries the
+            // same request id, so the state machine skips the second entry.
+            if (try_catch<raft::not_a_leader>(ex) || try_catch<raft::dropped_entry>(ex)
+                    || try_catch<raft::commit_status_unknown>(ex)) {
                 logger.debug("truncate_strongly_consistent_tablet: group {}: add_entry failed with {}, retrying", gid, ex);
                 continue;
-            }
-            if (try_catch<raft::commit_status_unknown>(ex)) {
-                // Maybe committed. The retry carries the same request id, so a second entry is a no-op.
-                logger.debug("truncate_strongly_consistent_tablet: group {}: the commit status of the truncate is unknown, asking for a retry", gid);
-                co_return false;
             }
             // return_exception_ptr() fails the call without passing through the catch below, so
             // the check for a stopping manager is made here as well.
