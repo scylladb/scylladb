@@ -51,11 +51,7 @@ raft:
   - raft/*
 
 strong_consistency:
-  - cluster/strong_consistency/*
-  - cluster/test_sc_*
-  - cluster/test_strong_consistency*
-  - cqlpy/test_sc_*
-  - cqlpy/test_strong_consistency.py
+  - strong_consistency/*
 
 # Repair and the other ways in which replicas catch up: read repair, hints and
 # the batchlog.

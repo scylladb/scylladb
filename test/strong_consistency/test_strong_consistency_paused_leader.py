@@ -12,12 +12,15 @@ import pytest
 from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement
 
-from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, get_table_raft_group_id
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+from test.strong_consistency.test_strong_consistency import DEFAULT_CMDLINE, get_table_raft_group_id
 from test.cluster.util import ensure_raft_group_leader_on, new_test_keyspace, new_test_table
 from test.pylib.internal_types import HostID
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, wait_for, wait_for_cql_and_get_hosts
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

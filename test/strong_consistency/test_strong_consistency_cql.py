@@ -5,7 +5,7 @@
 # Tests for strongly consistent tables, i.e., tables in a keyspace created
 # with consistency = 'global'. Only tests which are happy with a single node
 # and plain CQL belong here - the ones which need raft leadership, the node
-# lifecycle or coordinated error injection live in test/cluster instead.
+# lifecycle or coordinated error injection live in the other files here.
 #############################################################################
 
 import collections
@@ -22,6 +22,7 @@ from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 
 from test.cqlpy import nodetool
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.rest_api import scylla_inject_error
 from test.cqlpy.test_service_levels import new_service_level
 from test.cqlpy.test_tools import get_sstables_for_table
@@ -29,6 +30,8 @@ from test.cqlpy.util import (
     ScyllaMetrics, assert_server_error, config_value_context, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type,
     new_user, unique_name,
 )
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 def test_reject_user_provided_timestamps(cql, sc_keyspace):
@@ -614,7 +617,7 @@ def test_read_consistency_level_on_sc_table(cql, sc_keyspace):
     Which of the two paths a level actually takes is not visible here: on a
     single node with RF=1 a linearizable read and one served off a single
     replica return the same thing. This pins the accept/reject split only; the
-    difference in behaviour belongs in test/cluster.
+    difference in behaviour belongs in test_strong_consistency.py.
     """
     with new_test_table(cql, sc_keyspace, "pk int PRIMARY KEY, v int") as table:
         cql.execute(f"INSERT INTO {table} (pk, v) VALUES (1, 2)")

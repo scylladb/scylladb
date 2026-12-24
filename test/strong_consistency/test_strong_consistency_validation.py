@@ -10,9 +10,11 @@
 import pytest
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.cluster_specs import SharedOneNode, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace
 from cassandra.protocol import ConfigurationException, InvalidRequest
+
+pytestmark = use_cluster(EmptyCluster)
 
 SC_KS_OPTS = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
               "AND tablets = {'initial': 1} AND consistency = 'global'")

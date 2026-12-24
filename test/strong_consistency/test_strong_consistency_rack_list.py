@@ -8,8 +8,11 @@ import pytest
 
 from cassandra.protocol import ConfigurationException
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import create_new_test_keyspace, disable_schema_agreement_wait, parse_replication_options
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 async def test_strongly_consistent_keyspace_uses_rack_lists(manager: ScyllaClusterManager):

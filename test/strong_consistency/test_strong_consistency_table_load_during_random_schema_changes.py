@@ -11,7 +11,7 @@ table read/write workload, with linearizability checking via Porcupine.
 The test performs a mix of reads and writes on a single SC table, while a
 background task performs randomized schema changes.  The cluster/keyspace setup
 and the register workload itself (writers, readers, history recording, the
-Porcupine run) come from ``test.cluster.strong_consistency``; this module
+Porcupine run) come from ``test.strong_consistency``; this module
 only defines the schema changer and the assertions specific to it.
 
 The only failures tolerated here are the ones a DROP+RECREATE can cause, which
@@ -44,14 +44,17 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Optional, Callable
 
 import pytest
-from test.cluster.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
-from test.cluster.strong_consistency.register_workload import (
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+from test.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
+from test.strong_consistency.register_workload import (
     RegisterWorkload,
     check_linearizable,
     run_workload,
 )
 from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

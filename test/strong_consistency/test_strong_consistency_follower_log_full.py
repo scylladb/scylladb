@@ -70,8 +70,9 @@ from cassandra.connection import ConnectionException
 from cassandra.protocol import ServerError
 from cassandra.query import PreparedStatement
 
-from test.cluster.strong_consistency.config import SC_CMDLINE, SC_FEATURE, sc_keyspace_opts
-from test.cluster.strong_consistency.outcomes import (
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+from test.strong_consistency.config import SC_CMDLINE, SC_FEATURE, sc_keyspace_opts
+from test.strong_consistency.outcomes import (
     NEVER_APPLIED,
     WRITE_MAY_HAVE_APPLIED,
     only_during,
@@ -79,16 +80,18 @@ from test.cluster.strong_consistency.outcomes import (
     tolerate_reboot,
     tolerate_unavailability,
 )
-from test.cluster.strong_consistency.register_workload import (
+from test.strong_consistency.register_workload import (
     RegisterWorkload,
     check_linearizable,
     run_workload,
 )
-from test.cluster.test_strong_consistency import get_table_raft_group_id, wait_for_leader
+from test.strong_consistency.test_strong_consistency import get_table_raft_group_id, wait_for_leader
 from test.cluster.util import new_test_keyspace
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

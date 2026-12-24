@@ -33,7 +33,7 @@ What an error says about the operation does not depend on when it happened, and
 moment does: the same NoHostAvailable is expected while a node is down and a
 finding while the cluster is whole.  :func:`only_during` makes that second
 claim, for the windows the test opened with
-:meth:`~test.cluster.strong_consistency.register_workload.RegisterWorkload.disruption_window`.
+:meth:`~test.strong_consistency.register_workload.RegisterWorkload.disruption_window`.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ from cassandra.connection import ConnectionException
 from cassandra.protocol import InvalidRequest, ServerError
 
 if TYPE_CHECKING:
-    from test.cluster.strong_consistency.register_workload import RegisterWorkload
+    from test.strong_consistency.register_workload import RegisterWorkload
 
 
 class Outcome(StrEnum):

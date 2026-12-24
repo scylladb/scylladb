@@ -4,15 +4,18 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, wait_for
 from test.cluster.util import trigger_stepdown
 from test.pylib.internal_types import ServerInfo
-from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, collect_all_raft_state, wait_for_leader
+from test.strong_consistency.test_strong_consistency import DEFAULT_CMDLINE, collect_all_raft_state, wait_for_leader
 
 import pytest
 import logging
 import time
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

@@ -24,7 +24,7 @@ in a single pass at the end of the test.
 A test supplies its own *disruptor* — a coroutine that misbehaves in some
 interesting way while the workload runs (random schema changes, ALTER TYPE,
 node kills, tablet migrations, leader stepdowns, ...) — and an
-:data:`~test.cluster.strong_consistency.outcomes.ExceptionPolicy` saying
+:data:`~test.strong_consistency.outcomes.ExceptionPolicy` saying
 which failures that disruption may legitimately cause.  The harness itself
 knows only about the register model and about one disruption primitive that
 changes the model: a *reset*, i.e. an operation that returns every register to
@@ -52,7 +52,7 @@ opens, minus the synthetic writes::
 
     workload.stats(within_ns=restart.span_ns)
 
-:func:`~test.cluster.strong_consistency.outcomes.only_during` hands an error to
+:func:`~test.strong_consistency.outcomes.only_during` hands an error to
 the policy it wraps only if the operation overlapped a window of that name, so
 the same error on a whole cluster still fails the test.
 
@@ -92,7 +92,7 @@ from cassandra.policies import FallthroughRetryPolicy
 from cassandra.query import PreparedStatement
 
 from test.cluster.tools.porcupine import run_porcupine_checker
-from test.cluster.strong_consistency.outcomes import (
+from test.strong_consistency.outcomes import (
     ExceptionPolicy,
     FailureContext,
     Outcome,
@@ -464,7 +464,7 @@ class RegisterWorkload:
         """Mark the cluster broken for as long as the body runs.
 
         Put the whole disruption inside, recovery included: the window is what
-        :func:`~test.cluster.strong_consistency.outcomes.only_during` excuses
+        :func:`~test.strong_consistency.outcomes.only_during` excuses
         errors by, and an error raised after it closed is not excused.  Open it
         before the first step that can break anything, for the same reason.
 

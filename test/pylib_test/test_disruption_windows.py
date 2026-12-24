@@ -22,8 +22,8 @@ from cassandra import WriteFailure
 from cassandra.connection import ConnectionShutdown
 from cassandra.protocol import InvalidRequest, InvalidRequestException, ServerError
 
-from test.cluster.strong_consistency import register_workload as workload_module
-from test.cluster.strong_consistency.outcomes import (
+from test.strong_consistency import register_workload as workload_module
+from test.strong_consistency.outcomes import (
     FailureContext,
     Outcome,
     is_table_absence_error,
@@ -31,7 +31,7 @@ from test.cluster.strong_consistency.outcomes import (
     tolerate_reboot,
     tolerate_resets,
 )
-from test.cluster.strong_consistency.register_workload import RESET, DisruptionWindow, RegisterWorkload
+from test.strong_consistency.register_workload import RESET, DisruptionWindow, RegisterWorkload
 
 
 class Clock:

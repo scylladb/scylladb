@@ -28,7 +28,8 @@ from cassandra.policies import FallthroughRetryPolicy
 from cassandra.pool import Host
 from cassandra.query import SimpleStatement
 
-from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, get_table_raft_group_id, wait_for_leader
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+from test.strong_consistency.test_strong_consistency import DEFAULT_CMDLINE, get_table_raft_group_id, wait_for_leader
 from test.cluster.util import ensure_raft_group_leader_on, new_test_keyspace, new_test_table, trigger_stepdown
 from test.pylib.internal_types import HostID, ServerInfo
 from test.pylib.rest_client import read_barrier
@@ -37,7 +38,7 @@ from test.pylib.util import wait_for
 
 logger = logging.getLogger(__name__)
 
-pytestmark = pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+pytestmark = [use_cluster(EmptyCluster), pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')]
 
 CLOCK_OFFSET_US = 3600 * 1_000_000
 CLOCK_OFFSET = 'sc_leader_timestamp_offset_us'

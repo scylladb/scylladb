@@ -38,6 +38,8 @@ import uuid
 import random
 import asyncio
 
+pytestmark = use_cluster(EmptyCluster)
+
 
 logger = logging.getLogger(__name__)
 
