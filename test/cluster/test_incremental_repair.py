@@ -6,8 +6,9 @@
 
 from collections import defaultdict
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.repair import load_tablet_sstables_repaired_at, load_tablet_repair_time, create_table_insert_data_for_repair
+from test.pylib.repair import load_tablet_sstables_repaired_at, load_tablet_repair_time, create_table_for_repair, create_table_insert_data_for_repair
 from test.pylib.tablets import get_all_tablet_replicas
+from test.cluster.cluster_specs import RepairNodes, use_cluster
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import reconnect_driver, get_topology_coordinator, ensure_group0_leader_on, new_test_keyspace, new_test_table, trigger_stepdown, create_new_test_keyspace
 from test.pylib.util import wait_for_cql_and_get_hosts
@@ -32,6 +33,9 @@ import requests
 import re
 
 logger = logging.getLogger(__name__)
+
+class CompactionDebugRepairNodes(RepairNodes):
+    cmdline_options = ['--logger-log-level', 'compaction=debug']
 
 KEYS_JQ_FILTER = r'''
 select(
@@ -256,7 +260,14 @@ async def trigger_tablet_merge(manager, servers, logs):
     await inject_error_off(manager, "tablet_force_tablet_count_decrease", servers)
 
 async def prepare_cluster_for_incremental_repair(manager, nr_keys = 100 , cmdline = [], tablets = 8, config = None):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, nr_keys=nr_keys, cmdline=cmdline, tablets=tablets, config=config)
+    table = await create_table_insert_data_for_repair(manager, nr_keys=nr_keys, cmdline=cmdline, tablets=tablets, config=config)
+    return await prepare_for_incremental_repair(manager, nr_keys, *table)
+
+async def prepare_table_for_incremental_repair(manager, nr_keys = 100):
+    """prepare_cluster_for_incremental_repair() on the servers that run."""
+    return await prepare_for_incremental_repair(manager, nr_keys, *await create_table_for_repair(manager, nr_keys=nr_keys))
+
+async def prepare_for_incremental_repair(manager, nr_keys, servers, cql, hosts, ks, table_id):
     repaired_keys = set(range(0, nr_keys))
     unrepaired_keys = set()
     current_key = nr_keys
@@ -266,23 +277,26 @@ async def prepare_cluster_for_incremental_repair(manager, nr_keys = 100 , cmdlin
         logs.append(await manager.server_open_log(s.server_id))
     return servers, cql, hosts, ks, table_id, logs, repaired_keys,  unrepaired_keys, current_key, token
 
+@use_cluster(RepairNodes)
 async def test_tablet_repair_sstable_skipped_read_metrics(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id, logs, _, _, _, token = await prepare_cluster_for_incremental_repair(manager)
+    servers, cql, hosts, ks, table_id, logs, _, _, _, token = await prepare_table_for_incremental_repair(manager)
 
     await insert_keys(cql, ks, 0, 100)
 
+    skipped_bytes0 = get_incremental_repair_sst_skipped_bytes(servers[0])
+    read_bytes0 = get_incremental_repair_sst_read_bytes(servers[0])
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", token, incremental_mode='incremental')
     skipped_bytes = get_incremental_repair_sst_skipped_bytes(servers[0])
     read_bytes = get_incremental_repair_sst_read_bytes(servers[0])
     # Nothing to skip. Repair all data.
-    assert skipped_bytes == 0
-    assert read_bytes > 0
+    assert skipped_bytes == skipped_bytes0
+    assert read_bytes > read_bytes0
 
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", token, incremental_mode='incremental')
     skipped_bytes2 = get_incremental_repair_sst_skipped_bytes(servers[0])
     read_bytes2 = get_incremental_repair_sst_read_bytes(servers[0])
     # Skip all. Nothing to repair
-    assert skipped_bytes2 > 0
+    assert skipped_bytes2 > skipped_bytes
     assert read_bytes2 == read_bytes
 
     await insert_keys(cql, ks, 200, 300)
@@ -293,6 +307,7 @@ async def test_tablet_repair_sstable_skipped_read_metrics(manager: ScyllaCluster
     # Both skipped and read bytes should grow
     assert skipped_bytes3 > skipped_bytes2
     assert read_bytes3 > read_bytes2
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 async def test_tablet_incremental_repair(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=False, disable_flush_cache_time=True)
@@ -447,9 +462,10 @@ async def test_tablet_rebuild_incremental_repair_with_compaction(manager: Scylla
     waits for the repair nor loses data."""
     await do_tablet_rebuild_incremental_repair(manager, compact_during_repair=True)
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_incremental_repair_error(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     token = -1
     map0 = await load_tablet_sstables_repaired_at(manager, cql, servers[0], hosts[0], table_id)
 
@@ -478,10 +494,11 @@ async def test_tablet_incremental_repair_error(manager: ScyllaClusterManager):
 
     # Check the sstables_repaired_at is not increased
     assert get_sstables_repaired_at(map0, token) == get_sstables_repaired_at(map1, token)
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 async def do_tablet_incremental_repair_and_ops(manager: ScyllaClusterManager, ops: str):
     nr_keys = 100
-    servers, cql, hosts, ks, table_id, logs, repaired_keys, unrepaired_keys, current_key, token = await prepare_cluster_for_incremental_repair(manager, nr_keys, cmdline=['--logger-log-level', 'compaction=debug'])
+    servers, cql, hosts, ks, table_id, logs, repaired_keys, unrepaired_keys, current_key, token = await prepare_table_for_incremental_repair(manager, nr_keys)
     token = -1
     scylla_path = await manager.server_get_exe(servers[0].server_id)
 
@@ -547,19 +564,25 @@ async def do_tablet_incremental_repair_and_ops(manager: ScyllaClusterManager, op
                          if ra > map_before_second[srv_id].get(sst, 0)]
         assert newly_repaired, \
             f"[after second repair] server {srv_id} (first-repair replica) had no newly-repaired sstables"
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(CompactionDebugRepairNodes)
 async def test_tablet_incremental_repair_and_scrubsstables_abort(manager: ScyllaClusterManager):
     await do_tablet_incremental_repair_and_ops(manager, 'scrub_abort')
 
+@use_cluster(CompactionDebugRepairNodes)
 async def test_tablet_incremental_repair_and_scrubsstables_validate(manager: ScyllaClusterManager):
     await do_tablet_incremental_repair_and_ops(manager, 'scrub_validate')
 
+@use_cluster(CompactionDebugRepairNodes)
 async def test_tablet_incremental_repair_and_cleanup(manager: ScyllaClusterManager):
     await do_tablet_incremental_repair_and_ops(manager, 'cleanup')
 
+@use_cluster(CompactionDebugRepairNodes)
 async def test_tablet_incremental_repair_and_upgradesstables(manager: ScyllaClusterManager):
     await do_tablet_incremental_repair_and_ops(manager, 'upgradesstables')
 
+@use_cluster(CompactionDebugRepairNodes)
 async def test_tablet_incremental_repair_and_major(manager: ScyllaClusterManager):
     await do_tablet_incremental_repair_and_ops(manager, 'major')
 
@@ -731,10 +754,11 @@ async def test_tablet_incremental_repair_merge_higher_repaired_at_number(manager
 
     await verify_repaired_and_unrepaired_keys(manager, scylla_path, servers, ks, repaired_keys, unrepaired_keys)
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_incremental_repair_merge_correct_repaired_at_number_after_merge(manager):
     nr_keys = 100
-    servers, cql, hosts, ks, table_id, logs, repaired_keys, unrepaired_keys, current_key, token = await prepare_cluster_for_incremental_repair(manager, nr_keys)
+    servers, cql, hosts, ks, table_id, logs, repaired_keys, unrepaired_keys, current_key, token = await prepare_table_for_incremental_repair(manager, nr_keys)
 
     # First repair
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", token, incremental_mode='incremental') # sstables_repaired_at 1
@@ -763,6 +787,7 @@ async def test_tablet_incremental_repair_merge_correct_repaired_at_number_after_
         for last_token, sstables_repaired_at in token_repaired_at_map.items():
             logging.info(f"{last_token=} {sstables_repaired_at=}")
             assert sstables_repaired_at == 3
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 async def do_test_tablet_incremental_repair_merge_error(manager, error):
     nr_keys = 100
@@ -813,8 +838,9 @@ async def test_tablet_incremental_repair_merge_error_in_merge_finalization(manag
 async def test_tablet_incremental_repair_merge_error_in_merge_completion_fiber(manager):
     await do_test_tablet_incremental_repair_merge_error(manager, 'merge_completion_fiber_error')
 
+@use_cluster(RepairNodes)
 async def test_tablet_repair_with_incremental_option(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id, logs, _, _, _, token = await prepare_cluster_for_incremental_repair(manager)
+    servers, cql, hosts, ks, table_id, logs, _, _, _, token = await prepare_table_for_incremental_repair(manager)
     token = -1
 
     sstables_repaired_at = 0
@@ -836,10 +862,8 @@ async def test_tablet_repair_with_incremental_option(manager: ScyllaClusterManag
             check(skip1, read1, skip2, read2)
 
     def check1(skip1, read1, skip2, read2):
-        assert skip1 == 0
-        assert read1 == 0
-        assert skip2 == 0
-        assert read2 > 0
+        assert skip1 == skip2
+        assert read1 < read2
     await do_repair_and_check(None, 1, rf'Starting tablet repair by API .* incremental_mode=incremental.*', check1)
 
     def check2(skip1, read1, skip2, read2):
@@ -856,9 +880,11 @@ async def test_tablet_repair_with_incremental_option(manager: ScyllaClusterManag
         assert skip1 == skip2
         assert read1 < read2
     await do_repair_and_check('full', 1, rf'Starting tablet repair by API .* incremental_mode=full.*', check4)
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 async def test_incremental_repair_tablet_time_metrics(manager: ScyllaClusterManager):
-    servers, _, _, ks, _, _, _, _, _, token = await prepare_cluster_for_incremental_repair(manager)
+    servers, _, _, ks, _, _, _, _, _, token = await prepare_table_for_incremental_repair(manager)
     time1 = 0
     time2 = 0
 
@@ -868,8 +894,8 @@ async def test_incremental_repair_tablet_time_metrics(manager: ScyllaClusterMana
     for s in servers:
         time2 += get_repair_tablet_time_ms(s)
 
-    assert time1 == 0
-    assert time2 > 0
+    assert time2 > time1
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 # Reproducer for https://github.com/scylladb/scylladb/issues/26346
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -1077,6 +1103,7 @@ async def test_tablet_incremental_repair_table_drop_compaction_group_gone(manage
 
     await drop_future
 
+@use_cluster(RepairNodes)
 # Reproducer for https://scylladb.atlassian.net/browse/SCYLLADB-6655
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_incremental_repair_table_drop_while_taking_repair_lock(manager: ScyllaClusterManager):
@@ -1088,7 +1115,7 @@ async def test_tablet_incremental_repair_table_drop_while_taking_repair_lock(man
     2. Drop the table and wait until that node has truncated it.
     3. Resume the repair and check that the drop completes.
     """
-    servers, cql, hosts, ks, table_id, logs, _, _, _, _ = await prepare_cluster_for_incremental_repair(manager)
+    servers, cql, hosts, ks, table_id, logs, _, _, _, _ = await prepare_table_for_incremental_repair(manager)
     server, host, log = servers[0], hosts[0], logs[0]
     injection = "incremental_repair_prepare_wait_after_lock"
 
@@ -1102,6 +1129,8 @@ async def test_tablet_incremental_repair_table_drop_while_taking_repair_lock(man
 
     await manager.api.message_injection(server.ip_addr, injection)
     await asyncio.wait_for(drop_future, timeout=60)
+    await manager.api.disable_injection(server.ip_addr, injection)
+    await manager.get_cql().run_async(f"DROP KEYSPACE {ks}")
 
 # Reproducer for the race window bug in incremental repair where minor compaction
 # promotes unrepaired data into the repaired sstable set.
