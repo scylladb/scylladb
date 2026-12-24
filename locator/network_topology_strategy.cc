@@ -429,18 +429,20 @@ tablet_replica_set network_topology_strategy::add_tablets_in_racks(schema_ptr s,
 
     for (auto&& rack: racks_to_add) {
         host_id min_node;
-        double min_load = std::numeric_limits<double>::max();
+        std::pair<bool, double> min_key; // (excluded, load)
 
         for (auto&& node: dc_nodes.at(rack)) {
             if (!node.get().is_normal()) {
                 continue;
             }
             // Assume that if there was a diff to add a rack, we don't already have a replica
-            // in the target rack so all nodes in the rack are eligible.
+            // in the target rack so all nodes in the rack are eligible. Prioritize non-excluded
+            // nodes. Excluded ones remain a last resort, so that users can still create tables in
+            // a keyspace that lists a lost rack.
             // FIXME: pick based on storage utilization: https://github.com/scylladb/scylladb/issues/26366
-            auto node_load = load.get_real_avg_shard_load(node.get().host_id());
-            if (node_load < min_load) {
-                min_load = node_load;
+            auto key = std::pair(node.get().is_excluded(), load.get_real_avg_shard_load(node.get().host_id()));
+            if (!min_node || key < min_key) {
+                min_key = key;
                 min_node = node.get().host_id();
             }
         }
@@ -454,7 +456,7 @@ tablet_replica_set network_topology_strategy::add_tablets_in_racks(schema_ptr s,
         new_replicas.push_back(new_replica);
 
         tablet_logger.trace("add_tablet_in_rack {}.{} tablet_id={} dc={} rack={} load={} new_replica={}",
-                            s->ks_name(), s->cf_name(), tb.id, dc, rack, min_load, new_replica);
+                            s->ks_name(), s->cf_name(), tb.id, dc, rack, min_key.second, new_replica);
     }
     return new_replicas;
 }
@@ -474,11 +476,12 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
     struct node_load {
         locator::host_id host;
         double load;
+        bool excluded;
     };
-    // for sorting in descending load order
-    // (in terms of load)
+    // for sorting excluded nodes first, then in descending load order,
+    // since we allocate from the back
     auto node_load_cmp = [] (const node_load& a, const node_load& b) {
-        return a.load > b.load;
+        return std::tie(a.excluded, a.load) > std::tie(b.excluded, b.load);
     };
 
     struct rack_candidates {
@@ -507,7 +510,7 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
             const auto& host_id = node.get().host_id();
             if (!existing.contains(host_id)) {
                 // FIXME: https://github.com/scylladb/scylladb/issues/26366
-                candidate.nodes.emplace_back(host_id, load.get_real_avg_shard_load(host_id));
+                candidate.nodes.emplace_back(host_id, load.get_real_avg_shard_load(host_id), node.get().is_excluded());
             }
         }
         if (candidate.nodes.empty()) {
@@ -518,8 +521,8 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
             // we skip it in the beginning of the loop body
             continue;
         }
-        // Sort candidate nodes in each rack in descending load order
-        // so we want to allocate first from the least loaded nodes.
+        // Sort candidate nodes in each rack so that we allocate first from
+        // the least loaded non-excluded nodes.
         // Do shuffle + stable_sort to shuffle nodes with equal load.
         std::shuffle(candidate.nodes.begin(), candidate.nodes.end(), rnd_engine);
         std::stable_sort(candidate.nodes.begin(), candidate.nodes.end(), node_load_cmp);
@@ -596,6 +599,23 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
             on_internal_error(tablet_logger,
                     format("allocate_replica {}.{} tablet_id={}: ran out of candidates for allocating tablet replicas in dc={} allocated={} rf={}: remaining={}",
                             s->ks_name(), s->cf_name(), tb.id, dc, dc_node_count, dc_rf, remaining));
+        }
+        // If this rack can only offer an excluded node, use a later rack with a
+        // non-excluded node instead, unless that rack already holds more replicas
+        // of this tablet. Spreading replicas across racks matters more than
+        // avoiding excluded nodes.
+        if (candidate_rack->nodes.back().excluded) {
+            auto rack_fill = [&] (const sstring& rack) {
+                auto it = replicas_per_rack.find(rack);
+                return it == replicas_per_rack.end() ? 0 : it->second.size();
+            };
+            auto fill = rack_fill(candidate_rack->rack);
+            auto it = std::find_if(candidate_rack, candidate_racks.end(), [&] (const rack_candidates& r) {
+                return !r.nodes.back().excluded && rack_fill(r.rack) <= fill;
+            });
+            if (it != candidate_racks.end()) {
+                std::iter_swap(candidate_rack, it);
+            }
         }
         replicas.emplace_back(allocate_replica(candidate_rack));
     }
