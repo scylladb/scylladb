@@ -298,6 +298,10 @@ private:
     smp_service_group _write_ack_smp_service_group;
     response_id_type _next_response_id;
     response_handlers_map _response_handlers;
+    // Replicas left out of CL by write response handlers, by response id (SCYLLADB-3211). Kept out of the handler:
+    // abstract_write_response_handler is exactly 512 bytes, and one more member moves every write's handler to a
+    // bigger allocator size class (SCYLLADB-7729). Empty unless a handler that leaves replicas out of CL is alive.
+    std::unordered_map<response_id_type, std::array<locator::host_id, 2>> _replicas_not_counted_toward_cl;
     // This buffer hold ids of throttled writes in case resource consumption goes
     // below the threshold and we want to unthrottle some of them. Without this throttled
     // request with dead or slow replica may wait for up to timeout ms before replying
