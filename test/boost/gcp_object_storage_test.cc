@@ -852,8 +852,8 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_cancelled_upload_is_not_an_error, loc
     co_await inject(*this, "failed_chunks", 1);
     co_await inject(*this, "cancelled_uploads", 1);
 
-    // The line this test reads is a debug one; the level comes from custom_args in
-    // test/boost/test_config.yaml.
+    // The line this test reads is a debug one; the level comes from CUSTOM_ARGS in
+    // test/pylib/cpp/settings.py.
     std::ostringstream captured;
     seastar::logger::set_ostream(captured);
     // The logger keeps a raw pointer to the stream, and it is process-wide. Put it

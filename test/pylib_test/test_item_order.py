@@ -18,12 +18,8 @@ from test.pylib.runner import BUILD_MODE, TEST_SUITE
 pytest_plugins = ["pytester"]
 
 
-class StubSuite:
-    cfg = {"run_first": ["test_b"]}
-
-
-class PlainSuite:
-    cfg = {}
+class Suite:
+    pass
 
 
 class Shared(ClusterSpec):
@@ -35,19 +31,17 @@ def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch
 
     test.py collects each file once for each build mode, one after another.  The tests that have their
     file's cluster stay in that order: those of a C++ file too, which is not a Module.
-
-    The first suite's config lists its run_first file, and the second suite's file has the run_first marker.
     """
     monkeypatch.setattr(runner, "modify_pytest_item", lambda item, run_ids: None)
     shared = use_cluster(Shared).mark
     items = []
-    for suite_name, suite in (("first", StubSuite()), ("second", PlainSuite())):
+    for suite_name, suite in (("first", Suite()), ("second", Suite())):
         for file in ("test_a", "test_b"):
             for mode in ("release", "dev"):
                 file_node = object()
                 for kind, marker in (("shared", shared), ("plain", None)):
                     markers = {"use_cluster": marker}
-                    if (suite_name, file) == ("second", "test_b"):
+                    if file == "test_b":
                         markers["run_first"] = pytest.mark.run_first.mark
                     items.append(SimpleNamespace(
                         name=f"{suite_name}/{file}[{mode}]::{kind}",
@@ -146,7 +140,7 @@ def test_tests_that_share_a_cluster_run_in_a_row(pytester: pytest.Pytester, monk
             """,
     )
     items, _ = pytester.inline_genitems()
-    suites = {"first": PlainSuite(), "second": PlainSuite()}
+    suites = {"first": Suite(), "second": Suite()}
     for item in items:
         item.stash[TEST_SUITE] = suites[getattr(item.module, "SUITE", "first")]
         item.stash[BUILD_MODE] = "dev"

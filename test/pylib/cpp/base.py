@@ -22,6 +22,7 @@ from _pytest._code.code import ReprFileLocation
 from scripts import coverage as coverage_script
 from test import DEBUG_AND_SANITIZE_MODES, TEST_DIR, TOP_SRC_DIR, asan_options, path_to, ubsan_options, use_traditional_build
 from test.pylib.coverage_utils import coverage_dir
+from test.pylib.cpp import settings
 from test.pylib.runner import BUILD_MODE, CPP_TEST_LOG, CPP_TEST_LOG_KEPT, RUN_ID, TEST_SUITE, coverage_enabled
 from test.pylib.scylla_server import merge_cmdline_options
 from test.pylib.util import get_configured_tests, ninja_build, ninja_cwd
@@ -58,6 +59,9 @@ class CppFile(pytest.File, ABC):
         super().__init__(**kwargs)
 
         self.test_name = self.path.stem
+        self.settings_key = settings.key_of(self.path)
+        if self.settings_key in settings.RUN_FIRST:
+            self.add_marker("run_first")
 
     # Implement following properties as cached_property because they are read-only, and based on stash items which
     # will be assigned in test/pylib/runner.py::pytest_collect_file() and modify_pytest_item() after instance creation.
@@ -65,10 +69,6 @@ class CppFile(pytest.File, ABC):
     @cached_property
     def build_mode(self) -> str:
         return self.stash[BUILD_MODE]
-
-    @cached_property
-    def suite_config(self) -> dict[str, Any]:
-        return self.stash[TEST_SUITE].cfg
 
     @cached_property
     def build_basedir(self) -> pathlib.Path:
@@ -185,18 +185,21 @@ class CppFile(pytest.File, ABC):
 
     @cached_property
     def test_args(self) -> list[str]:
-        args = merge_cmdline_options(DEFAULT_SCYLLA_ARGS, self.suite_config.get("extra_scylla_cmdline_options", []))
+        directory = self.settings_key.partition("/")[0]
+        args = merge_cmdline_options(DEFAULT_SCYLLA_ARGS, merge_cmdline_options(
+            settings.SCYLLA_OPTIONS.get(directory, []),
+            self.config.getoption("--extra-scylla-cmdline-options").split(),
+        ))
         if x_log2_compaction_groups := self.config.getoption("--x-log2-compaction-groups"):
-            if all_can_run_compaction_groups_except := self.suite_config.get("all_can_run_compaction_groups_except"):
-                if self.test_name not in all_can_run_compaction_groups_except:
-                    args.append(f"--x-log2-compaction-groups={x_log2_compaction_groups}")
+            if directory == "boost" and self.settings_key not in settings.NO_COMPACTION_GROUPS:
+                args.append(f"--x-log2-compaction-groups={x_log2_compaction_groups}")
         return args
 
     def collect(self) -> Iterator[CppTestCase]:
         if self.config.getoption("--build"):
             self.build()
 
-        custom_args = self.suite_config.get("custom_args", {}).get(self.test_name, DEFAULT_CUSTOM_ARGS)
+        custom_args = settings.CUSTOM_ARGS.get(self.settings_key, DEFAULT_CUSTOM_ARGS)
 
         for test_case in self.list_test_cases():
             if isinstance(test_case, list):

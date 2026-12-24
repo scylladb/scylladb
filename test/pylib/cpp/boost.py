@@ -21,6 +21,7 @@ from xml.etree import ElementTree
 
 import allure
 
+from test.pylib.cpp import settings
 from test.pylib.cpp.base import CppFile, CppTestFailure
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ class BoostTestFile(CppFile):
     def no_parallel(self) -> bool:
         """Run all test cases in a single process."""
 
-        return self.test_name in self.suite_config.get("no_parallel_cases", [])
+        return self.settings_key in settings.NO_PARALLEL_CASES
 
     def list_test_cases(self) -> list[str]:
         if self.no_parallel:

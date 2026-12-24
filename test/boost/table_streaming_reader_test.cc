@@ -41,7 +41,7 @@ SEASTAR_TEST_CASE(test_streaming_reader_reads_all_tablets_memtables) {
     }
     return do_with_cql_env_thread([] (cql_test_env& e) {
         auto ks_name = sstring("test_ks");
-        // The test runs on a single shard (see custom_args in test_config.yaml),
+        // The test runs on a single shard (see CUSTOM_ARGS in test/pylib/cpp/settings.py),
         // so this shard owns all tablets.
         e.execute_cql(format("CREATE KEYSPACE {} "
                 "WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} "

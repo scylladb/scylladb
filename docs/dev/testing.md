@@ -175,8 +175,7 @@ Build artefacts, such as test output and harness output is stored
 in `./testlog`. Scylla data files are stored in `/tmp`.
 
 Test directories under `./test/` may contain a `test_config.yaml` file
-that configures suite-specific behaviour such as the command-line
-options of its C++ tests. All test
+that makes them suites. All test
 execution is delegated to pytest; `test.py` itself is a thin wrapper
 that builds the appropriate pytest arguments.
 
@@ -260,7 +259,9 @@ Scylla (possibly started in debugger) using `cqlsh`.
 
 The same unit test can be run in different seastar configurations, i.e. with
 different command line arguments. The custom arguments can be set in
-`custom_args` key of the `test_config.yaml` file.
+`CUSTOM_ARGS` of `test/pylib/cpp/settings.py`. The other settings of
+C++ tests are there too: which modes a test is skipped in, which tests
+start first, and Scylla's options for the tests of a directory.
 
 Tests from boost suite are divided into test-cases. These are top-level
 functions wrapped by `BOOST_AUTO_TEST_CASE`, `SEASTAR_TEST_CASE` or alike.
