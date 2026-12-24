@@ -6,8 +6,11 @@
 # Tests involving the "vector" column type.
 
 import pytest
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, is_scylla
 from cassandra.protocol import InvalidRequest, SyntaxException
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 def test_vector_of_set_using_arguments_binding(cql, test_keyspace):

@@ -10,9 +10,12 @@
 
 import pytest
 import re
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, new_function, is_scylla
 from cassandra.protocol import InvalidRequest, SyntaxException
 from test.pylib.skip_types import skip_env
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Tests which create a vector index are skipped on Scylla without tablets:
 # Scylla requires a vector index's base table to use tablets - its vector

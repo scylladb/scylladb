@@ -115,3 +115,13 @@ test/cqlpy/test_pattern_search_with_mock.py,test/index/test_pattern_search_with_
 test/cqlpy/test_search_functions.py,test/index/test_search_functions.py
 test/cqlpy/test_secondary_index.py,test/index/test_secondary_index.py
 test/cqlpy/test_secondary_index_properties.py,test/index/test_secondary_index_properties.py
+test/cluster/test_vector_store.py,test/vector_search/test_vector_store.py
+test/cql/vs_cdc_enable_disable_test.cql,test/vector_search/vs_cdc_enable_disable_test.cql
+test/cql/vs_cdc_enable_disable_test.result,test/vector_search/vs_cdc_enable_disable_test.result
+test/cqlpy/test_hybrid_search_with_mock.py,test/vector_search/test_hybrid_search_with_mock.py
+test/cqlpy/test_invalid_ann_queries.py,test/vector_search/test_invalid_ann_queries.py
+test/cqlpy/test_type_vector.py,test/vector_search/test_type_vector.py
+test/cqlpy/test_vector_index.py,test/vector_search/test_vector_index.py
+test/cqlpy/test_vector_search_similarity_with_mock.py,test/vector_search/test_vector_search_similarity_with_mock.py
+test/cqlpy/test_vector_search_with_vector_store_mock.py,test/vector_search/test_vector_search_with_vector_store_mock.py
+test/cqlpy/test_vector_similarity.py,test/vector_search/test_vector_similarity.py

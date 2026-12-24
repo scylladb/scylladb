@@ -20,7 +20,10 @@ from dataclasses import dataclass
 import pytest
 from cassandra.protocol import InvalidRequest
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_function, new_test_table
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 # ---------------------------------------------------------------------------

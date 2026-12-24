@@ -13,9 +13,12 @@ from contextlib import contextmanager
 
 import pytest
 from cassandra.protocol import InvalidRequest
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 
 from test.cqlpy.util import assert_server_error, new_function, new_test_table, unique_name
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 VECTOR = "[0.1, 0.2]"
 ROWS = [(0, "the quick brown fox", [0.1, 0.2]),

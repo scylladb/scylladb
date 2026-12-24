@@ -18,9 +18,12 @@
 import pytest
 import json
 import random
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 from test.cqlpy.util import new_test_table, is_scylla, unique_name, config_value_context, wait_for_vector_index
 from cassandra.protocol import InvalidRequest, ConfigurationException
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 supported_filtering_types = [
     'ascii',

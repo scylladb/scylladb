@@ -19,7 +19,10 @@ import pytest
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_keyspace, new_test_table, unique_name
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 def wait_for_vector_store_node_recovery(cql, table, vector_store_mock):

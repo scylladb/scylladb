@@ -93,16 +93,10 @@ index:
 
 vector_search:
   - boost/external_search_test.cc
-  - cluster/test_vector_store.py
-  - cql/vs_*
   - cqlpy/cassandra_tests/functions/vector_*
   - cqlpy/cassandra_tests/validation/entities/vectors_test.py
   - cqlpy/cassandra_tests/validation/operations/cql_vector_test.py
   - cqlpy/cassandra_tests/vector_*
-  - cqlpy/test_hybrid_search_with_mock.py
-  - cqlpy/test_invalid_ann_queries.py
-  - cqlpy/test_type_vector.py
-  - cqlpy/test_vector_*
   - vector_search/*
 
 lwt:

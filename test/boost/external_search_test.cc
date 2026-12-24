@@ -8,7 +8,7 @@
 
 // Unit tests for what the ANN() and BM25() searches share, in cql3/statements/external_search.
 //
-// The queries themselves are covered by test/cqlpy/test_invalid_ann_queries.py,
+// The queries themselves are covered by test/vector_search/test_invalid_ann_queries.py,
 // test/index/test_fulltext_index_cql.py and the mock suites beside them, but they cannot cover all of
 // unevaluated_equality(): `never` shows up as a rejection at prepare and `unknown` as one at
 // execution, while `always` shows up as nothing at all - deferring the comparison instead reaches
@@ -20,7 +20,7 @@
 // mismatch, a score or a fragment on the wrong row, and not which step of the matching went wrong.
 // scores_of() is tested beside it: the join decides which rows have a score to report, and it
 // reads them. Joining the searches' answers themselves is vector_search::search_all(), tested
-// through the statements in test/cqlpy.
+// through the statements in the Python tests.
 
 #include <boost/test/unit_test.hpp>
 
