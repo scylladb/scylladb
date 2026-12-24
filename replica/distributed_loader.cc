@@ -433,13 +433,19 @@ future<> table_populator::populate_subdir(sharded<sstables::sstable_directory>& 
         utils::get_local_injector().inject("fail_vnodes_resharding",
                 [] { throw std::runtime_error("injected failure: vnodes resharding failed"); });
 
-        // Build owned_ranges from the tablet map.
-        auto table_uuid = _global_table->schema()->id();
-        auto& tmap = _db.local().get_shared_token_metadata().get()->tablets().get_tablet_map(table_uuid);
+        // Build owned_ranges from the tablets with a replica on this node. The
+        // node may still hold data for ranges that a bootstrap moved away,
+        // which only cleanup deletes. The tablet map gives the node no replica
+        // for that data, so the reshard drops it, as cleanup would.
+        auto erm = _global_table->get_effective_replication_map();
+        auto& sharder = erm->get_sharder(*_global_table->schema());
+        auto& tmap = erm->get_token_metadata().tablets().get_tablet_map(_global_table->schema()->id());
         dht::token_range_vector ranges;
-        ranges.reserve(tmap.tablet_count());
         for (auto tid : tmap.tablet_ids()) {
-            ranges.push_back(tmap.get_token_range(tid));
+            if (!sharder.shard_for_writes(tmap.get_last_token(tid)).empty()) {
+                ranges.push_back(tmap.get_token_range(tid));
+            }
+            co_await coroutine::maybe_yield();
         }
         owned_ranges_ptr = compaction::make_owned_ranges_ptr(std::move(ranges));
     }
