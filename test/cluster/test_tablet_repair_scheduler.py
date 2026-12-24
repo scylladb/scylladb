@@ -7,8 +7,10 @@
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for, Host
-from test.pylib.repair import load_tablet_repair_time, create_table_insert_data_for_repair, create_table_insert_data_for_repair_multiple_rows, get_tablet_task_id, load_tablet_repair_task_infos, load_tablet_pending_repair_requests, load_tablet_sstables_repaired_at
+from test.pylib.repair import load_tablet_repair_time, create_table_for_repair, create_table_insert_data_for_repair, create_table_insert_data_for_repair_multiple_rows, get_tablet_task_id, load_tablet_repair_task_infos, load_tablet_pending_repair_requests, load_tablet_sstables_repaired_at
 from test.pylib.rest_client import inject_error_one_shot, read_barrier
+from test.pylib.scylla_cluster import ScyllaCluster
+from test.cluster.cluster_specs import EmptyCluster, RepairNodes, use_cluster
 from test.cluster.util import create_new_test_keyspace
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 
@@ -24,6 +26,55 @@ import time
 import datetime
 
 logger = logging.getLogger(__name__)
+
+# Large enough that the time-based trigger cannot fire: a tablet that was never repaired
+# carries repair_time == epoch, so the time since the last repair is the current unix time,
+# somewhat over 1.7e9 seconds. The option is an int32, so this is close to the largest value
+# that can be set.
+AUTO_REPAIR_THRESHOLD_NEVER_IN_SECONDS = 2000000000
+
+# The defaults of the servers.
+AUTO_REPAIR_ENABLED_DEFAULT = False
+AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS = 24 * 3600
+
+
+# The nodes that tests of this module share, by their options.
+
+class DefaultNodes(RepairNodes):
+    config_options = EmptyCluster.config_options
+
+
+class NoFlushCacheNodes(RepairNodes):
+    config_options = EmptyCluster.config_options | {"repair_hints_batchlog_flush_cache_time_in_ms": 0}
+
+
+class NoFlushCacheRefreshNodes(RepairNodes):
+    config_options = RepairNodes.config_options | {"repair_hints_batchlog_flush_cache_time_in_ms": 0}
+
+
+class AutoRepairNodes(NoFlushCacheRefreshNodes):
+    """Auto repair is disabled by default, with a threshold of a second for a table that enables it."""
+    cmdline_options = ["--auto-repair-enabled-default", "0", "--auto-repair-threshold-default-in-seconds", "1"]
+
+
+class AutoRepairNeverNodes(NoFlushCacheRefreshNodes):
+    """Auto repair is disabled by default, and its time-based trigger never fires unless a table sets its own threshold."""
+    cmdline_options = ["--auto-repair-enabled-default", "0",
+                       "--auto-repair-threshold-default-in-seconds", str(AUTO_REPAIR_THRESHOLD_NEVER_IN_SECONDS)]
+
+
+class TwoDCRepairNodes(RepairNodes):
+    """Two nodes in DC1 and one in DC2.
+
+    They refresh the load stats every second, like RepairNodes. A refresh wakes the topology
+    coordinator, which a test needs after it turns off an injection holding a repair, or the
+    repair waits for the next refresh, 60 seconds by default.
+    """
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        for property_file in {'dc': 'DC1', 'rack': 'R1'}, {'dc': 'DC1', 'rack': 'R2'}, {'dc': 'DC2', 'rack': 'R3'}:
+            await cluster.server_add(property_file=property_file)
+
 
 
 async def inject_error_one_shot_on(manager, error_name, servers):
@@ -45,7 +96,7 @@ async def guarantee_repair_time_next_second():
 
 async def do_test_tablet_repair_progress_split_merge(manager: ScyllaClusterManager, do_split=False, do_merge=False):
     nr_tablets = 16
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True, tablets=nr_tablets)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager, tablets=nr_tablets)
     token = 'all'
     logs = []
     for s in servers:
@@ -111,21 +162,26 @@ async def do_test_tablet_repair_progress_split_merge(manager: ScyllaClusterManag
     # Wait for all repair to finish after all tablets can be scheduled to run repair
     await inject_error_off(manager, "tablet_repair_skip_sched", servers)
     await wait_task_progress(nr_tablets, nr_tablets)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_progress(manager: ScyllaClusterManager):
     await do_test_tablet_repair_progress_split_merge(manager, do_split=False, do_merge=False)
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_progress_split(manager: ScyllaClusterManager):
     await do_test_tablet_repair_progress_split_merge(manager, do_split=True)
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_progress_merge(manager: ScyllaClusterManager):
     await do_test_tablet_repair_progress_split_merge(manager, do_merge=True)
 
+@use_cluster(NoFlushCacheNodes)
 async def test_tablet_manual_repair(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=False, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     token = -1
 
     start = time.time()
@@ -147,9 +203,11 @@ async def test_tablet_manual_repair(manager: ScyllaClusterManager):
     logging.info(f't1={t1} t2={t2}')
 
     assert t2 > t1
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(NoFlushCacheNodes)
 async def test_tombstone_gc_insert_flush(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=False, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     token = "all"
     logs = []
     for s in servers:
@@ -182,9 +240,14 @@ async def test_tombstone_gc_insert_flush(manager: ScyllaClusterManager):
             break
         else:
             assert time.time() < deadline
+    for s in servers:
+        await manager.api.set_logger_level(s.ip_addr, "database", "info")
+        await manager.api.set_logger_level(s.ip_addr, "tablets", "info")
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(NoFlushCacheNodes)
 async def test_tablet_manual_repair_all_tokens(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=False, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     token = "all"
     now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
     map1 = await load_tablet_repair_time(cql, hosts[0:1], table_id)
@@ -200,9 +263,11 @@ async def test_tablet_manual_repair_all_tokens(manager: ScyllaClusterManager):
     for k, v in map2.items():
         assert v != None
         assert v > now
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(DefaultNodes)
 async def test_tablet_manual_repair_async(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=False)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     token = "-1"
     log = await manager.server_open_log(servers[0].server_id)
     res = await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", token, await_completion=False)
@@ -211,10 +276,12 @@ async def test_tablet_manual_repair_async(manager: ScyllaClusterManager):
     res = await log.grep(rf'.*Issued tablet repair by API request table_id={table_id}.*tablet_task_id={tablet_task_id}.*')
     logging.info(f"{res=}")
     assert len(res) == 1
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(DefaultNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_manual_repair_reject_parallel_requests(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=False)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     token = -1
 
     await inject_error_on(manager, "tablet_repair_add_delay_in_ms", servers, params={'value':'3000'})
@@ -239,20 +306,25 @@ async def test_tablet_manual_repair_reject_parallel_requests(manager: ScyllaClus
     # finished.
     assert state.ok == 1
     assert state.error == 2
+    await inject_error_off(manager, "tablet_repair_add_delay_in_ms", servers)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_error_and_retry(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     # Repair should finish with one time error injection
     token = -1
     await inject_error_one_shot_on(manager, "repair_tablet_fail_on_rpc_call", servers)
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", token)
     await inject_error_off(manager, "repair_tablet_fail_on_rpc_call", servers)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_error_not_finish(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     token = -1
     # Repair should not finish with error
@@ -263,10 +335,12 @@ async def test_tablet_repair_error_not_finish(manager: ScyllaClusterManager):
     except TimeoutError:
         logger.info("Repair timeout as expected")
     await inject_error_off(manager, "repair_tablet_fail_on_rpc_call", servers)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_error_delete(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     token = -1
     async def repair_task():
@@ -288,6 +362,7 @@ async def test_tablet_repair_error_delete(manager: ScyllaClusterManager):
 
     await asyncio.gather(repair_task(), del_repair_task());
     await inject_error_off(manager, "repair_tablet_fail_on_rpc_call", servers)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 def get_repair_row_from_disk(server):
     row_num = 0
@@ -307,11 +382,12 @@ def check_repairs(row_num_before: list[int], row_num_after: list[int], expected_
         else:
             assert val_before == row_num_after[i]
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize("included_host_count", [2, 1, 0])
 async def test_tablet_repair_hosts_filter(manager: ScyllaClusterManager, included_host_count):
     injection = "handle_tablet_migration_repair_fail"
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     hosts_filter = "00000000-0000-0000-0000-000000000000"
     if included_host_count == 1:
         hosts_filter = f"{hosts[0].host_id}"
@@ -340,15 +416,10 @@ async def test_tablet_repair_hosts_filter(manager: ScyllaClusterManager, include
 
     row_num_after = [get_repair_row_from_disk(server) for server in servers]
     check_repairs(row_num_before, row_num_after, [0, 1] if included_host_count == 2 else [])
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 async def prepare_multi_dc_repair(manager) -> tuple[list[ServerInfo], CassandraSession, list[Host], str, str]:
-    # Refresh the load stats every second, like create_table_insert_data_for_repair() does. A refresh
-    # wakes the topology coordinator, which a test needs after it turns off an injection holding a
-    # repair, or the repair waits for the next refresh, 60 seconds by default.
-    config = {'tablet_load_stats_refresh_interval_in_seconds': 1}
-    servers = [await manager.server_add(config=config, property_file = {'dc': 'DC1', 'rack' : 'R1'}),
-               await manager.server_add(config=config, property_file = {'dc': 'DC1', 'rack' : 'R2'}),
-               await manager.server_add(config=config, property_file = {'dc': 'DC2', 'rack' : 'R3'})]
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', "
                   "'DC1': 2, 'DC2': 1} AND tablets = {'initial': 8};")
@@ -359,6 +430,7 @@ async def prepare_multi_dc_repair(manager) -> tuple[list[ServerInfo], CassandraS
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
     return (servers, cql, hosts, ks, table_id)
 
+@use_cluster(TwoDCRepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize("dcs_filter_and_res", [("DC1", [0, 1]), ("DC2", []), ("DC3", [])])
 async def test_tablet_repair_dcs_filter(manager: ScyllaClusterManager, dcs_filter_and_res):
@@ -391,7 +463,9 @@ async def test_tablet_repair_dcs_filter(manager: ScyllaClusterManager, dcs_filte
 
     row_num_after = [get_repair_row_from_disk(server) for server in servers]
     check_repairs(row_num_before, row_num_after, expected_repairs)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(TwoDCRepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_hosts_and_dcs_filter(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await prepare_multi_dc_repair(manager)
@@ -420,6 +494,7 @@ async def test_tablet_repair_hosts_and_dcs_filter(manager: ScyllaClusterManager)
 
     row_num_after = [get_repair_row_from_disk(server) for server in servers]
     check_repairs(row_num_before, row_num_after, [0, 2])
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_multiple_rows(manager: ScyllaClusterManager):
@@ -501,12 +576,6 @@ async def live_update_config(manager: ScyllaClusterManager, servers: list[Server
     hosts = await wait_for_cql_and_get_hosts(cql, servers, deadline = time.time() + 60)
     await asyncio.gather(*[cql.run_async("UPDATE system.config SET value=%s WHERE name=%s", [value, key], host=host) for host in hosts])
 
-# Large enough that the time-based trigger cannot fire: a tablet that was never repaired
-# carries repair_time == epoch, so the time since the last repair is the current unix time,
-# somewhat over 1.7e9 seconds. The option is an int32, so this is close to the largest value
-# that can be set.
-AUTO_REPAIR_THRESHOLD_NEVER_IN_SECONDS = 2000000000
-
 async def config_auto_repair(manager, servers, ks, table, auto_repair_enabled, auto_repair_threshold, config_per_table = False):
     if not config_per_table:
         await live_update_config(manager, servers, 'auto_repair_threshold_default_in_seconds', str(auto_repair_threshold))
@@ -530,6 +599,7 @@ async def pause_repairs_and_start_auto_repair(manager: ScyllaClusterManager, tm:
     while not await list_auto_repair_tasks(tm, servers[0], ks):
         await asyncio.sleep(0.1)
 
+@use_cluster(NoFlushCacheRefreshNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_user_repair_waits_for_auto_repair(manager: ScyllaClusterManager):
     """A user repair request on a tablet under auto repair is queued, not rejected.
@@ -541,7 +611,7 @@ async def test_tablet_user_repair_waits_for_auto_repair(manager: ScyllaClusterMa
     finishes before its user repair starts, and every tablet is repaired
     once under the user task id.
     """
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     tm = TaskManagerClient(manager.api)
     injection = "repair_tablet_repair_task_impl_run"
     nr_tablets = 8
@@ -584,9 +654,11 @@ async def test_tablet_user_repair_waits_for_auto_repair(manager: ScyllaClusterMa
         kinds = ["auto" if auto_finished.search(line) else "user" for line in lines]
         assert "user" in kinds, f"no user repair of tablet {gid} was initiated"
         assert "auto" in kinds and kinds.index("auto") < kinds.index("user"), f"{gid}: {lines}"
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
+    await config_auto_repair(manager, servers, ks, "test", AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS)
     await inject_error_off(manager, injection, servers)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(NoFlushCacheRefreshNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_user_repair_pending_abort(manager: ScyllaClusterManager):
     """Aborting a user repair request removes it from the tablets where it is still pending.
@@ -596,7 +668,7 @@ async def test_tablet_user_repair_pending_abort(manager: ScyllaClusterManager):
     tokens is queued and its task is aborted: no tablet carries the request
     in either slot afterwards, and the paused auto repairs still finish.
     """
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     tm = TaskManagerClient(manager.api)
     injection = "repair_tablet_repair_task_impl_run"
 
@@ -624,9 +696,11 @@ async def test_tablet_user_repair_pending_abort(manager: ScyllaClusterManager):
         return False
     while not await auto_repair_finished():
         await asyncio.sleep(0.1)
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
+    await config_auto_repair(manager, servers, ks, "test", AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS)
     await inject_error_off(manager, injection, servers)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_user_repair_await_completion_split(manager: ScyllaClusterManager):
     """A repair call with await_completion returns only after both tablets of a split finish.
@@ -638,7 +712,7 @@ async def test_tablet_user_repair_await_completion_split(manager: ScyllaClusterM
     The call must still be waiting; once the left tablets repair too, it
     returns and every tablet was repaired under the request.
     """
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     nr_tablets = 8
     logs = [await manager.server_open_log(s.server_id) for s in servers]
     marks = [await log.mark() for log in logs]
@@ -676,10 +750,12 @@ async def test_tablet_user_repair_await_completion_split(manager: ScyllaClusterM
     await inject_error_off(manager, "tablet_repair_skip_sched", servers)
     await asyncio.wait_for(call, timeout=300)
     assert await finished_user_repairs() == 2 * nr_tablets
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(NoFlushCacheRefreshNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_auto_repair(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     # Enable auto repair
     await config_auto_repair(manager, servers, ks, "test", True, 1)
@@ -717,6 +793,8 @@ async def test_tablet_auto_repair(manager: ScyllaClusterManager):
         # check the second auto repair is finished in less than 5 minutes
         assert duration < timeout
         time.sleep(1)
+    await config_auto_repair(manager, servers, ks, "test", AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 async def check_has_repair_time(cql, hosts, table_id, timeout = 300):
     timeout = 300
@@ -739,15 +817,16 @@ async def test_tablet_auto_repair_cfg_enable(manager: ScyllaClusterManager):
     # Check repair is executed
     await check_has_repair_time(cql, hosts[0:1], table_id)
 
+@use_cluster(AutoRepairNodes)
 async def test_tablet_auto_repair_cfg_disable_per_table_enable(manager: ScyllaClusterManager):
-    cmdline = ["--auto-repair-enabled-default", "0",  "--auto-repair-threshold-default-in-seconds", "1"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     # Enable auto repair for the table only
     await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=True, auto_repair_threshold=1, config_per_table=True)
 
     # Check repair is executed
     await check_has_repair_time(cql, hosts[0:1], table_id)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 async def test_tablet_auto_repair_cfg_disable_cluster_enable(manager: ScyllaClusterManager):
     cmdline = ["--auto-repair-enabled-default", "0",  "--auto-repair-threshold-default-in-seconds", "1"]
@@ -760,6 +839,7 @@ async def test_tablet_auto_repair_cfg_disable_cluster_enable(manager: ScyllaClus
     # Check repair is executed
     await check_has_repair_time(cql, hosts[0:1], table_id)
 
+@use_cluster(AutoRepairNodes)
 async def test_tablet_auto_repair_cfg_enable_per_table_disable(manager: ScyllaClusterManager):
     """
     A table-scope auto_repair_enabled = false override wins over a yaml default that
@@ -770,8 +850,7 @@ async def test_tablet_auto_repair_cfg_enable_per_table_disable(manager: ScyllaCl
     keyspace gets repaired, which shows the scheduler is running, while the test
     table never gets a repair_time.
     """
-    cmdline = ["--auto-repair-enabled-default", "0",  "--auto-repair-threshold-default-in-seconds", "1"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     await cql.run_async(f"CREATE TABLE {ks}.control (pk int PRIMARY KEY, c int)")
     await cql.run_async(f"INSERT INTO {ks}.control (pk, c) VALUES (1, 1)")
@@ -784,14 +863,14 @@ async def test_tablet_auto_repair_cfg_enable_per_table_disable(manager: ScyllaCl
 
     repair_time = await load_tablet_repair_time(cql, hosts[0:1], table_id)
     assert all(v is None for v in repair_time.values()), f"auto repair ran on a table that disables it: {repair_time}"
+    await live_update_config(manager, servers, 'auto_repair_enabled_default', 'false')
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(AutoRepairNeverNodes)
 async def test_tablet_auto_repair_size_based_trigger(manager: ScyllaClusterManager):
     """The size-based trigger repairs a tablet whose unrepaired data has grown past a
     fraction of the tablet, well before the time-based threshold would fire."""
-    cmdline = ["--auto-repair-enabled-default", "0",
-               "--auto-repair-threshold-default-in-seconds", str(AUTO_REPAIR_THRESHOLD_NEVER_IN_SECONDS)]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(
-            manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     # Load stats only account for sstables, so the inserted data has to reach disk before the
     # trigger can see it as unrepaired.
@@ -804,6 +883,7 @@ async def test_tablet_auto_repair_size_based_trigger(manager: ScyllaClusterManag
                         f"AND auto_repair_threshold_min_size_in_bytes = 1")
 
     await check_has_repair_time(cql, hosts[0:1], table_id)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 async def count_repair_planning_rounds(manager, servers):
     """How many repair plans each server has built so far, to be passed to
@@ -960,15 +1040,13 @@ async def test_tablet_auto_repair_plan_ordered_by_urgency(manager: ScyllaCluster
     assert triggers == sorted(triggers, key=lambda t: 0 if t == "time" else 1), \
             f"The tablets overdue by many intervals must be planned before the ones a few multiples past their fraction, got {triggers}"
 
+@use_cluster(AutoRepairNeverNodes)
 async def test_tablet_auto_repair_logs_trigger(manager: ScyllaClusterManager):
     """The topology coordinator logs which trigger selected each tablet it schedules for auto
     repair, with the unrepaired fraction for the size-based one and the urgency that ordered
     it. The trigger is not persisted, so this line is the only way to tell afterwards why a
     tablet was repaired when it was."""
-    cmdline = ["--auto-repair-enabled-default", "0",
-               "--auto-repair-threshold-default-in-seconds", str(AUTO_REPAIR_THRESHOLD_NEVER_IN_SECONDS)]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(
-            manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     await cql.run_async(f"CREATE TABLE {ks}.timed (pk int PRIMARY KEY, c int) WITH tombstone_gc = {{'mode':'repair'}}")
     await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.timed (pk, c) VALUES ({k}, {k})") for k in range(256)])
     timed_id = await manager.get_table_id(ks, "timed")
@@ -1006,15 +1084,14 @@ async def test_tablet_auto_repair_logs_trigger(manager: ScyllaClusterManager):
     assert by_time, "no scheduling line for the table repaired on the interval"
     for line in by_time:
         assert re.search(r"request_type=auto_repair trigger=time urgency=[0-9.]+$", line), line
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(AutoRepairNeverNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_auto_repair_size_based_trigger_below_min_size(manager: ScyllaClusterManager):
     """A tablet holding less unrepaired data than the configured floor is left to the
     time-based trigger, even though its unrepaired fraction is 1.0."""
-    cmdline = ["--auto-repair-enabled-default", "0",
-               "--auto-repair-threshold-default-in-seconds", str(AUTO_REPAIR_THRESHOLD_NEVER_IN_SECONDS)]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(
-            manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     await asyncio.gather(*[manager.api.keyspace_flush(s.ip_addr, ks, "test") for s in servers])
     await inject_error_on(manager, "tablet_dump_repair_plan", servers)
@@ -1037,6 +1114,8 @@ async def test_tablet_auto_repair_size_based_trigger_below_min_size(manager: Scy
     # thing holding them back.
     await cql.run_async(f"ALTER TABLE {ks}.test WITH auto_repair_threshold_min_size_in_bytes = 1")
     await check_has_repair_time(cql, hosts[0:1], table_id)
+    await inject_error_off(manager, "tablet_dump_repair_plan", servers)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 async def test_tablet_auto_repair_size_based_trigger_not_repeated(manager: ScyllaClusterManager):
     """A size-triggered repair must not fire again while the load stats that triggered it are
@@ -1132,9 +1211,10 @@ def verify_sort_order(plans):
                 is_sorted = False
     return is_sorted
 
+@use_cluster(NoFlushCacheRefreshNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_user_and_auto_repair_priority(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True, disable_flush_cache_time=True)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     # Add delay so each tablet has a differnt repair_time
     await inject_error_on(manager, "repair_tablet_repair_task_delay", servers, params={'value':'1000'})
@@ -1154,15 +1234,16 @@ async def test_tablet_user_and_auto_repair_priority(manager: ScyllaClusterManage
     task_id = res['tablet_task_id']
 
     # Dump repair plans
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    marks = [await log.mark() for log in logs]
     await inject_error_on(manager, "tablet_dump_repair_plan", servers)
 
     async def check_repair_plan():
         # Check order in repair plan is correct
         found = False
         while True:
-            for s in servers:
-                log = await manager.server_open_log(s.server_id)
-                plans = await log.grep(r"dump_repair_plans=(\[.*?\])")
+            for log, mark in zip(logs, marks):
+                plans = await log.grep(r"dump_repair_plans=(\[.*?\])", from_mark=mark)
                 for line, match in plans:
                     results = parse_repair_plans(match.group(1))
                     assert verify_sort_order(results)
@@ -1177,3 +1258,6 @@ async def test_tablet_user_and_auto_repair_priority(manager: ScyllaClusterManage
     await manager.api.wait_task(servers[0].ip_addr, task_id)
 
     await check_repair_plan()
+    await inject_error_off(manager, "tablet_dump_repair_plan", servers)
+    await config_auto_repair(manager, servers, ks, "test", AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS)
+    await cql.run_async(f"DROP KEYSPACE {ks}")

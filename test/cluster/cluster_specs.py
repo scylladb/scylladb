@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from test.pylib.scylla_cluster import ScyllaCluster
 
 # use_cluster is here for a test to import it along with its ClusterSpec.
-__all__ = ["EmptyCluster", "ThreeNodes", "ThreeRacks", "use_cluster"]
+__all__ = ["EmptyCluster", "RepairNodes", "ThreeNodes", "ThreeRacks", "use_cluster"]
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +288,18 @@ class ThreeRacks(EmptyCluster):
 
     async def setup(self, cluster: ScyllaCluster) -> None:
         await cluster.servers_add(3, auto_rack_dc="dc1")
+
+
+class RepairNodes(EmptyCluster):
+    """Three nodes in dc1, on racks of their own, that refresh the load stats every second, for tests of a module to share.
+
+    For create_table_for_repair() of test/pylib/repair.py.
+    """
+    scope = "module"
+    config_options = EmptyCluster.config_options | {"tablet_load_stats_refresh_interval_in_seconds": 1}
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(3, property_file=[{"dc": "dc1", "rack": f"r{i}"} for i in range(3)])
 
 
 async def decode_backtrace(build_mode: str, input: str):
