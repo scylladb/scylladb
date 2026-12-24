@@ -17,7 +17,7 @@ import pytest
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error
 
-from .util import new_test_keyspace, new_test_table
+from test.cluster.util import new_test_keyspace, new_test_table
 
 
 COORDINATOR_WRITE_TIMEOUTS_METRIC = "scylla_storage_proxy_coordinator_write_timeouts"

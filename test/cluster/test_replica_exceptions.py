@@ -12,7 +12,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import ServerInfo
 from test.pylib.rest_client import ScyllaMetrics, inject_error
 
-from .util import new_test_keyspace, new_test_table
+from test.cluster.util import new_test_keyspace, new_test_table
 
 CPP_EXCEPTIONS_METRIC_NAME = "scylla_reactor_cpp_exceptions"
 
