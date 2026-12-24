@@ -24,6 +24,11 @@ from test.pylib.util import unique_name
 from test.pylib.util import wait_for_view
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
+# Put scripts/ on the path before importing tablets.<module>.
+SCRIPTS_DIR = str(TOP_SRC_DIR / "scripts")
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
 from tablets.snapshot import take_snapshot
 from tablets import topology
 

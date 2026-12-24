@@ -26,8 +26,8 @@ from cassandra.pool import Host                          # type: ignore # pylint
 from test.pylib.internal_types import ServerInfo, HostID
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError, get_host_api_address, read_barrier, wait_for_apply_committed
-from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, get_available_host, unique_name
-from typing import Optional, List, Union
+from test.pylib.util import gather_safely, wait_for, wait_for_cql_and_get_hosts, get_available_host, unique_name
+from typing import Callable, Optional, List, Union
 
 logger = logging.getLogger(__name__)
 
@@ -928,3 +928,21 @@ async def set_cluster_config(manager: ScyllaClusterManager, cql, servers: list[S
     await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], name, value)
     for log, mark in zip(logs, marks):
         await log.wait_for(rf"Refreshed cluster config cache.*\b{name}={value}\b", from_mark=mark, timeout=60)
+
+
+@asynccontextmanager
+async def space_limited_servers(manager: ScyllaClusterManager, volumes_factory: Callable, sizes: list[str], property_file=None, **server_args):
+    servers = []
+    cmdline = server_args.pop("cmdline", [])
+    with volumes_factory(sizes) as volumes:
+        try:
+            if not property_file:
+                property_file = [{"dc": "dc1", "rack": f"r{id}"} for id in range(len(volumes))]
+            servers = [await manager.server_add(cmdline = [*cmdline, '--workdir', str(volume.workdir)],
+                                                launcher=volume.launcher,
+                                                property_file=property_file[id],
+                                                **server_args) for id, volume in enumerate(volumes)]
+            yield servers
+        finally:
+            # Stop servers to be able to unmount volumes
+            await gather_safely(*(manager.server_stop(server.server_id, convict=False) for server in servers))

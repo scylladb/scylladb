@@ -34,7 +34,7 @@ if TEST_RUNNER == "runpy":
     def scylla_cluster() -> None:
         return None
 else:
-    pytest_plugins += ["test.pylib.runner", "test.cql.fixtures"]
+    pytest_plugins += ["test.pylib.runner", "test.cluster.fixtures", "test.cql.fixtures"]
 
 # The fixtures of the tests: loaded here and not in a directory's conftest.py, so that a test can use them in any directory.
 # They must not be autouse, and a name must mean one thing in all of them.  Those above need the runner.

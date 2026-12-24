@@ -28,15 +28,14 @@ CONFTEST = textwrap.dedent("""\
     import pytest
 
     from test.cluster import cluster_specs
-    from test.cluster import conftest as cluster_conftest
-    from test.cluster.conftest import manager, scylla_cluster_teardowns
+    from test.cluster.conftest import pytestmark
+    from test.cluster.fixtures import manager, scylla_cluster_teardowns
     from test.pylib import cluster_plugin, connect_options
     from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, coverage_env, pytest_addhooks, pytest_runtest_makereport
     from test.pylib_test._stub_cluster import StubCluster, record_event
 
-    # test/cluster's default cluster, as its conftest.py gives it to the tests of its directory.
+    # Gives the tests test/cluster's default cluster: the pytestmark of its conftest.py, imported above.
     pytest_plugins = ["test.pylib.conftest_marks"]
-    pytestmark = cluster_conftest.pytestmark
 
     cluster_plugin.ScyllaCluster = StubCluster
 
@@ -125,7 +124,7 @@ class HarnessRun:
 def run_with_cluster_fixtures(path: pathlib.Path, *args: str, **modules: str) -> HarnessRun:
     """Run the modules in a pytest session of their own, in the given empty directory.
 
-    A subprocess, because test/cluster/conftest.py cannot be imported twice in one process.
+    A subprocess, because the harness replaces ScyllaCluster in a plugin that this session uses too.
     """
     (path / "conftest.py").write_text(CONFTEST)
     (path / "pytest.ini").write_text(INI)

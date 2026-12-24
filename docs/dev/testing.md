@@ -363,6 +363,8 @@ where it is:
 - `test/rest_api/fixtures.py`: `rest_api`, for tests that also use the
   fixtures of cqlpy.
 - `test/cql/fixtures.py`: the fixtures of the `.cql` tests.
+- `test/cluster/fixtures.py`: `manager` and what goes with it, for tests
+  that start, stop and add servers.
 
 A fixture there must not be `autouse`, or it would apply to every test
 of `test.py`. A name must mean the same thing in all of them: if a test
@@ -383,7 +385,9 @@ pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_tes
 ```
 
 For a test that uses the fixtures of cqlpy these are `CqlpyNode` and
-`cql_test_connection`. A test of the REST API asks for `CqlpyNode` only.
+`cql_test_connection`. A test of the REST API asks for `CqlpyNode` only,
+and one that uses `manager` for `EmptyCluster` or another `ClusterSpec`
+of `test/cluster/cluster_specs.py`.
 
 ## Sharing servers
 

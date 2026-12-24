@@ -19,11 +19,10 @@ from cassandra.query import SimpleStatement
 from contextlib import asynccontextmanager
 from typing import Callable
 
-from test.cluster.util import get_topology_coordinator, new_test_keyspace, new_test_table, reconnect_driver
+from test.cluster.util import get_topology_coordinator, new_test_keyspace, new_test_table, reconnect_driver, space_limited_servers
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_tablet_count
 from test.pylib.util import Host, gather_safely, wait_for_cql_and_get_hosts
-from test.cluster.storage.conftest import space_limited_servers
 
 logger = logging.getLogger(__name__)
 
