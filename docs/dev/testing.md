@@ -144,6 +144,33 @@ To skip tests matching a pattern, use `--skip`:
 
 Multiple paths and options can be combined freely.
 
+### Selecting tests by feature
+
+Every test has the marker of one feature: `tablets`, `mv`, `auth` and so
+on. Use `--markers` to run a feature's tests from every directory, Python,
+C++ and CQL ones alike:
+
+    $ ./test.py --mode=dev --markers tablets
+
+It takes an expression, and can be combined with a path:
+
+    $ ./test.py --mode=dev --markers 'tablets or mv' test/cluster
+
+`test/features.yaml` lists the features, and for each one the patterns of
+its test files. `test/pylib/feature_marks.py` marks the tests by it, so
+don't put a feature marker in a test file. The most specific pattern that
+matches a file wins, and each directory has a catch-all pattern, such as
+`cluster/*`, for the files that match no other. To give a new test file a
+feature other than its directory's, add its path to the feature's
+patterns, unless one there matches already. A new feature also needs a
+marker in `test/pytest.ini`. `test/pylib_test/test_feature_marks.py` checks
+that each test file has one feature:
+
+    $ ./test.py --mode=dev test/pylib_test/test_feature_marks.py
+
+`-k` matches the names of markers too, so `-k repair` selects the tests of
+the `repair` feature along with those that have "repair" in their names.
+
 Build artefacts, such as test output and harness output is stored
 in `./testlog`. Scylla data files are stored in `/tmp`.
 

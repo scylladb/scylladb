@@ -228,8 +228,7 @@ def parse_cmd_line() -> argparse.Namespace:
                         "them. The matching is case-insensitive.")
     parser.add_argument('--markers', action='store', metavar='MARKEXPR',
                         help="Only run tests that match the given mark expression. The syntax is the same "
-                             "as in pytest, for example: --markers 'mark1 and not mark2'. The parameter "
-                             "is only supported by python tests for now, other tests ignore it. "
+                             "as in pytest, for example: --markers 'mark1 and not mark2'. "
                              "By default, the marker filter is not applied and all tests will be run without exception."
                              "To exclude e.g. slow tests you can write --markers 'not slow'.")
     parser.add_argument('--coverage', action = 'store_true', default = False,

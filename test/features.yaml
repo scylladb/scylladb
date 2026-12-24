@@ -1,0 +1,368 @@
+# The feature that each test file is about: `feature: [patterns]`.
+#
+# test/pylib/feature_marks.py marks every test with its file's feature, so that
+# `./test.py --markers tablets` selects the tests of tablets in every directory.
+#
+# A pattern is matched against the file's path relative to test/, and its `*`
+# matches `/` too.  When several patterns match, the one with the most
+# characters other than `*` wins.  So `cluster/test_tablet*` wins over
+# `cluster/*`, which catches the files of test/cluster that nothing else does.
+#
+# A new feature needs a marker in test/pytest.ini as well.
+
+tablets:
+  - boost/hwlb_test.cc
+  - boost/sstable_tablet_streaming_test.cc
+  - boost/tablets_test.cc
+  - boost/vnodes_to_tablets_migration_test.cc
+  - cluster/storage/test_out_of_space_prevention.py
+  - cluster/test_counters_with_tablets.py
+  - cluster/test_group0_replay_tablets.py
+  - cluster/test_intranode_migration_restart.py
+  - cluster/test_preferred_rack_leaders.py
+  - cluster/test_resurrection.py
+  - cluster/test_scale.py
+  - cluster/test_size_based_load_balancing.py
+  - cluster/test_size_estimates_tablets.py
+  - cluster/test_split_after_merge_repair_race.py
+  - cluster/test_tablet*
+  - cluster/test_truncate_with_tablets.py
+  - cluster/test_vnodes_to_tablets_migration.py
+  - cqlpy/test_tablets*
+  - tablet_scripts/*
+
+topology:
+  - boost/gossiping_property_file_snitch_test.cc
+  - boost/locator_topology_test.cc
+  - boost/network_topology_strategy_test.cc
+  - boost/sessions_test.cc
+  - boost/snitch_reset_test.cc
+  - boost/token_metadata_test.cc
+  - cluster/*
+  - cluster/dtest/rebuild_test.py
+  - cluster/random_failures/*
+  - manual/ec2_snitch_test.cc
+  - manual/gce_snitch_test.cc
+
+raft:
+  - boost/address_map_test.cc
+  - boost/group0_*
+  - cluster/test_different_group0_ids.py
+  - cluster/test_ensure_committed_by_group0.py
+  - cluster/test_error_becoming_voter.py
+  - cluster/test_group0_*
+  - cluster/test_raft_*
+  - raft/*
+
+strong_consistency:
+  - cluster/strong_consistency/*
+  - cluster/test_sc_*
+  - cluster/test_strong_consistency*
+  - cqlpy/test_sc_*
+  - cqlpy/test_strong_consistency.py
+
+# Repair and the other ways in which replicas catch up: read repair, hints and
+# the batchlog.
+repair:
+  - boost/batchlog_manager_test.cc
+  - boost/hint_storage_test.cc
+  - boost/hint_test.cc
+  - boost/hints_batchlog_flusher_test.cc
+  - boost/repair_test.cc
+  - cluster/test_batchlog_manager.py
+  - cluster/test_conflicting_keys_read_repair.py
+  - cluster/test_hints.py
+  - cluster/test_incremental_repair.py
+  - cluster/test_logstor_repair.py
+  - cluster/test_read_repair.py
+  - cluster/test_repair*
+  - cluster/test_session_abort_repair_meta.py
+  - cluster/test_shutdown_hang.py
+  - cluster/test_sstable_layout_repair_gc.py
+  - cluster/test_tablet_rebuild_repair_filter.py
+  - cluster/test_tablet_repair_*
+  - cluster/test_tombstone_gc.py
+  - manual/hint_test.cc
+
+mv:
+  - boost/view_build_test.cc
+  - cluster/mv/*
+  - cluster/test_mv.py
+  - cluster/test_view_*
+  - cql/mv_*
+  - cqlpy/cassandra_tests/view_*
+  - cqlpy/test_materialized_view*
+  - manual/row_locker_test.cc
+
+index:
+  - boost/external_index_test.cc
+  - boost/index_with_paging_test.cc
+  - boost/secondary_index_test.cc
+  - cluster/test_fulltext_index.py
+  - cluster/test_secondary_index_paging.py
+  - cqlpy/cassandra_tests/index/*
+  - cqlpy/cassandra_tests/index_*
+  - cqlpy/cassandra_tests/validation/entities/secondary_index_*
+  - cqlpy/test_fulltext_*
+  - cqlpy/test_pattern_*
+  - cqlpy/test_search_functions.py
+  - cqlpy/test_secondary_index*
+
+vector_search:
+  - boost/external_search_test.cc
+  - cluster/test_vector_store.py
+  - cql/vs_*
+  - cqlpy/cassandra_tests/functions/vector_*
+  - cqlpy/cassandra_tests/validation/entities/vectors_test.py
+  - cqlpy/cassandra_tests/validation/operations/cql_vector_test.py
+  - cqlpy/cassandra_tests/vector_*
+  - cqlpy/test_hybrid_search_with_mock.py
+  - cqlpy/test_invalid_ann_queries.py
+  - cqlpy/test_type_vector.py
+  - cqlpy/test_vector_*
+  - vector_search/*
+
+lwt:
+  - boost/paxos_state_test.cc
+  - cluster/lwt/*
+  - cluster/test_lwt_semaphore.py
+  - cluster/test_tablets_lwt.py
+  - cql/lwt_*
+  - cqlpy/cassandra_tests/validation/operations/insert_update_if_condition_*
+  - cqlpy/test_lwt*
+
+cdc:
+  - boost/cdc_test.cc
+  - cluster/test_cdc_*
+  - cluster/test_writes_to_previous_cdc_generations.py
+  - cql/cdc_*
+  - cqlpy/test_cdc*
+
+# Authentication, authorization, audit and service levels.
+auth:
+  - boost/audit_*
+  - boost/auth_*
+  - boost/client_state_test.cc
+  - boost/cql_auth_*
+  - boost/role_manager_test.cc
+  - boost/service_level_controller_test.cc
+  - cluster/auth_cluster/*
+  - cluster/dtest/auth_*
+  - cluster/test_audit.py
+  - cluster/test_auth_*
+  - cluster/test_maintenance_mode.py
+  - cqlpy/cassandra_tests/auth/*
+  - cqlpy/cassandra_tests/statements/list_super_users_statement_test.py
+  - cqlpy/cassandra_tests/validation/entities/uf_auth_test.py
+  - cqlpy/cassandra_tests/validation/miscellaneous/role_syntax_test.py
+  - cqlpy/test_permissions.py
+  - cqlpy/test_service_level*
+  - cqlpy/test_using_service_level.py
+  - ldap/*
+
+alternator:
+  - alternator/*
+  - boost/alternator_*
+  - cluster/dtest/alternator_tests.py
+  - cluster/test_alternator*
+
+# The CQL language, its types and functions, and the CQL protocol.
+cql:
+  - boost/aggregate_fcts_test.cc
+  - boost/castas_fcts_test.cc
+  - boost/counter_test.cc
+  - boost/cql_*
+  - boost/duration_test.cc
+  - boost/expr_test.cc
+  - boost/filtering_test.cc
+  - boost/json_cql_query_test.cc
+  - boost/large_paging_state_test.cc
+  - boost/like_matcher_test.cc
+  - boost/per_partition_rate_limit_test.cc
+  - boost/query_processor_test.cc
+  - boost/restrictions_test.cc
+  - boost/speculative_retry_config_test.cc
+  - boost/statement_restrictions_test.cc
+  - boost/storage_proxy_test.cc
+  - boost/transport_test.cc
+  - boost/types_test.cc
+  - boost/user_function_test.cc
+  - boost/user_types_test.cc
+  - boost/virtual_*
+  - boost/wasm_*
+  - cluster/dtest/batch_test.py
+  - cluster/dtest/counter_test.py
+  - cluster/dtest/limits_test.py
+  - cluster/test_aggregation.py
+  - cluster/test_client_routes.py
+  - cluster/test_counter_write_timeout_metric.py
+  - cluster/test_cql_tls_connection.py
+  - cluster/test_describe.py
+  - cluster/test_guardrails.py
+  - cluster/test_in_bind_variable_name.py
+  - cluster/test_large_data_virtual_tables.py
+  - cluster/test_large_partition_guardrail.py
+  - cluster/test_long_query_timeout_erm.py
+  - cluster/test_metadata_id.py
+  - cluster/test_prepare_race.py
+  - cluster/test_proxy_protocol.py
+  - cluster/test_query_rebounce.py
+  - cluster/test_replica_exceptions.py
+  - cluster/test_replica_write_timeout.py
+  - cluster/test_reversed_queries_during_simulated_upgrade_process.py
+  - cluster/test_select_from_mutation_fragments.py
+  - cluster/test_speculative_retry_config.py
+  - cluster/test_ttl_row.py
+  - cluster/test_udf_load_failure.py
+  - cluster/test_uninitialized_conns_semaphore.py
+  - cluster/test_write_query_during_cql_server_shutdown.py
+  - cql/*
+  - cqlpy/*
+
+# SSTables, compaction, the commitlog, memtables, the row cache, logstor and
+# encryption at rest.
+storage:
+  - boost/bloom_filter_test.cc
+  - boost/broken_sstable_test.cc
+  - boost/bti_*
+  - boost/cache_*
+  - boost/cached_file_test.cc
+  - boost/caching_options_test.cc
+  - boost/clustering_ranges_walker_test.cc
+  - boost/commitlog_*
+  - boost/compaction_group_test.cc
+  - boost/comparable_bytes_test.cc
+  - boost/compress_test.cc
+  - boost/data_listeners_test.cc
+  - boost/database_test.cc
+  - boost/dirty_memory_manager_test.cc
+  - boost/disk_space_monitor_test.cc
+  - boost/encrypted_file_test.cc
+  - boost/encryption_at_rest_test.cc
+  - boost/incremental_compaction_test.cc
+  - boost/index_position_resolver_test.cc
+  - boost/index_reader_test.cc
+  - boost/large_data_guardrail_test.cc
+  - boost/logstor_*
+  - boost/memtable_test.cc
+  - boost/multishard_*
+  - boost/mutation_*
+  - boost/mvcc_test.cc
+  - boost/querier_cache_test.cc
+  - boost/range_tombstone_list_test.cc
+  - boost/reader_concurrency_semaphore_test.cc
+  - boost/row_cache_test.cc
+  - boost/scrub_test.cc
+  - boost/sstable*
+  - boost/summary_test.cc
+  - boost/symmetric_key_test.cc
+  - boost/table_streaming_reader_test.cc
+  - boost/trie_*
+  - cluster/dtest/bypass_cache_test.py
+  - cluster/dtest/cfid_test.py
+  - cluster/dtest/commitlog_test.py
+  - cluster/dtest/scrub_test.py
+  - cluster/storage/*
+  - cluster/test_bti_index.py
+  - cluster/test_commitlog*
+  - cluster/test_compaction_*
+  - cluster/test_data_resurrection_in_memtable.py
+  - cluster/test_encryption.py
+  - cluster/test_logstor*
+  - cluster/test_major_compaction.py
+  - cluster/test_reader_concurrency_semaphore_shared_pool.py
+  - cluster/test_sstable_*
+  - cluster/test_stop_before_starting_compaction_manager.py
+  - cqlpy/cassandra_tests/*_with_indexed_sstable_test.py
+  - cqlpy/cassandra_tests/db/row_cache_cql_test.py
+  - cqlpy/test_bloom_filter.py
+  - cqlpy/test_compaction*
+  - cqlpy/test_logstor.py
+  - cqlpy/test_read_amplification.py
+  - cqlpy/test_sstable*
+  - manual/bti_*
+  - manual/enormous_table_scan_test.cc
+  - manual/partition_data_test.cc
+  - manual/sstable_*
+  - unit/row_cache_*
+
+# Snapshots, backup and restore, and the object storage they use.
+backup:
+  - boost/aws_*
+  - boost/gcp_object_storage_test.cc
+  - boost/object_storage_upload_test.cc
+  - boost/s3_test.cc
+  - boost/tablet_aware_restore_test.cc
+  - cluster/object_store/*
+  - cluster/test_refresh.py
+  - cluster/test_snapshot*
+  - cluster/test_tablet_snapshot.py
+  - cqlpy/test_refresh.py
+  - cqlpy/test_snapshot.py
+  - manual/s3_*
+
+gossip:
+  - boost/endpoint_state_merge_test.cc
+  - cluster/test_gossip*
+
+schema:
+  - boost/column_mapping_test.cc
+  - boost/cql_ddl_test.cc
+  - boost/extensions_test.cc
+  - boost/lock_tables_metadata_test.cc
+  - boost/schema_*
+  - cluster/dtest/schema_management_test.py
+  - cluster/test_concurrent_schema.py
+  - cluster/test_create_table_during_node_shutdown.py
+  - cluster/test_flush_during_table_creation.py
+  - cluster/test_keyspace_rf.py
+  - cluster/test_mutation_schema_change.py
+  - cluster/test_random_tables.py
+  - cluster/test_schema_*
+  - cluster/test_table_*
+  - cluster/test_truncate_*
+  - cqlpy/cassandra_tests/schema/*
+
+tasks:
+  - cluster/tasks/*
+
+tools:
+  - cluster/test_nodetool.py
+  - cluster/test_tools_perf.py
+  - cqlpy/test_tools.py
+  - dist_test/*
+  - nodetool/*
+  - pylib_test/*
+  - scylla_gdb/*
+  - scylla_types/*
+  - tools/*
+
+rest_api:
+  - boost/api_test.cc
+  - cluster/test_rest_api_on_startup.py
+  - rest_api/*
+
+# Cluster features and upgrades.
+upgrade:
+  - cluster/test_cluster_features.py
+  - cluster/test_deprecating_cluster_features.py
+  - cluster/test_raft_cluster_features.py
+  - cluster/test_sstable_compression_dictionaries_upgrade.py
+
+# No product feature: utilities, allocators, configuration, RPC, the test
+# framework's examples.
+core:
+  - boost/*
+  - cluster/dtest/error_example_test.py
+  - cluster/dtest/set_smp_test.py
+  - cluster/test_cluster_config.py
+  - cluster/test_config*
+  - cluster/test_failure_reason_map.py
+  - cluster/test_internode_compression.py
+  - cluster/test_prometheus_metrics.py
+  - cluster/test_rpc_compression.py
+  - cluster/test_tls.py
+  - lib/*
+  - manual/*
+  - perf/*
+  - unit/*
