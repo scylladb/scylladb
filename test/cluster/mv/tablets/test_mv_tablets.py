@@ -11,6 +11,7 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.tablets import get_tablet_replicas, get_tablet_count
 from test.pylib.util import wait_for_cql_and_get_hosts
 from test.pylib.internal_types import ServerInfo
+from test.cluster.cluster_specs import SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace
 
 from test.cluster.test_alternator import get_alternator, alternator_config, full_query
@@ -60,13 +61,13 @@ async def assert_one_tablet(cql, keyspace_name, table_or_view_name):
     assert len(rows) == 1
 
 
+@use_cluster(SharedOneNode)
 async def test_tablet_mv_create(manager: ScyllaClusterManager):
     """A basic test for creating a materialized view on a table stored
        with tablets on a one-node cluster. We just create the view and
        delete it - that's it, we don't read or write the table.
        Reproduces issue #16194.
     """
-    servers = await manager.servers_add(1)
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 100}") as ks:
@@ -74,6 +75,7 @@ async def test_tablet_mv_create(manager: ScyllaClusterManager):
         await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.tv AS SELECT * FROM {ks}.test WHERE c IS NOT NULL AND pk IS NOT NULL PRIMARY KEY (c, pk)")
 
 
+@use_cluster(SharedOneNode)
 async def test_tablet_mv_simple(manager: ScyllaClusterManager):
     """A simple test for reading and writing a materialized view on a table
        stored with tablets on a one-node cluster. Because it's a one-node
@@ -82,7 +84,6 @@ async def test_tablet_mv_simple(manager: ScyllaClusterManager):
        node anyway.
        Reproduces issue #16209.
     """
-    servers = await manager.servers_add(1)
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 100}") as ks:
@@ -193,13 +194,13 @@ async def test_tablet_alternator_lsi_consistency(manager: ScyllaClusterManager):
     )
     table.delete()
 
+@use_cluster(SharedOneNode)
 async def test_tablet_si_create(manager: ScyllaClusterManager):
     """A basic test for creating a secondary index on a table stored
        with tablets on a one-node cluster. We just create the index and
        delete it - that's it, we don't read or write the table.
        Reproduces issue #16194.
     """
-    servers = await manager.servers_add(1)
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 100}") as ks:
@@ -207,13 +208,13 @@ async def test_tablet_si_create(manager: ScyllaClusterManager):
         await cql.run_async(f"CREATE INDEX my_idx ON {ks}.test(c)")
         await cql.run_async(f"DROP INDEX {ks}.my_idx")
 
+@use_cluster(SharedOneNode)
 async def test_tablet_lsi_create(manager: ScyllaClusterManager):
     """A basic test for creating a *local* secondary index on a table stored
        with tablets on a one-node cluster. We just create the index and
        delete it - that's it, we don't read or write the table.
        Reproduces issue #16194.
     """
-    servers = await manager.servers_add(1)
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 100}") as ks:
