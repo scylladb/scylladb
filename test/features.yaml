@@ -364,5 +364,6 @@ core:
   - cluster/test_tls.py
   - lib/*
   - manual/*
+  - mixed/*
   - perf/*
   - unit/*
