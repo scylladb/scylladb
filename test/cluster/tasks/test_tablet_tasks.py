@@ -13,13 +13,14 @@ import pytest
 from test import DEBUG_MODES
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.repair import create_table_insert_data_for_repair, get_tablet_task_id
+from test.pylib.repair import create_table_for_repair, create_table_insert_data_for_repair, get_tablet_task_id
 from test.pylib.rest_client import read_barrier
 from test.pylib.tablets import get_all_tablet_replicas
+from test.cluster.cluster_specs import RepairNodes, use_cluster
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, get_topology_coordinator
 from test.cluster.test_incremental_repair import trigger_tablet_merge
 from test.cluster.test_tablets2 import inject_error_on
-from test.cluster.test_tablet_repair_scheduler import config_auto_repair
+from test.cluster.test_tablet_repair_scheduler import AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS, config_auto_repair
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.tasks.task_manager_types import TaskStatus, TaskStats
 from test.cluster.tasks import extra_scylla_cmdline_options
@@ -87,12 +88,13 @@ async def check_and_abort_repair_task(manager: ScyllaClusterManager, tm: TaskMan
 
     await asyncio.gather(wait_for_task(), abort_task())
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_task(manager: ScyllaClusterManager):
     module_name = "tablets"
     tm = TaskManagerClient(manager.api)
 
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     assert module_name in await tm.list_modules(servers[0].ip_addr), "tablets module wasn't registered"
 
     async def repair_task():
@@ -102,6 +104,8 @@ async def test_tablet_repair_task(manager: ScyllaClusterManager):
         await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", token)
 
     await asyncio.gather(repair_task(), check_and_abort_repair_task(manager, tm, servers, module_name, ks))
+    await disable_injection(manager, servers, "repair_tablet_fail_on_rpc_call")
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_wait_with_table_drop(manager: ScyllaClusterManager, scale_timeout):
@@ -174,12 +178,13 @@ async def check_repair_task_list(tm: TaskManagerClient, servers: list[ServerInfo
 
         await tm.abort_task(servers[0].ip_addr, task0.task_id)
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_task_list(manager: ScyllaClusterManager):
     module_name = "tablets"
     tm = TaskManagerClient(manager.api)
 
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     assert module_name in await tm.list_modules(servers[0].ip_addr), "tablets module wasn't registered"
 
     # Create other tables.
@@ -196,14 +201,17 @@ async def test_tablet_repair_task_list(manager: ScyllaClusterManager):
     await inject_error_on(manager, "repair_tablet_fail_on_rpc_call", servers)
 
     await asyncio.gather(run_repair(0, "test"), run_repair(1, "test2"), run_repair(2, "test3"), check_repair_task_list(tm, servers, module_name, ks))
+    await disable_injection(manager, servers, "repair_tablet_fail_on_rpc_call")
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_wait(manager: ScyllaClusterManager, scale_timeout):
     module_name = "tablets"
     tm = TaskManagerClient(manager.api)
 
     stop_repair_injection = "repair_tablet_repair_task_impl_run"
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     assert module_name in await tm.list_modules(servers[0].ip_addr), "tablets module wasn't registered"
 
     await inject_error_on(manager, stop_repair_injection, servers)
@@ -234,16 +242,19 @@ async def test_tablet_repair_wait(manager: ScyllaClusterManager, scale_timeout):
         await message_injection(manager, servers, "tablet_virtual_task_wait")
 
     await asyncio.gather(wait_for_task(), merge_tablets())
+    await disable_injection(manager, servers, stop_repair_injection)
+    await disable_injection(manager, servers, "tablet_virtual_task_wait")
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_repair_task_children(manager: ScyllaClusterManager):
     module_name = "tablets"
     tm = TaskManagerClient(manager.api)
     injection = "repair_tablet_repair_task_impl_run"
 
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
-    for server in servers:
-        await tm.set_task_ttl(server.ip_addr, 3600)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
+    old_ttls = [await tm.set_task_ttl(server.ip_addr, 3600) for server in servers]
     assert module_name in await tm.list_modules(servers[0].ip_addr), "tablets module wasn't registered"
 
     log = await manager.server_open_log(servers[0].server_id)
@@ -270,7 +281,12 @@ async def test_tablet_repair_task_children(manager: ScyllaClusterManager):
         assert child_status.parent_id == repair_tasks[0].task_id
 
     await asyncio.gather(repair_task(), resume_repair(), check_children())
+    await disable_injection(manager, servers, injection)
+    for server, old_ttl in zip(servers, old_ttls):
+        await tm.set_task_ttl(server.ip_addr, old_ttl)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_auto_repair_task_is_internal(manager: ScyllaClusterManager):
     """The repair module task spawned by an auto repair is internal.
@@ -283,7 +299,7 @@ async def test_tablet_auto_repair_task_is_internal(manager: ScyllaClusterManager
     """
     tm = TaskManagerClient(manager.api)
     injection = "repair_tablet_repair_task_impl_run"
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     await inject_error_on(manager, injection, servers)
     await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=True, auto_repair_threshold=1)
@@ -318,8 +334,9 @@ async def test_tablet_auto_repair_task_is_internal(manager: ScyllaClusterManager
         child = await find_running_auto_repair_child()
     assert child.type == "repair"
     assert child.keyspace == ks
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
+    await config_auto_repair(manager, servers, ks, "test", AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS)
     await disable_injection(manager, servers, injection)
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 async def prepare_migration_test(manager: ScyllaClusterManager):
     servers = []
@@ -461,13 +478,14 @@ async def test_tablet_migration_task_failed(manager: ScyllaClusterManager):
     dst = (src[0], 1 - src[1])
     await asyncio.gather(move_tablet(src, dst), check("intranode_migration", log, mark))
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_task_info_is_none_when_no_running_repair(manager: ScyllaClusterManager):
     module_name = "tablets"
     tm = TaskManagerClient(manager.api)
     token = -1
 
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
     assert module_name in await tm.list_modules(servers[0].ip_addr), "tablets module wasn't registered"
 
     async def check_none():
@@ -487,6 +505,7 @@ async def test_repair_task_info_is_none_when_no_running_repair(manager: ScyllaCl
         await check_none()
 
     await asyncio.gather(repair_task(), wait_and_check_none())
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 async def prepare_split(manager: ScyllaClusterManager, server: ServerInfo, keyspace: str, table: str, keys: list[int]):
     await manager.disable_tablet_balancing()
@@ -664,9 +683,10 @@ async def test_tablet_resize_revoked(manager: ScyllaClusterManager):
 
         await asyncio.gather(revoke_resize(log, mark), wait_for_task(task0.task_id))
 
+@use_cluster(RepairNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_task_sees_latest_state(manager: ScyllaClusterManager):
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_for_repair(manager)
 
     token = -1
     async def repair_task():
@@ -682,6 +702,8 @@ async def test_tablet_task_sees_latest_state(manager: ScyllaClusterManager):
         await manager.api.abort_task(servers[0].ip_addr, tablet_task_id)
 
     await asyncio.gather(repair_task(), del_repair_task())
+    await disable_injection(manager, servers, "repair_tablet_fail_on_rpc_call")
+    await cql.run_async(f"DROP KEYSPACE {ks}")
 
 
 @pytest.mark.asyncio
