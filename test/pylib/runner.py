@@ -30,7 +30,7 @@ import yaml
 from _pytest.junitxml import xml_key
 
 
-from test import ALL_MODES, TOP_SRC_DIR, path_to
+from test import ALL_MODES, TEST_DIR, TOP_SRC_DIR, path_to
 from test.pylib.artifact_registry import ArtifactRegistry as artifacts
 from test.pylib.coverage_utils import coverage_dir
 from test.pylib.cpp.settings import is_disabled
@@ -271,14 +271,11 @@ def build_mode(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="module")
-def testpy_shortname(request: pytest.FixtureRequest) -> str:
-    return str(request.path.relative_to(get_params_stash(node=request.node)[TEST_SUITE].path).with_suffix(""))
+def testpy_uname(request: pytest.FixtureRequest) -> str:
+    """The module's unique name, e.g. gw0.cluster.mv_test_mv_building.1 for test/cluster/mv/test_mv_building.py."""
 
-
-@pytest.fixture(scope="module")
-def testpy_uname(request: pytest.FixtureRequest, testpy_shortname: str) -> str:
-    params_stash = get_params_stash(node=request.node)
-    uname = f"{params_stash[TEST_SUITE].name}.{testpy_shortname.replace("/", "_")}.{params_stash[RUN_ID]}"
+    directory, *rest = request.path.relative_to(TEST_DIR).with_suffix("").parts
+    uname = f"{directory}.{"_".join(rest)}.{get_params_stash(node=request.node)[RUN_ID]}"
     if worker_id := get_xdist_worker_id():
         uname = f"{worker_id}.{uname}"
     return uname
@@ -304,24 +301,20 @@ def scale_timeout(build_mode: str) -> Callable[[int | float], int | float]:
     return scale_timeout_inner
 
 
-def coverage_enabled(config: pytest.Config, build_mode: str, suite_config: TestSuiteConfig | None) -> bool:
-    """Whether profiles of instrumented binaries run for the suite should be routed to its coverage dir.
+def coverage_enabled(config: pytest.Config, build_mode: str) -> bool:
+    """Whether profiles of instrumented binaries that the tests run should be routed to the coverage dir.
 
     Any mode can be instrumented (`configure.py --coverage`), so besides the coverage mode itself,
     route the profiles of every mode coverage was requested for.
     """
-    if suite_config is None or not suite_config.cfg.get("coverage", True):
-        return False
     options = config.option
     return build_mode == "coverage" or (options.coverage and (not options.coverage_modes or build_mode in options.coverage_modes))
 
 
 @pytest.fixture(scope="module")
 def coverage_env(request: pytest.FixtureRequest, build_mode: str, suite_log_dir: pathlib.Path) -> dict[str, str]:
-    """Environment routing the coverage profile of an instrumented process started for the current suite."""
-    suite_config = get_params_stash(node=request.node)[TEST_SUITE]
-
-    if coverage_enabled(request.config, build_mode, suite_config):
+    """Environment routing the coverage profile of an instrumented process started for the tests."""
+    if coverage_enabled(request.config, build_mode):
         # Set the coverage data from each instrumented object to use the same file (and merged into it with locking)
         # as long as we don't need test specific coverage data, this looks sufficient. The benefit of doing this in
         # this way is that the storage will not be bloated with coverage files (each can weigh 10s of MBs so for several
@@ -382,10 +375,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item], config: pytest.Confi
     for item in items:
         modify_pytest_item(item=item, run_ids=run_ids)
 
-    suites_order = defaultdict(count().__next__)  # number suites in order of appearance
+    directories_order = defaultdict(count().__next__)  # number the directories under test/ in order of appearance
 
     def sort_key(item: pytest.Item) -> tuple[int, bool]:
-        return suites_order[item.stash[TEST_SUITE]], not item.get_closest_marker("run_first")
+        directory = os.path.relpath(item.path, TEST_DIR).split(os.sep)[0]
+        return directories_order[directory], not item.get_closest_marker("run_first")
 
     items.sort(key=sort_key)
 

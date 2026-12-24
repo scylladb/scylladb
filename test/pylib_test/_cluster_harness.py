@@ -20,7 +20,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # test/cluster's fixtures, the cluster factory and the report hook, with just
 # enough of test.py's options, stash entries and fixtures around them to run
-# without a suite.  The clusters are StubCluster's.
+# outside test/.  The clusters are StubCluster's.
 CONFTEST = textwrap.dedent("""\
     import logging
     import pathlib
@@ -31,7 +31,7 @@ CONFTEST = textwrap.dedent("""\
     from test.cluster import conftest as cluster_conftest
     from test.cluster.conftest import manager, scylla_cluster, scylla_cluster_teardowns
     from test.pylib import cluster_plugin
-    from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, TEST_SUITE, coverage_env, pytest_addhooks, pytest_runtest_makereport
+    from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, coverage_env, pytest_addhooks, pytest_runtest_makereport
     from test.pylib_test._stub_cluster import StubCluster, record_event
 
     # test/cluster's default cluster, as its conftest.py gives it to the tests of its directory.
@@ -57,15 +57,9 @@ CONFTEST = textwrap.dedent("""\
         parser.addoption("--extra-scylla-cmdline-options", default="")
         parser.addoption("--gather-metrics", action="store_true")
 
-    class Suite:
-        cfg = {}
-
-    SUITE = Suite()
-
     def pytest_collection_modifyitems(items):
         for item in items:
             item.stash[BUILD_MODE] = "dev"
-            item.stash[TEST_SUITE] = item.parent.stash[TEST_SUITE] = SUITE
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(item):

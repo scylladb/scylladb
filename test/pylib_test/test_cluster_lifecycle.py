@@ -93,7 +93,7 @@ def test_runner_sweep_hook_runs_the_cluster_plugin_sweep(pytester: pytest.Pytest
 
 # Registers the real module-scoped scylla_cluster fixture, its cluster factory
 # and the report hooks, with just enough of test.py's options, stash entries
-# and fixtures around them to run without a suite.
+# and fixtures around them to run outside test/.
 HARNESS_CONFTEST = textwrap.dedent("""\
     import logging
     import pathlib
@@ -101,7 +101,7 @@ HARNESS_CONFTEST = textwrap.dedent("""\
     import pytest
 
     from test.pylib import cluster_plugin
-    from test.pylib.runner import BUILD_MODE, TEST_SUITE, coverage_env, pytest_addhooks, pytest_runtest_makereport
+    from test.pylib.runner import BUILD_MODE, coverage_env, pytest_addhooks, pytest_runtest_makereport
 
     def pytest_configure(config):
         # Not in pytest_plugins, which warns about a plugin module that is imported already.
@@ -113,17 +113,11 @@ HARNESS_CONFTEST = textwrap.dedent("""\
         parser.addoption("--coverage", action="store_true")
         parser.addoption("--extra-scylla-cmdline-options", default="")
 
-    class Suite:
-        cfg = {}
-
-    SUITE = Suite()
-
     @pytest.hookimpl(wrapper=True)
     def pytest_collection_modifyitems(items):
         for item in items:
             # A module can name its build mode, in BUILD_MODE.
             item.stash[BUILD_MODE] = getattr(item.module, "BUILD_MODE", "dev")
-            item.stash[TEST_SUITE] = item.parent.stash[TEST_SUITE] = SUITE
         # The tests run in the order they are written in, so that a module chooses which test follows which.
         written = list(items)
         yield

@@ -6,20 +6,16 @@
 
 """Tests for the order test.py runs the collected tests in."""
 
-import pathlib
 from types import SimpleNamespace
 
 import pytest
 
+from test import TEST_DIR
 from test.pylib import cluster_plugin, runner
 from test.pylib.cluster_spec import ClusterSpec, use_cluster
-from test.pylib.runner import BUILD_MODE, TEST_SUITE
+from test.pylib.runner import BUILD_MODE
 
 pytest_plugins = ["pytester"]
-
-
-class Suite:
-    pass
 
 
 class Shared(ClusterSpec):
@@ -27,7 +23,7 @@ class Shared(ClusterSpec):
 
 
 def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The tests that share a session's cluster run in a row in each build mode, those of another suite too.  A suite's run_first files are its first.
+    """The tests that share a session's cluster run in a row in each build mode, those of another directory too.  A directory's run_first files are its first.
 
     test.py collects each file once for each build mode, one after another.  The tests that have their
     file's cluster stay in that order: those of a C++ file too, which is not a Module.
@@ -35,7 +31,7 @@ def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch
     monkeypatch.setattr(runner, "modify_pytest_item", lambda item, run_ids: None)
     shared = use_cluster(Shared).mark
     items = []
-    for suite_name, suite in (("first", Suite()), ("second", Suite())):
+    for directory in ("first", "second"):
         for file in ("test_a", "test_b"):
             for mode in ("release", "dev"):
                 file_node = object()
@@ -44,9 +40,9 @@ def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch
                     if file == "test_b":
                         markers["run_first"] = pytest.mark.run_first.mark
                     items.append(SimpleNamespace(
-                        name=f"{suite_name}/{file}[{mode}]::{kind}",
-                        path=pathlib.Path(f"{file}.py"),
-                        stash={TEST_SUITE: suite, BUILD_MODE: mode},
+                        name=f"{directory}/{file}[{mode}]::{kind}",
+                        path=TEST_DIR / directory / f"{file}.py",
+                        stash={BUILD_MODE: mode},
                         session=None,
                         get_closest_marker=markers.get,
                         getparent=lambda cls, file=file_node: file if cls is pytest.File else None,
@@ -67,8 +63,7 @@ def test_tests_that_share_a_cluster_run_one_build_mode_after_another(monkeypatch
 def test_tests_that_share_a_cluster_run_in_a_row(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     """A test runs next to the first test that it can share a cluster with.
 
-    A test that shares with none keeps its place among the others.  Tests of different suites can
-    share a cluster too.  A test with a wrong marker shares with none.
+    A test that shares with none keeps its place among the others.  A test with a wrong marker shares with none.
     """
     monkeypatch.setattr(runner, "modify_pytest_item", lambda item, run_ids: None)
     pytester.makeini("[pytest]\nmarkers = use_cluster\nasyncio_default_fixture_loop_scope = session\n")
@@ -130,8 +125,6 @@ def test_tests_that_share_a_cluster_run_in_a_row(pytester: pytest.Pytester, monk
         test_c="""
             from specs import *
 
-            SUITE = "second"
-
             @use_cluster(Own)
             def test_own_4(): pass
 
@@ -140,9 +133,7 @@ def test_tests_that_share_a_cluster_run_in_a_row(pytester: pytest.Pytester, monk
             """,
     )
     items, _ = pytester.inline_genitems()
-    suites = {"first": Suite(), "second": Suite()}
     for item in items:
-        item.stash[TEST_SUITE] = suites[getattr(item.module, "SUITE", "first")]
         item.stash[BUILD_MODE] = "dev"
 
     runner.pytest_collection_modifyitems(items, SimpleNamespace(getoption=lambda name: None))
