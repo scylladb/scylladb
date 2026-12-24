@@ -488,7 +488,7 @@ public:
     }
 };
 
-shared_ptr<object_storage_client> sstables::make_object_storage_client(const db::object_storage_endpoint_param& ep, semaphore&, shard_client_factory cf, s3::group_connections connections) {
+shared_ptr<object_storage_client> sstables::make_object_storage_client(const db::object_storage_endpoint_param& ep, shard_client_factory cf, s3::group_connections connections) {
     if (ep.is_s3_storage()) {
         return seastar::make_shared<s3_client_wrapper>(ep, std::move(cf), std::move(connections));
     }

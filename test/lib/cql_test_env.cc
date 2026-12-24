@@ -760,7 +760,7 @@ private:
             auto stop_sl_controller = defer_verbose_shutdown("service level controller", [this] { _sl_controller.stop().get(); });
             _sl_controller.invoke_on_all(&qos::service_level_controller::start).get();
 
-            _sstm.start(std::ref(*cfg), sstables::storage_manager::config{}).get();
+            _sstm.start(std::ref(*cfg)).get();
             auto stop_sstm = deferred_stop(_sstm);
 
             lang::manager::config lang_config;

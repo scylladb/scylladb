@@ -220,7 +220,7 @@ SEASTAR_THREAD_TEST_CASE(test_dropped_s3_endpoint_with_inflight_credentials_refr
     cfg.object_storage_endpoints({ep});
 
     sharded<sstables::storage_manager> sstm;
-    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    sstm.start(std::ref(cfg)).get();
     auto stop_sstm = deferred_stop(sstm);
 
     // Instantiate the client; its constructor arms the credentials refresh to fire immediately.
@@ -287,7 +287,7 @@ static void test_dropped_endpoint_client_is_closed(make_endpoint_fn make_endpoin
     cfg.object_storage_endpoints({ep});
 
     sharded<sstables::storage_manager> sstm;
-    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    sstm.start(std::ref(cfg)).get();
     bool sstm_stopped = false;
     auto stop_sstm = defer([&] () noexcept {
         if (!sstm_stopped) {
@@ -323,7 +323,7 @@ static void test_readded_endpoint_gets_new_client(make_endpoint_fn make_endpoint
     cfg.object_storage_endpoints({make_endpoint("store", old_server.port())});
 
     sharded<sstables::storage_manager> sstm;
-    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    sstm.start(std::ref(cfg)).get();
     bool sstm_stopped = false;
     auto stop_sstm = defer([&] () noexcept {
         if (!sstm_stopped) {
@@ -401,7 +401,6 @@ static void test_two_clients_of_one_endpoint_report_metrics(make_endpoint_fn mak
     auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
 
     auto ep = make_endpoint("", server.port());
-    semaphore memory(16 << 20);
     std::vector<shared_ptr<sstables::object_storage_client>> clients;
     auto close_clients = defer([&] () noexcept {
         for (auto& c : clients) {
@@ -409,7 +408,7 @@ static void test_two_clients_of_one_endpoint_report_metrics(make_endpoint_fn mak
         }
     });
     for (int i = 0; i < 2; ++i) {
-        clients.push_back(sstables::make_object_storage_client(ep, memory, [] { return shared_ptr<sstables::object_storage_client>(); }));
+        clients.push_back(sstables::make_object_storage_client(ep, [] { return shared_ptr<sstables::object_storage_client>(); }));
     }
     // The S3 client registers the http metrics of a pool when the pool serves its
     // first request.
@@ -622,8 +621,7 @@ SEASTAR_THREAD_TEST_CASE(test_gs_upload_aborted_while_waiting_for_its_turn) {
 SEASTAR_THREAD_TEST_CASE(test_gs_put_object_aborted_while_waiting_for_its_turn) {
     holding_gcs_server server("PUT");
     auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
-    semaphore memory(16 << 20);
-    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()), memory,
+    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()),
             [] { return shared_ptr<sstables::object_storage_client>(); });
     auto close_client = defer([&] () noexcept { client->close().get(); });
 
@@ -719,8 +717,7 @@ SEASTAR_THREAD_TEST_CASE(test_gs_upload_file_pieces_are_limited) {
     // Holds the requests which start an upload, before any data is sent.
     holding_gcs_server server("POST");
     auto stop_server = defer([&] () noexcept { server.let_go(); server.server.stop().get(); });
-    semaphore memory(16 << 20);
-    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()), memory,
+    auto client = sstables::make_object_storage_client(make_gs_endpoint("", server.server.listening_addresses().at(0).port()),
             [] { return shared_ptr<sstables::object_storage_client>(); });
     auto close_client = defer([&] () noexcept { client->close().get(); });
 
