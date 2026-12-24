@@ -43,14 +43,11 @@ def pytest_collect_file(file_path: Path, parent: Collector) -> Collector | None:
     return None
 
 
-# Test files are not Python files, so, we need to define all fixtures with `autouse=True` to have
-# access to them in `CqlFile` instance via the `self.funcargs` attribute.
-#
-# Fixture `cql` will be used automatically too as a dependency.
+# Test files are not Python files, so they cannot ask for fixtures: `CqlTest` asks for these ones.
 
 
-@pytest.fixture(autouse=True)
-def cql_test_connection(cql: Session) -> Generator[None]:
+@pytest.fixture
+def cql_file_connection(cql: Session) -> Generator[None]:
     """Check if a DB node is still up after test finished."""
 
     yield
@@ -63,7 +60,7 @@ def cql_test_connection(cql: Session) -> Generator[None]:
         pytest.fail(f"Scylla appears to have crashed: {exc}")
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture(scope="module")
 def keyspace(cql: Session, this_dc: str) -> Generator[str]:
     """Create a random keyspace for this pytest session.
 
@@ -76,7 +73,7 @@ def keyspace(cql: Session, this_dc: str) -> Generator[str]:
     cql.execute(f"DROP KEYSPACE {keyspace_name}")
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture(scope="module")
 async def output_path(suite_log_dir: Path, testpy_uname: str) -> Path:
     """A file to collect real output of test's CQL queries to compare with .result file."""
 
