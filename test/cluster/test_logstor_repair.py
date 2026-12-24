@@ -18,8 +18,10 @@ import pytest
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace
 from test.pylib.async_cql import _wrap_future
+from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error
 from test.pylib.tablets import get_tablet_count
@@ -30,19 +32,33 @@ from test.pylib.util import wait_for
 FAILED_WRITES = 'scylla_database_total_writes_failed'
 
 
-async def create_logstor_cluster(manager: ScyllaClusterManager, *, nodes: int = 2, smp: int = 1) -> tuple[list[Any], Any, list[Any]]:
-    """Start a logstor cluster and return its servers, a cql session and its hosts.
+# Hinted handoff is disabled so that a write suppressed on a replica by
+# writes_suppressed_on() is never delivered to it later, which would converge
+# the replicas before repair gets to run. Read balancing is disabled so that a
+# host-pinned CL=ONE read is answered by the node it is sent to.
+LOGSTOR_CMDLINE = ['--logger-log-level', 'logstor=debug', '--hinted-handoff-enabled', '0',
+                   '--cache-hit-rate-read-balancing', '0']
 
-    Hinted handoff is disabled so that a write suppressed on a replica by
-    writes_suppressed_on() is never delivered to it later, which would converge
-    the replicas before repair gets to run. Read balancing is disabled so that a
-    host-pinned CL=ONE read is answered by the node it is sent to.
-    """
-    cmdline = ['--logger-log-level', 'logstor=debug', '--hinted-handoff-enabled', '0',
-               '--cache-hit-rate-read-balancing', '0']
-    if smp != 1:
-        cmdline.append(f'--smp={smp}')
-    servers = await manager.servers_add(nodes, cmdline=cmdline, auto_rack_dc="dc1")
+
+class TwoLogstorNodes(EmptyCluster):
+    """Two nodes for logstor tables, on racks of their own, that tests of the module share."""
+    scope = "module"
+    nodes = 2
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(self.nodes, cmdline=LOGSTOR_CMDLINE, auto_rack_dc="dc1")
+
+
+class ThreeLogstorNodes(TwoLogstorNodes):
+    nodes = 3
+
+
+pytestmark = use_cluster(TwoLogstorNodes)
+
+
+async def get_logstor_cluster(manager: ScyllaClusterManager) -> tuple[list[Any], Any, list[Any]]:
+    """Return the servers of the cluster, in the order of their racks, a cql session and the servers' hosts."""
+    servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql, hosts = await manager.get_ready_cql(servers)
     # get_ready_cql() returns the driver's host list, which is not ordered like
     # `servers`. Order it so that hosts[i] is always the host of servers[i].
@@ -271,7 +287,7 @@ async def read_all_records(cql: Any, hosts: list[Any], table: str) -> list[dict[
 async def read_locally(cql: Any, host: Any, query: str) -> list[Any]:
     """Run `query` on `host` and assert `host` answered it out of its own storage.
 
-    Read balancing is disabled in create_logstor_cluster() and the read is pinned
+    Read balancing is disabled in LOGSTOR_CMDLINE and the read is pinned
     with CL=LOCAL_ONE, but only the query trace proves the coordinator did not
     forward the read to the other replica - which matters when the point of the
     read is the side effect it has on the local node, such as populating the
@@ -502,7 +518,7 @@ async def test_repair_missing_partition(manager: ScyllaClusterManager):
     The write to node2 is suppressed, so node1 stores the row and node2 does not.
     After repair, node2 should have the row with the correct value.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
@@ -528,7 +544,7 @@ async def test_repair_same_timestamp_conflict(manager: ScyllaClusterManager):
     After repair, both nodes converge to the same value (the one that wins the
     cell-level tiebreaker — largest value wins at equal timestamp).
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
@@ -561,7 +577,7 @@ async def test_repair_same_timestamp_tombstone_wins(manager: ScyllaClusterManage
     Node1 has a live row (v=100), node2 has a tombstone deleting pk=1, both at timestamp 1000.
     After repair, both nodes converge to the tombstone (row deleted).
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
@@ -609,7 +625,7 @@ async def test_repair_same_timestamp_write_replayed_after_repair(manager: Scylla
     repair fails the test. A pass also fails the test, so that the expected
     failure is removed when SCYLLADB-6194 is fixed.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
@@ -644,6 +660,7 @@ async def test_repair_same_timestamp_write_replayed_after_repair(manager: Scylla
     pytest.fail("The replay did not undo the repair. If SCYLLADB-6194 is fixed, remove the expected failure.")
 
 
+@use_cluster(EmptyCluster)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_multishard_routing(manager: ScyllaClusterManager):
     """Test that repair works correctly with multiple shards and tablets.
@@ -652,7 +669,8 @@ async def test_repair_multishard_routing(manager: ScyllaClusterManager):
     (pk 0-15 on node1, pk 16-31 on node2). After repair, both nodes should
     have all 32 rows.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager, smp=2)
+    await manager.servers_add(2, cmdline=[*LOGSTOR_CMDLINE, '--smp=2'], auto_rack_dc="dc1")
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
@@ -683,7 +701,7 @@ async def test_repair_mixed_outcomes(manager: ScyllaClusterManager):
       pk=6: only on node2 — synced to node1.
     After repair, both nodes have identical data matching the expected outcome for each case.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
@@ -721,7 +739,7 @@ async def test_repair_mutation_merge_conflicting_rows_with_same_timestamp_multic
     After repair, each column is reconciled independently: the larger value wins
     per-column, so the result is (a='b', b='b').
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, a text, b text) WITH storage_engine = 'logstor'")
@@ -742,6 +760,7 @@ async def test_repair_mutation_merge_conflicting_rows_with_same_timestamp_multic
         assert records[1].cell_timestamps() == {'a': 1000, 'b': 1000}
 
 
+@use_cluster(ThreeLogstorNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_three_replica_multicell_merge(manager: ScyllaClusterManager):
     """Test that repair converges a partition whose columns are split across three replicas.
@@ -753,7 +772,7 @@ async def test_repair_three_replica_multicell_merge(manager: ScyllaClusterManage
     with a='x', b='y', c='z'. This exercises the logstor whole-partition convergence:
     sending only the differing rows would drop the columns held by other replicas.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager, nodes=3)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, a text, b text, c text) WITH storage_engine = 'logstor'")
@@ -773,6 +792,7 @@ async def test_repair_three_replica_multicell_merge(manager: ScyllaClusterManage
         assert records[1].marker_timestamp == 1000
 
 
+@use_cluster(ThreeLogstorNodes)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_three_replica_conflicting_versions(manager: ScyllaClusterManager):
     """Test that repair converges three replicas that hold conflicting versions.
@@ -792,7 +812,7 @@ async def test_repair_three_replica_conflicting_versions(manager: ScyllaClusterM
     copies the working row buffer instead of moving it (the _nr_peer_nodes == 1
     shortcut in get_row_diff()). A two node cluster exercises neither.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager, nodes=3)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
@@ -839,7 +859,7 @@ async def test_repair_delete_newer_than_live_no_resurrection(manager: ScyllaClus
     the record timestamp from the max of the row marker and partition tombstone, the
     converged record would keep timestamp 1000 and the older write would resurrect it.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
@@ -906,7 +926,7 @@ async def test_repair_window_never_splits_partition(manager: ScyllaClusterManage
     the record with the highest timestamp, so the older row could never replace
     the tombstone that was converged without it.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     two_fragment_keys = range(10)
     tombstone_only_keys = range(10, 20)
@@ -965,7 +985,7 @@ async def test_repair_same_token_missing_keys(manager: ScyllaClusterManager):
     the same-token run inconsistently would show up here as spurious diffs on
     every repair.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     plain_keys = range(4)
 
@@ -1054,7 +1074,7 @@ async def test_repair_same_token_window_boundary(manager: ScyllaClusterManager):
     tombstone-only record, which no padding can reach, may share a window with
     its ring-order successor).
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     plain_keys = range(8)
     # repair_tiny_max_row_buf_size caps the row buffer at 100 bytes; a 128-byte
@@ -1134,7 +1154,7 @@ async def test_repair_consistent_nodes_transfers_nothing(manager: ScyllaClusterM
       - nothing was applied: every record is still in the segment it was in
         before the repair.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     keys = range(32)
 
@@ -1202,7 +1222,7 @@ async def test_repair_does_not_rewrite_clean_partitions(manager: ScyllaClusterMa
     one tablet, so one node is the repair master of both keys, and one key has the
     newer version on the master and the other one on the follower.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     keys = range(8)
     # The node index that stores the newer version of each diverged key.
@@ -1284,7 +1304,7 @@ async def test_repair_overwrites_stale_cached_partition(manager: ScyllaClusterMa
     Node2 holds v=100 and has it cached, node1 holds the newer v=200. After
     repair, node2's record and its cached copy must both be the new value.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int)"
@@ -1355,7 +1375,7 @@ async def test_repair_does_not_purge_logstor_tombstones(manager: ScyllaClusterMa
     the expired row as dead data, so repair merges the two versions and both
     replicas store the merged record, in which v2 is live.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v1 text, v2 text)"
@@ -1378,12 +1398,14 @@ async def test_repair_does_not_purge_logstor_tombstones(manager: ScyllaClusterMa
         expiry = datetime.strptime(markers[0]['expiry'], '%Y-%m-%d %H:%M:%Sz').replace(tzinfo=timezone.utc).timestamp()
         await asyncio.sleep(max(0.0, expiry + 1 - time.time()))
 
-        for server in servers:
-            await manager.api.enable_injection(server.ip_addr, "maybe_compact_for_streaming", one_shot=False)
-        await manager.api.repair(servers[0].ip_addr, ks, "test")
-        for server in servers:
-            assert await get_injection_params(manager, server, "maybe_compact_for_streaming") == {
-                    "compaction_enabled": "true", "compaction_can_gc": "false"}
+        async with AsyncExitStack() as stack:
+            for server in servers:
+                await stack.enter_async_context(inject_error(manager.api, server.ip_addr, "maybe_compact_for_streaming"))
+            await manager.api.repair(servers[0].ip_addr, ks, "test")
+            for server in servers:
+                assert await get_injection_params(manager, server, "maybe_compact_for_streaming") == {
+                        "compaction_enabled": "true", "compaction_can_gc": "false"}
+        await set_config_on_all(cql, hosts, "enable_tombstone_gc_for_streaming_and_repair", "0")
 
         records = await check_converged(cql, hosts, table, {1: LIVE})
         assert records[1].cell_values().get('v2') == 'b', f"v2 is lost from the merged record: {records[1]}"
@@ -1418,7 +1440,7 @@ async def test_repair_compacts_converged_partition(manager: ScyllaClusterManager
     from the follower, and sends only the tombstones to the follower, for the
     keys whose live row is on the follower.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     keys = range(8)
 
@@ -1490,7 +1512,7 @@ async def test_read_repair_converges_divergent_replicas(manager: ScyllaClusterMa
     the digest mismatch and read-repairs it, so afterwards both nodes must store
     the reconciled record.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
@@ -1555,7 +1577,7 @@ async def test_read_repair_same_timestamp_conflict(manager: ScyllaClusterManager
     repair therefore has to send the full reconciled partition, and this test
     fails with a read error if it does not.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
@@ -1600,7 +1622,7 @@ async def test_read_repair_scan_leaves_partitions_beyond_the_page(manager: Scyll
     node1 holds, so it reports nothing for `high` although its own record for
     `high` carries the only copy of that partition's v2 cell.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     # A single tablet, so the whole ring is scanned as one range read whose row
     # limit is shared by the three partitions.
@@ -1687,7 +1709,7 @@ async def test_read_repair_partial_column_selection(manager: ScyllaClusterManage
     - pk 2: node1 stores a newer v1 but no v2, which only node2's older record
       holds. Both replicas must end up with the merged record, v2 included.
     """
-    servers, cql, hosts = await create_logstor_cluster(manager)
+    servers, cql, hosts = await get_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v1 text, v2 text, v3 text) WITH storage_engine = 'logstor'")
