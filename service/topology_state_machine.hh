@@ -23,6 +23,7 @@
 #include "mutation/canonical_mutation.hh"
 #include "replica/database_fwd.hh"
 #include "locator/host_id.hh"
+#include "locator/token_metadata_fwd.hh"
 #include "gms/feature_service.hh"
 #include "service/topology_state_machine_fwd.hh"
 #include "service/fencing_token.hh"
@@ -334,7 +335,7 @@ struct node_validation_failure {
 };
 using node_validation_result = std::variant<node_validation_success, node_validation_failure>;
 
-node_validation_result validate_removing_node(replica::database&, locator::host_id);
+node_validation_result validate_removing_node(replica::database&, locator::token_metadata_ptr, locator::host_id);
 topology::transition_state transition_state_from_string(const sstring& s);
 node_state node_state_from_string(const sstring& s);
 std::optional<topology_request> try_topology_request_from_string(const sstring& s);
