@@ -70,11 +70,29 @@ public:
     const lw_shared_ptr<const decorated_key_with_hash>& get_dk_with_hash() const {
         return _dk_with_hash;
     }
+    // The members of repair_row in the released versions (2026.4 and older), which count its sizeof() per row.
+    // Keep it: with another size, rounds of mixed-version peers end at different rows and lose the
+    // already-synced fast path.
+    struct released_layout {
+        // repair_sync_boundary, with the token as decorated_key held it.
+        struct sync_boundary {
+            dht::token token;
+            partition_key key;
+            position_in_partition position;
+        };
+        std::optional<frozen_mutation_fragment> fm;
+        lw_shared_ptr<const decorated_key_with_hash> dk_with_hash;
+        std::optional<sync_boundary> boundary;
+        std::optional<repair_hash> hash;
+        is_dirty_on_master dirty_on_master;
+        lw_shared_ptr<mutation_fragment> mf;
+    };
+    static constexpr size_t overhead = sizeof(released_layout);
     size_t size() const {
         if (!_fm) {
             throw std::runtime_error("empty size due to empty frozen_mutation_fragment");
         }
-        auto size = sizeof(repair_row) + _fm->representation().size();
+        auto size = overhead + _fm->representation().size();
         if (_position) {
             // Shared key counted per row: conservative, as before the key copy was dropped.
             size += _dk_with_hash->dk.external_memory_usage() + _position->external_memory_usage();

@@ -340,15 +340,15 @@ SEASTAR_TEST_CASE(repair_rows_size_considers_external_memory) {
 
         // Test that frozen mutation fragment memory is counted.
         repair_row row{frozen_mf, std::nullopt, nullptr, std::nullopt, is_dirty_on_master::no, nullptr};
-        BOOST_REQUIRE_EQUAL(row.size(), fmf_size + sizeof(repair_row));
+        BOOST_REQUIRE_EQUAL(row.size(), fmf_size + repair_row::overhead);
 
         // Test that mutation fragment memory is counted.
         repair_row row_with_mf{frozen_mf, std::nullopt, nullptr, std::nullopt, is_dirty_on_master::no, mf};
-        BOOST_REQUIRE_EQUAL(row_with_mf.size(), fmf_size + mf->memory_usage() + sizeof(repair_row));
+        BOOST_REQUIRE_EQUAL(row_with_mf.size(), fmf_size + mf->memory_usage() + repair_row::overhead);
 
         // Test that boundary memory is counted.
         repair_row row_with_boundary{frozen_mf, pos, dk_ptr, std::nullopt, is_dirty_on_master::no, nullptr};
-        BOOST_REQUIRE_EQUAL(row_with_boundary.size(), fmf_size + dk_ptr->dk.external_memory_usage() + pos.external_memory_usage() + sizeof(repair_row));
+        BOOST_REQUIRE_EQUAL(row_with_boundary.size(), fmf_size + dk_ptr->dk.external_memory_usage() + pos.external_memory_usage() + repair_row::overhead);
     });
 }
 
