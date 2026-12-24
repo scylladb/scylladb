@@ -15,6 +15,7 @@ from cassandra.query import SimpleStatement
 from test.pylib.async_cql import _wrap_future
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import unique_name, wait_for_cql_and_get_hosts
+from test.cluster.cluster_specs import SharedThreeRacks, use_cluster
 from test.cluster.util import new_test_keyspace
 
 logger = logging.getLogger(__name__)
@@ -123,11 +124,12 @@ async def test_invalid_write_cl_guardrail_config(manager: ScyllaClusterManager):
     rows = await cql.run_async("SELECT * FROM system.local")
     assert len(rows) == 1
 
+@use_cluster(SharedThreeRacks)
 async def test_write_cl_default(manager: ScyllaClusterManager):
     """Test checks that the current implementation doesn't cause
     any warning nor failure for the default configuration."""
 
-    servers = await manager.servers_add(3, auto_rack_dc="dc1")
+    servers = await manager.running_servers()
     cql, _ = await manager.get_ready_cql(servers)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
