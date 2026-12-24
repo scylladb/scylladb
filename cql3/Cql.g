@@ -1169,7 +1169,7 @@ alterViewStatement returns [std::unique_ptr<alter_view_statement> expr]
 
 renames[alter_type_statement::renames& expr]
     : fromId=ident K_TO toId=ident { $expr.add_rename(fromId, toId); }
-      ( K_AND renames[$expr] )?
+      ( K_AND idn=ident K_TO toIdn=ident { $expr.add_rename(idn, toIdn); } )*
     ;
 
 /**
