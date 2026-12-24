@@ -43,6 +43,7 @@ ERROR_INJECTIONS_COUNT = len(ERROR_INJECTIONS)  # change it to limit number of e
 CLUSTER_EVENTS_COUNT = len(CLUSTER_EVENTS)  # change it to limit number of cluster events
 
 LOGGER = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=['dev', 'release', 'custom_exe'], reason='needs the checks that only the debug and sanitize modes have')
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:

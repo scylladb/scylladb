@@ -8,6 +8,7 @@ from typing import Optional, List, Any
 import pytest
 import logging
 
+from test import DEBUG_MODES
 from test.pylib.internal_types import IPAddress, HostID, ServerInfo
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -16,6 +17,7 @@ from test.cluster.util import get_current_group0_config, wait_for_token_ring_and
 
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=['release', *DEBUG_MODES, 'custom_exe'], reason='dev and sanitize modes are enough for this test')
 
 
 async def make_servers(manager: ScyllaClusterManager, servers_num: int,

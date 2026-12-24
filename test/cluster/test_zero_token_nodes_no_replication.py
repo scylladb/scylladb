@@ -10,9 +10,12 @@ from cassandra.cluster import ConsistencyLevel
 from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import SimpleStatement
 
+from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import unique_name
 from test.cluster.util import create_new_test_keyspace
+
+pytestmark = pytest.mark.skip_mode(mode=['release', *DEBUG_MODES, 'custom_exe'], reason='dev and sanitize modes are enough for this test')
 
 
 async def test_zero_token_nodes_no_replication(manager: ScyllaClusterManager):

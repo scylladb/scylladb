@@ -3,12 +3,18 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+import pytest
+
+from test import DEBUG_MODES
 from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 import asyncio
 
-pytestmark = use_cluster(ThreeRacks)
+pytestmark = [
+    use_cluster(ThreeRacks),
+    pytest.mark.skip_mode(mode=['release', *DEBUG_MODES, 'custom_exe'], reason='dev and sanitize modes are enough for this test'),
+]
 
 
 async def test_replacing_alive_node_fails(manager: ScyllaClusterManager) -> None:

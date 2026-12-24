@@ -12,11 +12,15 @@ from collections.abc import Callable
 
 import pytest
 
+from test import DEBUG_MODES
 from dtest_class import Tester, create_cf, create_ks, get_ip_from_node, chosen_sstable_format
 from tools.data import create_c1c2_table, insert_c1c2
 from tools.metrics import get_node_metrics
 
 logger = logging.getLogger(__file__)
+pytestmark = pytest.mark.skip_mode(mode=["release", *DEBUG_MODES, "custom_exe"], reason="dev and sanitize modes are enough for this test")
+
+
 NUM_OF_QUERY_EXECUTIONS = 100
 
 

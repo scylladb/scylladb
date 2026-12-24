@@ -37,6 +37,7 @@ from tools.metrics import get_node_metrics
 from typing import Callable
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=["release", *DEBUG_MODES, "custom_exe"], reason="dev and sanitize modes are enough for this test")
 
 
 @pytest.mark.single_node

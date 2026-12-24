@@ -14,11 +14,13 @@ from cassandra import AuthenticationFailed, InvalidRequest, Unauthorized
 from cassandra.cluster import NoHostAvailable
 from cassandra.protocol import SyntaxException
 
+from test import DEBUG_MODES
 from dtest_class import Tester
 from tools.assertions import assert_all, assert_invalid, assert_one
 from tools.log_utils import wait_for_any_log
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=["release", *DEBUG_MODES, "custom_exe"], reason="dev and sanitize modes are enough for this test")
 
 
 # Second value is superuser status

@@ -12,10 +12,12 @@ from concurrent.futures.thread import ThreadPoolExecutor
 import pytest
 from cassandra.concurrent import execute_concurrent_with_args
 
+from test import DEBUG_MODES
 from dtest_class import Tester
 
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=["release", *DEBUG_MODES, "custom_exe"], reason="dev and sanitize modes are enough for this test")
 
 
 class TestRebuildStreamingAbortRepro(Tester):
