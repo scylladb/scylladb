@@ -301,7 +301,7 @@ def test_gsi_negative_throughput_rejected_by_update_table(dynamodb, gsi_throughp
          'ProvisionedThroughput': {'ReadCapacityUnits': 2, 'WriteCapacityUnits': 3}}],
     ids=['pay_per_request', 'provisioned'])
 @pytest.mark.parametrize('creator', ['create_table', 'update_table'])
-def test_gsi_zero_throughput_accepted(scylla_only, dynamodb, billing_args, creator):
+def test_gsi_zero_throughput_accepted(alternator_only, dynamodb, billing_args, creator):
     gsi = {'IndexName': 'gsi',
            'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}],
            'Projection': {'ProjectionType': 'ALL'},
@@ -324,7 +324,7 @@ def test_gsi_zero_throughput_accepted(scylla_only, dynamodb, billing_args, creat
 @pytest.mark.parametrize('gsi_throughput', [
         {'ReadCapacityUnits': 0, 'WriteCapacityUnits': 5},
         {'ReadCapacityUnits': 4, 'WriteCapacityUnits': 0}])
-def test_gsi_one_zero_capacity_refused_in_pay_per_request_mode(scylla_only, dynamodb, gsi_throughput):
+def test_gsi_one_zero_capacity_refused_in_pay_per_request_mode(alternator_only, dynamodb, gsi_throughput):
     with pytest.raises(ClientError, match='ValidationException.*PAY_PER_REQUEST'):
         with new_test_table(dynamodb,
                 KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],

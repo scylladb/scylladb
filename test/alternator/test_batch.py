@@ -493,7 +493,7 @@ def test_batch_write_item_large(test_table_sn):
 # file or even in this file at all... Also, this test was written to assume
 # the reponse uses HTTP chunked encoding, which isn't true for DynamoDB,
 # making this a scylla-only test...
-def test_batch_write_item_large_broken_connection(test_table_sn, new_dynamodb_session,scylla_only):
+def test_batch_write_item_large_broken_connection(test_table_sn, new_dynamodb_session,alternator_only):
     fn_name = sys._getframe().f_code.co_name
     ses = new_dynamodb_session()
 
@@ -582,7 +582,7 @@ def test_batch_get_item_large(test_table_sn):
 # is properly handled. This test relies on error injection available
 # only in Scylla compiled with appropriate flags (present in dev/debug/sanitize
 # modes) and is skipped otherwise.
-def test_batch_get_item_partial(scylla_only, dynamodb, rest_api, test_table_sn):
+def test_batch_get_item_partial(alternator_only, dynamodb, rest_api_url, test_table_sn):
     p = random_string()
     content = random_string()
     # prepare "count" rows in "partitions" partitions
@@ -594,7 +594,7 @@ def test_batch_get_item_partial(scylla_only, dynamodb, rest_api, test_table_sn):
                 'p': p + str(i % partitions), 'c': i, 'content': content})
     responses = []
     to_read = { test_table_sn.name: {'Keys': [{'p': p + str(c % partitions), 'c': c} for c in range(count)], 'ConsistentRead': True } }
-    with scylla_inject_error(rest_api, "alternator_batch_get_item", one_shot=True):
+    with scylla_inject_error(rest_api_url, "alternator_batch_get_item", one_shot=True):
         some_keys_were_unprocessed = False
         while to_read:
             reply = test_table_sn.meta.client.batch_get_item(RequestItems = to_read)
@@ -617,7 +617,7 @@ def test_batch_get_item_partial(scylla_only, dynamodb, rest_api, test_table_sn):
 # Test that if the batch read failure is total, i.e. all read requests
 # failed, it's reported as an error and not as a regular response with
 # UnprocessedKeys set to all given keys.
-def test_batch_get_item_full_failure(scylla_only, dynamodb, rest_api, test_table_sn):
+def test_batch_get_item_full_failure(alternator_only, dynamodb, rest_api_url, test_table_sn):
     p = random_string()
     content = random_string()
     count = 10
@@ -627,6 +627,6 @@ def test_batch_get_item_full_failure(scylla_only, dynamodb, rest_api, test_table
                 'p': p, 'c': i, 'content': content})
     to_read = { test_table_sn.name: {'Keys': [{'p': p, 'c': c} for c in range(count)], 'ConsistentRead': True } }
     # The error injection is permanent, so it will fire for each batch read.
-    with scylla_inject_error(rest_api, "alternator_batch_get_item", one_shot=False):
+    with scylla_inject_error(rest_api_url, "alternator_batch_get_item", one_shot=False):
         with pytest.raises(ClientError, match="InternalServerError"):
             test_table_sn.meta.client.batch_get_item(RequestItems = to_read)

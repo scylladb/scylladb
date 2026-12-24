@@ -509,7 +509,7 @@ def test_import_into_existing_table_rejected(dynamodb):
 
 # Two imports into one table. The table must hold the items of both.
 @pytest.mark.xfail(reason="SCYLLADB-1369")
-def test_import_into_existing_table(dynamodb, scylla_only):
+def test_import_into_existing_table(dynamodb, alternator_only):
     client = dynamodb.meta.client
     s3 = make_s3_client(dynamodb)
     first_half, second_half = GROUND_TRUTH_ITEMS[:6], GROUND_TRUTH_ITEMS[6:]

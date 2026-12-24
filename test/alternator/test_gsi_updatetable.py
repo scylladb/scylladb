@@ -605,8 +605,8 @@ def test_gsi_updatetable_combined_with_streams(dynamodb, table1):
 # definitions are *not* detected in DynamoDB, and silently ignored.
 # In Alternator, we decided to detect this case anyway - it can help users
 # notice problems (see #19784). So because we differ from DynamoDB on this,
-# this test is marked scylla_only.
-def test_gsi_updatetable_spurious_attribute_definitions(table1, scylla_only):
+# this test is marked alternator_only.
+def test_gsi_updatetable_spurious_attribute_definitions(table1, alternator_only):
     with pytest.raises(ClientError, match='ValidationException.*AttributeDefinitions'):
         table1.meta.client.update_table(TableName=table1.name,
             AttributeDefinitions=[
@@ -788,7 +788,7 @@ def test_gsi_updatetable_very_long_name_256(table1):
     with pytest.raises(ClientError, match='ValidationException'):
         add_and_delete_gsi(table1, 'n' * 256)
 
-def test_gsi_updatetable_very_long_name_222(table1, scylla_only):
+def test_gsi_updatetable_very_long_name_222(table1, alternator_only):
     # If we subtract from 222 the table's name length and an extra 1,
     # this is how long the GSI's name may be:
     max = 222 - len(table1.name) - 1

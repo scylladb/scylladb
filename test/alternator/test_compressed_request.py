@@ -332,7 +332,7 @@ def test_deflate_request_not_deflated(dynamodb, test_table):
 # than one compressed stream can be concatenated. In Alternator we decided to
 # allow it - and this test verifies this - but DynamoDB doesn't so this
 # test fails there.
-def test_deflate_request_two_deflates(dynamodb, test_table, scylla_only):
+def test_deflate_request_two_deflates(dynamodb, test_table, alternator_only):
     p = random_string()
     v = random_string()
     payload = '{"TableName": "' + test_table.name + '", "Item": {"p": {"S": "' + p + '"}, "c": {"S": "x"}, "v": {"S": "' + v + '"}}}'

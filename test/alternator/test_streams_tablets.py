@@ -188,7 +188,7 @@ def run_parent_children_relationship_test(dynamodb, dynamodbstreams, rest_api, c
 # NOTE: this test fails if `system:initial_tablets` is set to anything but 0 - maybe because 0 means start with some default
 #       while non-zero means start with this value, but never go any lower?
 @pytest.mark.xfail(reason="Tablet merges are blocked when Alternator Streams are enabled")
-def test_parent_children_merge(dynamodb, dynamodbstreams, rest_api, cql):
+def test_parent_children_merge(dynamodb, dynamodbstreams, rest_api_url, alternator_cql):
     def verify_parent_children_relationship_merge(root_shard_ids, shard_parents_map, shard_children_map):
         # shard_parents_map will contain both generations, so we strip original one
         shard_parents_map = { shard_id: parent_id for shard_id, parent_id in shard_parents_map.items() if parent_id is not None }
@@ -221,7 +221,7 @@ def test_parent_children_merge(dynamodb, dynamodbstreams, rest_api, cql):
                 existence_count[child] += 1
         assert all(count == 2 for count in existence_count.values())
 
-    run_parent_children_relationship_test(dynamodb, dynamodbstreams, rest_api, cql, [0.5], verify_parent_children_relationship_merge, timeout=1)
+    run_parent_children_relationship_test(dynamodb, dynamodbstreams, rest_api_url, alternator_cql, [0.5], verify_parent_children_relationship_merge, timeout=1)
 
 # run a test, where we create two cdc log generations (parent and children)
 # and children count is double of parents (thus parents are splited into children)
@@ -229,7 +229,7 @@ def test_parent_children_merge(dynamodb, dynamodbstreams, rest_api, cql):
 # - every parents has the two distinct children
 # - every two children has the same parent
 # - various sizes
-def test_parent_children_split(dynamodb, dynamodbstreams, rest_api, cql):
+def test_parent_children_split(dynamodb, dynamodbstreams, rest_api_url, alternator_cql):
     def verify_parent_children_relationship_split(root_shard_ids, shard_parents_map, shard_children_map):
         # shard_parents_map will contain both generations, so we strip original one
         shard_parents_map = { shard_id: parent_id for shard_id, parent_id in shard_parents_map.items() if parent_id is not None }
@@ -267,7 +267,7 @@ def test_parent_children_split(dynamodb, dynamodbstreams, rest_api, cql):
                 all_children.append(child)
         assert len(set(all_children)) == len(all_children)
 
-    run_parent_children_relationship_test(dynamodb, dynamodbstreams, rest_api, cql, [2], verify_parent_children_relationship_split)
+    run_parent_children_relationship_test(dynamodb, dynamodbstreams, rest_api_url, alternator_cql, [2], verify_parent_children_relationship_split)
 
 # the test will:
 #   - create a table with streams enabled
@@ -287,7 +287,7 @@ def test_parent_children_split(dynamodb, dynamodbstreams, rest_api, cql):
 #         this is because every change in tablet count causes new generation
 #         of stream shards to be created. Each stream shard from previous generation will point
 #         to at least one stream shard in the next generation and never to some other generation.
-def test_parent_filtering(dynamodb, dynamodbstreams, rest_api, cql):
+def test_parent_filtering(dynamodb, dynamodbstreams, rest_api_url, alternator_cql):
     # Only growing tablet count — merges are incompatible with Alternator Streams.
     tablet_multipliers = [1, 2, 4, 8, 16]
 
@@ -377,7 +377,7 @@ def test_parent_filtering(dynamodb, dynamodbstreams, rest_api, cql):
 
         for r in root_shard_ids:
             run_and_verify(r, 1)
-    run_parent_children_relationship_test(dynamodb, dynamodbstreams, rest_api, cql, tablet_multipliers, verify_parent_children_relationship)
+    run_parent_children_relationship_test(dynamodb, dynamodbstreams, rest_api_url, alternator_cql, tablet_multipliers, verify_parent_children_relationship)
 
 # this test will:
 #  - create a table with streams enabled
@@ -396,7 +396,7 @@ def test_parent_filtering(dynamodb, dynamodbstreams, rest_api, cql):
 #        when tablet count is changed). Every stream shard except first ones has a parent.
 #        Then we try to walk the tree starting from every stream shard that is not pointed to as a parent. Depending on which generation that stream shard is in,
 #        the path will have different length.
-def test_get_records_with_alternating_tablets_count(dynamodb, dynamodbstreams, rest_api, cql):
+def test_get_records_with_alternating_tablets_count(dynamodb, dynamodbstreams, rest_api_url, alternator_cql):
     # Only growing tablet count — merges are incompatible with Alternator Streams.
     tablet_multipliers = [1, 2, 4, 8, 16]
     writes_per_tablet_multiplier = 100
@@ -408,7 +408,7 @@ def test_get_records_with_alternating_tablets_count(dynamodb, dynamodbstreams, r
         ks = f'alternator_{table.name}'
         table_name = table.name
         cdc_log_table_name = f'{table_name}_scylla_cdc_log'
-        init_table_count = get_tablet_count_for_base_table_of_table(rest_api, cql, ks, cdc_log_table_name)
+        init_table_count = get_tablet_count_for_base_table_of_table(rest_api_url, alternator_cql, ks, cdc_log_table_name)
 
         # --- Phase 1: Drive tablet count changes and write data ---
         # For each multiplier, alter tablet count and write writes_per_tablet_multiplier
@@ -420,7 +420,7 @@ def test_get_records_with_alternating_tablets_count(dynamodb, dynamodbstreams, r
         expected_items = []
         retrieved_items = []
         for tablet_mult in tablet_multipliers:
-            set_tablet_count_and_wait(rest_api, cql, ks, table_name, cdc_log_table_name, init_table_count * tablet_mult)
+            set_tablet_count_and_wait(rest_api_url, alternator_cql, ks, table_name, cdc_log_table_name, init_table_count * tablet_mult)
             for _ in range(0, writes_per_tablet_multiplier):
                 p = str(random.randint(0, partition_count - 1))
                 index += 1

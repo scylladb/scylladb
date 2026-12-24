@@ -25,13 +25,13 @@ def new_service_level(cql, role):
     finally:
         cql.execute(f'DROP SERVICE LEVEL "{sl}"')
 
-def test_service_level_metrics(test_table, request, dynamodb, cql, metrics):
+def test_service_level_metrics(test_table, request, dynamodb, alternator_cql, metrics):
     print("Please make sure authorization is enforced in your Scylla installation: alternator_enforce_authorization: true")
     p = random_string()
     c = random_string()
     _ = get_metrics(metrics)
-    with new_role(cql, superuser=True) as (role, key):
-        with new_service_level(cql, role) as sl:
+    with new_role(alternator_cql, superuser=True) as (role, key):
+        with new_service_level(alternator_cql, role) as sl:
             with new_dynamodb(dynamodb, role, key) as ses:
             # service_level_controler acts asynchronously in a loop so we can fail metric check
             # if it hasn't processed service level update yet. It can take as long as 10 seconds.

@@ -173,13 +173,13 @@ def test_compressed_response_overflow(dynamodb, test_table_s):
                     assert response['WasCompressed'] == 'gzip'
 
 # Test with a very small compressed response (which we can force only on
-# Alternator, so this is a scylla_only test). Our implementation has special
+# Alternator, so this is an alternator_only test). Our implementation has special
 # handling for the last 1024-byte chunk of compression, so this test exercises
 # this code path. This test also verifies that setting the configuration option
 # alternator_response_compression_threshold_in_bytes to 1 really forces
 # compression even for small responses.
 @pytest.mark.parametrize("encoding", ["gzip", "deflate"])
-def test_compressed_response_small(dynamodb, test_table_s, scylla_only, encoding):
+def test_compressed_response_small(dynamodb, test_table_s, alternator_only, encoding):
     p = random_string()
     # A tiny value that will be returned compressed by GetItem.
     small_data = 'x' * 50
@@ -414,7 +414,7 @@ def test_signature_trims_accept_encoding_spaces(dynamodb, test_table_s):
 # So far we used DynamoDB's default threshold of 4KB for response compression and default compression level.
 # Now test that in Alternator we can set this threshold, enable/disable compressions and set level.
 @pytest.mark.parametrize("encoding", ["gzip", "deflate"])
-def test_set_compression_options(dynamodb, test_table_s, scylla_only, encoding):
+def test_set_compression_options(dynamodb, test_table_s, alternator_only, encoding):
     p = random_string()
 
     compressible_data = 'ABC' * 200

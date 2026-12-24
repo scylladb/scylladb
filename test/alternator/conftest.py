@@ -441,15 +441,16 @@ def filled_test_table(dynamodb):
     yield table, items
     table.delete()
 
-# The "scylla_only" fixture can be used by tests for Scylla-only features,
+# The "alternator_only" fixture can be used by tests for Scylla-only features,
 # which do not exist on AWS DynamoDB. A test using this fixture will be
-# skipped if running with "--aws".
+# skipped if running with "--aws". It is not the "scylla_only" fixture of
+# test/cqlpy, which tells Scylla from Cassandra over a CQL connection.
 @pytest.fixture(scope=dynamic_scope())
-def scylla_only(dynamodb):
+def alternator_only(dynamodb):
     if is_aws(dynamodb):
         skip_env('Scylla-only feature not supported by AWS')
 
-# "dynamodb_bug" is similar to "scylla_only", except instead of skipping
+# "dynamodb_bug" is similar to "alternator_only", except instead of skipping
 # the test, it is expected to fail (xfail) on AWS DynamoDB. It should be
 # used in rare cases where we consider Alternator's behavior to be the
 # corect one, and DynamoDB's to be the bug. Tests using this fixture should
@@ -460,12 +461,13 @@ def dynamodb_bug(dynamodb):
     if is_aws(dynamodb):
         pytest.xfail('A known bug in AWS DynamoDB')
 
-# A fixture allowing to make Scylla-specific REST API requests.
+# A fixture allowing to make Scylla-specific REST API requests: the URL of
+# the REST API on the server that "dynamodb" is connected to.
 # If we're not testing Scylla, or the REST API port (10000) is not available,
 # the test using this fixture will be skipped with a message about the REST
 # API not being available.
 @pytest.fixture(scope=dynamic_scope())
-def rest_api(dynamodb, optional_rest_api):
+def rest_api_url(dynamodb, optional_rest_api):
     if optional_rest_api is None:
         skip_env('Cannot connect to Scylla REST API')
     return optional_rest_api
@@ -491,7 +493,7 @@ def optional_rest_api(dynamodb):
 # This is a temporary measure - eventually everything in Scylla should work
 # correctly with tablets, and these fixtures can be removed.
 @pytest.fixture(scope=dynamic_scope())
-def has_tablets(dynamodb, test_table):
+def alternator_has_tablets(dynamodb, test_table):
     # We rely on some knowledge of Alternator internals:
     # 1. For table with name X, Scylla creates a keyspace called alternator_X
     # 2. We can read a CQL system table using the ".scylla.alternator." prefix.
@@ -512,24 +514,25 @@ def has_tablets(dynamodb, test_table):
     return False
 
 @pytest.fixture(scope="function")
-def xfail_tablets(request, has_tablets):
-    if has_tablets:
+def xfail_tablets(request, alternator_has_tablets):
+    if alternator_has_tablets:
         request.node.add_marker(pytest.mark.xfail(reason='Test expected to fail when Alternator tables use tablets'))
 
 @pytest.fixture(scope="function")
-def skip_tablets(has_tablets):
-    if has_tablets:
+def skip_tablets(alternator_has_tablets):
+    if alternator_has_tablets:
         skip_env("Test may crash when Alternator tables use tablets")
 
 # Alternator tests normally use only the DynamoDB API. However, a few tests
 # need to use CQL to set up Scylla-only features such as service levels or
 # CQL-based RBAC (see test_service_levels.py and test_cql_rbac.py), and
-# the "cql" fixture enables using CQL.
+# the "alternator_cql" fixture enables using CQL. It connects to the server
+# that "dynamodb" is connected to.
 # If we're not testing Scylla, or the CQL port is not available on the same
 # IP address as the Alternator IP address, a test using this fixture will
 # be skipped with a message about the CQL API not being available.
 @pytest.fixture(scope=dynamic_scope())
-def cql(dynamodb):
+def alternator_cql(dynamodb):
     from cassandra.auth import PlainTextAuthProvider
     from cassandra.cluster import Cluster, ConsistencyLevel, ExecutionProfile, EXEC_PROFILE_DEFAULT, NoHostAvailable
     from cassandra.policies import RoundRobinPolicy

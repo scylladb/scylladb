@@ -798,7 +798,7 @@ def test_table_ss_old_image(dynamodb, dynamodbstreams):
         yield stream
 
 @pytest.fixture(scope="module")
-def test_table_ss_new_and_old_images_write_isolation_always(dynamodb, dynamodbstreams, scylla_only):
+def test_table_ss_new_and_old_images_write_isolation_always(dynamodb, dynamodbstreams, alternator_only):
     with create_table_ss(dynamodb, dynamodbstreams, 'NEW_AND_OLD_IMAGES', additional_tags = [{'Key': 'system:write_isolation', 'Value': 'always'}]) as stream:
         yield stream
 
@@ -2510,7 +2510,7 @@ def test_stream_table_name_length_192_update(dynamodb, dynamodbstreams):
 # This is a Scylla-only test because it checks write isolation modes, which
 # don't exist in DynamoDB.
 @pytest.mark.parametrize('mode', ['only_rmw_uses_lwt', 'always_use_lwt', 'unsafe_rmw', 'forbid_rmw'])
-def test_streams_multiple_items_one_partition(dynamodb, dynamodbstreams, scylla_only, mode):
+def test_streams_multiple_items_one_partition(dynamodb, dynamodbstreams, alternator_only, mode):
     with create_table_ss(dynamodb, dynamodbstreams, 'NEW_AND_OLD_IMAGES') as stream:
         table, stream_arn = stream
         # Set write isolation mode on the table to the chosen "mode":

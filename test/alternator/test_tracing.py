@@ -33,24 +33,24 @@ from test.pylib.skip_types import skip_env
 # run in parallel, the tests here need to be prepared that completely
 # unrelated requests get traced during a test with with_tracing.
 @pytest.fixture(scope="function")
-def with_tracing(rest_api):
-    probability_resp = requests.get(rest_api+'/storage_service/trace_probability')
+def with_tracing(rest_api_url):
+    probability_resp = requests.get(rest_api_url+'/storage_service/trace_probability')
     if probability_resp.status_code != 200:
         skip_env('Failed to fetch tracing probability')
     probability = probability_resp.text
-    response = requests.post(rest_api+'/storage_service/trace_probability?probability=1')
+    response = requests.post(rest_api_url+'/storage_service/trace_probability?probability=1')
     if response.status_code != 200:
         skip_env('Failed to enable tracing')
     # verify that tracing is really enabled
-    response = requests.get(rest_api+'/storage_service/trace_probability')
+    response = requests.get(rest_api_url+'/storage_service/trace_probability')
     if response.status_code != 200 or response.content.decode('utf-8') != '1':
         skip_env('Failed to verify tracing')
     yield
     print("with_tracing restoring tracing")
-    response = requests.post(rest_api+'/storage_service/trace_probability?probability='+probability)
+    response = requests.post(rest_api_url+'/storage_service/trace_probability?probability='+probability)
     if response.status_code != 200:
         pytest.fail('Failed to disable tracing after with_tracing test')
-    response = requests.get(rest_api+'/storage_service/trace_probability')
+    response = requests.get(rest_api_url+'/storage_service/trace_probability')
     if response.status_code != 200 or response.content.decode('utf-8') != '0':
         skip_env('Failed to verify tracing disabled')
 
@@ -58,21 +58,21 @@ def with_tracing(rest_api):
 # test function. Slow logging is set up with threshold equal to 0 microseconds,
 # which effectively means that each query will be qualified as slow and logged.
 @pytest.fixture(scope="function")
-def with_slow_query_logging(rest_api):
+def with_slow_query_logging(rest_api_url):
     print("with_slow_query_logging enabling slow query logging")
-    slow_query_info = requests.get(rest_api+'/storage_service/slow_query')
+    slow_query_info = requests.get(rest_api_url+'/storage_service/slow_query')
     if slow_query_info.status_code != 200:
         skip_env('Failed to fetch slow query logging info')
     slow_query_json = json.loads(slow_query_info.text)
     print(slow_query_json)
-    response = requests.post(rest_api+'/storage_service/slow_query?enable=true')
+    response = requests.post(rest_api_url+'/storage_service/slow_query?enable=true')
     if response.status_code != 200:
         skip_env('Failed to enable slow query logging')
-    response = requests.post(rest_api+'/storage_service/slow_query?threshold=0')
+    response = requests.post(rest_api_url+'/storage_service/slow_query?threshold=0')
     if response.status_code != 200:
         skip_env('Failed to enable slow query logging threshold')
     # verify that logging is really enabled
-    response = requests.get(rest_api+'/storage_service/slow_query')
+    response = requests.get(rest_api_url+'/storage_service/slow_query')
     if response.status_code != 200:
         skip_env('Failed to verify slow query logging')
     response_json = json.loads(response.text)
@@ -81,10 +81,10 @@ def with_slow_query_logging(rest_api):
     print(response_json)
     yield
     print("with_slow_query_logging restoring slow query logging")
-    response = requests.post(rest_api+'/storage_service/slow_query?enable='+str(slow_query_json['enable']))
+    response = requests.post(rest_api_url+'/storage_service/slow_query?enable='+str(slow_query_json['enable']))
     if response.status_code != 200:
         pytest.fail('Failed to restore slow query logging')
-    response = requests.post(rest_api+'/storage_service/slow_query?threshold='+str(slow_query_json['threshold']))
+    response = requests.post(rest_api_url+'/storage_service/slow_query?threshold='+str(slow_query_json['threshold']))
     if response.status_code != 200:
         pytest.fail('Failed to restore slow query logging threshold')
 

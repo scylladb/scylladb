@@ -685,7 +685,7 @@ class retrying_config_value_context(config_value_context):
 # The test uses http.client directly to hold exactly one connection with no
 # automatic reconnection or retry, and sets max_concurrent_requests_per_shard
 # to 0 (it's live-updatable) so every request is rejected.
-def test_request_limit_exceeded_connection_reuse(dynamodb, cql):
+def test_request_limit_exceeded_connection_reuse(dynamodb, alternator_cql):
     url = urllib.parse.urlsplit(dynamodb.meta.client._endpoint.host)
     if url.scheme == 'https':
         conn = http.client.HTTPSConnection(url.hostname, url.port, context=client_ssl_context(dynamodb), timeout=60)
@@ -712,7 +712,7 @@ def test_request_limit_exceeded_connection_reuse(dynamodb, cql):
         # is in flight on the same shard - hence the retry above. Aligning the
         # two conditions would break this test for good: the CQL restore would
         # be shed unconditionally, leaving the limit at 0 for later tests.
-        with retrying_config_value_context(cql, 'max_concurrent_requests_per_shard', '0'):
+        with retrying_config_value_context(alternator_cql, 'max_concurrent_requests_per_shard', '0'):
             # The interesting part: each rejection must leave the connection
             # usable. Before the fix the server closed it right after the
             # first one, so the next do_request() raised an exception

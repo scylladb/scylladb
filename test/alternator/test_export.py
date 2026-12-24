@@ -1350,7 +1350,7 @@ def two_listed_exports(request, table):
         yield [client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=unique_bucket_name(),
                    ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn'] for _ in range(2)]
         return
-    cql = request.getfixturevalue('cql')
+    cql = request.getfixturevalue('alternator_cql')
     arns = [unstarted_export_arn(client, table_arn) for _ in range(2)]
     with ExitStack() as seeded:
         for export_arn in arns:
@@ -1426,9 +1426,9 @@ def test_list_exports_summary_fields(dynamodb, test_table_s):
 
 # Test that ExportTableToPointInTime accepts valid parameters.
 # for scylla test we don't want to pass real S3 bucket (as we don't yet have a minio infrastructure to supply one for scylla and we want to
-# avoid creating real S3 buckets if possible) - thus we're making this test `scylla_only`.
-# In future it will be updated to use a minio bucket and `scylla_only` marker will be removed.
-def test_export_table_basic(test_table_s_for_export_only, scylla_only):
+# avoid creating real S3 buckets if possible) - thus we're making this test `alternator_only`.
+# In future it will be updated to use a minio bucket and `alternator_only` marker will be removed.
+def test_export_table_basic(test_table_s_for_export_only, alternator_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     client_token = random_string(20)
@@ -1467,7 +1467,7 @@ def test_export_table_export_type_echoed_only_when_requested(test_table_s_for_ex
 
 
 # Test that non-DYNAMODB_JSON format (ION) is rejected.
-def test_export_table_unsupported_format_ion(test_table_s_for_export_only, scylla_only):
+def test_export_table_unsupported_format_ion(test_table_s_for_export_only, alternator_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
 
@@ -1480,7 +1480,7 @@ def test_export_table_unsupported_format_ion(test_table_s_for_export_only, scyll
 
 
 # Test that call to UpdateContinuousBackups is rejected.
-def test_update_continuous_backups_rejected(test_table_s_for_export_only, scylla_only):
+def test_update_continuous_backups_rejected(test_table_s_for_export_only, alternator_only):
     client = test_table_s_for_export_only.meta.client
 
     with pytest.raises(ClientError, match='UnknownOperationException.*UpdateContinuousBackups'):
@@ -1491,7 +1491,7 @@ def test_update_continuous_backups_rejected(test_table_s_for_export_only, scylla
 
 
 # Test that incremental export is rejected.
-def test_export_table_unsupported_incremental(test_table_s_for_export_only, scylla_only):
+def test_export_table_unsupported_incremental(test_table_s_for_export_only, alternator_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
 
@@ -1504,7 +1504,7 @@ def test_export_table_unsupported_incremental(test_table_s_for_export_only, scyl
 
 
 # Test that IncrementalExportSpecification is rejected.
-def test_export_table_unsupported_incremental_spec(test_table_s_for_export_only, scylla_only):
+def test_export_table_unsupported_incremental_spec(test_table_s_for_export_only, alternator_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
 
@@ -1525,7 +1525,7 @@ def test_export_table_unsupported_incremental_spec(test_table_s_for_export_only,
     ('S3SseAlgorithm', 'AES256'),
     ('S3SseKmsKeyId', 'test-key-id'),
 ])
-def test_export_table_unsupported_s3_options(test_table_s_for_export_only, scylla_only, unsupported_parameter, value):
+def test_export_table_unsupported_s3_options(test_table_s_for_export_only, alternator_only, unsupported_parameter, value):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
 
@@ -1556,7 +1556,7 @@ def test_export_table_export_time_now(dynamodb, test_table_s_for_export_only):
 
 
 # Test that ExportTime in the past (more than 5 minutes) is rejected.
-def test_export_table_invalid_export_time_before_now(test_table_s_for_export_only, scylla_only):
+def test_export_table_invalid_export_time_before_now(test_table_s_for_export_only, alternator_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
 
@@ -1569,7 +1569,7 @@ def test_export_table_invalid_export_time_before_now(test_table_s_for_export_onl
 
 # Test that ExportTime in the future (more than 5 minutes) is rejected.
 # We add additional time (1 minute) to avoid a race (where enough time will pass before the request is processed).
-def test_export_table_invalid_export_time_in_future(test_table_s_for_export_only, scylla_only):
+def test_export_table_invalid_export_time_in_future(test_table_s_for_export_only, alternator_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
 
@@ -1681,12 +1681,12 @@ OPTIONAL_EXPORT_DESCRIPTION_FIELDS = ['S3Prefix', 'ExportType', 'ExportManifest'
         'EndTime': COMPLETED_AT,
     }, id='failed'),
 ])
-def test_describe_export_states(test_table_s_for_export_only, cql, request_fields, columns, status, optional_fields):
+def test_describe_export_states(test_table_s_for_export_only, alternator_cql, request_fields, columns, status, optional_fields):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     export_arn = unstarted_export_arn(client, table_arn)
     row = accepted_export_row(table_arn, **request_fields) | columns
-    with export_metadata(cql, export_arn, row):
+    with export_metadata(alternator_cql, export_arn, row):
         desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
     assert desc['ExportArn'] == export_arn
     assert desc['ExportStatus'] == status
@@ -1710,20 +1710,20 @@ def test_describe_export_states(test_table_s_for_export_only, cql, request_field
     pytest.param(lambda row: row.update(request='not json'), id='request_not_json'),
     pytest.param(lambda row: row.update(request=json.dumps({'S3Bucket': 'my-bucket'})), id='request_without_table_arn'),
 ])
-def test_describe_export_corrupt_row(test_table_s_for_export_only, cql, corrupt):
+def test_describe_export_corrupt_row(test_table_s_for_export_only, alternator_cql, corrupt):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     export_arn = unstarted_export_arn(client, table_arn)
     row = accepted_export_row(table_arn)
     corrupt(row)
-    with export_metadata(cql, export_arn, row):
+    with export_metadata(alternator_cql, export_arn, row):
         with pytest.raises(ClientError, match='InternalServerError'):
             client.describe_export(ExportArn=export_arn)
 
 
 # Test that DescribeExport still describes an export after the table it was taken from has been
 # deleted.
-def test_describe_export_table_deleted(dynamodb, cql):
+def test_describe_export_table_deleted(dynamodb, alternator_cql):
     with new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
             AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]) as table:
@@ -1731,7 +1731,7 @@ def test_describe_export_table_deleted(dynamodb, cql):
         table_arn = get_table_arn(table)
         export_arn = unstarted_export_arn(client, table_arn)
     row = accepted_export_row(table_arn)
-    with export_metadata(cql, export_arn, row):
+    with export_metadata(alternator_cql, export_arn, row):
         desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
     assert desc['ExportArn'] == export_arn
     assert desc['TableArn'] == table_arn
@@ -1745,7 +1745,7 @@ def test_describe_export_table_deleted(dynamodb, cql):
 # paging one export at a time keeps the ExportArn descending order across the two tables.
 # The request with INCREMENTAL_EXPORT, which Alternator does not accept, shows that ListExports
 # copies ExportType from the request instead of reporting the default.
-def test_list_exports_summaries(test_table_s_for_export_only, test_table_s, cql):
+def test_list_exports_summaries(test_table_s_for_export_only, test_table_s, alternator_cql):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     other_table_arn = get_table_arn(test_table_s)
@@ -1764,8 +1764,8 @@ def test_list_exports_summaries(test_table_s_for_export_only, test_table_s, cql)
     # ensure all export_metadata - originated objects are deleted afterwards, with what their finally: provides
     with ExitStack() as seeded:
         for export_arn, (row, _) in rows.items():
-            seeded.enter_context(export_metadata(cql, export_arn, row))
-        seeded.enter_context(export_metadata(cql, other_arn, accepted_export_row(other_table_arn)))
+            seeded.enter_context(export_metadata(alternator_cql, export_arn, row))
+        seeded.enter_context(export_metadata(alternator_cql, other_arn, accepted_export_row(other_table_arn)))
         summaries = client.list_exports(TableArn=table_arn)['ExportSummaries']
         unfiltered = [summary['ExportArn'] for summary in iterate_over_exports(client, max_results=1)]
     # The filtered listing has exactly this table's exports, in ExportArn descending order, each with its expected fields.
@@ -1777,14 +1777,14 @@ def test_list_exports_summaries(test_table_s_for_export_only, test_table_s, cql)
 
 # Test that ListExports pages through a table's exports MaxResults at a time, handing out a
 # NextToken with every page but the last, and no NextToken when the exports fit the page exactly.
-def test_list_exports_paging(test_table_s_for_export_only, cql):
+def test_list_exports_paging(test_table_s_for_export_only, alternator_cql):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     arns = sorted((unstarted_export_arn(client, table_arn) for _ in range(5)), reverse=True)
     # ensure all export_metadata - originated objects are deleted afterwards, with what their finally: provides
     with ExitStack() as seeded:
         for export_arn in arns:
-            seeded.enter_context(export_metadata(cql, export_arn, accepted_export_row(table_arn)))
+            seeded.enter_context(export_metadata(alternator_cql, export_arn, accepted_export_row(table_arn)))
         pages = []
         kwargs = {'TableArn': table_arn, 'MaxResults': 2}
         # Request pages until a response has no NextToken, but at most len(arns) pages: more pages
@@ -1806,7 +1806,7 @@ def test_list_exports_paging(test_table_s_for_export_only, cql):
 # Test that ListExports filtered by a table which has been deleted reports no ExportSummaries at
 # all, as DynamoDB does (test_export_start_and_delete_table), while the export the table left
 # behind is still listed without the filter.
-def test_list_exports_table_deleted(dynamodb, cql):
+def test_list_exports_table_deleted(dynamodb, alternator_cql):
     # ensure all export_metadata - originated objects are deleted afterwards, with what their finally: provides
     with ExitStack() as seeded:
         with new_test_table(dynamodb,
@@ -1815,7 +1815,7 @@ def test_list_exports_table_deleted(dynamodb, cql):
             client = table.meta.client
             table_arn = get_table_arn(table)
             export_arn = unstarted_export_arn(client, table_arn)
-            seeded.enter_context(export_metadata(cql, export_arn, accepted_export_row(table_arn)))
+            seeded.enter_context(export_metadata(alternator_cql, export_arn, accepted_export_row(table_arn)))
             # Sanity check: the export is listed while its table exists.
             assert [summary['ExportArn'] for summary in client.list_exports(TableArn=table_arn)['ExportSummaries']] == [export_arn]
         assert 'ExportSummaries' not in client.list_exports(TableArn=table_arn)
@@ -1829,12 +1829,12 @@ def test_list_exports_table_deleted(dynamodb, cql):
     pytest.param(lambda arn: arn, {'request': 'not json'}, id='request_not_json'),
     pytest.param(lambda arn: arn.rsplit('/', 1)[0] + '/', {}, id='arn_without_export_id'),
 ])
-def test_list_exports_corrupt_row(test_table_s_for_export_only, cql, make_arn, columns):
+def test_list_exports_corrupt_row(test_table_s_for_export_only, alternator_cql, make_arn, columns):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     export_arn = unstarted_export_arn(client, table_arn)
     corrupt_arn = make_arn(unstarted_export_arn(client, table_arn))
-    with export_metadata(cql, export_arn, accepted_export_row(table_arn)), \
-         export_metadata(cql, corrupt_arn, accepted_export_row(table_arn) | columns):
+    with export_metadata(alternator_cql, export_arn, accepted_export_row(table_arn)), \
+         export_metadata(alternator_cql, corrupt_arn, accepted_export_row(table_arn) | columns):
         summaries = client.list_exports(TableArn=table_arn)['ExportSummaries']
     assert [summary['ExportArn'] for summary in summaries] == [export_arn]

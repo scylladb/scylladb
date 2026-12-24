@@ -237,9 +237,9 @@ def test_log_authentication_failure_1(dynamodb, logfile, test_table_s, enforce_a
 # authentication failure 2: real username, wrong secret key
 # Unfortunately, tests that create a new role need to use CQL too.
 @pytest.mark.parametrize("enforce_auth", [True, False])
-def test_log_authentication_failure_2(dynamodb, cql, logfile, test_table_s, enforce_auth):
+def test_log_authentication_failure_2(dynamodb, alternator_cql, logfile, test_table_s, enforce_auth):
     with scylla_config_auth_temporary(dynamodb, enforce_auth, True):
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, 'bogus_secret_key') as d:
                 tab = d.Table(test_table_s.name)
                 try:
@@ -257,9 +257,9 @@ def test_log_authentication_failure_2(dynamodb, cql, logfile, test_table_s, enfo
 # Authorization failure - a valid user but without permissions to do a
 # given operation.
 @pytest.mark.parametrize("enforce_auth", [True, False])
-def test_log_authorization_failure(dynamodb, cql, logfile, test_table_s, enforce_auth):
+def test_log_authorization_failure(dynamodb, alternator_cql, logfile, test_table_s, enforce_auth):
     with scylla_config_auth_temporary(dynamodb, enforce_auth, True):
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(test_table_s.name)
                 # The new role is not a superuser, so should not have

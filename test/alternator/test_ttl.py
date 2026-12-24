@@ -850,11 +850,11 @@ def expire_during(rest_api, table, item, write):
 # expired, and the new item isn't. The deletion must not delete the new item,
 # because it was written after the service read the old one.
 # Reproduces SCYLLADB-6726.
-def test_ttl_put_item_during_expiration(dynamodb, rest_api, waits_for_expiration):
+def test_ttl_put_item_during_expiration(dynamodb, rest_api_url, waits_for_expiration):
     with new_ttl_table(dynamodb) as table:
         key = {'p': random_string(), 'c': 1}
         new_item = {**key, 'expiration': int(time.time()) + 3600, 'y': 'new'}
-        expire_during(rest_api, table, {**key, 'expiration': int(time.time()) - 60, 'x': 'old'},
+        expire_during(rest_api_url, table, {**key, 'expiration': int(time.time()) - 60, 'x': 'old'},
                       lambda: table.put_item(Item=new_item))
         # Check that the new item survived the deletion of the old one.
         assert table.get_item(Key=key, ConsistentRead=True).get('Item') == new_item
@@ -866,11 +866,11 @@ def test_ttl_put_item_during_expiration(dynamodb, rest_api, waits_for_expiration
 # attributes may be deleted, as if the deletion came first and the update
 # then created the item again, but not the new expiration time.
 # Reproduces SCYLLADB-6726.
-def test_ttl_extend_expiration_during_expiration(dynamodb, rest_api, waits_for_expiration):
+def test_ttl_extend_expiration_during_expiration(dynamodb, rest_api_url, waits_for_expiration):
     with new_ttl_table(dynamodb) as table:
         key = {'p': random_string(), 'c': 1}
         new_expiration = int(time.time()) + 3600
-        expire_during(rest_api, table, {**key, 'expiration': int(time.time()) - 60, 'x': 'old'},
+        expire_during(rest_api_url, table, {**key, 'expiration': int(time.time()) - 60, 'x': 'old'},
                       lambda: table.update_item(Key=key,
                           AttributeUpdates={'expiration': {'Value': new_expiration, 'Action': 'PUT'}}))
         item = table.get_item(Key=key, ConsistentRead=True).get('Item')
@@ -886,10 +886,10 @@ def test_ttl_extend_expiration_during_expiration(dynamodb, rest_api, waits_for_e
 # test_ttl_with_load_and_decommission: an item survived every scan with
 # 14 of its 20 set elements, and no expiration time.
 # Reproduces SCYLLADB-6726.
-def test_ttl_update_set_during_expiration(dynamodb, rest_api, waits_for_expiration):
+def test_ttl_update_set_during_expiration(dynamodb, rest_api_url, waits_for_expiration):
     with new_ttl_table(dynamodb) as table:
         key = {'p': random_string(), 'c': 1}
-        expire_during(rest_api, table, {**key, 'expiration': int(time.time()) - 60, 's': {f'e{i}' for i in range(20)}},
+        expire_during(rest_api_url, table, {**key, 'expiration': int(time.time()) - 60, 's': {f'e{i}' for i in range(20)}},
                       lambda: table.update_item(Key=key,
                           AttributeUpdates={'s': {'Action': 'DELETE', 'Value': {f'e{i}' for i in range(6)}}}))
         item = table.get_item(Key=key, ConsistentRead=True).get('Item')
@@ -963,7 +963,7 @@ def test_ttl_tag_is_invisible(dynamodb):
 # This is an Scylla-only test because in DynamoDB, there is nothing
 # special about the tag name "system:ttl_attribute", and it can be written.
 # Reproduces issue #24098.
-def test_ttl_tag_is_unwritable(test_table, scylla_only):
+def test_ttl_tag_is_unwritable(test_table, alternator_only):
     tag_name = 'system:ttl_attribute'
     client = test_table.meta.client
     arn = client.describe_table(TableName=test_table.name)['Table']['TableArn']
@@ -974,7 +974,7 @@ def test_ttl_tag_is_unwritable(test_table, scylla_only):
 
 # TimeWindowCompactionStrategy is not supported for Alternator tables.
 # Reproduces scylladb/scylladb#19805.
-def test_twcs_is_not_supported_for_alternator_tables(dynamodb, cql, scylla_only):
+def test_twcs_is_not_supported_for_alternator_tables(dynamodb, alternator_cql, alternator_only):
     from cassandra.protocol import ConfigurationException as CqlConfigurationException
     with new_test_table(dynamodb,
         Tags=TAGS,
@@ -983,5 +983,5 @@ def test_twcs_is_not_supported_for_alternator_tables(dynamodb, cql, scylla_only)
         ) as table:
             ks = 'alternator_' + table.name
             with pytest.raises(CqlConfigurationException, match='not supported for Alternator'):
-                cql.execute(f"ALTER TABLE \"{ks}\".\"{table.name}\" WITH "
+                alternator_cql.execute(f"ALTER TABLE \"{ks}\".\"{table.name}\" WITH "
                             f"compaction = {{'class': 'TimeWindowCompactionStrategy'}}")

@@ -31,7 +31,7 @@ from .test_scylla import this_dc
 
 # All tests in this file are scylla-only
 @pytest.fixture(scope="function", autouse=True)
-def all_tests_are_scylla_only(scylla_only):
+def all_tests_are_scylla_only(alternator_only):
     pass
 
 # Utility function for getting (using Alternator's system-table access)
@@ -79,18 +79,18 @@ def unique_name():
     return ''.join(global_random.choice(string.ascii_lowercase) for x in range(20))
 
 @pytest.fixture(scope='module')
-def cql_keyspace(cql, this_dc):
+def cql_keyspace(alternator_cql, this_dc):
     name = unique_name()
-    cql.execute("CREATE KEYSPACE " + name + " WITH REPLICATION = { 'class' : 'NetworkTopologyStrategy', '" + this_dc + "' : 1 }")
+    alternator_cql.execute("CREATE KEYSPACE " + name + " WITH REPLICATION = { 'class' : 'NetworkTopologyStrategy', '" + this_dc + "' : 1 }")
     yield name
-    cql.execute("DROP KEYSPACE " + name)
+    alternator_cql.execute("DROP KEYSPACE " + name)
 
 @pytest.fixture(scope='module')
-def cql_table(cql, cql_keyspace):
+def cql_table(alternator_cql, cql_keyspace):
     cf = unique_name()
-    cql.execute(f'CREATE TABLE {cql_keyspace}.{cf} (k INT PRIMARY KEY)')
+    alternator_cql.execute(f'CREATE TABLE {cql_keyspace}.{cf} (k INT PRIMARY KEY)')
     yield cf
-    cql.execute(f'DROP TABLE {cql_keyspace}.{cf}')
+    alternator_cql.execute(f'DROP TABLE {cql_keyspace}.{cf}')
 
 # Check that a new Alternator table gets the same default configuration as
 # a new CQL table - for a selection of configuration parameters like
@@ -169,10 +169,10 @@ def test_alternator_aux_tables(dynamodb, table1, option):
 # sets it through the system.config virtual table and restores the original
 # value when done. We can't use the table1 fixture here because the table
 # must be created while the option is set.
-def test_alternator_tables_respect_speculative_retry_config(dynamodb, cql):
+def test_alternator_tables_respect_speculative_retry_config(dynamodb, alternator_cql):
     option = 'speculative_retry_user_table_default'
-    original = json.loads(cql.execute(f"SELECT value FROM system.config WHERE name = '{option}'").one().value)
-    cql.execute(f"UPDATE system.config SET value = '200ms' WHERE name = '{option}'")
+    original = json.loads(alternator_cql.execute(f"SELECT value FROM system.config WHERE name = '{option}'").one().value)
+    alternator_cql.execute(f"UPDATE system.config SET value = '200ms' WHERE name = '{option}'")
     try:
         with new_test_table(dynamodb,
             KeySchema=[
@@ -209,4 +209,4 @@ def test_alternator_tables_respect_speculative_retry_config(dynamodb, cql):
             assert scylla_get_schema(dynamodb, cql_table_for_lsi(table, 'lsi_name'))['speculative_retry'] == '200.00ms'
             assert scylla_get_schema(dynamodb, cql_table_for_cdclog(table))['speculative_retry'] == '200.00ms'
     finally:
-        cql.execute(f"UPDATE system.config SET value = '{original}' WHERE name = '{option}'")
+        alternator_cql.execute(f"UPDATE system.config SET value = '{original}' WHERE name = '{option}'")

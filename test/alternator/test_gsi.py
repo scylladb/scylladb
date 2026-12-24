@@ -1638,7 +1638,7 @@ def test_gsi_very_long_name_255(dynamodb):
 def test_gsi_very_long_name_256(dynamodb):
     with pytest.raises(ClientError, match='ValidationException'):
         create_gsi(dynamodb, 'n' * 256)
-def test_gsi_very_long_name_222(dynamodb, scylla_only):
+def test_gsi_very_long_name_222(dynamodb, alternator_only):
     # If we subtract from 222 the table's name length (we assume that
     # unique_table_name() always returns the same length) and an extra 1,
     # this is how long the GSI's name may be:
@@ -2378,8 +2378,8 @@ def test_gsi_without_sort_key_query_paging(test_table_gsi_2):
 # Like test_gsi_without_sort_key_query_paging, but paging through a long run
 # of deleted items: A page may end on a deleted item - the GSI has a long run
 # of tombstones although the base table has just one tombstone per partition.
-# The test is scylla_only because it lowers Scylla's query_tombstone_page_limit.
-def test_gsi_without_sort_key_query_paging_deleted_items(dynamodb, test_table_gsi_2, scylla_only):
+# The test is alternator_only because it lowers Scylla's query_tombstone_page_limit.
+def test_gsi_without_sort_key_query_paging_deleted_items(dynamodb, test_table_gsi_2, alternator_only):
     x = random_string()
     prefix = random_string()
     items = [{'p': f'{prefix}{i:02d}', 'x': x} for i in range(60)]
@@ -2416,10 +2416,10 @@ def test_gsi_without_sort_key_query_paging_deleted_items(dynamodb, test_table_gs
 # item at the position where it ended, so its LastEvaluatedKey has just the
 # partition key, not the GSI's sort key - and it isn't accepted as the next
 # page's ExclusiveStartKey ("Key column s not found"). The test is
-# scylla_only because it lowers Scylla's query_tombstone_page_limit, to end a
+# alternator_only because it lowers Scylla's query_tombstone_page_limit, to end a
 # page after a single tombstone. Reproduces SCYLLADB-5293.
 @pytest.mark.xfail(reason='SCYLLADB-5293')
-def test_gsi_query_paging_after_partition_tombstone(dynamodb, test_table_gsi_6, scylla_only):
+def test_gsi_query_paging_after_partition_tombstone(dynamodb, test_table_gsi_6, alternator_only):
     p = random_string()
     item = {'p': p, 's': random_string()}
     key_conditions = {'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}}

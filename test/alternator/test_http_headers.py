@@ -34,7 +34,7 @@ def test_server_header(dynamodb, test_table_s, request):
     # Set the option through CQL: Alternator can't write its empty default
     # back to the config table (#28225). system.config is node-local, so
     # set it on the node which serves the Alternator requests.
-    cql = request.getfixturevalue('cql')
+    cql = request.getfixturevalue('alternator_cql')
     node = cql.cluster.metadata.get_host(socket.gethostbyname(cql.cluster.contact_points[0]))
 
     # Setting a non-empty value enables the header with that value on both

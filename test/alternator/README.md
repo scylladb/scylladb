@@ -233,14 +233,14 @@ and practices be followed when writing new tests:
 5. **Run your test against DynamoDB**: It is not enough to run your
    test against Alternator and see that it passes. Run it against DynamoDB as
    well, using `test/alternator/run --aws`. If the feature being tested is
-   Scylla-only, the test can be skipped on DynamoDB by using the `scylla_only`
+   Scylla-only, the test can be skipped on DynamoDB by using the `alternator_only`
    fixture. But most of Scylla's Alternator features are identical to
    DynamoDB's and therefore most of our Alternator tests should pass on
    DynamoDB. If a test does not pass on DynamoDB, the test itself is likely
    wrong, and should be fixed. In rare cases, the test fails on DynamoDB
    because of a known bug in DynamoDB or a deliberate difference
    between Scylla and DynamoDB; In these rare cases, the test can be
-   skipped by using the `scylla_only` fixture. However, make sure that
+   skipped by using the `alternator_only` fixture. However, make sure that
    you explain in a comment why you did this.
 
 6. **Think about risky cases, don't just randomize**: One of the benefits

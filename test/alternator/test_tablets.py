@@ -20,7 +20,7 @@ from .util import new_test_table, scylla_config_read, scylla_config_temporary
 
 # All tests in this file are scylla-only
 @pytest.fixture(scope="function", autouse=True)
-def all_tests_are_scylla_only(scylla_only):
+def all_tests_are_scylla_only(alternator_only):
     pass
 
 # Utility function for checking if a given table is using tablets
