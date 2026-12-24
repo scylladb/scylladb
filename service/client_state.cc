@@ -23,6 +23,7 @@
 #include <seastar/core/coroutine.hh>
 #include "service/paxos/paxos_state.hh"
 #include "service/qos/service_level_controller.hh"
+#include "cql3/functions/function.hh"
 
 thread_local api::timestamp_type service::client_state::_last_timestamp_micros = 0;
 
@@ -105,6 +106,14 @@ future<> service::client_state::has_functions_access(const sstring& ks, auth::pe
 future<> service::client_state::has_function_access(const sstring& ks, const sstring& function_signature, auth::permission p) const {
     auth::resource r = auth::make_functions_resource(ks, function_signature);
     co_return co_await has_access(ks, p, r);
+}
+
+future<> service::client_state::has_execute_access(const std::vector<shared_ptr<db::functions::function>>& functions) const {
+    for (const auto& f : functions) {
+        if (!f->is_native()) {
+            co_await has_function_access(f->name().keyspace, auth::encode_signature(f->name().name, f->arg_types()), auth::permission::EXECUTE);
+        }
+    }
 }
 
 future<> service::client_state::has_column_family_access(const sstring& ks,

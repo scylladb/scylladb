@@ -114,6 +114,11 @@ future<> modification_statement::check_access(query_processor& qp, const service
            return state.has_column_family_access(keyspace(), column_family(), auth::permission::SELECT);
         });
     }
+    if (!_user_functions.empty()) {
+        f = f.then([this, &state] {
+            return state.has_execute_access(_user_functions);
+        });
+    }
     return f;
 }
 
@@ -299,6 +304,9 @@ static const cql3::statements::modification_executor& executor_for(bool strongly
 ::shared_ptr<cql3::statements::modification_statement>
 modification_statement::prepare(data_dictionary::database db, prepare_context& ctx, cql_stats& stats) const {
     schema_ptr schema = validation::validate_column_family(db, keyspace(), column_family());
+    // The statements of a BATCH share one context, so this statement's
+    // functions are the ones added from here on.
+    const auto first_user_function = ctx.user_functions().size();
 
     auto prepared_attributes = _attrs->prepare(db, keyspace(), column_family());
     prepared_attributes->fill_prepare_context(ctx);
@@ -334,6 +342,8 @@ modification_statement::prepare(data_dictionary::database db, prepare_context& c
     //
     // Prepare context is used to keep track of such AST nodes and also modifies
     // them to include an id, that will be used for caching the results.
+    prepared_stmt->set_user_functions(ctx.user_functions()
+            | std::views::drop(first_user_function) | std::ranges::to<std::vector>());
     return prepared_stmt;
 }
 

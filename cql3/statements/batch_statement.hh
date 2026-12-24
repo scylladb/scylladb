@@ -75,6 +75,9 @@ private:
     column_set _columns_of_cas_result_set;
     cql_stats& _stats;
     const batch_executor* _executor;
+    // The user-defined functions the batch's own USING clause calls. Each
+    // statement checks the permission on the functions it calls itself.
+    std::vector<shared_ptr<functions::function>> _user_functions;
 public:
     /**
      * Creates a new BatchStatement from a list of statements
@@ -94,6 +97,10 @@ public:
                     cql_stats& stats);
 
     virtual bool depends_on(std::string_view ks_name, std::optional<std::string_view> cf_name) const override;
+
+    void set_user_functions(std::vector<shared_ptr<functions::function>> user_functions) {
+        _user_functions = std::move(user_functions);
+    }
 
     // A control connection never has a legitimate reason to run a batch, so any
     // batch arriving on one means it is being used for user load.

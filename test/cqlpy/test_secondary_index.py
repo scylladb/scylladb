@@ -19,7 +19,7 @@ from cassandra.protocol import InvalidRequest, ConfigurationException, ReadFailu
 from cassandra.query import SimpleStatement
 from .cassandra_tests.porting import assert_rows, assert_row_count, assert_rows_ignoring_order
 
-from .util import new_test_table, new_test_keyspace, new_cql, unique_name, unique_key_int, is_scylla, ScyllaMetrics, config_value_context, paging_plan_rederivations
+from .util import new_test_table, new_test_keyspace, new_cql, new_function, new_aggregate, new_secondary_index, unique_name, unique_key_int, is_scylla, ScyllaMetrics, config_value_context, paging_plan_rederivations
 
 # A reproducer for issue #7443: Normally, when the entire table is SELECTed,
 # the partitions are returned sorted by the partitions' token. When there
@@ -3565,3 +3565,37 @@ def test_index_restricted_twice(cql, test_keyspace, scylla_only):
         for c0, c1 in [('a', 'b'), ('a', 'b'), ('q', 'b'), ('a', 'e')]:
             cql.execute(f"INSERT INTO {table} (key, c0, c1) VALUES (uuid(), '{c0}', '{c1}')")
         assert list(cql.execute(f"SELECT count(*) FROM {table} WHERE c0 = 'a' AND c0 = 'b'")) == [(0,)]
+
+# Test calling user-defined functions in aggregation queries that use a
+# secondary index: a UDF inside a built-in aggregate, also with GROUP BY,
+# and a user-defined aggregate with a final function. Scylla reads the base
+# table for such a query in its own code path, which didn't set up the
+# seastar::thread needed to run a UDF, so the query failed.
+def test_udf_in_aggregate_with_secondary_index(cql, test_keyspace, has_java_udf):
+    if has_java_udf:
+        lang, semicolon = 'java', ';'
+    else:
+        lang, semicolon = 'lua', ''
+    def body(args, ret):
+        return f"{args} RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE {lang} AS 'return {ret}{semicolon}'"
+    with new_function(cql, test_keyspace, body('(c int)', '2 * c')) as double, \
+         new_function(cql, test_keyspace, body('(s int, c int)', 's + c')) as add, \
+         new_function(cql, test_keyspace, body('(s int)', '10 * s')) as times10:
+        double = f'{test_keyspace}.{double}'
+        with new_aggregate(cql, test_keyspace, f'(int) SFUNC {add} STYPE int FINALFUNC {times10} INITCOND 0') as agg:
+            agg = f'{test_keyspace}.{agg}'
+            # A lookup in the index of a table without and with a clustering
+            # key takes different code paths.
+            for schema, ck, ck_val in [('p int PRIMARY KEY, v int, c int', '', ''),
+                                       ('p int, ck int, v int, c int, PRIMARY KEY (p, ck)', ', ck', ', 0')]:
+                with new_test_table(cql, test_keyspace, schema) as table:
+                    with new_secondary_index(cql, table, 'v'):
+                        for p, v, c in [(1, 1, 7), (2, 1, 3), (3, 2, 100)]:
+                            cql.execute(f'INSERT INTO {table} (p, v, c{ck}) VALUES ({p}, {v}, {c}{ck_val})')
+                        # Check a UDF inside a built-in aggregate
+                        assert list(cql.execute(f'SELECT max({double}(c)) FROM {table} WHERE v = 1')) == [(14,)]
+                        # Check a UDF in a query with GROUP BY
+                        assert sorted(cql.execute(f'SELECT p, max({double}(c)) FROM {table} WHERE v = 1 GROUP BY p')) == [(1, 14), (2, 6)]
+                        # Check a user-defined aggregate, whose final function
+                        # runs after all the rows were read
+                        assert list(cql.execute(f'SELECT {agg}(c) FROM {table} WHERE v = 1')) == [(100,)]

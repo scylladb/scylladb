@@ -105,13 +105,19 @@ uint32_t batch_statement::get_bound_terms() const
 
 future<> batch_statement::check_access(query_processor& qp, const service::client_state& state) const
 {
-    return parallel_for_each(_statements.begin(), _statements.end(), [&qp, &state](auto&& s) {
+    auto f = parallel_for_each(_statements.begin(), _statements.end(), [&qp, &state](auto&& s) {
         if (s.needs_authorization) {
             return s.statement->check_access(qp, state);
         } else {
             return make_ready_future<>();
         }
     });
+    if (!_user_functions.empty()) {
+        f = f.then([this, &state] {
+            return state.has_execute_access(_user_functions);
+        });
+    }
+    return f;
 }
 
 void batch_statement::validate(query_processor& qp, const service::client_state& state) const
@@ -265,6 +271,7 @@ batch_statement::prepare(data_dictionary::database db, cql_stats& stats, const c
         statements.emplace_back(std::move(statement));
     }
     auto&& prep_attrs = _attrs->prepare(db, "[batch]", "[batch]");
+    const auto first_user_function = meta.user_functions().size();
     prep_attrs->fill_prepare_context(meta);
 
     std::vector<uint16_t> partition_key_bind_indices;
@@ -272,8 +279,10 @@ batch_statement::prepare(data_dictionary::database db, cql_stats& stats, const c
         partition_key_bind_indices = meta.get_partition_key_bind_indexes(*statements[0].statement->s);
     }
 
-    shared_ptr<cql_statement> statement = ::make_shared<cql3::statements::batch_statement>(
+    auto statement = ::make_shared<cql3::statements::batch_statement>(
             meta.bound_variables_size(), _type, std::move(statements), std::move(prep_attrs), stats);
+    statement->set_user_functions(meta.user_functions()
+            | std::views::drop(first_user_function) | std::ranges::to<std::vector>());
 
     auto ai = audit_info();
     if (ai) {

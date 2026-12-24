@@ -35,6 +35,16 @@ def read_function_from_file(file_name, wasm_name=None, udf_name=None):
         print(f"Can't open {wat_path}.\nPlease build Wasm examples.")
         exit(1)
 
+# Check that a CREATE FUNCTION fails with the given message. If it doesn't
+# fail, drop the function it created, so it doesn't leak into other tests
+# which use the same keyspace and check how many functions it has.
+def assertCreateFunctionInvalid(cql, keyspace, name, message, src):
+    try:
+        assertInvalidMessage(cql, "", message, f"CREATE FUNCTION {keyspace}.{name} {src}")
+    except:
+        cql.execute(f"DROP FUNCTION IF EXISTS {keyspace}.{name}")
+        raise
+
 def test_complex_null_values(cql, test_keyspace):
     with create_type(cql, test_keyspace, "(txt text, i int)") as type:
         schema = f"(key int primary key, lst list<double>, st set<text>, mp map<int, boolean>, tup frozen<tuple<double, text, int, boolean>>, udt frozen<{type}>)"
@@ -223,10 +233,7 @@ def test_types_with_and_without_nulls(cql, test_keyspace):
                     assertRows(execute(cql, table, f"SELECT {fun_name}({type_def.column_name}) FROM %s WHERE key = 1"), row("called"))
                     assertRows(execute(cql, table, f"SELECT {fun_name}({type_def.column_name}) FROM %s WHERE key = 2"), row(None))
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 @pytest.mark.xfail(reason="Issue #13855")
 @pytest.mark.xfail(reason="Issue #13860")
 @pytest.mark.xfail(reason="Issue #13866")
@@ -243,12 +250,12 @@ def test_function_with_frozen_set_type(cql, test_keyspace):
             fun_name = unique_name()
             sum_set_src = read_function_from_file("test_functions_with_frozen_types", "sum_set", fun_name) if use_wasm else 'int sum = 0; for (int value : values) {sum += value;} return sum;'
             frozen_arg_src = f"(values frozen<set<int>>) CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS '{sum_set_src}'"
-            assertInvalidMessage(cql, "", "cannot be frozen", f"CREATE FUNCTION {test_keyspace}.{fun_name} {frozen_arg_src}")
+            assertCreateFunctionInvalid(cql, test_keyspace, fun_name, "cannot be frozen", frozen_arg_src)
 
             ret_name = unique_name()
             return_set_src = read_function_from_file("test_functions_with_frozen_types", "return_set", ret_name) if use_wasm else 'return values;'
             frozen_ret_src = f"(values set<int>) CALLED ON NULL INPUT RETURNS frozen<set<int>> LANGUAGE {lang} AS '{return_set_src}'"
-            assertInvalidMessage(cql, "", "cannot be frozen", f"CREATE FUNCTION {test_keyspace}.{ret_name} {frozen_ret_src}")
+            assertCreateFunctionInvalid(cql, test_keyspace, ret_name, "cannot be frozen", frozen_ret_src)
 
             fun_src = f"(values set<int>) CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS '{sum_set_src}'"
             with new_function(cql, test_keyspace, fun_src, fun_name):
@@ -263,10 +270,7 @@ def test_function_with_frozen_set_type(cql, test_keyspace):
 
             assertInvalidMessage(cql, "", "cannot be frozen", f"DROP FUNCTION {test_keyspace}.{ret_name}(frozen<set<int>>)")
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 @pytest.mark.xfail(reason="Issue #13855")
 @pytest.mark.xfail(reason="Issue #13860")
 @pytest.mark.xfail(reason="Issue #13866")
@@ -283,12 +287,12 @@ def test_function_with_frozen_list_type(cql, test_keyspace):
             fun_name = unique_name()
             sum_list_src = read_function_from_file("test_functions_with_frozen_types", "sum_list", fun_name) if use_wasm else 'int sum = 0; for (int value : values) {sum += value;} return sum;'
             frozen_arg_src = f"(values frozen<list<int>>) CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS '{sum_list_src}'"
-            assertInvalidMessage(cql, "", "cannot be frozen", f"CREATE FUNCTION {test_keyspace}.{fun_name} {frozen_arg_src}")
+            assertCreateFunctionInvalid(cql, test_keyspace, fun_name, "cannot be frozen", frozen_arg_src)
 
             ret_name = unique_name()
             return_list_src = read_function_from_file("test_functions_with_frozen_types", "return_list", ret_name) if use_wasm else 'return values;'
             frozen_ret_src = f"(values list<int>) CALLED ON NULL INPUT RETURNS frozen<list<int>> LANGUAGE {lang} AS '{return_list_src}'"
-            assertInvalidMessage(cql, "", "cannot be frozen", f"CREATE FUNCTION {test_keyspace}.{ret_name} {frozen_ret_src}")
+            assertCreateFunctionInvalid(cql, test_keyspace, ret_name, "cannot be frozen", frozen_ret_src)
 
             fun_src = f"(values list<int>) CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS '{sum_list_src}'"
             with new_function(cql, test_keyspace, fun_src, fun_name):
@@ -303,10 +307,7 @@ def test_function_with_frozen_list_type(cql, test_keyspace):
 
             assertInvalidMessage(cql, "", "cannot be frozen", f"DROP FUNCTION {test_keyspace}.{ret_name}(frozen<list<int>>)")
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 @pytest.mark.xfail(reason="Issue #13855")
 @pytest.mark.xfail(reason="Issue #13860")
 @pytest.mark.xfail(reason="Issue #13866")
@@ -323,12 +324,12 @@ def test_function_with_frozen_map_type(cql, test_keyspace):
             fun_name = unique_name()
             sum_map_src = read_function_from_file("test_functions_with_frozen_types", "sum_map", fun_name) if use_wasm else 'int sum = 0; for (int value : values.values()) {sum += value;} return sum;'
             frozen_arg_src = f"(values frozen<map<int, int>>) CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS '{sum_map_src}'"
-            assertInvalidMessage(cql, "", "cannot be frozen", f"CREATE FUNCTION {test_keyspace}.{fun_name} {frozen_arg_src}")
+            assertCreateFunctionInvalid(cql, test_keyspace, fun_name, "cannot be frozen", frozen_arg_src)
 
             ret_name = unique_name()
             return_map_src = read_function_from_file("test_functions_with_frozen_types", "return_map", ret_name) if use_wasm else 'return values;'
             frozen_ret_src = f"(values map<int, int>) CALLED ON NULL INPUT RETURNS frozen<map<int, int>> LANGUAGE {lang} AS '{return_map_src}'"
-            assertInvalidMessage(cql, "", "cannot be frozen", f"CREATE FUNCTION {test_keyspace}.{ret_name} {frozen_ret_src}")
+            assertCreateFunctionInvalid(cql, test_keyspace, ret_name, "cannot be frozen", frozen_ret_src)
 
             fun_src = f"(values map<int, int>) CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS '{sum_map_src}'"
             with new_function(cql, test_keyspace, fun_src, fun_name):
@@ -343,10 +344,7 @@ def test_function_with_frozen_map_type(cql, test_keyspace):
 
             assertInvalidMessage(cql, "", "cannot be frozen", f"DROP FUNCTION {test_keyspace}.{ret_name}(frozen<map<int, int>>)")
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def test_function_with_frozen_tuple_type(cql, test_keyspace):
     with create_table(cql, test_keyspace, "(a int PRIMARY KEY, b frozen<tuple<int, int>>)") as table:
         with new_secondary_index(cql, table, "b"):
@@ -368,25 +366,26 @@ def test_function_with_frozen_tuple_type(cql, test_keyspace):
             fun_name = unique_name()
             tostring_tuple_src = read_function_from_file("test_functions_with_frozen_types", "tostring_tuple", fun_name) if use_wasm else 'return values.toString();'
             cql.execute(f"CREATE FUNCTION {test_keyspace}.{fun_name}(values frozen<tuple<int, int>>) CALLED ON NULL INPUT RETURNS text LANGUAGE {lang} AS '{tostring_tuple_src}'")
+            # Drop the function if the test fails before dropping it below,
+            # so it doesn't leak into other tests which use the same keyspace.
+            try:
+                # In the future, we may want to decide on a string representation of UDTs in Wasm UDFs that's
+                # independent of the language used to implement them, for now we use the Rust debug representation.
+                assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 0"), row(0, "Some((None, None))" if use_wasm else "(NULL,NULL)"))
+                assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 1"), row(1, "Some((Some(1), Some(2)))" if use_wasm else "(1,2)"))
+                assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 2"), row(2, "Some((Some(4), Some(5)))" if use_wasm else "(4,5)"))
+                assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 3"), row(3, "Some((Some(7), Some(8)))" if use_wasm else "(7,8)"))
 
-            # In the future, we may want to decide on a string representation of UDTs in Wasm UDFs that's
-            # independent of the language used to implement them, for now we use the Rust debug representation.
-            assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 0"), row(0, "Some((None, None))" if use_wasm else "(NULL,NULL)"))
-            assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 1"), row(1, "Some((Some(1), Some(2)))" if use_wasm else "(1,2)"))
-            assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 2"), row(2, "Some((Some(4), Some(5)))" if use_wasm else "(4,5)"))
-            assertRows(execute(cql, table, f"SELECT a, {fun_name}(b) FROM %s WHERE a = 3"), row(3, "Some((Some(7), Some(8)))" if use_wasm else "(7,8)"))
+                with new_function(cql, test_keyspace, f"(values tuple<int, int>) CALLED ON NULL INPUT RETURNS tuple<int, int> LANGUAGE {lang} AS '{return_tuple_src}'", ret_name):
+                    assertRows(execute(cql, table, f"SELECT a FROM %s WHERE b = {ret_name}(?)", (1, 2)), row(1))
 
-            with new_function(cql, test_keyspace, f"(values tuple<int, int>) CALLED ON NULL INPUT RETURNS tuple<int, int> LANGUAGE {lang} AS '{return_tuple_src}'", ret_name):
-                assertRows(execute(cql, table, f"SELECT a FROM %s WHERE b = {ret_name}(?)", (1, 2)), row(1))
+                assertRowCount(cql.execute(f"SELECT * from system_schema.functions WHERE keyspace_name = '{test_keyspace}' AND function_name = '{fun_name}'"), 1)
+                cql.execute(f"DROP FUNCTION {test_keyspace}.{fun_name} (frozen<tuple<int, int>>)")
+                assertRowCount(cql.execute(f"SELECT * from system_schema.functions WHERE keyspace_name = '{test_keyspace}' AND function_name = '{fun_name}'"), 0)
+            finally:
+                cql.execute(f"DROP FUNCTION IF EXISTS {test_keyspace}.{fun_name}")
 
-            assertRowCount(cql.execute(f"SELECT * from system_schema.functions WHERE keyspace_name = '{test_keyspace}' AND function_name = '{fun_name}'"), 1)
-            cql.execute(f"DROP FUNCTION {test_keyspace}.{fun_name} (frozen<tuple<int, int>>)")
-            assertRowCount(cql.execute(f"SELECT * from system_schema.functions WHERE keyspace_name = '{test_keyspace}' AND function_name = '{fun_name}'"), 0)
-
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def test_function_with_frozen_udt_type(cql, test_keyspace):
     with create_type(cql, test_keyspace, "(f int)") as type:
         with create_table(cql, test_keyspace, f"(a int PRIMARY KEY, b frozen<{type}>)") as table:
@@ -401,12 +400,12 @@ def test_function_with_frozen_udt_type(cql, test_keyspace):
                 fun_name = unique_name()
                 tostring_udt_src = read_function_from_file("test_functions_with_frozen_types", "tostring_udt", fun_name) if use_wasm else 'return values.toString();'
                 frozen_arg_src = f"(values frozen<{type}>) CALLED ON NULL INPUT RETURNS text LANGUAGE {lang} AS '{tostring_udt_src}'"
-                assertInvalidMessage(cql, "", "not be frozen", f"CREATE FUNCTION {test_keyspace}.{fun_name} {frozen_arg_src}")
+                assertCreateFunctionInvalid(cql, test_keyspace, fun_name, "not be frozen", frozen_arg_src)
 
                 ret_name = unique_name()
                 return_udt_src = read_function_from_file("test_functions_with_frozen_types", "return_udt", ret_name) if use_wasm else 'return values;'
                 frozen_ret_src = f"(values {type}) CALLED ON NULL INPUT RETURNS frozen<{type}> LANGUAGE {lang} AS '{return_udt_src}'"
-                assertInvalidMessage(cql, "", "not be frozen", f"CREATE FUNCTION {test_keyspace}.{ret_name} {frozen_ret_src}")
+                assertCreateFunctionInvalid(cql, test_keyspace, ret_name, "not be frozen", frozen_ret_src)
 
                 tostring_src = f"(values {type}) CALLED ON NULL INPUT RETURNS text LANGUAGE {lang} AS '{tostring_udt_src}'"
                 with new_function(cql, test_keyspace, tostring_src, fun_name):

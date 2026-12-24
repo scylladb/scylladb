@@ -1280,46 +1280,164 @@ def test_drop_keyspace_cleans_up_function_level_permissions(cql, has_java_udf):
         raise
 
 # Test EXECUTE permission is required to use UDF in WHERE clause
-# Scylla does not support UDF calls in WHERE clauses
-@pytest.mark.skip_bug(link="https://scylladb.atlassian.net/browse/SCYLLADB-440", reason="Scylla does not support UDF calls in WHERE clauses")
+# (SCYLLADB-7733)
 def test_udf_permissions_in_select_where_clause(cql, test_keyspace, scylla_only):
     _verify_udf_execute_permission(cql, test_keyspace,
         lambda table, func: f"SELECT k, v FROM {table} WHERE k = {test_keyspace}.{func}(0)")
 
+# Test that once granted EXECUTE permission, the user can use the UDF in
+# a WHERE clause. Scylla does not support UDF calls in WHERE clauses yet.
+@pytest.mark.xfail(reason='#13746')
+def test_udf_permissions_granted_in_select_where_clause(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'SELECT k, v FROM {table} WHERE k = {test_keyspace}.{func}(0)',
+        check_granted=True)
+
 # Test EXECUTE permission is required to use UDF in INSERT
-# Scylla does not support UDF calls in INSERT values
-@pytest.mark.skip_bug(link="https://scylladb.atlassian.net/browse/SCYLLADB-440", reason="Scylla does not support UDF calls in INSERT/UPDATE/DELETE contexts")
+# (SCYLLADB-7733)
 def test_udf_permissions_in_insert(cql, test_keyspace, scylla_only):
     _verify_udf_execute_permission(cql, test_keyspace,
-        lambda table, func: f"INSERT INTO {table} (k, v) VALUES (1, {test_keyspace}.{func}(1))")
+        lambda table, func: f'INSERT INTO {table} (k, v) VALUES (1, {test_keyspace}.{func}(1))')
+
+# Test that once granted EXECUTE permission, the user can use the UDF in
+# INSERT values. Scylla does not support UDF calls in INSERT values yet.
+@pytest.mark.xfail(reason='#13746')
+def test_udf_permissions_granted_in_insert(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'INSERT INTO {table} (k, v) VALUES (1, {test_keyspace}.{func}(1))',
+        check_granted=True)
 
 # Test EXECUTE permission is required to use UDF in UPDATE
-# Scylla does not support UDF calls in UPDATE/DELETE contexts
-@pytest.mark.skip_bug(link="https://scylladb.atlassian.net/browse/SCYLLADB-440", reason="Scylla does not support UDF calls in INSERT/UPDATE/DELETE contexts")
+# (SCYLLADB-7733)
 def test_udf_permissions_in_update(cql, test_keyspace, scylla_only):
     _verify_udf_execute_permission(cql, test_keyspace,
-        lambda table, func: f"UPDATE {table} SET v = {test_keyspace}.{func}(2) WHERE k = {test_keyspace}.{func}(0)")
+        lambda table, func: f'UPDATE {table} SET v = {test_keyspace}.{func}(2) WHERE k = {test_keyspace}.{func}(0)')
+
+# Test that once granted EXECUTE permission, the user can use the UDF in
+# UPDATE. Scylla does not support UDF calls in UPDATE/DELETE contexts yet.
+@pytest.mark.xfail(reason='#13746')
+def test_udf_permissions_granted_in_update(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'UPDATE {table} SET v = {test_keyspace}.{func}(2) WHERE k = {test_keyspace}.{func}(0)',
+        check_granted=True)
 
 # Test EXECUTE permission is required to use UDF in DELETE
-# Scylla does not support UDF calls in DELETE WHERE
-@pytest.mark.skip_bug(link="https://scylladb.atlassian.net/browse/SCYLLADB-440", reason="Scylla does not support UDF calls in INSERT/UPDATE/DELETE contexts")
+# (SCYLLADB-7733)
 def test_udf_permissions_in_delete(cql, test_keyspace, scylla_only):
     _verify_udf_execute_permission(cql, test_keyspace,
-        lambda table, func: f"DELETE FROM {table} WHERE k = {test_keyspace}.{func}(0)")
+        lambda table, func: f'DELETE FROM {table} WHERE k = {test_keyspace}.{func}(0)')
 
-def _verify_udf_execute_permission(cql, test_keyspace, make_cql):
-    """Helper: verifies that EXECUTE permission is required to use a UDF in a DML statement."""
-    with new_test_table(cql, test_keyspace, "k int PRIMARY KEY, v int") as table:
+# Test that once granted EXECUTE permission, the user can use the UDF in
+# DELETE WHERE. Scylla does not support UDF calls in DELETE WHERE yet.
+@pytest.mark.xfail(reason='#13746')
+def test_udf_permissions_granted_in_delete(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'DELETE FROM {table} WHERE k = {test_keyspace}.{func}(0)',
+        check_granted=True)
+
+# Test EXECUTE permission is required to use UDF in the IF condition of a
+# lightweight transaction (SCYLLADB-7733)
+def test_udf_permissions_in_lwt_condition(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'UPDATE {table} SET v = 3 WHERE k = 1 IF v = {test_keyspace}.{func}(0)')
+
+# Test EXECUTE permission is required to use UDF in a statement of a BATCH
+# (SCYLLADB-7733)
+def test_udf_permissions_in_batch(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'BEGIN BATCH INSERT INTO {table} (k, v) VALUES (1, 2) INSERT INTO {table} (k, v) VALUES (2, {test_keyspace}.{func}(1)) APPLY BATCH')
+
+# Test EXECUTE permission is required to use UDF in USING TIMEOUT, of a
+# statement and of a whole BATCH (SCYLLADB-7733)
+@pytest.mark.parametrize('make_cql', [
+    lambda table, func, ks: f'SELECT k, v FROM {table} USING TIMEOUT {ks}.{func}(1)',
+    lambda table, func, ks: f'INSERT INTO {table} (k, v) VALUES (1, 2) USING TIMEOUT {ks}.{func}(1)',
+    lambda table, func, ks: f'BEGIN BATCH USING TIMEOUT {ks}.{func}(1) INSERT INTO {table} (k, v) VALUES (1, 2) APPLY BATCH',
+], ids=['select', 'insert', 'batch'])
+def test_udf_permissions_in_using_timeout(cql, test_keyspace, make_cql, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: make_cql(table, func, test_keyspace),
+        fun="(input int) CALLED ON NULL INPUT RETURNS duration LANGUAGE lua AS 'return \"10s\"'")
+
+# Test EXECUTE permission is required to use UDF in each part of a
+# modification statement on its own, including a key value, a list index,
+# a map key, and a map element to delete (SCYLLADB-7733)
+@pytest.mark.parametrize('make_cql', [
+    lambda table, func, ks: f'INSERT INTO {table} (k, v) VALUES ({ks}.{func}(1), 2)',
+    lambda table, func, ks: f'UPDATE {table} SET v = {ks}.{func}(2) WHERE k = 1',
+    lambda table, func, ks: f'UPDATE {table} SET l[{ks}.{func}(0)] = 2 WHERE k = 1',
+    lambda table, func, ks: f'UPDATE {table} SET m[{ks}.{func}(0)] = 2 WHERE k = 1',
+    lambda table, func, ks: f'DELETE m[{ks}.{func}(0)] FROM {table} WHERE k = 1',
+], ids=['insert_key', 'update_set', 'list_index', 'map_key', 'delete_map_element'])
+def test_udf_permissions_in_modification(cql, test_keyspace, make_cql, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: make_cql(table, func, test_keyspace))
+
+# Test EXECUTE permission is required to use UDF in a prepared statement,
+# which is checked on each execution (SCYLLADB-7733)
+def test_udf_permissions_in_prepared_statement(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'SELECT k, v FROM {table} WHERE k = {test_keyspace}.{func}(0)',
+        prepare=True)
+
+# Test EXECUTE permission is required to use UDF in a statement of a batch
+# sent with the protocol's BATCH message, instead of a BEGIN BATCH statement
+# (SCYLLADB-7733)
+def test_udf_permissions_in_protocol_batch(cql, test_keyspace, scylla_only):
+    def make_batch(table, func):
+        batch = BatchStatement()
+        batch.add(f'INSERT INTO {table} (k, v) VALUES (1, 2)')
+        batch.add(f'INSERT INTO {table} (k, v) VALUES (2, {test_keyspace}.{func}(1))')
+        return batch
+    _verify_udf_execute_permission(cql, test_keyspace, make_batch)
+
+# Test EXECUTE permission is required to use UDF in USING TIMEOUT of TRUNCATE
+# (SCYLLADB-7733)
+def test_udf_permissions_in_truncate(cql, test_keyspace, scylla_only):
+    _verify_udf_execute_permission(cql, test_keyspace,
+        lambda table, func: f'TRUNCATE {table} USING TIMEOUT {test_keyspace}.{func}(1)',
+        fun="(input int) CALLED ON NULL INPUT RETURNS duration LANGUAGE lua AS 'return \"10s\"'")
+
+# Test that EXECUTE permission is required on a UDF called in a filtering
+# restriction, when the selection clause calls another UDF (so the filter can
+# already call a UDF, despite #13746). Scylla used to check EXECUTE only for
+# the functions in the selection clause (SCYLLADB-7733).
+def test_udf_permissions_in_filtering_restriction(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'k int PRIMARY KEY, v int') as table:
+        cql.execute(f'INSERT INTO {table} (k, v) VALUES (1, 1)')
+        with new_function(cql, test_keyspace, lua_plus_one(), args='int') as allowed, \
+             new_function(cql, test_keyspace, lua_plus_one(), args='int') as denied:
+            with new_user(cql) as mike:
+                grant(cql, 'SELECT', table, mike)
+                grant(cql, 'EXECUTE', f'FUNCTION {test_keyspace}.{allowed}(int)', mike)
+                ensure_updated_permissions(cql)
+                with new_session(cql, mike) as mike_session:
+                    stmt = f'SELECT {test_keyspace}.{allowed}(v) FROM {table} WHERE v = {test_keyspace}.{denied}(0) ALLOW FILTERING'
+                    # Check that without EXECUTE on denied, the query is refused
+                    with pytest.raises(Unauthorized):
+                        mike_session.execute(stmt)
+                    grant(cql, 'EXECUTE', f'FUNCTION {test_keyspace}.{denied}(int)', mike)
+                    ensure_updated_permissions(cql)
+                    # Check that with EXECUTE on denied, the query works
+                    assert list(mike_session.execute(stmt)) == [(2,)]
+
+def _verify_udf_execute_permission(cql, test_keyspace, make_cql, check_granted=False, fun=lua_plus_one(), prepare=False):
+    """Helper: verifies that EXECUTE permission is required to use a UDF in a DML statement,
+    and if check_granted, that the statement works once EXECUTE is granted."""
+    with new_test_table(cql, test_keyspace, "k int PRIMARY KEY, v int, l list<int>, m map<int, int>") as table:
         cql.execute(f"INSERT INTO {table} (k, v) VALUES (1, 1)")
-        with new_function(cql, test_keyspace, lua_plus_one(), args="int") as plus_one:
+        with new_function(cql, test_keyspace, fun, args="int") as plus_one:
             with new_user(cql) as mike:
                 grant(cql, 'ALL PERMISSIONS', table, mike)
                 ensure_updated_permissions(cql)
                 with new_session(cql, mike) as mike_session:
                     stmt = make_cql(table, plus_one)
+                    if prepare:
+                        stmt = mike_session.prepare(stmt)
                     with pytest.raises(Unauthorized):
                         mike_session.execute(stmt)
-
+                    if not check_granted:
+                        return
                     grant(cql, 'EXECUTE', f'FUNCTION {test_keyspace}.{plus_one}(int)', mike)
                     ensure_updated_permissions(cql)
                     mike_session.execute(stmt)
