@@ -191,6 +191,21 @@ def test_failing_driver_close_does_not_skip_the_drain(run: HarnessRun) -> None:
     assert "RuntimeError: deliberate close failure" in run.output
 
 
+def test_driver_connects_as_the_default_superuser(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The driver logs in as cassandra unless the command line names another user, whatever the test's directory."""
+
+    run = run_with_cluster_fixtures(tmp_path_factory.mktemp("manager_auth"),
+                                    test_mod="""\
+        from test.cluster.cluster_specs import ThreeNodes, use_cluster
+
+        @use_cluster(ThreeNodes)
+        async def test_nodes(manager):
+            pass
+        """)
+
+    assert "cluster1 driver_connect(port=9042, ssl=False, auth=cassandra)" in run.events("test_nodes")
+
+
 def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFactory) -> None:
     """ThreeRacks and ThreeNodes add servers before the driver connects, with the connection options from the command line.
 

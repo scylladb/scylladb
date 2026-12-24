@@ -73,10 +73,10 @@ async def manager(request: pytest.FixtureRequest,
     # Before start_test(), which connects the driver.
     cluster.port = int(request.config.getoption("--port"))
     cluster.use_ssl = bool(request.config.getoption("--ssl"))
-    auth_username = request.config.getoption("--auth_username", default=None)
-    auth_password = request.config.getoption("--auth_password", default=None)
-    if auth_username is not None and auth_password is not None:
-        cluster.auth_provider = PlainTextAuthProvider(username=auth_username, password=auth_password)
+
+    # The default superuser, for the servers that ask for authentication.
+    cluster.auth_provider = PlainTextAuthProvider(username=request.config.getoption("--auth_username") or "cassandra",
+                                                  password=request.config.getoption("--auth_password") or "cassandra")
 
     spec = request.session.stash[LIVE_CLUSTER_KEY].spec
     await spec.start_test(request, cluster)
