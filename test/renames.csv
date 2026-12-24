@@ -106,3 +106,12 @@ test/cql/mv_si_local_updates_test.cql,test/mv/mv_si_local_updates_test.cql
 test/cql/mv_si_local_updates_test.result,test/mv/mv_si_local_updates_test.result
 test/cqlpy/test_materialized_view.py,test/mv/test_materialized_view.py
 test/cqlpy/test_materialized_view_old.py,test/mv/test_materialized_view_old.py
+test/cluster/test_fulltext_index.py,test/index/test_fulltext_index.py
+test/cluster/test_secondary_index_paging.py,test/index/test_secondary_index_paging.py
+test/cqlpy/test_fulltext_index.py,test/index/test_fulltext_index_cql.py
+test/cqlpy/test_fulltext_search_with_mock.py,test/index/test_fulltext_search_with_mock.py
+test/cqlpy/test_pattern_index.py,test/index/test_pattern_index.py
+test/cqlpy/test_pattern_search_with_mock.py,test/index/test_pattern_search_with_mock.py
+test/cqlpy/test_search_functions.py,test/index/test_search_functions.py
+test/cqlpy/test_secondary_index.py,test/index/test_secondary_index.py
+test/cqlpy/test_secondary_index_properties.py,test/index/test_secondary_index_properties.py

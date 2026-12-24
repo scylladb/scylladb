@@ -12,10 +12,13 @@
 ###############################################################################
 
 import pytest
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 from test.cqlpy.util import new_test_table, new_test_keyspace, unique_name
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 # Pattern search is not allowed in tables using vnodes, so all tests in this file need tablets

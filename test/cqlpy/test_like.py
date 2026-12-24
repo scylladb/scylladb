@@ -25,7 +25,7 @@
 import pytest
 from cassandra.protocol import InvalidRequest, SyntaxException
 
-from test.cqlpy.test_secondary_index import wait_for_index
+from test.index.test_secondary_index import wait_for_index
 from test.cqlpy.util import new_materialized_view, new_test_table, unique_name
 
 

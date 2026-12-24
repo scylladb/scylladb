@@ -86,15 +86,10 @@ index:
   - boost/external_index_test.cc
   - boost/index_with_paging_test.cc
   - boost/secondary_index_test.cc
-  - cluster/test_fulltext_index.py
-  - cluster/test_secondary_index_paging.py
   - cqlpy/cassandra_tests/index/*
   - cqlpy/cassandra_tests/index_*
   - cqlpy/cassandra_tests/validation/entities/secondary_index_*
-  - cqlpy/test_fulltext_*
-  - cqlpy/test_pattern_*
-  - cqlpy/test_search_functions.py
-  - cqlpy/test_secondary_index*
+  - index/*
 
 vector_search:
   - boost/external_search_test.cc

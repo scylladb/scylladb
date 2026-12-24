@@ -9,7 +9,7 @@
 // Unit tests for what the ANN() and BM25() searches share, in cql3/statements/external_search.
 //
 // The queries themselves are covered by test/cqlpy/test_invalid_ann_queries.py,
-// test/cqlpy/test_fulltext_index.py and the mock suites beside them, but they cannot cover all of
+// test/index/test_fulltext_index_cql.py and the mock suites beside them, but they cannot cover all of
 // unevaluated_equality(): `never` shows up as a rejection at prepare and `unknown` as one at
 // execution, while `always` shows up as nothing at all - deferring the comparison instead reaches
 // the same verdict, so no query can tell the two apart. It is also the answer that has to be

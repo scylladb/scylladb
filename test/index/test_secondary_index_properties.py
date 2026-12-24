@@ -11,8 +11,11 @@ import uuid
 
 from cassandra.protocol import SyntaxException, InvalidRequest, ConfigurationException
 from cassandra.query import SimpleStatement, ConsistencyLevel
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, unique_name
 from test.pylib.skip_types import skip_env
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Verify that creating a named index with simple valid view properties finishes successfully,
 # and that the options are really applied, which should be reflected in `system_schema.views`.

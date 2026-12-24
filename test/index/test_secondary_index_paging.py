@@ -15,11 +15,13 @@ from cassandra.protocol import InvalidRequest  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
 from test import DEBUG_MODES
-from test.cluster.cluster_specs import SharedTwoRacks, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, SharedTwoRacks, use_cluster
 from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_server import ScyllaVersionDescription
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_view
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

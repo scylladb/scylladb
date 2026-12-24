@@ -5,14 +5,17 @@
 ###############################################################################
 # Tests of what applies to every search function, ANN(), BM25() and their
 # families, whatever the family and whether or not there is an index. Tests of
-# one family are in test_invalid_ann_queries.py, test_fulltext_index.py and the
+# one family are in test_invalid_ann_queries.py, test_fulltext_index_cql.py and the
 # *_with_mock.py files.
 ###############################################################################
 
 import pytest
 import re
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table
 from cassandra.protocol import InvalidRequest
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 
 # Search functions (ANN(), BM25() and their families) are a Scylla extension.

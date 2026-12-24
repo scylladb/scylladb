@@ -15,11 +15,14 @@ import json
 
 import pytest
 from cassandra.protocol import InvalidRequest
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 from cassandra.query import SimpleStatement
 from http import HTTPStatus
 
 from test.cqlpy.util import new_test_table, unique_name
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 NUM_ROWS = 5
 

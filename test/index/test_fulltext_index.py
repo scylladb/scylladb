@@ -9,8 +9,11 @@ import time
 import pytest
 from cassandra.protocol import InvalidRequest
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_feature
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 # Test that creating a local full-text index waits for the LOCAL_FULLTEXT_INDEX feature in a rolling upgrade:

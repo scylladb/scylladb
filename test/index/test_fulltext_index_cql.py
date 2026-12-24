@@ -13,9 +13,12 @@
 import json
 import pytest
 import re
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 from test.cqlpy.util import new_test_table, new_test_keyspace, new_function, unique_name
 from cassandra.protocol import InvalidRequest, SyntaxException
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Fulltext search is not allowed in tables using vnodes, so all tests in this file need tablets
 @pytest.fixture(scope="module", autouse=True)

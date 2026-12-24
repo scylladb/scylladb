@@ -75,7 +75,7 @@ each row by its full primary key, which ScyllaDB refuses when the only selected 
 
 ## Testing
 
-- `test/cqlpy/test_pattern_index.py`: schema and option validation, and prepare-time query
+- `test/index/test_pattern_index.py`: schema and option validation, and prepare-time query
   validation, including the columns a `LIKE` is still filtered on.
-- `test/cqlpy/test_pattern_search_with_mock.py`: routing to the mocked `/like` endpoint, patterns
+- `test/index/test_pattern_search_with_mock.py`: routing to the mocked `/like` endpoint, patterns
   and bind markers sent as written, error mapping, paging warning.

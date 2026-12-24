@@ -18,7 +18,7 @@ from test.cqlpy.util import new_test_table, config_value_context, new_materializ
 from test.cqlpy import nodetool
 from test.cqlpy.test_logs import logfile, logfile_path, wait_for_log
 from test.mv.test_materialized_view import wait_for_view_built
-from test.cqlpy.test_secondary_index import wait_for_index
+from test.index.test_secondary_index import wait_for_index
 
 # All tests are Scylla-only (guardrails don't exist in Cassandra).
 @pytest.fixture(scope="function", autouse=True)
