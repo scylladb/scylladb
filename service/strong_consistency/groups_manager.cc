@@ -1290,7 +1290,9 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     if (auto node = _recovered_logs.extract(id)) {
         recovered = std::move(node.mapped());
     }
-    chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
+    // `tm = tm` drops the const, so that std::move(tm) releases the token metadata before the wait
+    // for the first leader. Topology barriers wait until its version is not in use.
+    chain_control_op(state, id, [this, &state, tablet, id, tm = tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
             recovered = std::move(recovered)] () mutable -> future<> {
