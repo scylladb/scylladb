@@ -29,8 +29,9 @@ from test.pylib.rest_client import HTTPError, inject_error, read_barrier
 from test.pylib.internal_types import ServerInfo, ServerUpState
 from test.pylib.object_storage import Storage
 from test.pylib.util import get_enabled_features, unique_name, wait_for, wait_for_feature, wait_for_cql_and_get_hosts, wait_for_view
-from test.pylib.scylla_cluster import ReplaceConfig
+from test.pylib.scylla_cluster import ReplaceConfig, ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.object_store.test_backup import topo, create_cluster, take_snapshot, do_backup, \
@@ -1521,9 +1522,18 @@ async def setup_single_node(manager: ScyllaClusterManager):
     return server, cql
 
 
+class SingleNode(EmptyCluster):
+    """The node of setup_single_node(), for the tests that do not restart it to share."""
+    scope = "module"
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await setup_single_node(cluster)
+
+
+@use_cluster(SingleNode)
 async def test_migration_nonexistent_keyspace(manager: ScyllaClusterManager):
     """Verify that migration APIs fail on a non-existent keyspace."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
 
     with pytest.raises(HTTPError, match="Can't find a keyspace"):
         await manager.api.create_vnode_tablet_migration(server.ip_addr, "ks")
@@ -1533,27 +1543,31 @@ async def test_migration_nonexistent_keyspace(manager: ScyllaClusterManager):
         await manager.api.finalize_vnode_tablet_migration(server.ip_addr, "ks")
 
 
+@use_cluster(SingleNode)
 async def test_migration_already_tablets(manager: ScyllaClusterManager):
     """Verify that starting migration on a keyspace that already uses tablets fails."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks_tablets:
         with pytest.raises(HTTPError, match="already uses tablets"):
             await manager.api.create_vnode_tablet_migration(server.ip_addr, ks_tablets)
 
 
+@use_cluster(SingleNode)
 async def test_migration_empty_keyspace(manager: ScyllaClusterManager):
     """Verify that starting migration on a keyspace with no tables fails."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks_empty:
         with pytest.raises(HTTPError, match="has no tables to migrate"):
             await manager.api.create_vnode_tablet_migration(server.ip_addr, ks_empty)
 
 
+@use_cluster(SingleNode)
 async def test_migration_finalize_without_migration(manager: ScyllaClusterManager):
     """Verify that finalizing migration without starting one first fails."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
+    cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks_vnodes:
         await cql.run_async(f"CREATE TABLE {ks_vnodes}.t (pk int PRIMARY KEY)")
@@ -1561,17 +1575,20 @@ async def test_migration_finalize_without_migration(manager: ScyllaClusterManage
             await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks_vnodes)
 
 
+@use_cluster(SingleNode)
 async def test_migration_upgrade_without_migration(manager: ScyllaClusterManager):
     """Verify that upgrading a node to tablets without an active migration fails."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
 
     with pytest.raises(HTTPError, match="no migration is in progress"):
         await manager.api.upgrade_node_to_tablets(server.ip_addr)
 
 
+@use_cluster(SingleNode)
 async def test_migration_overlapping_migrations(manager: ScyllaClusterManager):
     """Verify that starting a second migration while one is already in progress fails."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
+    cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks1:
         await cql.run_async(f"CREATE TABLE {ks1}.t (pk int PRIMARY KEY)")
@@ -1589,9 +1606,11 @@ async def test_migration_overlapping_migrations(manager: ScyllaClusterManager):
         await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks1)
 
 
+@use_cluster(SingleNode)
 async def test_migration_finalize_before_upgrade(manager: ScyllaClusterManager):
     """Verify that finalizing migration before the node has finished upgrading fails."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
+    cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
@@ -1607,9 +1626,11 @@ async def test_migration_finalize_before_upgrade(manager: ScyllaClusterManager):
         await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
 
 
+@use_cluster(SingleNode)
 async def test_migration_task_not_abortable(manager: ScyllaClusterManager):
     """Verify that aborting a vnodes-to-tablets migration task via the task manager fails."""
-    server, cql = await setup_single_node(manager)
+    [server] = await manager.running_servers()
+    cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
