@@ -100,8 +100,8 @@ def test_suites_ask_for_the_shared_server() -> None:
     marks = [(mark.name, mark.args) for mark in [getattr(root_conftest, "pytestmark", None)] if mark is not None]
     assert marks == ([("use_cluster", (SharedNode,))] if UNDER_TEST_PY else [])
 
-    mark = scylla_gdb_conftest.pytestmark
-    assert (mark.name, mark.args) == ("use_cluster", (OneNode,))
+    marks = [mark.args for mark in scylla_gdb_conftest.pytestmark if mark.name == "use_cluster"]
+    assert marks == [(OneNode,)]
     assert (SharedNode.scope, ClockNode.scope, OneNode.scope, OwnNode.scope) == ("session", "session", "module", "function")
 
 
