@@ -27,6 +27,7 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/thread_cputime_clock.hh>
 
 namespace alternator {
     const cdc::stream_id& find_parent_shard_in_previous_generation(db_clock::time_point prev_timestamp, const utils::chunked_vector<cdc::stream_id>& prev_streams, const cdc::stream_id& child);
@@ -313,6 +314,18 @@ SEASTAR_THREAD_TEST_CASE(test_rjson_read_entire_stream) {
     // Check that an empty stream gives an empty content.
     auto empty_in = util::as_input_stream(std::vector<temporary_buffer<char>>());
     BOOST_REQUIRE(rjson::read_entire_stream(empty_in).get().empty());
+}
+
+// Freeing an object must take linear time. In quadratic time, this test would
+// move 640 GB. Reproduces a part of SCYLLADB-5992.
+SEASTAR_THREAD_TEST_CASE(test_rjson_destroy_gently_large_object) {
+    rjson::value object = rjson::empty_object();
+    for (int i = 0; i < 200'000; ++i) {
+        rjson::add_with_string_name(object, "name", rjson::value(i));
+    }
+    const auto start = thread_cputime_clock::now();
+    rjson::destroy_gently(std::move(object)).get();
+    BOOST_REQUIRE(thread_cputime_clock::now() - start < std::chrono::seconds(5));
 }
 
 // Test that a chunked_content of many small buffers, such as a 16 MB request
