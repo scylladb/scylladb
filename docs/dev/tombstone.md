@@ -1,6 +1,6 @@
 # Tombstones
 
-This document explains what tombstones are, how they used and how they are are created in ScyllaDB.
+This document explains what tombstones are, how they are used, how they are created and how they are garbage collected in ScyllaDB.
 
 ## Introduction
 
@@ -564,6 +564,16 @@ Garbage collecting a tombstone can cause data resurrection if not done properly:
 * If data still exists on the local replica, which the tombstone covers, this data will be resurrected if the tombstone is garbage collected before the tombstone could take effect on it.
 * Some other replica in the cluster may have missed the delete, if the tombstone is garbage collected before a repair could propagate it to such replicas, these replicas will resurrect the data.
 
+An example of the latter, with RF=3 and replicas A, B and C:
+1) A write of a cell reaches only A. The write may even have failed from the client's point of view (e.g. timed out with `CL=QUORUM`).
+2) A delete of the cell reaches only B and C, and is acknowledged with `CL=QUORUM`.
+3) A `CL=QUORUM` read served by B and C returns no cell, as expected.
+4) Compaction on B and C garbage collects the tombstone. Locally this looks fine: neither replica has any data the tombstone covers, so the overlap check passes.
+5) A read which includes A returns the cell: an acknowledged delete was undone.
+
+No hint or batchlog entry is necessarily involved; only a repair which includes all three replicas brings the cell and the tombstone together.
+This is why the local overlap check is not enough and a tombstone has to be kept until it is known to be on all replicas.
+
 Data resurrection means that some data that was deleted by the user, reappears again later, as if it wasn't deleted.
 Data resurrection is considered a serious failure of the database, as serious as data loss.
 
@@ -581,15 +591,28 @@ Once this `min_timestamp` is obtained from all other data sources, the smallest 
 A tombstone is considered to have passed the overlap check, if `min_timestamp > tombstone.timestamp`.
 In other words, we know that **all** data in **all** other data sources only have data which is not covered by this tombstone -- because they have higher timestamps.
 
-In ScyllaDB the following data sources exists:
+In ScyllaDB the following data sources exist on a replica:
 * SSTable(s)
 * Row Cache
 * Memtable(s)
 * Commitlog
 
-When compacting in any of the data sources, overlap checks have to be done against all other data sources.
+Data which the replica has not received yet can also be covered by a tombstone. Such data lives on other nodes, in:
+* Hints
+* Batchlog
+* Other replicas
+
+When compacting in any of the local data sources, overlap checks have to be done against all other local data sources.
 Furthermore, when compacting an SSTable, overlap checks have to be done against other SSTables that don't participate in the current compaction.
-There is one exception here: the row cache represents the content of the SSTables, so when compacting the cache, no overlap checks are required against SSTables.
+There is one exception here: the row cache represents the content of the SSTables, so when compacting the cache, no overlap checks are required against SSTables. The cache only checks the memtables.
+
+The overlap check against SSTables and memtables compares timestamps, as described above.
+A key lookup is done first (in the bloom filter for SSTables), so only data sources which may contain the partition take part.
+Shadowable tombstones are compared against the smallest live [row marker](./tombstone.md#row-marker) timestamp, rather than the smallest live data timestamp.
+
+The commitlog, hints, the batchlog and other replicas cannot be looked up by key and timestamp.
+For these, the check is based on time and it is folded into the [expiry](./tombstone.md#expiry) check: the tombstone is not considered expired until the data in them is known to have reached the replica's memtables or SSTables.
+See [Commitlog](./tombstone.md#commitlog) and [Hints and Batchlog](./tombstone.md#hints-and-batchlog).
 
 ### Expiry
 
@@ -598,19 +621,135 @@ This deletion time is used to check whether enough time has passed for this tomb
 For tombstones which are created from TTL'd data, the `deletion_time` is the time the TTL'd data was written, not the time when the data expired.
 This is because the TTL'd data can start to be replicated in the cluster as soon as it is written in live TTL'd form already.
 
-There are different methods to check whether a tombstone is "old enough" to be considered expired.
+The expiry check is expressed as a `gc_before` time point: a tombstone is expired if `tombstone.deletion_time < gc_before`.
+How `gc_before` is calculated depends on the `tombstone_gc` mode of the table, see `tombstone_gc_state::get_gc_before_for_key()`.
+The mode is set with the `tombstone_gc` table option, see [Tombstones GC options](https://opensource.docs.scylladb.com/stable/cql/ddl.html#tombstones-gc-options).
 
-The most advanced method involves keeping a record of repairs.
-When a tombstone is considered for garbage collection, the time of the last repair is obtained from this record.
-This happens on a partition granularity.
-This last repair time is then used to determine whether the tombstone is eligible for garbage collection: if the tombstone was written *before* the last repair, it is considered eligible for garbage collection.
+| Mode        | `gc_before`                                                        |
+|-------------|--------------------------------------------------------------------|
+| `timeout`   | `now - gc_grace_seconds`                                           |
+| `repair`    | `last repair time of the token range - propagation_delay_in_seconds` |
+| `immediate` | `now`                                                              |
+| `disabled`  | the minimum time point: no tombstone is ever expired               |
 
-A much simpler method, the one used historically by both Apache Cassandra and ScyllaDB, is a simple timeout based one.
+#### `repair` mode
+
+This mode keeps a record of repairs, the repair history.
+The repair history maps token ranges to the time of the last repair that covered them.
+With tablets, the repair time is stored per tablet in `system.tablets`, so the granularity is that of a tablet.
+With vnodes, it is the granularity of the repaired ranges.
+When a tombstone is considered for garbage collection, the repair time of the range containing the partition's token is looked up.
+A range which was never repaired has no entry and none of its tombstones are expired.
+
+The repair time is not the time the repair finished.
+It is the time at which the repair [flushed hints and the batchlog](./tombstone.md#hints-and-batchlog), before it started to synchronize data.
+A repair which failed to flush them records no repair time, even if it synchronized the data successfully.
+Neither does a repair which did not cover all replicas (one restricted by a host or DC filter): a replica which was left out may hold data that the tombstone covers, or may have missed the tombstone.
+
+Writes can arrive out of order: a write with a timestamp lower than that of a tombstone can arrive after a repair has propagated the tombstone and the tombstone was garbage collected.
+To protect against this, a tombstone is only expired if it was written before the last repair by at least the propagation delay (`propagation_delay_in_seconds`, 1 hour by default).
+The contract is that every write reaches every replica within the propagation delay of being issued.
+Writes with user-provided timestamps which are older than that are not protected.
+
+This is the default mode for tables in keyspaces which use `NetworkTopologyStrategy` or `SimpleStrategy`, except for tables which don't support repair (colocated tables), which default to `timeout`.
+
+#### `timeout` mode
+
+This is the method used historically by both Apache Cassandra and ScyllaDB.
 Each table has `gc_grace_seconds` table attribute, which is a fixed time window, during which the user is expected to perform at least one full repair.
 For example, with a `gc_grace_seconds=864000` (10 days), it is assumed that the user repaired their cluster thoroughly at least once, so that any tombstone that is 10 days old is guaranteed to have been propagated to all replicas already.
-In this system, the elibility for garbage collection of a tombstone is simply checking that it is at least `gc_grace_seconds` old. If so, it is considered expired.
+In this system, the eligibility for garbage collection of a tombstone is simply checking that it is at least `gc_grace_seconds` old. If so, it is considered expired.
+Nothing enforces the assumption: if no repair was run in time, deleted data can be resurrected.
 
-See [Tombstones GC options](https://opensource.docs.scylladb.com/stable/cql/ddl.html#tombstones-gc-options) for more details on different modes of expiry.
+This is the default mode for tables in keyspaces which use `LocalStrategy`, as there is nothing to repair. The `repair` mode is rejected for these.
+
+#### `immediate` mode
+
+All tombstones are expired as soon as they are written, only the [overlap check](./tombstone.md#overlap-check) is done.
+Condition (2) is not checked at all, so this is not safe in general. A tombstone which reached only some of the replicas can be garbage collected there, and the replicas which missed it keep the data it covers; the data is then propagated back by repair or read repair. The same happens with data which reaches a replica after the tombstone covering it was garbage collected.
+The mode is intended for tables which have no deletes, only TTL'd data: there the data and its expiry are the same write, so a replica which has the data also knows when it dies.
+
+#### `disabled` mode
+
+No tombstone is ever garbage collected.
+
+#### Special Cases
+
+The following override the mode of the table:
+* Tables with a single replica (RF=1) cannot be repaired and have no other replicas to propagate tombstones to. In `repair` mode, their `gc_before` is that of the `immediate` mode.
+* Raft group 0 tables don't use repair. Their `gc_before` is derived from the minimum group 0 state ID which all group 0 members are known to have applied: any tombstone older than that was applied by all members.
+* Tombstones of a materialized view or secondary index are not expired, in any mode, until the view is built on every node.
+* Tombstone GC is disabled altogether (the overlap check fails) in a compaction group which belongs to a pending tablet replica, or to a tablet which is being restored and was not repaired yet.
+
+### Commitlog
+
+Data in the commitlog normally also exists in a memtable, and is covered by the overlap check against memtables.
+This is not true after a crash: commitlog replay can bring back data which a tombstone covered, after the tombstone was garbage collected from the SSTables.
+To prevent this, the commitlog records the time of the first write to each table in each segment.
+`gc_before` is capped to the smallest such time across all segments still on disk, see `commitlog::min_gc_time()` and `tombstone_gc_state::check_min()`.
+As a result, a tombstone cannot be garbage collected while a commitlog segment that could contain data older than it still exists.
+
+In `repair` mode, the repair history entry also records the highest flushed replay position of the repaired range, and the same position is saved as a commitlog cleanup record.
+Commitlog replay skips the entries of the range below this position, so segments older than the position don't cap `gc_before`.
+
+The cap is applied by SSTable compaction.
+It is not applied when compacting for reads, in the row cache, or by a major compaction which was asked to consider only existing data.
+
+### Hints and Batchlog
+
+A write (data or tombstone) is not necessarily on all replicas: it can be on all of them, on some of them, or on none of them yet.
+Writes which are on some of the replicas are what repair is for: it reads from all replicas and makes them equal, so after a repair, a tombstone is on all replicas together with all the data it covers which any replica had.
+Hints and batchlog entries are the remaining case: writes which a coordinator has accepted and holds for replicas which did not receive them, possibly for all of them.
+They can be replayed long after they were written, with their original timestamps.
+If a tombstone covering such a write is garbage collected on a replica before the replay, the write is resurrected on that replica.
+Repair doesn't help by itself: the write may not be on any replica at the time of the repair, so the repair doesn't see it.
+
+In `repair` mode, before a repair synchronizes data, all nodes in the cluster are asked to send out their hints (including materialized view hints) and to replay their batchlog, and the repair waits for them to finish.
+All nodes have to take part, not just the replicas of the repaired ranges, because any node can be a coordinator.
+The repair time recorded for tombstone GC is the time of this flush, so anything written before the repair time was either delivered to at least one replica before the repair read from them (and so was synchronized by it), or dropped.
+
+The flush is cluster-wide, so it is not repeated for each repaired tablet.
+For tablet repair, the topology coordinator does the flush (see `hints_batchlog_flusher`) and hands the flush time to the repairs it starts: concurrent repairs share one flush, and a completed flush is reused for `repair_hints_batchlog_flush_cache_time_in_ms` (1 minute by default).
+The repairs which reuse a flush record a slightly older repair time.
+The tablet's repair time is the flush time regardless of the `tombstone_gc` mode of the table, so the flush is done for tablet repairs of tables in all modes; only a repair restricted by a host or DC filter, which records no repair time, skips it for tables which are not in `repair` mode.
+The repair time is not recorded if the flush did not complete: when a node is down or ignored, or when the flush times out (`repair_hints_batchlog_flush_timeout_in_seconds`).
+If `repair_hints_batchlog_flush_discard_unreplayed_hints` is set, a flush which times out discards the hints it waited for, so that the next repair doesn't wait for them again.
+
+In `timeout` mode, there is no such coordination.
+Instead, the hint sender drops hints from files which are older than the `gc_grace_seconds` of the table they belong to (this is done in all modes), so a hint is never replayed after the tombstones covering it could have expired.
+
+### Incremental Repair
+
+[Incremental repair](https://opensource.docs.scylladb.com/stable/features/incremental-repair.html) is available for tables which use tablets.
+Each tablet has a `sstables_repaired_at` counter and each SSTable has a `repaired_at` value. Based on these, the SSTables of a tablet are classified as:
+* repaired: the SSTable was covered by a completed repair
+* repairing: the SSTable is being repaired by an ongoing repair
+* unrepaired: everything else, including SSTables freshly flushed from the memtable
+
+Each class is a separate compaction view and SSTables of different classes are never compacted together.
+Otherwise repaired data would be mixed with unrepaired data and it would have to be repaired again.
+
+This separation would make it harder to garbage collect tombstones: a tombstone in the repaired set would fail the overlap check against old data in the unrepaired set and vice versa, with no compaction ever bringing them together.
+Tombstone GC makes use of the repair ordering instead.
+In `repair` mode, when compacting the repaired view, the overlap check is done only against the other repaired SSTables.
+The unrepaired and repairing SSTables and the memtables are not checked, see `compaction_group_view::sstable_set_for_tombstone_gc()` and `skip_memtable_for_tombstone_gc()`.
+This is safe because a tombstone is only expired if it was written before the last repair time, minus the propagation delay.
+By the time this repair time is recorded, any data the tombstone covers was delivered (see [Hints and Batchlog](./tombstone.md#hints-and-batchlog)), flushed and included in the repair, so it is already in the repaired set.
+Anything in the unrepaired set or in the memtables was written after that, and by the propagation delay contract, it is newer than any expired tombstone.
+
+The gc state used by such a compaction is a snapshot taken before the compaction's snapshot of the SSTable set, so that a repair completing during the compaction doesn't make more tombstones expired.
+The [commitlog](./tombstone.md#commitlog) cap still applies.
+
+In all other modes, and when compacting the unrepaired or repairing views, the overlap check is done against all SSTables of the tablet and the memtables.
+Tombstones in the unrepaired view are in practice not expired in `repair` mode anyway, as they were written after the last repair.
+
+Note that a repair run with incremental mode `disabled` does not promote SSTables to the repaired set, but it still updates the repair time.
+
+### Overlap Check Scope
+
+Besides the repaired view described above, major compaction can also narrow the scope of the overlap check, see `tombstone_gc_scope`:
+* A major compaction which flushed the memtables first, on a table in `repair` mode, skips the overlap check against memtables. It compacts all SSTables together, so data present at flush time is merged with its tombstones, and the memtables can only hold writes which arrived after the flush. The gc state is a snapshot taken before the flush.
+* A major compaction with `consider_only_existing_data` skips the overlap checks against memtables and other SSTables, and the commitlog cap. This is requested explicitly by the operator, giving up on the safety guarantees for reclaiming space.
 
 ### Overlap Check Elision
 
