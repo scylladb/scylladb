@@ -34,6 +34,7 @@
 #include "db/view/view_consumer.hh"
 #include "mutation/canonical_mutation.hh"
 #include "replica/database.hh"
+#include "replica/exceptions.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
 #include "utils/exceptions.hh"
 #include "keys/clustering_bounds_comparator.hh"
@@ -3443,6 +3444,10 @@ view_updating_consumer::view_updating_consumer(view_update_generator& gen, schem
             // The mutation may be from before the truncate. The generator starts over without the truncated sstables.
             if (table->get_truncation_time() != truncated_at) {
                 throw std::runtime_error("the table was truncated");
+            }
+            // Stop also when all the updates are remote: those who wait to register an sstable are let go between rounds.
+            if (gen->get_db().is_in_critical_disk_utilization_mode()) {
+                throw replica::critical_disk_utilization_exception{"postponed the view updates of staging sstables"};
             }
             try {
                 co_return co_await table->stream_view_replica_updates(gen, m.schema(), mutation(m), db::no_timeout, excluded_sstables);
