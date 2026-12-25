@@ -236,7 +236,7 @@ def test_alter_keyspace(cql, this_dc, scylla_only):
 # Note that the limitation that ALTER KEYSPACE can't change a tablets
 # keyspace's RF by more than 1 at a time can't be tested here: on a single
 # node, with RF-rack-valid keyspaces, the RF can only be 0 or 1. It is
-# tested in test/cluster/test_tablets.py::test_singledc_alter_tablets_rf.
+# tested in test/tablets/test_tablets.py::test_singledc_alter_tablets_rf.
 
 # Test trying to ALTER a tablets-enabled KS by providing the 'replication_factor' tag
 # This limitation only applies to keyspaces using tablets (see "ALTER

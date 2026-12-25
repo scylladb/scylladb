@@ -299,13 +299,13 @@ Different tools apply OVC at different levels:
 
 ### Pure python unit tests
 
-The tests live in `test/tablet_scripts/`. They exercise the scripts as Python modules, without a
+The tests live in `test/tablets/scripts/`. They exercise the scripts as Python modules, without a
 Scylla server, so the whole suite runs in a few seconds.
 
 Run it like any other Scylla test suite, from the repository root:
 
 ``` bash
-tools/toolchain/dbuild ./test.py --mode dev test/tablet_scripts --no-gather-metrics
+tools/toolchain/dbuild ./test.py --mode dev test/tablets/scripts --no-gather-metrics
 ```
 
 `--no-gather-metrics` is needed under `dbuild`, where metrics gathering fails trying to create a

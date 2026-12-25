@@ -15,22 +15,7 @@ tablets:
   - boost/sstable_tablet_streaming_test.cc
   - boost/tablets_test.cc
   - boost/vnodes_to_tablets_migration_test.cc
-  - cluster/storage/test_out_of_space_prevention.py
-  - cluster/test_counters_with_tablets.py
-  - cluster/test_group0_replay_tablets.py
-  - cluster/test_intranode_migration_restart.py
-  - cluster/test_preferred_rack_leaders.py
-  - cluster/test_quiesce_topology.py
-  - cluster/test_resurrection.py
-  - cluster/test_scale.py
-  - cluster/test_size_based_load_balancing.py
-  - cluster/test_size_estimates_tablets.py
-  - cluster/test_split_after_merge_repair_race.py
-  - cluster/test_tablet*
-  - cluster/test_truncate_with_tablets.py
-  - cluster/test_vnodes_to_tablets_migration.py
-  - cqlpy/test_tablets*
-  - tablet_scripts/*
+  - tablets/*
 
 topology:
   - boost/gossiping_property_file_snitch_test.cc

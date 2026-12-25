@@ -16,7 +16,7 @@ from test.pylib.internal_types import ServerInfo
 from test.pylib.util import wait_for_cql_and_get_hosts
 from test.cluster.util import check_token_ring_and_group0_consistency, new_test_keyspace
 from test.pylib.util import wait_for
-from test.cluster.test_tablets2 import inject_error_on
+from test.tablets.test_tablets2 import inject_error_on
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.cluster.util import get_topology_coordinator
 from cassandra.cluster import ConnectionException, NoHostAvailable  # type: ignore

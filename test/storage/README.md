@@ -1,6 +1,6 @@
 Two of the storage tests require externally mounted volumes to be used by
 scylla cluster nodes: test_boot_time_resharding.py here and
-test/cluster/storage/test_out_of_space_prevention.py. The volumes are passed with
+test/tablets/test_out_of_space_prevention.py. The volumes are passed with
 --workdir.
 
 The volumes can be of any size. A help generator `space_limited_servers` is provided

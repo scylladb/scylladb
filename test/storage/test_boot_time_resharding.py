@@ -13,7 +13,7 @@ from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import space_limited_servers
 from test.tasks.task_manager_client import TaskManagerClient
-from test.cluster.storage.test_out_of_space_prevention import DISK_FILL_TARGET_RATIO, global_cmdline, random_content_file
+from test.tablets.test_out_of_space_prevention import DISK_FILL_TARGET_RATIO, global_cmdline, random_content_file
 
 pytestmark = use_cluster(EmptyCluster)
 

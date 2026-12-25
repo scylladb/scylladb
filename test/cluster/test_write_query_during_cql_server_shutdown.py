@@ -13,7 +13,7 @@ from cassandra.query import SimpleStatement  # type: ignore
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts
 from test.cluster.util import new_test_keyspace
-from test.cluster.test_tablets2 import inject_error_on
+from test.tablets.test_tablets2 import inject_error_on
 from cassandra.cluster import ConnectionException, NoHostAvailable  # type: ignore
 
 logger = logging.getLogger(__name__)

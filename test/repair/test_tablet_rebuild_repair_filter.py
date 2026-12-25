@@ -12,7 +12,7 @@ import pytest
 from cassandra.query import SimpleStatement, ConsistencyLevel
 
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
-from test.cluster.test_tablets2 import safe_rolling_restart
+from test.tablets.test_tablets2 import safe_rolling_restart
 from test.cluster.util import new_test_keyspace, wait_for_cql_and_get_hosts
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier

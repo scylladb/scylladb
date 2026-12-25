@@ -12,7 +12,7 @@ import pytest
 from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement
 
-from test.cluster.test_tablets2 import inject_error_on
+from test.tablets.test_tablets2 import inject_error_on
 from test.cluster.util import get_topology_coordinator
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
