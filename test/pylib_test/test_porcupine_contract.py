@@ -11,11 +11,10 @@ comes back.  All but the last write those histories by hand; the last one has
 :class:`HistoryRecorder` produce them, because hand-written events prove
 nothing about what a real run sends.
 
-They exist because the checker answers *every* malformed history the same way —
-"linearizability violation on key N".  A status string it does not recognise is
-mapped to a status its register model has no branch for, and the result is a
-fabricated bug in ScyllaDB, complete with a visualization.  That is what
-happened with ``"info"``: Jepsen's name for the indeterminate outcome, where
+They exist because the recorder and the checker live in different repositories
+and must agree on the history format.  A status string the checker does not
+recognise is an input error, so a test that records one gets no verdict at all.
+``"info"`` is such a string: Jepsen's name for the indeterminate outcome, where
 the checker expects ``"unknown"``.
 
 So: every value :class:`Outcome` can produce must be one the checker acts on,
@@ -54,9 +53,9 @@ async def test_every_outcome_is_understood(status):
     """A single write must not be a violation, whatever status we record.
 
     One write and nothing else is linearizable under any outcome: it either
-    happened, did not happen, or may have happened.  If the checker calls this
-    a violation, it did not recognise the status string — the vocabularies have
-    drifted apart and every test using that status now invents bugs.
+    happened, did not happen, or may have happened.  If the checker does not
+    recognise the status string, run_porcupine_checker() raises: the
+    vocabularies have drifted apart.
     """
     result = await run_porcupine_checker(_history(
         _call(0, "write", 1, 5, 1),
@@ -64,9 +63,8 @@ async def test_every_outcome_is_understood(status):
     ))
 
     assert result["valid"], (
-        f"The checker does not act on status {status!r} (it is not one of "
-        f"'ok', 'fail', 'unknown'), so it treated a trivially linearizable "
-        f"history as a violation: {result}"
+        f"The checker treated a trivially linearizable history, one write "
+        f"with status {status!r}, as a violation: {result}"
     )
 
 
