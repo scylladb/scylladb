@@ -776,7 +776,7 @@ struct from_lua_visitor {
 
         std::vector<data_value> elements;
         for (size_t i = 0; i < num_elements; ++i) {
-            if (utils::multiprecision_int(i + 1) != pairs[i].first) {
+            if (i >= pairs.size() || utils::multiprecision_int(i + 1) != pairs[i].first) {
                 throw exceptions::invalid_request_exception(
                         format("key {} missing in sequence of size {}", i + 1, num_elements));
             }
