@@ -81,7 +81,7 @@ ninja build/<mode>/scylla
 
 # Examples
 ./test.py --mode=dev test/alternator/
-./test.py --mode=dev test/cqlpy/test_json.py
+./test.py --mode=dev test/cql/test_json.py
 ./test.py --mode=dev test/raft/test_raft_voters.py::test_raft_limited_voters_retain_coordinator
 
 # Optional flags

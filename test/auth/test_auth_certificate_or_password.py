@@ -68,7 +68,7 @@ def _cql_startup_frame(stream: int = 0) -> bytes:
 
     The driver closes the connection as soon as a login is refused, so a test
     that has to send a second STARTUP on the same socket cannot use it.  This
-    follows the frame building in test/cqlpy/test_protocol_exceptions.py.
+    follows the frame building in test/cql/test_protocol_exceptions.py.
     """
     def short_string(value: str) -> bytes:
         encoded = value.encode()

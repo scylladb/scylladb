@@ -56,7 +56,7 @@ static future<> with_udf_enabled(Func&& func) {
     return do_with_cql_env_thread(std::forward<Func>(func), db_cfg_ptr);
 }
 
-// The rest of this test was ported to test/cqlpy/test_lua_udf.py. The schema
+// The rest of this test was ported to test/cql/test_lua_udf.py. The schema
 // change events checked here aren't visible through the Python driver.
 SEASTAR_TEST_CASE(test_user_function) {
     return with_udf_enabled([] (cql_test_env& e) {
@@ -98,7 +98,7 @@ SEASTAR_THREAD_TEST_CASE(test_user_function_db_init) {
     }, db_cfg_ptr).get();
 }
 
-// The rest of this test was ported to test/cqlpy/test_lua_udf.py. The result
+// The rest of this test was ported to test/cql/test_lua_udf.py. The result
 // message types checked here aren't visible through the Python driver.
 SEASTAR_TEST_CASE(test_user_function_errors) {
     return with_udf_enabled([] (cql_test_env& e) {
@@ -118,7 +118,7 @@ SEASTAR_TEST_CASE(test_user_function_errors) {
     });
 }
 
-// The rest of this test was ported to test/cqlpy/test_lua_udf.py. This part
+// The rest of this test was ported to test/cql/test_lua_udf.py. This part
 // triggers an internal error, which would abort a server run by cqlpy.
 SEASTAR_TEST_CASE(test_user_function_filtering) {
     return with_udf_enabled([] (cql_test_env& e) {

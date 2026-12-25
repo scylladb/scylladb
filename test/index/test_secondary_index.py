@@ -18,7 +18,7 @@ from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 from cassandra.protocol import InvalidRequest, ConfigurationException, ReadFailure
 from cassandra.query import SimpleStatement
-from test.cqlpy.cassandra_tests.porting import assert_rows, assert_row_count, assert_rows_ignoring_order
+from test.cql.cassandra_tests.porting import assert_rows, assert_row_count, assert_rows_ignoring_order
 
 from test.cqlpy.util import new_test_table, new_test_keyspace, new_cql, unique_name, unique_key_int, is_scylla, ScyllaMetrics, config_value_context, paging_plan_rederivations
 

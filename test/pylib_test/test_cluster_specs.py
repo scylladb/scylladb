@@ -19,7 +19,7 @@ from test.cluster_specs import OneNode, OwnNode, SharedNode
 from test.cqlpy import cluster_specs as cqlpy_specs
 from test.cqlpy import conftest as cqlpy_conftest
 from test.cqlpy import fixtures as cqlpy_fixtures
-from test.cqlpy.test_ssl import TlsNode
+from test.cql.test_ssl import TlsNode
 from test.pylib.cluster_spec import is_spec
 from test.pylib_test._scan_py_files import iter_test_py_files
 

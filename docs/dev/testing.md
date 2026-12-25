@@ -119,11 +119,11 @@ If you want to specify a specific build mode:
 
 If you want to run only tests in a specific directory:
 
-    $ ./test.py test/cqlpy/
+    $ ./test.py test/cql/
 
 If you want to run a specific test file:
 
-    $ ./test.py test/cqlpy/test_null.py
+    $ ./test.py test/cql/test_null.py
 
 If you want to run a specific test case within a file:
 
@@ -205,9 +205,9 @@ C++ tests, which cannot have markers, in `test/pylib/cpp/settings.py`.
 Test names or paths given on the command line are forwarded to pytest
 for selection. For example:
 
-    $ ./test.py test/cqlpy/test_null.py
+    $ ./test.py test/cql/test_null.py
 
-runs only `test/cqlpy/test_null.py`. You can also pass a substring via
+runs only `test/cql/test_null.py`. You can also pass a substring via
 `-k` to filter by test name.
 
 The `./testlog` directory is created if it doesn't exist, otherwise it is
@@ -402,7 +402,7 @@ A test of the REST API asks for `CqlpyNode` only, and one that uses
 
 ## Sharing servers
 
-Since there can be many pytests in a single directory (e.g. cqlpy)
+Since there can be many pytests in a single directory (e.g. `test/cql`)
 `test.py` runs them in parallel in several `pytest-xdist` workers,
 each with its own servers.
 
@@ -509,15 +509,15 @@ started. It also counts kills of the Scylla processes of that worker, so a
 nonzero delta is a hint of an OOM kill or a cgroup memory limit, not proof
 that the worker itself was killed.
 
-For example, imagine `cqlpy/test_null.py` fails. The relevant lines
+For example, imagine `cql/test_null.py` fails. The relevant lines
 in the worker log will be:
 
 ```
 INFO> installing Scylla server in .../testlog/dev/scylla-gw0-1...
 INFO> starting server at host 127.1.191.1 in scylla-gw0-1...
 INFO> started server at host 127.1.191.1 in scylla-gw0-1, pid 675
-INFO> Leasing Scylla cluster ... for test gw0.cqlpy.test_null.1
-INFO> Test gw0.cqlpy.test_null.1 failed
+INFO> Leasing Scylla cluster ... for test gw0.cql.test_null.1
+INFO> Test gw0.cql.test_null.1 failed
 ```
 
 From these messages you can identify the server working directory
@@ -527,16 +527,16 @@ From these messages you can identify the server working directory
 The server log contains special markers, written at test start and end:
 
 ```
------- Starting test gw0.cqlpy.test_null.1 ------
+------ Starting test gw0.cql.test_null.1 ------
 ...
------- Ending test gw0.cqlpy.test_null.1 ------
+------ Ending test gw0.cql.test_null.1 ------
 ```
 
 The per-test failure output (pytest traceback) is captured in
 `testlog/pytest_tests_logs/`. For example:
 
 ```
-testlog/pytest_tests_logs/cqlpy-test_null.py-test_insert_null_key.dev.1-call-c8a46.log
+testlog/pytest_tests_logs/cql-test_null.py-test_insert_null_key.dev.1-call-c8a46.log
 ```
 
 To extend logging, you can use the standard `logging` module API.

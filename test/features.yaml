@@ -50,7 +50,7 @@ repair:
 
 mv:
   - boost/view_build_test.cc
-  - cqlpy/cassandra_tests/view_*
+  - cql/cassandra_tests/view_*
   - manual/row_locker_test.cc
   - mv/*
 
@@ -58,22 +58,22 @@ index:
   - boost/external_index_test.cc
   - boost/index_with_paging_test.cc
   - boost/secondary_index_test.cc
-  - cqlpy/cassandra_tests/index/*
-  - cqlpy/cassandra_tests/index_*
-  - cqlpy/cassandra_tests/validation/entities/secondary_index_*
+  - cql/cassandra_tests/index/*
+  - cql/cassandra_tests/index_*
+  - cql/cassandra_tests/validation/entities/secondary_index_*
   - index/*
 
 vector_search:
   - boost/external_search_test.cc
-  - cqlpy/cassandra_tests/functions/vector_*
-  - cqlpy/cassandra_tests/validation/entities/vectors_test.py
-  - cqlpy/cassandra_tests/validation/operations/cql_vector_test.py
-  - cqlpy/cassandra_tests/vector_*
+  - cql/cassandra_tests/functions/vector_*
+  - cql/cassandra_tests/validation/entities/vectors_test.py
+  - cql/cassandra_tests/validation/operations/cql_vector_test.py
+  - cql/cassandra_tests/vector_*
   - vector_search/*
 
 lwt:
   - boost/paxos_state_test.cc
-  - cqlpy/cassandra_tests/validation/operations/insert_update_if_condition_*
+  - cql/cassandra_tests/validation/operations/insert_update_if_condition_*
   - lwt/*
 
 cdc:
@@ -90,10 +90,10 @@ auth:
   - boost/role_manager_test.cc
   - boost/service_level_controller_test.cc
   - cluster/dtest/auth_*
-  - cqlpy/cassandra_tests/auth/*
-  - cqlpy/cassandra_tests/statements/list_super_users_statement_test.py
-  - cqlpy/cassandra_tests/validation/entities/uf_auth_test.py
-  - cqlpy/cassandra_tests/validation/miscellaneous/role_syntax_test.py
+  - cql/cassandra_tests/auth/*
+  - cql/cassandra_tests/statements/list_super_users_statement_test.py
+  - cql/cassandra_tests/validation/entities/uf_auth_test.py
+  - cql/cassandra_tests/validation/miscellaneous/role_syntax_test.py
   - ldap/*
 
 alternator:
@@ -128,31 +128,7 @@ cql:
   - cluster/dtest/batch_test.py
   - cluster/dtest/counter_test.py
   - cluster/dtest/limits_test.py
-  - cluster/test_aggregation.py
-  - cluster/test_client_routes.py
-  - cluster/test_counter_write_timeout_metric.py
-  - cluster/test_cql_tls_connection.py
-  - cluster/test_describe.py
-  - cluster/test_guardrails.py
-  - cluster/test_in_bind_variable_name.py
-  - cluster/test_large_data_virtual_tables.py
-  - cluster/test_large_partition_guardrail.py
-  - cluster/test_long_query_timeout_erm.py
-  - cluster/test_metadata_id.py
-  - cluster/test_prepare_race.py
-  - cluster/test_proxy_protocol.py
-  - cluster/test_query_rebounce.py
-  - cluster/test_replica_exceptions.py
-  - cluster/test_replica_write_timeout.py
-  - cluster/test_reversed_queries_during_simulated_upgrade_process.py
-  - cluster/test_select_from_mutation_fragments.py
-  - cluster/test_speculative_retry_config.py
-  - cluster/test_ttl_row.py
-  - cluster/test_udf_load_failure.py
-  - cluster/test_uninitialized_conns_semaphore.py
-  - cluster/test_write_query_during_cql_server_shutdown.py
   - cql/*
-  - cqlpy/*
 
 # SSTables, compaction, the commitlog, memtables, the row cache, logstor and
 # encryption at rest.
@@ -197,8 +173,8 @@ storage:
   - cluster/dtest/cfid_test.py
   - cluster/dtest/commitlog_test.py
   - cluster/dtest/scrub_test.py
-  - cqlpy/cassandra_tests/*_with_indexed_sstable_test.py
-  - cqlpy/cassandra_tests/db/row_cache_cql_test.py
+  - cql/cassandra_tests/*_with_indexed_sstable_test.py
+  - cql/cassandra_tests/db/row_cache_cql_test.py
   - manual/bti_*
   - manual/enormous_table_scan_test.cc
   - manual/partition_data_test.cc
@@ -227,7 +203,7 @@ schema:
   - boost/lock_tables_metadata_test.cc
   - boost/schema_*
   - cluster/dtest/schema_management_test.py
-  - cqlpy/cassandra_tests/schema/*
+  - cql/cassandra_tests/schema/*
   - schema/*
 
 tasks:

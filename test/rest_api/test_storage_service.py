@@ -12,7 +12,7 @@ import time
 from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import unique_name, new_test_table, new_test_keyspace, new_materialized_view, new_secondary_index
 from test.rest_api.rest_util import new_test_snapshot, scylla_inject_error, ThreadWrapper, set_logger_level
-from test.cqlpy.test_logs import wait_for_log, logfile, logfile_path
+from test.cql.test_logs import wait_for_log, logfile, logfile_path
 
 pytestmark = use_cluster(CqlpyNode)
 

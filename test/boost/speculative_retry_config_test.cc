@@ -16,7 +16,8 @@
 BOOST_AUTO_TEST_SUITE(speculative_retry_config_test)
 
 // Test that registering the initializer with an invalid option value throws.
-// (In a full ScyllaDB instance this makes startup fail; see test/cluster.)
+// (In a full ScyllaDB instance this makes startup fail; see
+// test/cql/test_speculative_retry_config.py.)
 BOOST_AUTO_TEST_CASE(test_invalid_speculative_retry_config) {
     auto cfg = seastar::make_shared<db::config>();
     cfg->read_from_yaml(R"foo(
