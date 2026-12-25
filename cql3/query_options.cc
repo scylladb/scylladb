@@ -8,6 +8,10 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
+#include <algorithm>
+#include <map>
+#include <string_view>
+
 #include "cql3/cql_config.hh"
 #include "query_options.hh"
 #include "db/consistency_level_type.hh"
@@ -140,28 +144,38 @@ void query_options::prepare(const std::vector<lw_shared_ptr<column_specification
     unset_bind_variable_vector ordered_unset;
     ordered_values.reserve(specs.size());
     ordered_unset.reserve(specs.size());
-    for (auto&& spec : specs) {
-        auto& spec_name = spec->name->text();
-        bool found_value_for_name = false;
+    // Scanning a few names is cheaper than building an index, but scanning many
+    // names for each marker stalls the shard. The first of equal names wins.
+    std::map<std::string_view, size_t> index;
+    const bool use_index = names.size() > 32;
+    if (use_index) {
         for (size_t j = 0; j < names.size(); j++) {
-            if (names[j] == spec_name) {
-                ordered_values.emplace_back(_value_views[j]);
-                // _unset is filled in lockstep with _value_views by the wire
-                // reader (transport/request.hh), so it must be reordered the
-                // same way -- otherwise idx j's unset flag ends up paired
-                // with whichever bind marker happened to land at that index.
-                ordered_unset.emplace_back(_unset[j]);
-                found_value_for_name = true;
-                break;
-            }
+            index.emplace(names[j], j);
+        }
+    }
+    for (auto&& spec : specs) {
+        const std::string_view spec_name = spec->name->text();
+        size_t j;
+        if (use_index) {
+            auto it = index.find(spec_name);
+            j = it != index.end() ? it->second : names.size();
+        } else {
+            j = std::ranges::find(names, spec_name) - names.begin();
         }
 
         // No bound value was found with the name `spec_name`.
         // This means that the user forgot to include a bound value with such name.
-        if (!found_value_for_name) {
+        if (j == names.size()) {
             throw exceptions::invalid_request_exception(
                 format("Missing value for bind marker with name: {}", spec_name));
         }
+
+        ordered_values.emplace_back(_value_views[j]);
+        // _unset is filled in lockstep with _value_views by the wire
+        // reader (transport/request.hh), so it must be reordered the
+        // same way -- otherwise idx j's unset flag ends up paired
+        // with whichever bind marker happened to land at that index.
+        ordered_unset.emplace_back(_unset[j]);
     }
     _value_views = std::move(ordered_values);
     _unset = std::move(ordered_unset);

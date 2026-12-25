@@ -350,6 +350,34 @@ def test_no_protocol_exceptions(scylla_only, no_ssl, debug_exceptions_logging, h
     cpp_exception_metrics_after = get_cpp_exceptions_metrics(host)
     assert cpp_exception_metrics_after - cpp_exception_metrics_before <= cpp_exception_threshold, "Expected C++ protocol errors to not increase"
 
+# A client can send the values of an EXECUTE together with the names of their
+# bind markers, in any order. The driver never does this, so use raw frames.
+# Checks both ways to look up a name: with many names, and with a few. See SCYLLADB-7572.
+@pytest.mark.parametrize("count", [3, 1000])
+def test_named_values_in_any_order(cql, test_keyspace, scylla_only, no_ssl, request, host, count):
+    NAMES_FLAG = 0x40
+    INVALID = 0x2200
+    def execute(sock, statement_id, named_values):
+        body = cql_frames.encode_short_bytes(statement_id) + cql_frames.encode_short(cql_frames.ONE)
+        body += cql_frames.encode_byte(cql_frames.VALUES_FLAG | NAMES_FLAG)
+        body += cql_frames.encode_short(len(named_values))
+        for name, value in named_values:
+            body += cql_frames.encode_string(name) + cql_frames.encode_bytes(cql_frames.encode_int(value))
+        return cql_frames.request(sock, cql_frames.EXECUTE, body)
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v frozen<list<int>>") as table:
+        markers = ",".join(f":n{i}" for i in range(count))
+        statement_id = cql.prepare(f"INSERT INTO {table} (p, v) VALUES (0, [{markers}])").query_id
+        values = [(f"n{i}", i) for i in reversed(range(count))]
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            assert execute(sock, statement_id, values).opcode == cql_frames.RESULT
+            assert list(cql.execute(f"SELECT v FROM {table}")) == [(list(range(count)),)]
+
+            # A marker is missing if another name is sent instead of its own.
+            response = execute(sock, statement_id, [("other", 0)] + values[1:])
+            assert response.opcode == cql_frames.ERROR
+            assert response.body.read_int() == INVALID
+            assert response.body.read_string() == f"Missing value for bind marker with name: n{count - 1}"
+
 # Regression test for GitHub issue #27452.
 def test_supported_includes_host_id(scylla_only, no_ssl, cql, host, request):
     expected_host_id = str(cql.execute("SELECT host_id FROM system.local WHERE key = 'local'").one()[0])
