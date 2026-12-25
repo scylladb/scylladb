@@ -59,6 +59,7 @@
 #include "cell_locking.hh"
 #include "view_info.hh"
 #include "db/schema_tables.hh"
+#include "lang/manager.hh"
 #include "compaction/compaction_manager.hh"
 #include "gms/feature_service.hh"
 #include "timeout_config.hh"
@@ -1001,7 +1002,22 @@ bool database::is_in_critical_disk_utilization_mode() const {
     return false;
 }
 
-future<> database::parse_system_tables(sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks, std::optional<service::storage_mode> storage_mode) {
+future<lang::precompiled_modules> database::precompile_wasm_functions(sharded<service::storage_proxy>& proxy) {
+    std::vector<std::string> wasm_sources;
+    co_await do_parse_schema_tables(proxy, db::schema_tables::FUNCTIONS, [&] (db::schema_tables::schema_result_value_type& v) {
+        for (const auto& row : v.second->rows()) {
+            auto body = row.get<sstring>("body");
+            if (row.get<sstring>("language") == "wasm" && body) {
+                wasm_sources.push_back(std::move(*body));
+            }
+        }
+        return make_ready_future<>();
+    });
+    co_return co_await _lang_manager.precompile(std::move(wasm_sources));
+}
+
+future<> database::parse_system_tables(sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks, std::optional<service::storage_mode> storage_mode,
+        const lang::precompiled_modules& precompiled) {
     using namespace db::schema_tables;
     _boot_storage_mode = storage_mode;
     co_await do_parse_schema_tables(proxy, db::schema_tables::KEYSPACES, coroutine::lambda([&] (schema_result_value_type &v) -> future<> {
@@ -1022,7 +1038,7 @@ future<> database::parse_system_tables(sharded<service::storage_proxy>& proxy, s
     }));
     cql3::functions::change_batch batch;
     co_await do_parse_schema_tables(proxy, db::schema_tables::FUNCTIONS, coroutine::lambda([&] (schema_result_value_type& v) -> future<> {
-        auto&& user_functions = co_await create_functions_from_schema_partition(*this, v.second);
+        auto&& user_functions = co_await create_functions_from_schema_partition(*this, v.second, &precompiled);
         for (auto&& func : user_functions) {
             batch.add_function(func);
         }

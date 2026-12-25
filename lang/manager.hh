@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <unordered_map>
 #include <seastar/core/sharded.hh>
 #include "rust/wasmtime_bindings.hh"
 #include "lang/wasm_instance_cache.hh"
@@ -19,6 +20,12 @@ struct context;
 }
 
 namespace lang {
+
+// Wasm modules compiled by manager::precompile(), by their source code.
+class precompiled_modules {
+    std::unordered_map<std::string, rust::Box<wasmtime::Module>> _modules;
+    friend class manager;
+};
 
 class manager : public seastar::peering_sharded_service<manager> {
     std::shared_ptr<rust::Box<wasmtime::Engine>> _engine;
@@ -59,7 +66,19 @@ public:
     }
 
     using context = std::optional<cql3::functions::user_function::context>;
-    future<context> create(sstring language, sstring name, const std::vector<sstring>& arg_names, std::string script);
+    // If "precompiled" isn't null and has the compiled code of this script,
+    // it is used (shared, not copied) instead of compiling the script again.
+    future<context> create(sstring language, sstring name, const std::vector<sstring>& arg_names, std::string script,
+            const precompiled_modules* precompiled = nullptr);
+    // Compile each of the given Wasm sources once, so that create() on all
+    // shards can use the result instead of compiling each source on each
+    // shard. Wasm compilation is slow, and all of it is done by one thread
+    // (the alien thread runner), so compiling the same source on every shard
+    // would make creating a function take time proportional to the number of
+    // shards. Sources which fail to compile are left out, and create() will
+    // compile them again and report the error. The result may be read
+    // concurrently from all shards.
+    future<precompiled_modules> precompile(std::vector<std::string> wasm_sources);
 };
 
 } // lang namespace

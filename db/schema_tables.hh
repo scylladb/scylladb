@@ -59,6 +59,10 @@ class feature_service;
 
 }
 
+namespace lang {
+class precompiled_modules;
+}
+
 namespace cql3::functions {
 
 class user_function;
@@ -271,9 +275,14 @@ future<std::vector<user_type>> create_types_from_schema_partition(keyspace_metad
 
 std::vector<data_type> read_arg_types(const query::result_set_row& row, const sstring& keyspace, const data_dictionary::user_types_storage& user_types);
 
-future<shared_ptr<cql3::functions::user_function>> create_func(replica::database& db, const query::result_set_row& row, const data_dictionary::user_types_storage& user_types);
+// If "precompiled" isn't null, it may have the compiled code of the
+// function (see lang::manager::precompile()), to be used instead of
+// compiling the function again.
+future<shared_ptr<cql3::functions::user_function>> create_func(replica::database& db, const query::result_set_row& row, const data_dictionary::user_types_storage& user_types,
+        const lang::precompiled_modules* precompiled = nullptr);
 
-seastar::future<std::vector<shared_ptr<cql3::functions::user_function>>> create_functions_from_schema_partition(replica::database& db, lw_shared_ptr<query::result_set> result);
+seastar::future<std::vector<shared_ptr<cql3::functions::user_function>>> create_functions_from_schema_partition(replica::database& db, lw_shared_ptr<query::result_set> result,
+        const lang::precompiled_modules* precompiled = nullptr);
 
 shared_ptr<cql3::functions::user_aggregate> create_aggregate(replica::database& db, const query::result_set_row& row, const query::result_set_row* scylla_row, cql3::functions::change_batch& batch, const data_dictionary::user_types_storage& user_types);
 

@@ -24,6 +24,8 @@ from test.pylib.util import wait_for_cql_and_get_hosts
 WASM_PLUS_ONE = ('(module (func $wasm_plus_one (param i32) (result i32) local.get 0 i32.const 1 i32.add) '
                  '(memory 20) (global i32 (i32.const 0)) (export "memory" (memory 0)) '
                  '(export "wasm_plus_one" (func $wasm_plus_one)) (export "_scylla_abi" (global 0)))')
+# The same function with a memory of 1 page (64 KB), within both limits.
+WASM_SMALL_PLUS_ONE = WASM_PLUS_ONE.replace('wasm_plus_one', 'wasm_small_plus_one').replace('(memory 20)', '(memory 1)')
 
 
 # Test that when a function fails to compile when Scylla starts, the other
@@ -39,6 +41,7 @@ async def test_function_fails_to_compile_at_startup(manager: ScyllaClusterManage
         await cql.run_async(f'INSERT INTO {ks}.t (p, i) VALUES (1, 2)')
         await cql.run_async(f"CREATE FUNCTION {ks}.lua_plus_one(i int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE lua AS 'return i + 1'")
         await cql.run_async(f"CREATE FUNCTION {ks}.wasm_plus_one(i int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE wasm AS '{WASM_PLUS_ONE}'")
+        await cql.run_async(f"CREATE FUNCTION {ks}.wasm_small_plus_one(i int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE wasm AS '{WASM_SMALL_PLUS_ONE}'")
 
         # Restart Scylla with a memory limit too low for the Wasm function
         await manager.server_stop_gracefully(server.server_id)
@@ -50,7 +53,11 @@ async def test_function_fails_to_compile_at_startup(manager: ScyllaClusterManage
         # Check that the Lua function still works
         rows = await cql.run_async(f'SELECT {ks}.lua_plus_one(i) AS r FROM {ks}.t WHERE p = 1')
         assert rows[0].r == 3
-        # Check that calling the Wasm function fails with an error
+        # Check that the Wasm function which compiles within the new limit
+        # works
+        rows = await cql.run_async(f'SELECT {ks}.wasm_small_plus_one(i) AS r FROM {ks}.t WHERE p = 1')
+        assert rows[0].r == 3
+        # Check that calling the other Wasm function fails with an error
         with pytest.raises(InvalidRequest, match='failed to compile'):
             await cql.run_async(f'SELECT {ks}.wasm_plus_one(i) AS r FROM {ks}.t WHERE p = 1')
         # Check that the Wasm function can still be dropped

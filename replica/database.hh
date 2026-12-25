@@ -106,7 +106,7 @@ namespace bi = boost::intrusive;
 namespace tracing { class trace_state_ptr; }
 namespace s3 { struct endpoint_config; }
 
-namespace lang { class manager; }
+namespace lang { class manager; class precompiled_modules; }
 
 namespace service {
 class storage_proxy;
@@ -2063,7 +2063,14 @@ public:
 
     // Load the schema definitions kept in schema tables from disk and initialize in-memory schema data structures
     // (keyspace/table definitions, column mappings etc.)
-    future<> parse_system_tables(sharded<service::storage_proxy>&, sharded<db::system_keyspace>&, std::optional<service::storage_mode> storage_mode);
+    // "precompiled" is the result of precompile_wasm_functions().
+    future<> parse_system_tables(sharded<service::storage_proxy>&, sharded<db::system_keyspace>&, std::optional<service::storage_mode> storage_mode,
+            const lang::precompiled_modules& precompiled);
+    // Compile the Wasm user-defined functions kept in the schema tables
+    // once, for parse_system_tables() to use on all shards instead of
+    // compiling every function again on every shard. See
+    // lang::manager::precompile().
+    future<lang::precompiled_modules> precompile_wasm_functions(sharded<service::storage_proxy>&);
 
     database(const db::config&, database_config dbcfg, service::migration_notifier& mn, gms::feature_service& feat, locator::shared_token_metadata& stm,
             compaction::compaction_manager& cm, sstables::storage_manager& sstm, lang::manager& langm, sstables::directory_semaphore& sst_dir_sem, sstable_compressor_factory&,
