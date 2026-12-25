@@ -1019,8 +1019,14 @@ BOOST_AUTO_TEST_CASE(test_vector) {
 
     // Test the collection with a data type that has fixed length : UUID (128 bits)
     do_test(uuid_type, generate_collection_test_data<128>(make_random_data_value_nonempty_uuid));
-        // Test the collection with a data type that has variable length : bytes
-    do_test(bytes_type, generate_collection_test_data<16>(make_random_data_value_bytes));
+    // Test the collection with data types that have variable length, whose elements may be empty.
+    // An empty blob is encoded like any other one, an empty smallint has its own marker.
+    do_test(bytes_type, generate_collection_test_data<16>([] {
+        return maybe_make_empty(make_random_data_value_bytes());
+    }));
+    do_test(short_type, generate_collection_test_data<16>([] {
+        return maybe_make_empty(data_value(tests::random::get_int<int16_t>()));
+    }));
 }
 
 BOOST_AUTO_TEST_CASE(test_reversed) {

@@ -257,9 +257,14 @@ static bytes from_json_object_aux(const vector_type_impl& t, const rjson::value&
     raw_vector.reserve(value.Size());
 
     auto type = t.get_elements_type();
+    const auto fixed_length = type->value_length_if_fixed();
 
     for (auto vi = value.Begin(); vi != value.End(); ++vi) {
-        raw_vector.emplace_back(from_json_object(*type, *vi));
+        auto& element = raw_vector.emplace_back(from_json_object(*type, *vi));
+        // These are stored without their length, so an empty one can't be told apart.
+        if (fixed_length && element.size() != *fixed_length) {
+            throw marshal_exception(format("Empty values of type {} are not supported inside vectors", type->cql3_type_name()));
+        }
     }
     return vector_type_impl::build_value(std::move(raw_vector), t.value_length_if_fixed());
 }

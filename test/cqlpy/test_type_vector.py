@@ -5,7 +5,10 @@
 #############################################################################
 # Tests involving the "vector" column type.
 
+import json
+
 import pytest
+from . import nodetool
 from .util import new_test_table, is_scylla, unique_name
 from cassandra.protocol import InvalidRequest, SyntaxException
 
@@ -86,3 +89,48 @@ def test_drop_type_used_by_dropped_vector_column(cql, test_keyspace):
             assert list(cql.execute(f'SELECT p, z FROM {table}')) == [(1, 2)]
     finally:
         cql.execute(f'DROP TYPE IF EXISTS {udt}')
+
+
+# An empty string or blob is an ordinary value and not a null, so it can also be
+# an element of a vector. A literal, a bound value and JSON must all accept it,
+# also in a clustering key, whose vectors are compared.
+# Reproduces SCYLLADB-7779.
+@pytest.mark.parametrize("order", ["ASC", "DESC"])
+@pytest.mark.parametrize("element_type,empty,nonempty", [("text", "", "a"), ("blob", b"", b"a")])
+def test_vector_empty_element_in_clustering_key(cql, test_keyspace, element_type, empty, nonempty, order):
+    vectors = [[empty, empty], [empty, nonempty], [nonempty, empty], [nonempty, nonempty]]
+    if order == "DESC":
+        vectors.reverse()
+    def literal(v):
+        return "[" + ", ".join(f"0x{e.hex()}" if isinstance(e, bytes) else f"'{e}'" for e in v) + "]"
+    def to_json(v):
+        return json.dumps([f"0x{e.hex()}" if isinstance(e, bytes) else e for e in v])
+    with new_test_table(cql, test_keyspace, f"p int, v vector<{element_type}, 2>, PRIMARY KEY (p, v)",
+                        f"WITH CLUSTERING ORDER BY (v {order})") as table:
+        insert = cql.prepare(f"INSERT INTO {table} (p, v) VALUES (1, ?)")
+        insert_json = cql.prepare(f"INSERT INTO {table} JSON ?")
+        for v in vectors:
+            cql.execute(f"INSERT INTO {table} (p, v) VALUES (0, {literal(v)})")
+            cql.execute(insert, [v])
+            cql.execute(insert_json, [f'{{"p": 2, "v": {to_json(v)}}}'])
+        select = cql.prepare(f"SELECT v FROM {table} WHERE p = ? AND v = ?")
+        def check():
+            for p in range(3):
+                assert [list(row.v) for row in cql.execute(f"SELECT v FROM {table} WHERE p = {p}")] == vectors
+                for v in vectors:
+                    assert [list(row.v) for row in cql.execute(select, [p, v])] == [v]
+        check()
+        nodetool.flush(cql, table)
+        check()
+
+
+# The elements of a vector<timestamp> have a fixed length, and are stored without
+# it, so an empty element can't be stored. It must be refused, and not make the
+# vector too short to be read.
+def test_vector_empty_element_of_fixed_length(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v vector<timestamp, 2>") as table:
+        with pytest.raises(InvalidRequest):
+            cql.execute(f"INSERT INTO {table} (p, v) VALUES (0, ['2026-01-01', ''])")
+        with pytest.raises(InvalidRequest):
+            cql.execute(f"INSERT INTO {table} JSON '{{\"p\": 0, \"v\": [\"2026-01-01\", \"\"]}}'")
+        assert list(cql.execute(f"SELECT * FROM {table}")) == []

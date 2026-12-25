@@ -1830,8 +1830,7 @@ private:
     }
 
     // String types (ascii, utf8): sstring has no constructor from empty_t,
-    // so we skip the make_empty() check. Element size 0 is already rejected
-    // by read_vector_element anyway.
+    // so we skip the make_empty() check. An element of size 0 is an empty string.
     template <typename T>
     data_value deserialize_string_simple(const T& element_type) {
         return deserialize_loop([&] (View elem) -> data_value {
