@@ -7,12 +7,14 @@ import logging
 import asyncio
 from datetime import datetime, timezone
 
-from test.cluster.cluster_specs import SharedOneNode, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace, create_new_test_keyspace
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from cassandra.query import SimpleStatement, ConsistencyLevel
 
 import pytest
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

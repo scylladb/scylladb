@@ -224,3 +224,17 @@ test/cqlpy/test_sstable.py,test/storage/test_sstable.py
 test/cqlpy/test_sstable_compression.py,test/storage/test_sstable_compression.py
 test/cqlpy/test_sstable_validation.py,test/storage/test_sstable_validation.py
 test/cqlpy/test_sstables.py,test/storage/test_sstables.py
+test/cluster/test_change_replication_factor_1_to_0.py,test/schema/test_change_replication_factor_1_to_0.py
+test/cluster/test_concurrent_schema.py,test/schema/test_concurrent_schema.py
+test/cluster/test_create_table_during_node_shutdown.py,test/schema/test_create_table_during_node_shutdown.py
+test/cluster/test_flush_during_table_creation.py,test/schema/test_flush_during_table_creation.py
+test/cluster/test_keyspace_rf.py,test/schema/test_keyspace_rf.py
+test/cluster/test_mutation_schema_change.py,test/schema/test_mutation_schema_change.py
+test/cluster/test_random_tables.py,test/schema/test_random_tables.py
+test/cluster/test_schema_change_cross_node.py,test/schema/test_schema_change_cross_node.py
+test/cluster/test_schema_merge_failure_stops_group0.py,test/schema/test_schema_merge_failure_stops_group0.py
+test/cluster/test_table_desc_read_barrier.py,test/schema/test_table_desc_read_barrier.py
+test/cluster/test_table_drop.py,test/schema/test_table_drop.py
+test/cluster/test_topology_schema.py,test/schema/test_topology_schema.py
+test/cluster/test_truncate_concurrent_writes.py,test/schema/test_truncate_concurrent_writes.py
+test/cluster/test_truncate_with_drop.py,test/schema/test_truncate_with_drop.py

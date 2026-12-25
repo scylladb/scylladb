@@ -2,10 +2,13 @@ import asyncio
 import logging
 import os
 import shutil
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace, FeatureConfig, feature_configs, FeatureConfigurations
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import unique_name
 import pytest
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -5,8 +5,11 @@
 #
 import asyncio
 import pytest
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import new_test_keyspace, reconnect_driver
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 @pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")

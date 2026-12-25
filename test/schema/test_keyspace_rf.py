@@ -11,11 +11,12 @@ from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.protocol import ConfigurationException
 
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerUpState
 from test.cluster.util import create_new_test_keyspace, get_replication, get_replica_count
 
-pytestmark = pytest.mark.run_first
+pytestmark = [use_cluster(EmptyCluster), pytest.mark.run_first]
 
 
 @pytest.mark.parametrize("tablets_enabled", [True, False])

@@ -5,8 +5,11 @@
 #
 import asyncio
 import pytest
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import create_new_test_keyspace
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 async def flush_while_create_table_is_parked(manager: ScyllaClusterManager, clear_snapshots_before_commit: bool):

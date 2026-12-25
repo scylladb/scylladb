@@ -256,18 +256,8 @@ schema:
   - boost/lock_tables_metadata_test.cc
   - boost/schema_*
   - cluster/dtest/schema_management_test.py
-  - cluster/test_change_replication_factor_1_to_0.py
-  - cluster/test_concurrent_schema.py
-  - cluster/test_create_table_during_node_shutdown.py
-  - cluster/test_flush_during_table_creation.py
-  - cluster/test_keyspace_rf.py
-  - cluster/test_mutation_schema_change.py
-  - cluster/test_random_tables.py
-  - cluster/test_schema_*
-  - cluster/test_table_*
-  - cluster/test_topology_schema.py
-  - cluster/test_truncate_*
   - cqlpy/cassandra_tests/schema/*
+  - schema/*
 
 tasks:
   - tasks/*
