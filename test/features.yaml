@@ -24,13 +24,6 @@ tablets:
   - tablets/*
 
 topology:
-  - boost/gossiping_property_file_snitch_test.cc
-  - boost/locator_topology_test.cc
-  - boost/network_topology_strategy_test.cc
-  - boost/partitioner_test.cc
-  - boost/sessions_test.cc
-  - boost/snitch_reset_test.cc
-  - boost/token_metadata_test.cc
   - cluster/dtest/rebuild_test.py
   - manual/ec2_snitch_test.cc
   - manual/gce_snitch_test.cc
@@ -206,7 +199,6 @@ backup:
   - manual/s3_*
 
 gossip:
-  - boost/endpoint_state_merge_test.cc
   - gossip/*
 
 schema:

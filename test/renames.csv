@@ -686,3 +686,11 @@ test/boost/external_search_test.cc,test/vector_search/external_search_test.cc
 test/boost/group0_cmd_merge_test.cc,test/raft/group0_cmd_merge_test.cc
 test/boost/group0_test.cc,test/raft/group0_test.cc
 test/boost/group0_voter_calculator_test.cc,test/raft/group0_voter_calculator_test.cc
+test/boost/endpoint_state_merge_test.cc,test/gossip/endpoint_state_merge_test.cc
+test/boost/gossiping_property_file_snitch_test.cc,test/topology/gossiping_property_file_snitch_test.cc
+test/boost/locator_topology_test.cc,test/topology/locator_topology_test.cc
+test/boost/network_topology_strategy_test.cc,test/topology/network_topology_strategy_test.cc
+test/boost/partitioner_test.cc,test/topology/partitioner_test.cc
+test/boost/sessions_test.cc,test/topology/sessions_test.cc
+test/boost/snitch_reset_test.cc,test/topology/snitch_reset_test.cc
+test/boost/token_metadata_test.cc,test/topology/token_metadata_test.cc

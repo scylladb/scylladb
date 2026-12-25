@@ -101,10 +101,12 @@ if(BUILD_TESTING)
     add_dependencies(tests scylla)
 
     add_subdirectory(boost)
+    add_subdirectory(gossip)
     add_subdirectory(ldap)
     add_subdirectory(manual)
     add_subdirectory(raft)
     add_subdirectory(resource/wasm)
+    add_subdirectory(topology)
     add_subdirectory(unit)
     add_subdirectory(vector_search)
 

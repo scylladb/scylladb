@@ -105,8 +105,6 @@ add_scylla_test(http_error_classification_test
   KIND SEASTAR
   LIBRARIES
     encryption)
-add_scylla_test(endpoint_state_merge_test
-  KIND SEASTAR)
 add_scylla_test(enum_option_test
   KIND BOOST)
 add_scylla_test(enum_set_test
@@ -127,8 +125,6 @@ add_scylla_test(fragmented_temporary_buffer_test
 add_scylla_test(frozen_mutation_test
   KIND SEASTAR)
 add_scylla_test(generic_server_test
-  KIND SEASTAR)
-add_scylla_test(gossiping_property_file_snitch_test
   KIND SEASTAR)
 add_scylla_test(hash_test
   KIND SEASTAR)
@@ -174,8 +170,6 @@ add_scylla_test(linearizing_input_stream_test
   KIND BOOST)
 add_scylla_test(lister_test
   KIND SEASTAR)
-add_scylla_test(locator_topology_test
-  KIND SEASTAR)
 add_scylla_test(lock_tables_metadata_test
   KIND SEASTAR)
 add_scylla_test(log_heap_test
@@ -218,8 +212,6 @@ add_scylla_test(nonwrapping_interval_test
   KIND BOOST)
 add_scylla_test(observable_test
   KIND BOOST)
-add_scylla_test(partitioner_test
-  KIND SEASTAR)
 add_scylla_test(position_range_utils_test
   KIND SEASTAR)
 add_scylla_test(pretty_printers_test
@@ -270,8 +262,6 @@ add_scylla_test(small_vector_test
 add_scylla_test(api_test
   KIND SEASTAR
   LIBRARIES api)
-add_scylla_test(snitch_reset_test
-  KIND SEASTAR)
 add_scylla_test(sorting_test
   KIND SEASTAR)
 add_scylla_test(sstable_3_x_test
@@ -310,8 +300,6 @@ add_scylla_test(summary_test
 add_scylla_test(file_stream_test
   KIND SEASTAR)
 add_scylla_test(tagged_integer_test
-  KIND SEASTAR)
-add_scylla_test(token_metadata_test
   KIND SEASTAR)
 add_scylla_test(top_k_test
   KIND BOOST)
@@ -417,7 +405,7 @@ add_scylla_test(combined_tests
     multishard_query_test.cc
     mutation_reader_test.cc
     mutation_writer_test.cc
-    network_topology_strategy_test.cc
+    ../topology/network_topology_strategy_test.cc
     ../lwt/paxos_state_test.cc
     per_partition_rate_limit_test.cc
     pluggable_test.cc
@@ -434,7 +422,7 @@ add_scylla_test(combined_tests
     schema_registry_test.cc
     scrub_test.cc
     ../index/secondary_index_test.cc
-    sessions_test.cc
+    ../topology/sessions_test.cc
     simple_value_with_expiry_test.cc
     speculative_retry_config_test.cc
     sstable_compaction_test.cc

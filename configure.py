@@ -610,7 +610,7 @@ scylla_tests = set([
     'test/boost/fragmented_temporary_buffer_test',
     'test/boost/frozen_mutation_test',
     'test/boost/generic_server_test',
-    'test/boost/gossiping_property_file_snitch_test',
+    'test/topology/gossiping_property_file_snitch_test',
     'test/boost/hash_test',
     'test/boost/hashers_test',
     'test/boost/hint_storage_test',
@@ -630,7 +630,7 @@ scylla_tests = set([
     'test/boost/limiting_data_source_test',
     'test/boost/linearizing_input_stream_test',
     'test/boost/lister_test',
-    'test/boost/locator_topology_test',
+    'test/topology/locator_topology_test',
     'test/boost/lock_tables_metadata_test',
     'test/boost/log_heap_test',
     'test/boost/logalloc_standard_allocator_segment_pool_backend_test',
@@ -652,7 +652,7 @@ scylla_tests = set([
     'test/boost/nonwrapping_interval_test',
     'test/boost/object_storage_upload_test',
     'test/boost/observable_test',
-    'test/boost/partitioner_test',
+    'test/topology/partitioner_test',
     'test/boost/position_range_utils_test',
     'test/boost/pretty_printers_test',
     'test/boost/range_tombstone_list_test',
@@ -675,7 +675,7 @@ scylla_tests = set([
     'test/boost/service_level_controller_test',
     'test/boost/small_vector_test',
     'test/boost/api_test',
-    'test/boost/snitch_reset_test',
+    'test/topology/snitch_reset_test',
     'test/boost/sorting_test',
     'test/boost/sstable_3_x_test',
     'test/boost/sstable_conforms_to_mutation_source_test',
@@ -693,7 +693,7 @@ scylla_tests = set([
     'test/boost/string_format_test',
     'test/boost/summary_test',
     'test/boost/tagged_integer_test',
-    'test/boost/token_metadata_test',
+    'test/topology/token_metadata_test',
     'test/boost/top_k_test',
     'test/boost/transport_test',
     'test/boost/bti_index_test',
@@ -739,7 +739,7 @@ scylla_tests = set([
     'test/perf/logalloc',
     'test/perf/perf_s3_client',
     'test/raft/address_map_test',
-    'test/boost/endpoint_state_merge_test',
+    'test/gossip/endpoint_state_merge_test',
 ]) | ldap_tests | unit_tests
 
 perf_tests = set([
@@ -1848,7 +1848,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/multishard_query_test.cc',
     'test/boost/mutation_reader_test.cc',
     'test/boost/mutation_writer_test.cc',
-    'test/boost/network_topology_strategy_test.cc',
+    'test/topology/network_topology_strategy_test.cc',
     'test/lwt/paxos_state_test.cc',
     'test/boost/per_partition_rate_limit_test.cc',
     'test/boost/pluggable_test.cc',
@@ -1865,7 +1865,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/schema_registry_test.cc',
     'test/boost/scrub_test.cc',
     'test/index/secondary_index_test.cc',
-    'test/boost/sessions_test.cc',
+    'test/topology/sessions_test.cc',
     'test/boost/simple_value_with_expiry_test.cc',
     'test/boost/speculative_retry_config_test.cc',
     'test/boost/sstable_compaction_test.cc',
@@ -1956,7 +1956,7 @@ deps['test/raft/etcd_test'] =  ['test/raft/etcd_test.cc', 'test/raft/helpers.cc'
 deps['test/raft/raft_sys_table_storage_test'] = ['test/raft/raft_sys_table_storage_test.cc'] + \
     scylla_core + alternator + scylla_tests_generic_dependencies
 deps['test/raft/address_map_test'] = ['test/raft/address_map_test.cc'] + scylla_core + alternator
-deps['test/boost/endpoint_state_merge_test'] = ['test/boost/endpoint_state_merge_test.cc'] + scylla_core + alternator
+deps['test/gossip/endpoint_state_merge_test'] = ['test/gossip/endpoint_state_merge_test.cc'] + scylla_core + alternator
 deps['test/raft/discovery_test'] =  ['test/raft/discovery_test.cc',
                                      'test/raft/helpers.cc',
                                      'test/lib/log.cc',
