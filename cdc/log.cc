@@ -560,7 +560,8 @@ bool is_log_for_some_table(const replica::database& db, const sstring& ks_name, 
 }
 
 schema_ptr get_base_table(const replica::database& db, const schema& s) {
-    return get_base_table(db, s.ks_name(), s.cf_name());
+    // A user's own table can have the name of a log too.
+    return is_log_name(s.cf_name()) && is_log_schema(s) ? get_base_table(db, s.ks_name(), s.cf_name()) : nullptr;
 }
 
 schema_ptr get_base_table(const replica::database& db, std::string_view ks_name, std::string_view table_name) {

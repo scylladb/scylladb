@@ -2671,3 +2671,17 @@ def test_streams_reenable(dynamodb, dynamodbstreams):
 
         # The old stream data should still be readable via the old ARN.
         assert _count_stream_records(dynamodbstreams, arn1) > 0
+
+# A table which a user created through CQL with the name of the CDC log of an
+# Alternator table is not a stream of that table. Reproduces SCYLLADB-7785.
+def test_table_named_like_cdc_log_is_not_a_stream(dynamodb, dynamodbstreams, cql):
+    with create_stream_test_table(dynamodb) as table:
+        log = f'"alternator_{table.name}"."{table.name}_scylla_cdc_log"'
+        cql.execute(f'CREATE TABLE {log} (a int PRIMARY KEY)')
+        try:
+            desc = table.meta.client.describe_table(TableName=table.name)['Table']
+            assert 'LatestStreamArn' not in desc
+            assert 'StreamSpecification' not in desc
+            assert dynamodbstreams.list_streams(TableName=table.name)['Streams'] == []
+        finally:
+            cql.execute(f'DROP TABLE {log}')

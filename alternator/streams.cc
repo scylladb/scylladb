@@ -270,14 +270,13 @@ future<alternator::executor::request_return_type> alternator::executor::list_str
     for (;limit > 0 && i != e; ++i) {
         auto s = i->schema();
         auto& ks_name = s->ks_name();
-        auto& cf_name = s->cf_name();
         if (!is_alternator_keyspace(ks_name)) {
             continue;
         }
         // Use get_base_table instead of is_log_for_some_table because the
         // latter requires CDC to be enabled, but we want to list streams
         // that have been disabled but whose log table still exists (#7239).
-        auto bs = cdc::get_base_table(db.real_database(), ks_name, cf_name);
+        auto bs = cdc::get_base_table(db.real_database(), *s);
         if (bs) {
             // CDC may be enabled solely for a vector index, which is not a
             // user-facing stream. Use cdc_is_not_stream() to detect this
@@ -1629,9 +1628,11 @@ void executor::supplement_table_stream_info(rjson::value& descr, const schema& s
     auto db = sp.data_dictionary();
     auto log_name = cdc::log_name(schema.cf_name());
     auto log_cf = db.try_find_table(schema.ks_name(), log_name);
-    if (log_cf) {
+    // Null also if a user's own table has the name of the log.
+    auto base_schema = log_cf ? cdc::get_base_table(db.real_database(), *log_cf->schema()) : nullptr;
+    if (base_schema) {
         auto log_schema = log_cf->schema();
-        stream_arn arn(log_schema, cdc::get_base_table(db.real_database(), *log_schema));
+        stream_arn arn(log_schema, base_schema);
         rjson::add(descr, "LatestStreamArn", arn);
         rjson::add(descr, "LatestStreamLabel", rjson::from_string(stream_label(*log_schema)));
 

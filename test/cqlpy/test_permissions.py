@@ -890,6 +890,25 @@ def test_cdc_permissions_from_base(cql, test_keyspace, scylla_only):
                 # Of course the base table became readable too:
                 eventually_authorized(lambda: user_session.execute(f'SELECT * FROM {table}'))
 
+# A table which a user created with the name of the CDC log of another table is
+# not a CDC log, so it has its own permissions. Reproduces SCYLLADB-7785.
+def test_permissions_of_table_named_like_cdc_log(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a int primary key') as table:
+        other = table + '_scylla_cdc_log'
+        cql.execute(f'CREATE TABLE {other} (a int PRIMARY KEY)')
+        try:
+            with new_user(cql) as username, new_session(cql, username) as user_session:
+                grant(cql, 'SELECT', table, username)
+                ensure_updated_permissions(cql)
+                eventually_authorized(lambda: user_session.execute(f'SELECT * FROM {table}'))
+                eventually_unauthorized(lambda: user_session.execute(f'SELECT * FROM {other}'), timeout_s=0)
+                revoke(cql, 'SELECT', table, username)
+                grant(cql, 'SELECT', other, username)
+                eventually_authorized(lambda: user_session.execute(f'SELECT * FROM {other}'))
+                eventually_unauthorized(lambda: user_session.execute(f'SELECT * FROM {table}'))
+        finally:
+            cql.execute(f'DROP TABLE {other}')
+
 # Test that an unprivileged user can read from *some* system tables, such
 # as system_schema.tables, but cannot read from *other* system tables - most
 # notably the system.roles table. Allowing unprivileged users to read from
