@@ -16,7 +16,7 @@ from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for_feature
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_server import ScyllaVersionDescription
-from test.cluster.test_alternator import alternator_config, get_alternator
+from test.alternator.test_alternator import alternator_config, get_alternator
 
 pytestmark = use_cluster(EmptyCluster)
 

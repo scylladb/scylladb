@@ -27,7 +27,8 @@ much faster.
 the `SCYLLA` environment variable.
 
 By default, `test/alternator/run` runs all the tests in this directory which
-have the `alternator_api` marker.
+have the `alternator_api` marker. The few files without it test clusters of
+several nodes that they build themselves, and run only under `test.py`.
 You can pass different options to control which tests run:
 
 * To run all tests in a single file, do `pytest` (or `run`) `test_gsi.py`.

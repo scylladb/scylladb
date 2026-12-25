@@ -100,7 +100,6 @@ alternator:
   - alternator/*
   - boost/alternator_*
   - cluster/dtest/alternator_tests.py
-  - cluster/test_alternator*
 
 # The CQL language, its types and functions, and the CQL protocol.
 cql:

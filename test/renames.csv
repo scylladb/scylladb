@@ -353,3 +353,5 @@ test/cluster/test_unfinished_writes_during_topology_change.py,test/topology/test
 test/cluster/test_zero_token_nodes_multidc.py,test/topology/test_zero_token_nodes_multidc.py
 test/cluster/test_zero_token_nodes_no_replication.py,test/topology/test_zero_token_nodes_no_replication.py
 test/cluster/test_zero_token_nodes_topology_ops.py,test/topology/test_zero_token_nodes_topology_ops.py
+test/cluster/test_alternator.py,test/alternator/test_alternator.py
+test/cluster/test_alternator_proxy_protocol.py,test/alternator/test_alternator_proxy_protocol.py

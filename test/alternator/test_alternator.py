@@ -7,11 +7,12 @@
 # Multi-node tests for Alternator.
 #
 # Please note that most tests for Alternator are single-node tests and can
-# be found in the test/alternator directory. Most functional testing of the
+# be found in the other files of this directory. Most functional testing of the
 # many different syntax features that Alternator provides don't need more
 # than a single node to be tested, and should be able to run also on DynamoDB
-# - not just on Alternator, which the test/alternator framework allows to do.
-# So only the minority of tests that do need a bigger cluster should be here.
+# - not just on Alternator, which those tests allow to do: they
+# have the alternator_api marker. So only the minority of tests that do need a
+# bigger cluster should be here.
 
 import pytest
 import asyncio
@@ -31,12 +32,15 @@ import threading
 import random
 import re
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import get_replication, FeatureConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
 from test.pylib.rest_client import inject_error
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.tablets import get_tablet_replica
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 
@@ -931,7 +935,7 @@ class ThreadWrapper(threading.Thread):
 # This issue can only be reproduced on a cluster of multiple nodes when
 # the operations are sent to different nodes - because a single node
 # serializes its own schema modifications. This is why these tests must
-# be here, in test/cluster, and not in the single-node test/alternator.
+# be here, and not in the files with single-node tests.
 
 async def test_concurrent_createtable(manager: ScyllaClusterManager):
     """A reproducer for issue #13152 for the CreateTable operation:

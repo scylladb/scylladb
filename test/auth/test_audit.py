@@ -41,7 +41,7 @@ from test.cluster.dtest.dtest_class import create_ks, wait_for
 from test.cluster.dtest.tools.assertions import assert_invalid
 from test.cluster.dtest.tools.data import rows_to_list, run_in_parallel
 
-from test.cluster.test_alternator import alternator_config, get_alternator, get_secret_key, unique_table_name
+from test.alternator.test_alternator import alternator_config, get_alternator, get_secret_key, unique_table_name
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier

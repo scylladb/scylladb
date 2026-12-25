@@ -14,7 +14,7 @@ from test.pylib.internal_types import ServerInfo
 from test.cluster.cluster_specs import EmptyCluster, SharedOneNode, use_cluster
 from test.cluster.util import new_test_keyspace
 
-from test.cluster.test_alternator import get_alternator, alternator_config, full_query
+from test.alternator.test_alternator import get_alternator, alternator_config, full_query
 
 import pytest
 import asyncio
