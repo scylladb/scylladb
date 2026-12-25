@@ -220,7 +220,7 @@ def connection(host: str, port: int, startup_options: dict[str, str] = {}, versi
     try:
         response = request(sock, STARTUP, encode_string_map({"CQL_VERSION": "3.0.0", **startup_options}), version)
         if response.opcode == AUTHENTICATE:
-            response = request(sock, AUTH_RESPONSE, b'\x00cassandra\x00cassandra', version)
+            response = request(sock, AUTH_RESPONSE, b'\x00\x00\x00\x14\x00cassandra\x00cassandra', version)
             assert response.opcode == AUTH_SUCCESS, f"expected AUTH_SUCCESS, got {hex(response.opcode)}"
         else:
             assert response.opcode == READY, f"expected READY or AUTHENTICATE, got {hex(response.opcode)}"

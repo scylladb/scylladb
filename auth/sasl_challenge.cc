@@ -10,6 +10,7 @@
 
 #include "auth/sasl_challenge.hh"
 
+#include "bytes.hh"
 #include "exceptions/exceptions.hh"
 
 namespace auth {
@@ -17,7 +18,7 @@ namespace auth {
 /**
  * SASL PLAIN mechanism specifies that credentials are encoded in a
  * sequence of UTF-8 bytes, delimited by 0 (US-ASCII NUL).
- * The form is : {code}authzId<NUL>authnId<NUL>password<NUL>{code}
+ * The form is : authzId<NUL>authnId<NUL>password. A <NUL> at the end is accepted too, as it always was.
  * authzId is optional, and in fact we don't care about it here as we'll
  * set the authzId to match the authnId (that is, there is no concept of
  * a user being authorized to act on behalf of another).
@@ -28,35 +29,35 @@ namespace auth {
  * @throws javax.security.sasl.SaslException
  */
 bytes plain_sasl_challenge::evaluate_response(bytes_view client_response) {
-    sstring username, password;
+    // Set first, so that get_username() works whatever is thrown below.
+    _username = "";
+    _password.reset();
 
-    auto b = client_response.crbegin();
-    auto e = client_response.crend();
-    auto i = b;
-
-    while (i != e) {
-        if (*i == 0) {
-            sstring tmp(i.base(), b.base());
-            if (password.empty()) {
-                password = std::move(tmp);
-            } else if (username.empty()) {
-                username = std::move(tmp);
-            }
-            b = ++i;
-            continue;
-        }
-        ++i;
+    const auto view = to_string_view(client_response);
+    const auto username_pos = view.find('\0') + 1;
+    const auto username_end = view.find('\0', username_pos);
+    if (username_pos == 0 || username_end == std::string_view::npos) {
+        throw exceptions::authentication_exception("Authentication ID must not be null");
     }
-
+    const auto username = view.substr(username_pos, username_end - username_pos);
+    auto password = view.substr(username_end + 1);
+    if (password.ends_with('\0')) {
+        password.remove_suffix(1);
+    }
+    // Set it even if the login is refused below, because the audit needs it. But not for
+    // "user NUL password NUL", which lacks the first NUL: the name would be the password.
+    if (password.find_first_not_of('\0') != std::string_view::npos || username_pos == 1) {
+        _username = sstring(username);
+    }
     if (username.empty()) {
         throw exceptions::authentication_exception("Authentication ID must not be null");
     }
-    if (password.empty()) {
-        throw exceptions::authentication_exception("Password must not be null");
+    // A NUL would end the password early when it is hashed.
+    if (password.empty() || password.contains('\0')) {
+        throw exceptions::authentication_exception("Password must not be null or contain a NUL character");
     }
 
-    _username = std::move(username);
-    _password = std::move(password);
+    _password = sstring(password);
     return {};
 }
 

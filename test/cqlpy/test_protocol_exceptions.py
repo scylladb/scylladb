@@ -195,7 +195,7 @@ def _protocol_error_impl(
                 return
 
             # send correct AUTH_RESPONSE
-            body = b'\x00cassandra\x00cassandra'
+            body = b'\x00\x00\x00\x14\x00cassandra\x00cassandra'
             send_frame(s, opcode=0x0F, stream=2, body=body)
             # wait for AUTH_SUCCESS (0x10)
             resp = recv_frame(s)
