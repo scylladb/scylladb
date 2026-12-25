@@ -29,7 +29,8 @@ if TYPE_CHECKING:
     from test.pylib.cpp.base import CppTestCase
 
 
-COMBINED_TESTS = "combined_tests"
+# The executable of the test files of all directories that have none of their own.
+COMBINED_TESTS = "test/boost/combined_tests"
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class BoostTestFile(CppFile):
     def exe_path(self) -> pathlib.Path:
         path = super().exe_path
         if not path.is_file():
-            path = self.build_basedir / COMBINED_TESTS
+            path = self.built_path(COMBINED_TESTS)
             if not path.is_file() or self.test_name not in get_boost_test_list_content(executable=path, combined=True):
                 raise FileNotFoundError(
                     "No binary found for the test. Pass --build to pytest or build the appropriate binary"
@@ -55,7 +56,7 @@ class BoostTestFile(CppFile):
 
     @cached_property
     def combined(self) -> bool:
-        return self.exe_path.name == COMBINED_TESTS
+        return self.exe_path == self.built_path(COMBINED_TESTS)
 
     @cached_property
     def no_parallel(self) -> bool:

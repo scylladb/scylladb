@@ -71,11 +71,10 @@ class CppFile(pytest.File, ABC):
     def build_mode(self) -> str:
         return self.stash[BUILD_MODE]
 
-    @cached_property
-    def build_basedir(self) -> pathlib.Path:
-        # path_to() takes the path of a file: the cmake build puts the mode
-        # directory between the directory and the file name.
-        return pathlib.Path(path_to(self.build_mode, "test", self.directory, self.test_name)).parent
+    def built_path(self, exe_name: str) -> pathlib.Path:
+        """Where the build system puts one of exe_names."""
+
+        return pathlib.Path(path_to(self.build_mode, *exe_name.split("/")))
 
     @cached_property
     def log_dir(self) -> pathlib.Path:
@@ -88,8 +87,8 @@ class CppFile(pytest.File, ABC):
             # executable and a shared one when the build is re-configured,
             # and the executable it used to be built into is left behind, so
             # picking by what is on disk can run stale code.
-            return self.build_basedir / self.configured_exe_name
-        return self.build_basedir / self.test_name
+            return self.built_path(self.configured_exe_name)
+        return self.built_path(self.exe_names[0])
 
     @cached_property
     def debug_exe_path(self) -> pathlib.Path:
@@ -108,12 +107,12 @@ class CppFile(pytest.File, ABC):
 
     @property
     def exe_names(self) -> list[str]:
-        """Names of the executables which can run this test file, most specific first.
+        """Executables which can run this test file, most specific first.
 
-        Only used to find the one the build system is configured to build.
+        They are named as in get_configured_tests(), `test/<directory>/<name>`.
         """
 
-        return [self.test_name]
+        return [f"test/{self.settings_key}"]
 
     @cached_property
     def configured_exe_name(self) -> str:
@@ -121,7 +120,7 @@ class CppFile(pytest.File, ABC):
 
         configured_tests = get_configured_tests()
         for exe_name in self.exe_names:
-            if f"test/{self.directory}/{exe_name}" in configured_tests:
+            if exe_name in configured_tests:
                 return exe_name
         raise FileNotFoundError(
             f"None of the executables which can run {self.path.name} ({', '.join(self.exe_names)})"
@@ -138,9 +137,9 @@ class CppFile(pytest.File, ABC):
         exe_name = self.configured_exe_name
         # In both build systems a test executable is a ninja target named
         # after its path, relative to the directory ninja runs in.  Derive it
-        # from build_basedir, the directory exe_path looks the executable up
-        # in, so that what is built is what the test will run.
-        target = os.path.relpath(self.build_basedir / exe_name, ninja_cwd())
+        # from built_path(), which exe_path uses too, so that what is built is
+        # what the test will run.
+        target = os.path.relpath(self.built_path(exe_name), ninja_cwd())
         targets = (target,)
         if self.config.getoption("--gdb") and use_traditional_build():
             # The test cases are listed by running the executable itself, so
