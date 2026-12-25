@@ -31,7 +31,7 @@ def tree(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
     """Stands in for test/, with three test files in unit/, of which SKIP_MODES names two."""
 
     monkeypatch.setattr(settings, "TEST_DIR", tmp_path)
-    monkeypatch.setattr(settings, "SKIP_MODES", {"unit/a_test": {"dev", "custom_exe"}, "unit/dbg_test": {"debug", "coverage"}})
+    monkeypatch.setattr(settings, "SKIP_MODES", {"unit/a_test": {"dev"}, "unit/dbg_test": {"debug", "coverage"}})
     (tmp_path / "unit").mkdir()
     for name in ("a_test.cc", "b_test.cc", "dbg_test.cc"):
         (tmp_path / "unit" / name).touch()
@@ -67,6 +67,7 @@ def test_collector_of_a_file(file: str, collector: type[CppFile] | None, monkeyp
     ("dbg_test.cc", ["debug", "coverage"], True),
     ("dbg_test.cc", ["debug", "sanitize"], False),
     ("b_test.cc", ["dev"], False),  # not in the settings
+    ("b_test.cc", ["custom_exe"], True),  # which has no C++ tests
 ])
 def test_drop_disabled_tests(tree: pathlib.Path, file: str, modes: list[str], dropped: bool,
                              capsys: pytest.CaptureFixture[str]) -> None:

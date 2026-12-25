@@ -117,7 +117,7 @@ NO_COMPACTION_GROUPS = UNIT_TESTS | {
 # Modes in which a test is not collected, as its executable may not even be built in them.
 SKIP_MODES = {
     # Runs only in the debug modes and sanitize.
-    "boost/logalloc_standard_allocator_segment_pool_backend_test": {*ALL_MODES, "custom_exe"} - DEBUG_AND_SANITIZE_MODES,
+    "boost/logalloc_standard_allocator_segment_pool_backend_test": ALL_MODES.keys() - DEBUG_AND_SANITIZE_MODES,
     # Uses many iterations for statistical accuracy and is prohibitively slow in these modes.
     "boost/hwlb_test": DEBUG_AND_SANITIZE_MODES,
     # Slow in the debug modes. Sanitize runs the other tests that the debug modes
@@ -139,4 +139,5 @@ def key_of(path: pathlib.Path) -> str:
 
 
 def is_disabled(path: pathlib.Path, build_mode: str) -> bool:
-    return build_mode in SKIP_MODES.get(key_of(path), ())
+    # custom_exe is for a Scylla that was given: there is no build to find the C++ tests in.
+    return build_mode in SKIP_MODES.get(key_of(path), ()) or (build_mode == "custom_exe" and path.suffix == ".cc")

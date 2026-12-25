@@ -630,7 +630,7 @@ def pytest_configure_node(node) -> None:
 
 class DisabledFile(pytest.File):
     def collect(self) -> list[pytest.Item]:
-        pytest.skip("All tests in this file are disabled in requested modes by SKIP_MODES of test/pylib/cpp/settings.py.")
+        pytest.skip("All tests in this file are disabled in requested modes by test/pylib/cpp/settings.py.")
 
 
 @pytest.hookimpl(wrapper=True)
