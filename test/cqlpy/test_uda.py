@@ -199,6 +199,46 @@ def test_collection_initcond(scylla_only, cql, test_keyspace):
                     result = cql.execute(f"SELECT {aggr_f}(id) AS result FROM {table}").one()
                     assert result.result == [1,2,3,4,5,6,7,8,9,12]
 
+# Test that an empty collection INITCOND is the aggregate's initial state,
+# not a null, also when the INITCOND has a type hint naming the STYPE, a
+# non-frozen collection. Such a hinted INITCOND, empty or not, must also be
+# accepted. The state function is declared RETURNS NULL ON NULL INPUT, so with
+# a null state it would never be called, and the final function would get null.
+# Reproduces #14404 (an empty collection INITCOND was null).
+@pytest.mark.parametrize('initcond,size', [('[]', 0), ('(list<text>)[]', 0), ("(list<text>)['a']", 1),
+    ('(list<ascii>)[]', 0), ("(list<ascii>)['a']", 1), ('(list<text>)(list<ascii>)[]', 0)],
+    ids=['empty', 'empty_with_type_hint', 'nonempty_with_type_hint',
+         'empty_with_compatible_type_hint', 'nonempty_with_compatible_type_hint',
+         'empty_with_nested_type_hints'])
+def test_uda_collection_initcond_type_hint(cql, test_keyspace, has_java_udf, initcond, size):
+    if has_java_udf:
+        state_body = "LANGUAGE java AS 'return s;'"
+        final_body = """LANGUAGE java AS 'return s == null ? "null" : "size " + s.size();'"""
+    else:
+        state_body = "LANGUAGE lua AS 'return s'"
+        final_body = """LANGUAGE lua AS 'if s == nil then return "null" end return "size " .. #s'"""
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, x int') as table:
+        cql.execute(f'INSERT INTO {table} (p, x) VALUES (1, 1)')
+        with new_function(cql, test_keyspace, f'(s list<text>, x int) RETURNS NULL ON NULL INPUT RETURNS list<text> {state_body}') as state_f, \
+             new_function(cql, test_keyspace, f'(s list<text>) CALLED ON NULL INPUT RETURNS text {final_body}') as final_f:
+            with new_aggregate(cql, test_keyspace, f'(int) SFUNC {state_f} STYPE list<text> FINALFUNC {final_f} INITCOND {initcond}') as agg:
+                assert list(cql.execute(f'SELECT {test_keyspace}.{agg}(x) FROM {table}')) == [(f'size {size}',)]
+
+# A type hint naming a frozen collection, e.g. "(frozen<list<text>>)[]", can't
+# be assigned to a non-frozen STYPE, such as list<text>, so such an INITCOND is
+# refused. INITCOND is prepared as a frozen value (see the previous test), but
+# this shouldn't make it accept a frozen hint for a non-frozen STYPE.
+def test_uda_frozen_initcond_type_hint(cql, test_keyspace, has_java_udf):
+    if has_java_udf:
+        state_body = "LANGUAGE java AS 'return s;'"
+    else:
+        state_body = "LANGUAGE lua AS 'return s'"
+    with new_function(cql, test_keyspace, f'(s list<text>, x int) CALLED ON NULL INPUT RETURNS list<text> {state_body}') as state_f:
+        for initcond in ['(frozen<list<text>>)[]', "(frozen<list<text>>)['a']"]:
+            with pytest.raises(InvalidRequest, match='Cannot assign value'):
+                with new_aggregate(cql, test_keyspace, f'(int) SFUNC {state_f} STYPE list<text> INITCOND {initcond}'):
+                    pass
+
 def test_nested_collection_initcond(scylla_only, cql, test_keyspace):
     with new_type(cql, test_keyspace, "(a int, b int)") as typ:
         schema = "id tuple<int,int,int> primary key"
