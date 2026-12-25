@@ -545,6 +545,15 @@ def test_multi_column_relation_tuples_null_check(cql, test_keyspace):
          with pytest.raises(InvalidRequest, match='Invalid null value (in condition for column|for d in tuple)'):
                 cql.execute(f'SELECT * FROM {table} WHERE a = 0 AND (b, c, d) IN ((1, 2, 3), (2, 1, null))')      
 
+# A null bound to the whole tuple must be refused like a null element, not be
+# reported as an internal error. Reproduces SCYLLADB-7783.
+@pytest.mark.parametrize("relation", ["= ?", "< ?", "<= ?", "> ?", ">= ?", "IN (?)"])
+def test_multi_column_relation_null_bound_tuple(cql, test_keyspace, relation):
+    with new_test_table(cql, test_keyspace, 'a int, b int, c int, primary key (a, b, c)') as table:
+        for stmt in ['SELECT *', 'DELETE']:
+            with pytest.raises(InvalidRequest, match="Invalid null value"):
+                cql.execute(cql.prepare(f'{stmt} FROM {table} WHERE a = 0 AND (b, c) {relation}'), [None])
+
 # This test shows how Scylla handles invalid number of items in one of the tuples of multi-column relation.
 # Reproduces #13217
 # Reproduces #13241

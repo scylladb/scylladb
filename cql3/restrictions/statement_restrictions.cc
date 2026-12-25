@@ -2371,7 +2371,11 @@ build_get_multi_column_clustering_bounds_fn(
         range_builders.emplace_back([binop, schema, prefix3cmp] (multi_column_range_accumulator& acc, const query_options& options) {
             auto& lhs = expr::as<tuple_constructor>(binop.lhs);
             if (is_compare(binop.op)) {
-                auto opt_values = expr::get_tuple_elements(expr::evaluate(binop.rhs, options), *type_of(binop.rhs));
+                const cql3::raw_value tup = expr::evaluate(binop.rhs, options);
+                if (tup.is_null()) {
+                    throw exceptions::invalid_request_exception(format("Invalid null value in condition for columns {}", binop.lhs));
+                }
+                auto opt_values = expr::get_tuple_elements(tup, *type_of(binop.rhs));
                 // A bound tuple may omit its trailing elements.
                 if (opt_values.size() != lhs.elements.size()) {
                     throw exceptions::invalid_request_exception(
