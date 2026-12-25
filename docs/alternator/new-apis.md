@@ -26,6 +26,21 @@ _conditional_ update or an update based on the old value of an attribute.
 The read and the write should be treated as a single transaction - protected
 (_isolated_) from other parallel writes to the same item.
 
+These write requests need a read before the write:
+
+  * A request with a `ConditionExpression` or `Expected` parameter.
+  * An UpdateItem which changes a nested attribute, even to a constant
+    (e.g., `SET a.b = :val` or `REMOVE a.b`). Alternator reads the whole
+    top-level attribute, changes a part of it, and writes it back.
+  * An UpdateItem which uses the current value of an attribute: `SET`
+    whose value refers to an attribute (e.g., `SET a = a + :val` or
+    `SET a = if_not_exists(a, :val)`), `ADD`, or `DELETE` from a set.
+    The `AttributeUpdates` actions `ADD`, and `DELETE` with a `Value`,
+    also need a read.
+  * A request which returns the old item: PutItem or DeleteItem with
+    `ReturnValues=ALL_OLD`, or UpdateItem with `ReturnValues` other than
+    `NONE` or `UPDATED_NEW`.
+
 Alternator could do this isolation by using ScyllaDB's LWT (lightweight
 transactions) for every write operation, but this significantly slows
 down writes, and not necessary for workloads which don't use read-modify-write
