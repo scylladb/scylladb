@@ -738,7 +738,7 @@ scylla_tests = set([
     'test/perf/perf_row_cache_reads',
     'test/perf/logalloc',
     'test/perf/perf_s3_client',
-    'test/boost/address_map_test',
+    'test/raft/address_map_test',
     'test/boost/endpoint_state_merge_test',
 ]) | ldap_tests | unit_tests
 
@@ -1825,12 +1825,12 @@ deps['test/boost/combined_tests'] += [
     'test/boost/digest_checked_data_source_test.cc',
     'test/boost/error_injection_test.cc',
     'test/index/external_index_test.cc',
-    'test/boost/external_search_test.cc',
+    'test/vector_search/external_search_test.cc',
     'test/boost/extensions_test.cc',
     'test/boost/filtering_test.cc',
-    'test/boost/group0_cmd_merge_test.cc',
-    'test/boost/group0_test.cc',
-    'test/boost/group0_voter_calculator_test.cc',
+    'test/raft/group0_cmd_merge_test.cc',
+    'test/raft/group0_test.cc',
+    'test/raft/group0_voter_calculator_test.cc',
     'test/boost/hints_batchlog_flusher_test.cc',
     'test/index/index_with_paging_test.cc',
     'test/boost/initial_cluster_config_test.cc',
@@ -1955,7 +1955,7 @@ deps['test/raft/bounded_clock_adjtimex_test'] = ['test/raft/bounded_clock_adjtim
 deps['test/raft/etcd_test'] =  ['test/raft/etcd_test.cc', 'test/raft/helpers.cc', 'test/lib/log.cc'] + scylla_raft_dependencies
 deps['test/raft/raft_sys_table_storage_test'] = ['test/raft/raft_sys_table_storage_test.cc'] + \
     scylla_core + alternator + scylla_tests_generic_dependencies
-deps['test/boost/address_map_test'] = ['test/boost/address_map_test.cc'] + scylla_core + alternator
+deps['test/raft/address_map_test'] = ['test/raft/address_map_test.cc'] + scylla_core + alternator
 deps['test/boost/endpoint_state_merge_test'] = ['test/boost/endpoint_state_merge_test.cc'] + scylla_core + alternator
 deps['test/raft/discovery_test'] =  ['test/raft/discovery_test.cc',
                                      'test/raft/helpers.cc',

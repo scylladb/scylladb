@@ -353,8 +353,6 @@ add_scylla_test(wasm_test
   KIND SEASTAR)
 add_scylla_test(wrapping_interval_test
   KIND BOOST)
-add_scylla_test(address_map_test
-  KIND SEASTAR)
 add_scylla_test(object_storage_upload_test
   KIND SEASTAR)
 add_scylla_test(symmetric_key_test
@@ -396,12 +394,12 @@ add_scylla_test(combined_tests
     digest_checked_data_source_test.cc
     error_injection_test.cc
     ../index/external_index_test.cc
-    external_search_test.cc
+    ../vector_search/external_search_test.cc
     extensions_test.cc
     filtering_test.cc
-    group0_cmd_merge_test.cc
-    group0_test.cc
-    group0_voter_calculator_test.cc
+    ../raft/group0_cmd_merge_test.cc
+    ../raft/group0_test.cc
+    ../raft/group0_voter_calculator_test.cc
     hints_batchlog_flusher_test.cc
     ../index/index_with_paging_test.cc
     initial_cluster_config_test.cc

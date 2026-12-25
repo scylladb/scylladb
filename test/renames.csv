@@ -681,3 +681,8 @@ test/boost/index_with_paging_test.cc,test/index/index_with_paging_test.cc
 test/boost/paxos_state_test.cc,test/lwt/paxos_state_test.cc
 test/boost/secondary_index_test.cc,test/index/secondary_index_test.cc
 test/boost/view_build_test.cc,test/mv/view_build_test.cc
+test/boost/address_map_test.cc,test/raft/address_map_test.cc
+test/boost/external_search_test.cc,test/vector_search/external_search_test.cc
+test/boost/group0_cmd_merge_test.cc,test/raft/group0_cmd_merge_test.cc
+test/boost/group0_test.cc,test/raft/group0_test.cc
+test/boost/group0_voter_calculator_test.cc,test/raft/group0_voter_calculator_test.cc

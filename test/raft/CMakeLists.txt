@@ -50,3 +50,5 @@ add_scylla_test(randomized_nemesis_test
 add_scylla_test(replication_test
   KIND SEASTAR
   LIBRARIES test-raft)
+add_scylla_test(address_map_test
+  KIND SEASTAR)

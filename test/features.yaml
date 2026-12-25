@@ -37,8 +37,6 @@ topology:
   - topology/*
 
 raft:
-  - boost/address_map_test.cc
-  - boost/group0_*
   - raft/*
 
 strong_consistency:
@@ -67,7 +65,6 @@ index:
   - index/*
 
 vector_search:
-  - boost/external_search_test.cc
   - cql/cassandra_tests/functions/vector_*
   - cql/cassandra_tests/validation/entities/vectors_test.py
   - cql/cassandra_tests/validation/operations/cql_vector_test.py
