@@ -488,7 +488,9 @@ SEASTAR_TEST_CASE(test_service_level_tenant_uses_ack_and_mapreduce_connections) 
         auto create_and_check_service_level = [&] (const sstring& service_level, messaging_verb tenant_creating_verb) {
             cquery_nofail(env, fmt::format("CREATE SERVICE LEVEL {}", service_level));
             const auto tenant_statement_idx = with_scheduling_group(sl_controller.get_scheduling_group(service_level), [&] {
-                BOOST_REQUIRE_EQUAL(sl_controller.get_active_service_level().value_or(""), service_level);
+                const sstring* active_service_level = sl_controller.active_service_level_name();
+                BOOST_REQUIRE(active_service_level);
+                BOOST_REQUIRE_EQUAL(*active_service_level, service_level);
                 const auto creating_call_idx = messaging.get_rpc_client_idx(tenant_creating_verb);
                 const auto statement_idx = messaging.get_rpc_client_idx(messaging_verb::MUTATION);
                 for (size_t offset = 0; offset < verb_per_tenant_connection.size(); ++offset) {
