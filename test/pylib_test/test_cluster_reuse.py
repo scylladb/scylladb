@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""Tests for the tests of test/cluster that share a cluster: when it goes on to the next test, and when it stops.
+"""Tests for the tests that use manager and share a cluster: when it goes on to the next test, and when it stops.
 
 The test modules below run in one session against test/cluster's real fixtures and the cluster plugin, with stub
 clusters.  The clusters of a session are named cluster1, cluster2 and so on, in the order they are created.

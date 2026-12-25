@@ -146,9 +146,16 @@ Multiple paths and options can be combined freely.
 
 ### Selecting tests by feature
 
-Every test has the marker of one feature: `tablets`, `mv`, `auth` and so
-on. Use `--markers` to run a feature's tests from every directory, Python,
-C++ and CQL ones alike:
+A Python or CQL test file is in the directory of the feature that it is
+about, whatever servers it needs:
+
+    $ ./test.py --mode=dev test/tablets
+
+The C++ tests are not, nor are the tests in `test/cluster/dtest` and
+`test/cql/cassandra_tests`, which were ported from elsewhere and kept
+together. But every test has the marker of one feature: `tablets`, `mv`,
+`auth` and so on. Use `--markers` to run a feature's tests from every
+directory:
 
     $ ./test.py --mode=dev --markers tablets
 
@@ -158,12 +165,12 @@ It takes an expression, and can be combined with a path:
 
 `test/features.yaml` lists the features, and for each one the patterns of
 its test files. `test/pylib/feature_marks.py` marks the tests by it, so
-don't put a feature marker in a test file. The most specific pattern that
-matches a file wins, and each directory has a catch-all pattern, such as
-`cluster/*`, for the files that match no other. To give a new test file a
-feature other than its directory's, add its path to the feature's
-patterns, unless one there matches already. A new feature also needs a
-marker in `test/pytest.ini`. `test/pylib_test/test_feature_marks.py` checks
+don't put a feature marker in a test file. A new Python test file needs
+no change there: put it in the directory of its feature. The most
+specific pattern that matches a file wins, so a new C++ test file gets
+the feature of its directory's catch-all pattern, such as `boost/*`,
+unless you add its path to the patterns of another feature. A new feature
+also needs a marker in `test/pytest.ini`. `test/pylib_test/test_feature_marks.py` checks
 that each test file has one feature:
 
     $ ./test.py --mode=dev test/pylib_test/test_feature_marks.py
@@ -374,7 +381,9 @@ A fixture there must not be `autouse`, or it would apply to every test
 of `test.py`. A name must mean the same thing in all of them: if a test
 file needs something else, define it in the file. The `conftest.py` of a
 directory has what is true of the directory: its `pytestmark`, and the
-fixtures that make no sense elsewhere, as in `nodetool`.
+fixtures that make no sense elsewhere, as in `test/tools/nodetool`. The
+directories of the features have none, because their tests need different
+things.
 
 The fixtures do not start the server that they need: a test asks for it,
 see "Sharing servers" below. A test file does that in its `pytestmark`:
@@ -397,8 +406,7 @@ pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connecti
 
 A test of the REST API asks for `CqlpyNode` only, and one that uses
 `manager` for `EmptyCluster` or another `ClusterSpec` of
-`test/cluster/cluster_specs.py`. The `conftest.py` of `cqlpy` and
-`cluster` has these marks for the test files that are still there.
+`test/cluster/cluster_specs.py`.
 
 ## Sharing servers
 
@@ -576,7 +584,8 @@ but the same options, derive their `ClusterSpec` from the common one, as
 
 Define a `ClusterSpec` that tests of several files share, one with
 `scope = "session"`, in a `cluster_specs.py`: `test/cluster_specs.py` or
-the one of a directory, such as `test/cql/cluster_specs.py`. `test.py`
+the one next to the fixtures that go with it, such as
+`test/cql/cluster_specs.py`. `test.py`
 tells `ClusterSpec`s apart by class, so two equal classes in two test
 files would never share a cluster. A self-test checks this.
 
@@ -592,11 +601,10 @@ manager, an in-process Python object running on its own event
 loop; calls are bridged to that loop. This guarantees that the
 test framework is fully aware of all topology operations and can
 clean up resources, including added servers, when tests end.
-By default every test gets its own cluster without servers, created
-when the test starts and destroyed when it ends:
-`test/cluster/conftest.py` asks for `EmptyCluster` in its `pytestmark`.
-A test asks for another cluster with the `use_cluster` marker.
-`test/cluster/cluster_specs.py` has `ThreeNodes` and `ThreeRacks`:
+A test file that uses it asks for `EmptyCluster` with the `use_cluster`
+marker: every test then gets its own cluster without servers, created
+when the test starts and destroyed when it ends.
+`test/cluster/cluster_specs.py` also has `ThreeNodes` and `ThreeRacks`:
 
 ```python
 from test.cluster.cluster_specs import ThreeRacks, use_cluster
@@ -684,7 +692,7 @@ The `seastar_*` columns are the reactor's AIO counters (`scylla_reactor_aio_{rea
 `scylla_reactor_aio_bytes_{read,write}`), summed over every shard of every server still running at the end of the test.
 They count the IO Scylla submitted to its IO queue, which is what has to be measured here: tests run with
 `--kernel-page-cache 1 --unsafe-bypass-fsync 1`, so most of that IO never reaches a disk and does not show up in the
-kernel's own counters. Only tests using the `manager` fixture (`test/cluster`) have them; elsewhere they are NULL.
+kernel's own counters. Only tests using the `manager` fixture have them; elsewhere they are NULL.
 
 `test.py` itself reports nowhere: the summary stays in the database, which is part of the test artifacts a build keeps.
 CI collects the row from there, together with the test results it already publishes, and stores it with the identity of

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.dtest.dtest_config import DTestConfig
 from test.cluster.dtest.dtest_setup import DTestSetup
 from test.cluster.dtest.dtest_setup_overrides import DTestSetupOverrides
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 def pytest_addoption(parser: Parser) -> None:

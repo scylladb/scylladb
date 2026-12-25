@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""The ClusterSpecs of test/cluster, and what they do with a cluster around each test that uses it.
+"""The ClusterSpecs of the tests that use the manager fixture, and what they do with a cluster around each test that uses it.
 
 Before the test, the check of a cluster that served a test before and the driver connection; after it, the check of
 the server logs, the drain of what the test left running and the report of both.
@@ -34,9 +34,9 @@ logger = logging.getLogger(__name__)
 
 
 class EmptyCluster(ClusterSpec):
-    """No servers: what a test of test/cluster gets unless it asks for another cluster.
+    """No servers: the test adds them.
 
-    test/cluster's other ClusterSpecs derive from it for its steps around each test.
+    The other ClusterSpecs of the tests that use manager derive from it for its steps around each test.
     """
     # The tests stop and crash servers on purpose.
     fail_on_server_exit = False

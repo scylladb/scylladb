@@ -96,8 +96,8 @@ def cql(request, host):
 
 # A function-scoped fixture allows us to test after every test that the CQL
 # connection is still alive - and if not report the test which crashed Scylla
-# and stop running any more tests. The tests of test/cqlpy all use it: see
-# pytestmark in conftest.py.
+# and stop running any more tests. The tests that have the cql_api marker all use
+# it: see their pytestmark.
 @pytest.fixture(scope="function")
 def cql_test_connection(cql, request):
     scylla_log(cql, f'test/cqlpy: Starting {request.node.parent.name}::{request.node.name}', 'info')

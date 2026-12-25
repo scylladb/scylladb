@@ -28,13 +28,13 @@ CONFTEST = textwrap.dedent("""\
     import pytest
 
     from test.cluster import cluster_specs
-    from test.cluster.conftest import pytestmark
     from test.cluster.fixtures import manager, scylla_cluster_teardowns
     from test.pylib import cluster_boots, cluster_plugin, connect_options
     from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, coverage_env, pytest_addhooks, pytest_runtest_makereport
     from test.pylib_test._stub_cluster import StubCluster, record_event
 
-    # Gives the tests test/cluster's default cluster: the pytestmark of its conftest.py, imported above.
+    # The cluster of the tests that name no other.
+    pytestmark = cluster_specs.use_cluster(cluster_specs.EmptyCluster)
     pytest_plugins = ["test.pylib.conftest_marks"]
 
     cluster_plugin.ScyllaCluster = StubCluster

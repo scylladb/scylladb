@@ -17,7 +17,6 @@ import pytest
 from test import TOP_SRC_DIR
 from test.cluster_specs import OneNode, OwnNode, SharedNode
 from test.cqlpy import cluster_specs as cqlpy_specs
-from test.cqlpy import conftest as cqlpy_conftest
 from test.cqlpy import fixtures as cqlpy_fixtures
 from test.cql.test_ssl import TlsNode
 from test.pylib.cluster_spec import is_spec
@@ -102,9 +101,8 @@ def test_specs_shared_by_files_are_in_a_catalogue() -> None:
 
 
 def test_every_server_of_cqlpy_has_the_options_of_its_default_one() -> None:
-    """The ClusterSpecs that some tests of test/cqlpy ask for change how long the server lives, not its command line."""
+    """The ClusterSpecs that some tests of the cql_api marker ask for change how long the server lives, not its command line."""
 
-    assert cqlpy_conftest.pytestmark[0].args == (cqlpy_specs.CqlpyNode,)
     assert cqlpy_specs.CqlpyNode.cmdline_options
     for spec, scope in (cqlpy_specs.ClockNode, "session"), (cqlpy_specs.OwnNode, "function"), (TlsNode, "module"):
         assert (spec.cmdline_options, spec.scope) == (cqlpy_specs.CqlpyNode.cmdline_options, scope)

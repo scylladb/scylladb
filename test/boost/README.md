@@ -20,10 +20,10 @@ type should be reserved to *white box* tests - tests where it is necessary
 to inspect or control Scylla internals that do not have user-facing APIs
 such as CQL. In contrast, black-box tests - tests that **can** be written
 only using user-facing APIs, should be written in one of newer test frameworks
-that we offer - such as test/cqlpy or test/alternator (in Python, using
-the CQL or DynamoDB APIs respectively) or test/cql (using textual CQL
-commands), or - if more than one Scylla node is needed for a test - using
-the test/topology* framework.
+that we offer - in Python, using the CQL API (see test/cqlpy/README.md), the
+DynamoDB API (see test/alternator/README.md) or, if more than one Scylla node
+is needed for a test, the `manager` fixture (see docs/dev/testing.md), or in
+a `.cql` file with textual CQL commands.
 
 # Running tests
 

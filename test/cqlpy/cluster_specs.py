@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""The ClusterSpecs of test/cqlpy."""
+"""The ClusterSpecs of the tests that use the fixtures of test/cqlpy."""
 
 from test import cluster_specs
 from test.pylib.cluster_spec import use_cluster
@@ -14,7 +14,7 @@ __all__ = ["ClockNode", "CqlpyNode", "OwnNode", "use_cluster"]
 
 
 class CqlpyNode(cluster_specs.SharedNode):
-    """The server that a test of test/cqlpy gets unless it asks for another one."""
+    """The server that these tests share, unless they ask for another one."""
 
     cmdline_options = [
         "--rf-rack-valid-keyspaces=1",

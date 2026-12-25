@@ -254,7 +254,7 @@ def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFacto
 
 
 def test_cluster_without_the_steps_around_a_test_is_refused(tmp_path_factory: pytest.TempPathFactory) -> None:
-    """A test file outside test/cluster that doesn't ask for its cluster gets OneNode, which doesn't connect the driver or check the logs."""
+    """A test file that doesn't ask for its cluster gets OneNode, which doesn't connect the driver or check the logs."""
 
     run = run_with_cluster_fixtures(tmp_path_factory.mktemp("manager_wrong_spec"),
                                     test_mod="""\
@@ -279,7 +279,7 @@ def test_cleanups_run_after_the_cluster_is_recycled(run: HarnessRun) -> None:
 
 
 def test_server_that_exited_on_its_own_does_not_fail_its_test(run: HarnessRun) -> None:
-    """The tests of test/cluster stop and crash servers on purpose, so a server's exit status is not an error for them."""
+    """The tests that use manager stop and crash servers on purpose, so a server's exit status is not an error for them."""
 
     assert run.outcomes("test_server_exits") == ["PASSED"]
 

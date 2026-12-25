@@ -204,7 +204,7 @@ class ScyllaCluster:
 
     The cluster runs on its own thread (run_in_thread()) for as long as it
     serves its test or module, and the thread stops the servers when it ends;
-    recycle() then disposes of the cluster.  In test/cluster,
+    recycle() then disposes of the cluster.  With the manager fixture,
     drain_operations() waits for what a passed test left running and
     reports what it leaked.
 

@@ -2,25 +2,31 @@ Scylla in-source tests.
 
 For details on how to run the tests, see [docs/dev/testing.md](../docs/dev/testing.md)
 
-Shared C++ utils, libraries are in lib/, for Python - pylib/
+A Python or CQL test is in the directory of the feature that it is about, such
+as tablets/, mv/, auth/ or cql/. features.yaml lists the features. How a test
+gets its servers doesn't matter for its place: each test file says that itself,
+in its `pytestmark`. If a file fits an existing feature, add it there.
 
-alternator - Python tests which connect to a single server and use the DynamoDB API
-unit, boost, raft - unit tests in C++
-cqlpy - Python tests which connect to a single server and use CQL
-topology* - tests that set up clusters and add/remove nodes
-cql - approval tests that use CQL and pre-recorded output
-rest\_api - tests for Scylla REST API Port 9000
-scylla-gdb - tests for scylla-gdb.py helper script
-nodetool - tests for C++ implementation of nodetool
+Tests elsewhere:
 
-If you can use an existing folder, consider adding your test to it.
-New folders should be used for new large categories/subsystems, 
-or when the test environment is significantly different from some existing
-suite, e.g. you plan to start scylladb with different configuration,
-and you intend to add many tests and would like them to reuse an existing
-Scylla cluster (clusters can be reused for tests within the same folder).
+boost, unit, raft, ldap, vector\_search, perf, manual - tests in C++
+(raft and vector\_search are features too, so they have Python tests as well)
+cluster/dtest - tests ported from scylla-dtest, with their harness
+cql/cassandra\_tests - tests translated from Cassandra's unit tests
+scylla\_gdb - tests for the scylla-gdb.py helper script
+dist\_test - tests for the scripts in dist/
+pylib\_test - tests of the test framework itself
 
-To add a new folder, create a new directory, and then
-copy & edit its `suite.ini`.
+What tests share:
 
+lib - utils and libraries in C++
+pylib - the test framework and libraries in Python
+cqlpy - fixtures and utils for tests that send CQL to one server, and scripts
+that run these tests on old releases or on Cassandra
+alternator, rest\_api - the same for the DynamoDB API and for Scylla's REST API,
+next to their tests
+cluster - fixtures and utils for tests that set up clusters and add/remove nodes
+resource - data files
 
+renames.csv has the old and the new path of each file that moved to the
+directory of its feature.
