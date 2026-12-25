@@ -326,3 +326,27 @@ SEASTAR_TEST_CASE(test_filter_without_buckets) {
         }), malformed_sstable_exception, exception_predicate::message_contains("Filter has 5 hashes but no buckets"));
     });
 }
+
+// Reproduces SCYLLADB-7643: rewriting the Statistics of such an sstable read
+// the first offset of a histogram which has none, and crashed.
+SEASTAR_TEST_CASE(test_histogram_with_single_bucket) {
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_no_abort_on_malformed_sstable_error no_abort;
+        BOOST_REQUIRE_EXCEPTION(load_with_changed_component(env, "Statistics.db", [] (std::fstream& file) {
+            auto read_be32 = [&] (uint64_t pos) {
+                uint32_t value = 0;
+                file.seekg(pos).read(reinterpret_cast<char*>(&value), sizeof(value));
+                return net::ntoh(value);
+            };
+            // The number of sections, then the type and the offset of each. Stats starts with a histogram.
+            const auto sections = read_be32(0);
+            for (uint32_t i = 0; i < sections; ++i) {
+                if (read_be32(4 + i * 8) == uint32_t(metadata_type::Stats)) {
+                    write_be32(file, read_be32(8 + i * 8), 1);
+                    return;
+                }
+            }
+            BOOST_FAIL("no Stats section");
+        }), malformed_sstable_exception, exception_predicate::message_contains("Estimated histogram has a single bucket"));
+    });
+}

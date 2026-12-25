@@ -834,6 +834,11 @@ future<> parse(const schema& s, sstable_version_types v, random_access_reader& i
         co_await coroutine::return_exception(malformed_sstable_exception("Estimated histogram with zero size found. Can't continue!"));
     }
 
+    // N buckets have N - 1 offsets, and users of the histogram need at least one.
+    if (length == 1) {
+        throw_malformed_sstable_exception("Estimated histogram has a single bucket and no offsets");
+    }
+
     auto type_size = sizeof(uint64_t) * 2;
     if (length > in.size() / type_size) {
         throw_malformed_sstable_exception(format("Estimated histogram length {} exceeds component size {}", length, in.size()));
