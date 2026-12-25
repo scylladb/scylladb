@@ -2927,6 +2927,22 @@ def test_short_count(cql, test_keyspace):
         assert len(rs) == 1
         assert rs[0].count == 4
 
+# A page of the base table can end at a range tombstone, whose position is a prefix of a clustering key.
+# The paging state with this prefix must not be refused.
+def test_index_paging_continues_after_range_tombstone(cql, test_keyspace, scylla_only):
+    schema = 'p1 int, p2 int, c1 int, c2 int, PRIMARY KEY ((p1, p2), c1, c2)'
+    with new_test_table(cql, test_keyspace, schema, extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
+        cql.execute(f'CREATE INDEX ON {table}(p2)')
+        cql.execute(f'INSERT INTO {table} (p1, p2, c1, c2) VALUES (0, 0, 0, 0)')
+        cql.execute(f'DELETE FROM {table} WHERE p1 = 0 AND p2 = 0 AND c1 = 1')
+        cql.execute(f'INSERT INTO {table} (p1, p2, c1, c2) VALUES (0, 0, 2, 0)')
+        stmt = SimpleStatement(f'SELECT c1 FROM {table} WHERE p2 = 0')
+        with config_value_context(cql, 'query_tombstone_page_limit', '1'):
+            first_page = cql.execute(stmt)
+            assert list(first_page.current_rows) == [(0,)]
+            assert first_page.has_more_pages
+        assert list(cql.execute(stmt, paging_state=first_page.paging_state)) == [(2,)]
+
 # Reproducer for SCYLLADB-4057.
 # This reproducer covers two related paging bugs in indexed reads with a
 # clustering-key range tombstone. The first bug changes a reconstructed
