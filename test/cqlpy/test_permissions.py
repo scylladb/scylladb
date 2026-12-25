@@ -1076,6 +1076,36 @@ def test_prepared_statement_after_name_is_reused(cql, test_keyspace, scylla_only
         finally:
             cql.execute(f'DROP {object_type} IF EXISTS {object_name}')
 
+# Same, when the target did not exist at all: DROP ... IF EXISTS of a missing
+# object is allowed to anybody, which must not allow dropping an object created
+# with that name later. Reproduces SCYLLADB-7424 (index), SCYLLADB-7431 (view)
+# and SCYLLADB-7433 (function and aggregate).
+@pytest.mark.parametrize("kind", ["index", "view", "function", "function_with_args", "aggregate"])
+def test_prepared_drop_if_exists_before_create(cql, test_keyspace, scylla_only, kind):
+    name = f'{test_keyspace}.{unique_name()}'
+    with long_authorized_statements_cache(cql), new_user(cql) as user, \
+         new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v int') as table, \
+         new_function(cql, test_keyspace, lua_state_function()) as state_function:
+        create, target = {
+            'index': (f"CREATE INDEX {name.split('.')[1]} ON {table} (v)", f'INDEX {{}}{name}'),
+            'view': (f'CREATE MATERIALIZED VIEW {name} AS SELECT * FROM {table} '
+                     'WHERE p IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, p)', f'MATERIALIZED VIEW {{}}{name}'),
+            'function': (f'CREATE FUNCTION {name} {lua_plus_one()}', f'FUNCTION {{}}{name}'),
+            'function_with_args': (f'CREATE FUNCTION {name} {lua_plus_one()}', f'FUNCTION {{}}{name}(int)'),
+            'aggregate': (f'CREATE AGGREGATE {name}(int) SFUNC {state_function} STYPE int', f'AGGREGATE {{}}{name}'),
+        }[kind]
+        with new_session(cql, user) as user_session:
+            statement = user_session.prepare('DROP ' + target.format('IF EXISTS '))
+            user_session.execute(statement)
+            cql.execute(create)
+            try:
+                with pytest.raises(Unauthorized):
+                    user_session.execute(statement)
+                # Without IF EXISTS, this fails if the object is gone.
+                cql.execute('DROP ' + target.format(''))
+            finally:
+                cql.execute('DROP ' + target.format('IF EXISTS '))
+
 # TRUNCATE takes no group0 guard, so instead dropping its table must evict the
 # prepared statement. Reproduces SCYLLADB-7592.
 def test_prepared_truncate_after_table_is_recreated(cql, test_keyspace, scylla_only):
