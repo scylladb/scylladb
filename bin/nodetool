@@ -13,4 +13,4 @@ SCRIPT_PATH=$(dirname $(realpath "$0"))
 INSTALLED_SCYLLA_PATH="${SCRIPT_PATH}/scylla"
 
 # Allow plugging scylla path for local testing
-exec ${SCYLLA:-${INSTALLED_SCYLLA_PATH}} nodetool $@
+exec ${SCYLLA:-${INSTALLED_SCYLLA_PATH}} nodetool "$@"
