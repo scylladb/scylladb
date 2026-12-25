@@ -28,10 +28,23 @@
 #include "transport/messages/result_message.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
+#include "service/raft/group0_state_id_handler.hh"
 #include "service/storage_service.hh"
 #include <fmt/ranges.h>
 #include <seastar/core/metrics_api.hh>
 #include "replica/database.hh"
+#include "compaction/compaction_manager.hh"
+#include "gms/gossiper.hh"
+#include "service/topology_state_machine.hh"
+#include "tombstone_gc.hh"
+
+namespace service {
+struct group0_state_id_handler_test_access {
+    static void refresh(group0_state_id_handler& handler) {
+        handler.refresh();
+    }
+};
+} // namespace service
 
 static future<utils::chunked_vector<std::vector<managed_bytes_opt>>> fetch_rows(cql_test_env& e, std::string_view cql) {
     auto msg = co_await e.execute_cql(cql);
@@ -704,5 +717,40 @@ SEASTAR_TEST_CASE(test_request_completes_after_local_apply) {
 }
 
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
+
+// The state IDs come from other nodes: an invalid one must be skipped, not abort the node.
+// Reproduces SCYLLADB-7330.
+SEASTAR_TEST_CASE(test_group0_state_id_handler_ignores_invalid_state_id) {
+    return do_with_cql_env_thread([](cql_test_env& env) {
+        auto& gossiper = env.gossiper().local();
+        const auto host = gossiper.my_host_id();
+        service::topology_state_machine topo_sm;
+        topo_sm._topology.normal_nodes.emplace(raft::server_id{host.uuid()}, service::replica_state{});
+        service::group0_state_id_handler handler(topo_sm, env.local_db(), gossiper);
+        const auto& gc_state = env.local_db().get_compaction_manager().get_shared_tombstone_gc_state();
+
+        auto set_state_id = [&](sstring state_id) {
+            gossiper.add_local_application_state(gms::application_state::GROUP0_STATE_ID, gms::versioned_value(utils::chunked_string(state_id))).get();
+            const auto* stored = gossiper.get_application_state_ptr(host, gms::application_state::GROUP0_STATE_ID);
+            BOOST_REQUIRE(stored && stored->value().linearize() == state_id);
+        };
+
+        // A random (version 4) UUID, a null one, and not a UUID at all.
+        for (const sstring& state_id :
+                {sstring(fmt::to_string(utils::make_random_uuid())), sstring(fmt::to_string(utils::null_uuid())), sstring("not-a-uuid")}) {
+            set_state_id(state_id);
+            const auto before = gc_state.get_group0_gc_time();
+            service::group0_state_id_handler_test_access::refresh(handler);
+            BOOST_REQUIRE(gc_state.get_group0_gc_time() == before);
+        }
+
+        // The handler recovers once the state ID is valid.
+        const auto valid = utils::UUID_gen::get_time_UUID();
+        set_state_id(fmt::to_string(valid));
+        service::group0_state_id_handler_test_access::refresh(handler);
+        const auto expected = to_gc_clock(db_clock::time_point(utils::UUID_gen::unix_timestamp(valid))) - gc_clock::duration{1};
+        BOOST_REQUIRE(gc_state.get_group0_gc_time() == expected);
+    });
+}
 
 BOOST_AUTO_TEST_SUITE_END()

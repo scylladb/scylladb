@@ -46,6 +46,9 @@ class group0_state_id_handler {
 
     void refresh();
 
+    // Lets test/boost/group0_test.cc call refresh() without waiting for the timer.
+    friend struct group0_state_id_handler_test_access;
+
 public:
     group0_state_id_handler(topology_state_machine& topo_sm, replica::database& local_db, gms::gossiper& gossiper);
 

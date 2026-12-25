@@ -9,6 +9,7 @@
 #include "db/config.hh"
 #include "compaction/compaction_manager.hh"
 #include "gms/gossiper.hh"
+#include "marshal_exception.hh"
 #include "utils/log.hh"
 #include "raft/server.hh"
 #include "replica/database.hh"
@@ -44,6 +45,7 @@ void group0_state_id_handler::refresh() {
 
     std::vector<raft::server_id> group0_members_missing_endpoint;
     std::vector<raft::server_id> group0_members_missing_state_id;
+    std::vector<raft::server_id> group0_members_invalid_state_id;
 
     const auto& group0_members_state_ids = group0_members | std::ranges::views::transform([&](const auto& id) -> std::optional<utils::UUID> {
         const auto* state_id_ptr = _gossiper.get_application_state_ptr(locator::host_id{id.uuid()}, gms::application_state::GROUP0_STATE_ID);
@@ -52,7 +54,15 @@ void group0_state_id_handler::refresh() {
             return std::nullopt;
         }
 
-        return utils::UUID{state_id_ptr->value().linearize()};
+        // The value comes from a peer, and only a time UUID can be compared and converted to a timestamp.
+        try {
+            if (const auto state_id = utils::UUID{state_id_ptr->value().linearize()}; state_id.is_timestamp()) {
+                return state_id;
+            }
+        } catch (const marshal_exception&) {
+        }
+        group0_members_invalid_state_id.push_back(id);
+        return std::nullopt;
     }) | std::ranges::views::filter([](const auto& state_id) {
         return state_id.has_value();
     }) | std::ranges::views::transform([](const auto& state_id) {
@@ -66,6 +76,11 @@ void group0_state_id_handler::refresh() {
 
     if (!group0_members_missing_state_id.empty()) {
         slogger.info("Skipping due to missing state id of some endpoints: {}", fmt::join(group0_members_missing_state_id, ", "));
+        return;
+    }
+
+    if (!group0_members_invalid_state_id.empty()) {
+        slogger.warn("Skipping due to invalid state id of some endpoints: {}", fmt::join(group0_members_invalid_state_id, ", "));
         return;
     }
 
