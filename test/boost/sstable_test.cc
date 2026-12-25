@@ -206,6 +206,24 @@ SEASTAR_TEST_CASE(test_summary_with_invalid_sampling_level_is_rebuilt) {
     });
 }
 
+// Reproduces SCYLLADB-7646: an index lookup reserved memory for min_index_interval
+// entries, so reads of a table with a large, valid interval failed with bad_alloc.
+SEASTAR_TEST_CASE(test_index_lookup_with_large_min_index_interval) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = uncompressed_schema(std::numeric_limits<int32_t>::max());
+        utils::chunked_vector<mutation> muts;
+        for (auto name : {"a", "b", "c"}) {
+            mutation m(s, partition_key::from_exploded(*s, {to_bytes(name)}));
+            m.set_clustered_cell(clustering_key::make_empty(), to_bytes("col1"), data_value("v"), api::new_timestamp());
+            muts.push_back(std::move(m));
+        }
+        // Only the versions which have a Summary use the interval.
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable::version_types::me), muts, validate::no).get();
+        BOOST_REQUIRE_EQUAL(sst->get_summary().header.min_index_interval, uint32_t(std::numeric_limits<int32_t>::max()));
+        BOOST_REQUIRE_EQUAL(sstables::test(sst).read_indexes(env.make_reader_permit()).get().size(), muts.size());
+    });
+}
+
 static future<std::pair<sstable_ptr, sstable_ptr>> do_write_sst(test_env& env, schema_ptr schema, sstring load_dir, sstring write_dir, sstables::generation_type generation) {
     auto sst = co_await env.reusable_sst(std::move(schema), load_dir, generation);
     sstable_generation_generator gen;

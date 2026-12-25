@@ -127,7 +127,7 @@ public:
      * @param min_index_interval the min index interval (effective index interval at full sampling)
      * @return the number of partitions before the next index summary entry, inclusive on one end
      */
-    static int get_effective_index_interval_after_index(int index, int sampling_level, int min_index_interval) {
+    static int64_t get_effective_index_interval_after_index(int index, int sampling_level, int64_t min_index_interval) {
         SCYLLA_ASSERT(index >= -1);
         const std::vector<int>& original_indexes = get_original_indexes(sampling_level);
         if (index == -1) {

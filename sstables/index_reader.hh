@@ -114,7 +114,8 @@ public:
         _max_promoted_index_entry_plus_one = 0;
         _key_storage_size = 0;
         _parsed_entries.clear();
-        _parsed_entries.reserve(size);
+        // The size comes from min_index_interval, which can be far above the number of entries.
+        _parsed_entries.reserve(std::min<uint64_t>(size, 1024));
     }
 };
 
