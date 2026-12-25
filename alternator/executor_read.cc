@@ -834,21 +834,25 @@ static future<executor::request_return_type> do_query(service::storage_proxy& pr
     }
     auto paging_state = rs->get_metadata().paging_state();
     bool has_filter = filter;
+    // The filter is applied below, not by the pager, so the pager doesn't count the rows it reads.
+    const auto rows_read = rs->size();
     auto [items_descr, opt_items, size] = co_await describe_items(*selection, std::move(rs), std::move(attrs_to_get), std::move(filter));
     if (paging_state) {
         rjson::add(items_descr, "LastEvaluatedKey", encode_paging_state(*table_schema, *paging_state));
     }
+    auto per_table_stats = get_stats_from_schema(proxy, *table_schema);
     if (has_filter) {
-        stats.cql_stats.filtered_rows_read_total += p->stats().rows_read_total;
+        stats.cql_stats.filtered_rows_read_total += rows_read;
+        per_table_stats->cql_stats.filtered_rows_read_total += rows_read;
         // update our "filtered_row_matched_total" for all the rows matched, despited the filter
         stats.cql_stats.filtered_rows_matched_total += size;
+        per_table_stats->cql_stats.filtered_rows_matched_total += size;
     }
     if (opt_items) {
         // Note we only update the "returned items" statistics if opt_items is
         // set, meaning that we were asked to return items (Select != COUNT).
         stats.returned_items += size;
         stats.returned_items_histogram.add(size);
-        auto per_table_stats = get_stats_from_schema(proxy, *table_schema);
         per_table_stats->returned_items += size;
         per_table_stats->returned_items_histogram.add(size);
         if (opt_items->size() >= max_items_for_rapidjson_array) {

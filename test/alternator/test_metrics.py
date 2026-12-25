@@ -1436,6 +1436,60 @@ def test_returned_item_count_not_incremented_for_select_count(test_table_ss, met
     assert 'Items' not in result
     assert get_metric(metrics, 'scylla_alternator_table_returned_items', {'cf': test_table_ss.name}) == before
 
+# Test the filtered_rows_{read,matched,dropped}_total metrics: a Query or Scan
+# with a filter counts every row it read, the rows which passed the filter, and
+# the rows which did not. A request without a filter counts nothing.
+# Reproduces SCYLLADB-5325, where the read rows were not counted, so the
+# number of dropped rows was negative.
+# The per-table metrics are checked exactly, because nothing else uses this
+# test's table. The global ones can also be increased by unrelated requests,
+# so for them we can only check a minimal increase.
+@pytest.mark.parametrize("op", ["query", "scan"])
+def test_filtered_rows(dynamodb, metrics, op):
+    with new_test_table(dynamodb,
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}, {'AttributeName': 'c', 'KeyType': 'RANGE'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}, {'AttributeName': 'c', 'AttributeType': 'N'}]) as table:
+        p = random_string()
+        with table.batch_writer() as batch:
+            for i in range(5):
+                batch.put_item(Item={'p': p, 'c': i, 'x': i})
+        names = ['read', 'matched', 'dropped']
+        def get_filtered_rows():
+            the_metrics = get_metrics(metrics)
+            return ([get_metric(metrics, f'scylla_alternator_filtered_rows_{n}_total', None, the_metrics) for n in names],
+                    [get_metric(metrics, f'scylla_alternator_table_filtered_rows_{n}_total', {'cf': table.name}, the_metrics) for n in names])
+        def request(**kwargs):
+            values = kwargs.pop('ExpressionAttributeValues', {})
+            if op == 'query':
+                kwargs['KeyConditionExpression'] = 'p = :p'
+                values = {**values, ':p': p}
+            if values:
+                kwargs['ExpressionAttributeValues'] = values
+            # A page may end early, so read all of them
+            count = scanned = 0
+            while True:
+                response = getattr(table, op)(ConsistentRead=True, **kwargs)
+                count += response['Count']
+                scanned += response['ScannedCount']
+                if 'LastEvaluatedKey' not in response:
+                    return count, scanned
+                kwargs['ExclusiveStartKey'] = response['LastEvaluatedKey']
+        # Of the 5 rows read, 2 match the filter and 3 are dropped. Counting
+        # them does not depend on returning the items or on paging.
+        for args in [{}, {'Select': 'COUNT'}, {'Limit': 2}]:
+            global_before, table_before = get_filtered_rows()
+            assert request(FilterExpression='x < :two', ExpressionAttributeValues={':two': 2}, **args) == (2, 5)
+            global_after, table_after = get_filtered_rows()
+            global_increase = dict(zip(names, [a - b for a, b in zip(global_after, global_before)]))
+            table_increase = dict(zip(names, [a - b for a, b in zip(table_after, table_before)]))
+            assert global_increase['read'] >= 5 and global_increase['matched'] >= 2 and global_increase['dropped'] >= 3, global_increase
+            assert table_increase == {'read': 5, 'matched': 2, 'dropped': 3}
+        # Without a filter, nothing is counted
+        _, table_before = get_filtered_rows()
+        assert request() == (5, 5)
+        _, table_after = get_filtered_rows()
+        assert table_after == table_before
+
 # Test that HTTP 400 errors increment scylla_alternator_user_errors, but
 # that ConditionalCheckFailedException (which DynamoDB excludes from its
 # UserErrors metric) does not.
