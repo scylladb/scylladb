@@ -2287,3 +2287,36 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_delete_gsi_during_describe_table(manager: ScyllaClusterManager):
+    """Deleting an index while DescribeTable waits for the status of another must not crash the node. Reproduces SCYLLADB-7445."""
+    server = await manager.server_add(config=alternator_config)
+    alternator = get_alternator(server.ip_addr)
+    table = alternator.create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+        GlobalSecondaryIndexes=[{
+            'IndexName': f'index_{i}',
+            'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            'Projection': {'ProjectionType': 'ALL'}} for i in 'abc'])
+    client = table.meta.client
+
+    async with inject_error(manager.api, server.ip_addr, 'replica_query_wait', parameters={'table': 'view_build_status_v2'}):
+        describe = asyncio.create_task(asyncio.to_thread(client.describe_table, TableName=table.name))
+        await manager.api.wait_for_injection_enter(server.ip_addr, 'replica_query_wait')
+        # The deletion takes effect before UpdateTable returns, which needs the blocked reads.
+        update = asyncio.create_task(asyncio.to_thread(client.update_table, TableName=table.name,
+            GlobalSecondaryIndexUpdates=[{'Delete': {'IndexName': 'index_a'}}]))
+        # system_schema changes before the table's list of views does, so wait for the view itself to go.
+        async def index_deleted():
+            try:
+                await manager.get_cql().run_async(f'SELECT * FROM "alternator_{table.name}"."{table.name}:index_a" LIMIT 1')
+            except InvalidRequest:
+                return True
+        await wait_for(index_deleted, time.time() + 60)
+
+    await update
+    assert (await describe)['Table']['TableName'] == table.name
+    table.delete()

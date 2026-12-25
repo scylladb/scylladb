@@ -685,10 +685,12 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
         std::unordered_map<std::string,std::string> key_attribute_types;
         // Add base table's KeySchema and collect types for AttributeDefinitions:
         describe_key_schema(table_description, *schema, &key_attribute_types, tags_ptr);
-        if (!t.views().empty()) {
+        // A copy, as an index can be added or deleted while is_view_built() waits.
+        const std::vector<view_ptr> views = t.views();
+        if (!views.empty()) {
             rjson::value gsi_array = rjson::empty_array();
             rjson::value lsi_array = rjson::empty_array();
-            for (const view_ptr& vptr : t.views()) {
+            for (const view_ptr& vptr : views) {
                 rjson::value view_entry = rjson::empty_object();
                 const sstring& cf_name = vptr->cf_name();
                 size_t delim_it = cf_name.find(':');
