@@ -12,6 +12,7 @@ import glob
 import os
 import itertools
 import logging
+import stat
 import subprocess
 import json
 import uuid
@@ -305,6 +306,37 @@ async def test_reboot(manager, key_provider):
                       options=options,
                       num_servers=num_servers,
                       restart=restart)
+
+async def test_local_key_file_is_private(manager: ScyllaClusterManager, workdir):
+    """A key file which the node creates or replaces must be accessible only to its owner. Reproduces SCYLLADB-7387."""
+    await manager.server_add()
+    cql = manager.get_cql()
+    path = os.path.join(workdir, "key_file")
+
+    def mode():
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    async with await create_ks(manager) as ks:
+        async def create_table(strength):
+            await cql.run_async(f"""CREATE TABLE {ks}.t{strength} (pk int PRIMARY KEY) WITH scylla_encryption_options = {{
+                'key_provider': 'LocalFileSystemKeyProviderFactory',
+                'cipher_algorithm': 'AES/CBC/PKCS5Padding',
+                'secret_key_strength': {strength},
+                'secret_key_file': '{path}'}}""")
+
+        await create_table(128)
+        assert mode() == 0o600
+
+        # Adding a key replaces the file. A temporary file left by a crash must not be reused.
+        os.chmod(path, 0o644)
+        with open(f"{path}.tmp", "w", encoding="utf-8") as f:
+            f.write("x" * 10000)
+        os.chmod(f"{path}.tmp", 0o644)
+        await create_table(256)
+        assert mode() == 0o600
+        with open(path, encoding="utf-8") as f:
+            assert [line.split(":")[:2] for line in f] == [["AES/CBC/PKCS5Padding", "128"], ["AES/CBC/PKCS5Padding", "256"]]
+
 
 def get_sstables(node_workdir, ks:str, table:str, sst_type = None):
     """Glob sstable files (of type) of live sstables at node_workdir"""

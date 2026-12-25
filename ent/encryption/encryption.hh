@@ -11,6 +11,7 @@
 
 #include <map>
 
+#include <seastar/core/file-types.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/shared_ptr.hh>
@@ -64,8 +65,8 @@ bytes calculate_sha256(bytes_view);
 bytes hmac_sha256(bytes_view msg, bytes_view key);
 
 future<temporary_buffer<char>> read_text_file_fully(const std::string&);
-future<> write_text_file_fully(const std::string&, temporary_buffer<char>);
-future<> write_text_file_fully(const std::string&, const std::string&);
+future<> write_text_file_fully(const std::string&, temporary_buffer<char>, file_permissions = file_permissions::default_file_permissions);
+future<> write_text_file_fully(const std::string&, const std::string&, file_permissions = file_permissions::default_file_permissions);
 
 std::optional<std::chrono::milliseconds> parse_expiry(std::optional<std::string>);
 

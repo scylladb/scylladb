@@ -245,8 +245,13 @@ future<key_ptr> local_file_provider::write_key_file(key_info info) {
         if (!_must_exist) {
             f = seastar::recursive_touch_directory((bfs::path(tmpnam).remove_filename()).string());
         }
-        return f.then([this, tmpnam, s] {
-            return write_text_file_fully(tmpnam, s).then([this, tmpnam] {
+        return f.then([tmpnam] {
+            return file_exists(tmpnam);
+        }).then([tmpnam](bool exists) {
+            // A file left by a crash would keep its own permissions.
+            return exists ? remove_file(tmpnam) : make_ready_future<>();
+        }).then([this, tmpnam, s] {
+            return write_text_file_fully(tmpnam, s, file_permissions::user_read | file_permissions::user_write).then([this, tmpnam] {
                 return rename_file(tmpnam, _path);
             });
         }).then([this, k, info] {

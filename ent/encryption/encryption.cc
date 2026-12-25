@@ -182,8 +182,10 @@ future<temporary_buffer<char>> read_text_file_fully(const std::string& filename)
     });
 }
 
-future<> write_text_file_fully(const std::string& filename, temporary_buffer<char> buf) {
-    return open_file_dma(filename, open_flags::wo|open_flags::create).then([buf = std::move(buf)](file f) mutable {
+future<> write_text_file_fully(const std::string& filename, temporary_buffer<char> buf, file_permissions permissions) {
+    file_open_options options;
+    options.create_permissions = permissions;
+    return open_file_dma(filename, open_flags::wo|open_flags::create, options).then([buf = std::move(buf)](file f) mutable {
       return make_file_output_stream(f).then([buf = std::move(buf)] (output_stream<char> out) mutable {
         return do_with(std::move(out), [buf = std::move(buf)](output_stream<char>& out) mutable {
             auto p = buf.get();
@@ -196,8 +198,8 @@ future<> write_text_file_fully(const std::string& filename, temporary_buffer<cha
     });
 }
 
-future<> write_text_file_fully(const std::string& filename, const std::string& s) {
-    return write_text_file_fully(filename, temporary_buffer<char>(s.data(), s.size()));
+future<> write_text_file_fully(const std::string& filename, const std::string& s, file_permissions permissions) {
+    return write_text_file_fully(filename, temporary_buffer<char>(s.data(), s.size()), permissions);
 }
 
 std::optional<std::chrono::milliseconds> parse_expiry(std::optional<std::string> in) {
