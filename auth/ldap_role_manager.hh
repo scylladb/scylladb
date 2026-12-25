@@ -96,7 +96,7 @@ class ldap_role_manager : public role_manager {
 
     future<bool> exists(std::string_view) override;
 
-    future<bool> exists_or_auto_create(std::string_view) override;
+    future<bool> auto_create(std::string_view) override;
 
     future<bool> is_superuser(std::string_view) override;
 

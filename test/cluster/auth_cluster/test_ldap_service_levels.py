@@ -217,3 +217,37 @@ async def test_ldap_auto_creation_only_at_login(manager: ScyllaClusterManager):
     finally:
         for cluster in clusters:
             safe_driver_shutdown(cluster)
+
+
+async def test_ldap_auto_creation_runs_on_shard_0(manager: ScyllaClusterManager):
+    """A first login on any shard creates the role with the role manager of
+    shard 0, where group0 operations run. Shard 0 must not use the state of
+    the shard which serves the login: a debug build aborts if it does.
+    Reproduces SCYLLADB-7461."""
+    server, cql = await start_server(manager, {
+        "authenticator": "com.scylladb.auth.SaslauthdAuthenticator",
+        "saslauthd_socket_path": os.environ.get("SASLAUTHD_MUX_PATH", ""),
+    })
+    log = await manager.server_open_log(server.server_id)
+
+    idle_connections = []
+    try:
+        for _ in range(10):
+            # The driver's first connection is the control connection, so its login creates the role.
+            cluster, _ = await asyncio.to_thread(connect_as, manager, server, "jdoe", "pa55w0rd")
+            shard = cluster.control_connection._connection.features.shard_id
+            safe_driver_shutdown(cluster)
+            await cql.run_async("DROP ROLE jdoe")
+            if shard != 0:
+                break
+            # The server gives a new connection to the shard with the fewest, so this shifts the next login.
+            _, writer = await asyncio.open_connection(server.ip_addr, manager.port)
+            idle_connections.append(writer)
+        else:
+            pytest.fail("all logins were served by shard 0")
+    finally:
+        for writer in idle_connections:
+            writer.close()
+
+    assert await log.grep(r"\[shard 0:.*Auto-creating user jdoe")
+    assert not await log.grep(r"\[shard [1-9]\d*:.*Auto-creating user jdoe")

@@ -9,6 +9,7 @@
  */
 
 #include "client_state.hh"
+#include <utility>
 #include "auth/authenticator.hh"
 #include "auth/common.hh"
 #include "auth/resource.hh"
@@ -37,7 +38,13 @@ future<> service::client_state::check_user_can_login() {
 
     auto& role_manager = _auth_service->underlying_role_manager();
 
-    const bool exists = co_await role_manager.exists_or_auto_create(*_user->name);
+    bool exists = co_await role_manager.exists(*_user->name);
+    if (!exists) {
+        // A role manager uses services of its own shard, so shard 0 has to use its own one.
+        exists = co_await _auth_service->container().invoke_on(0, [&name = std::as_const(*_user->name)](auth::service& s) {
+            return s.underlying_role_manager().auto_create(name);
+        });
+    }
 
     if (!exists) {
         throw exceptions::authentication_exception(
