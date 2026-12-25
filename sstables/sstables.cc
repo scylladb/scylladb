@@ -2245,6 +2245,10 @@ future<> sstable::read_filter(sstable_open_config cfg) {
     return seastar::async([this] () mutable {
         sstables::filter filter;
         read_simple_and_verify_digest<component_type::Filter>(filter).get();
+        // Looking up a key calculates its hashes modulo the number of buckets.
+        if (filter.hashes && filter.buckets.elements.empty()) {
+            throw_malformed_sstable_exception(format("Filter has {} hashes but no buckets", filter.hashes), filename(component_type::Filter));
+        }
         auto nr_bits = filter.buckets.elements.size() * std::numeric_limits<typename decltype(filter.buckets.elements)::value_type>::digits;
         large_bitset bs(nr_bits, std::move(filter.buckets.elements));
         _components->filter = utils::filter::create_filter(filter.hashes, std::move(bs), get_filter_format(_version));

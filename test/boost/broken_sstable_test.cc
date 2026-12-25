@@ -293,3 +293,36 @@ SEASTAR_TEST_CASE(test_toc_without_required_component) {
         }
     });
 }
+
+// Copies the uncompressed test sstable, which has no Scylla component and so no
+// digests, applies the change to the copy of one component, and loads the copy.
+static void load_with_changed_component(test_env& env, sstring component, std::function<void(std::fstream&)> change) {
+    const auto dir = env.tempdir().path();
+    for (const auto& entry : fs::directory_iterator(fs::path(uncompressed_dir()))) {
+        if (entry.path().filename().native().starts_with("la-1-big-")) {
+            fs::copy_file(entry.path(), dir / entry.path().filename());
+        }
+    }
+    std::fstream file(dir / fmt::format("la-1-big-{}", component), std::ios::in | std::ios::out | std::ios::binary);
+    change(file);
+    file.close();
+    BOOST_REQUIRE(file.good());
+    env.reusable_sst(uncompressed_schema(), dir.native(), 1, la).get();
+}
+
+static void write_be32(std::fstream& file, uint64_t pos, uint32_t value) {
+    value = net::hton(value);
+    file.seekp(pos).write(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// Reproduces SCYLLADB-7640: a lookup in such a filter divided by zero.
+SEASTAR_TEST_CASE(test_filter_without_buckets) {
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_no_abort_on_malformed_sstable_error no_abort;
+        BOOST_REQUIRE_EXCEPTION(load_with_changed_component(env, "Filter.db", [] (std::fstream& file) {
+            // The number of hashes is followed by the number of buckets.
+            write_be32(file, 0, 5);
+            write_be32(file, 4, 0);
+        }), malformed_sstable_exception, exception_predicate::message_contains("Filter has 5 hashes but no buckets"));
+    });
+}
