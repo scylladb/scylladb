@@ -2941,6 +2941,11 @@ future<executor::request_return_type> executor::get_item(client_state& client_st
     if (qr.query_result->row_count().value_or(0) > 0) {
         per_table_stats->operation_sizes.get_item_op_size_kb.add(bytes_to_kb_ceil(add_capacity._total_bytes));
     }
+    // The stored size is known already, so small items don't pay for is_big().
+    // The limit is low because a vector is several times larger as JSON.
+    if (add_capacity._total_bytes > 10'000 && is_big(res)) {
+        co_return make_streamed(std::move(res));
+    }
     co_return rjson::print(std::move(res));
 }
 

@@ -453,3 +453,8 @@ def test_set_compression_options(dynamodb, test_table_s, scylla_only, encoding):
                     response = test_table_s.query(KeyConditionExpression='p = :p', ExpressionAttributeValues={':p': p}, ConsistentRead=True)
                     assert response['Items'] == [{'p': p, 'x': 'ABC' * 50000}]
                     assert response.get('WasCompressed') == compressed
+
+            # The same for a large GetItem response.
+            compressible_data = 'ABC' * 50000
+            check_response_with_threshold(gzip_level=0, threshold=1, should_be_compressed=None)
+            check_response_with_threshold(gzip_level=1, threshold=1, should_be_compressed=encoding)

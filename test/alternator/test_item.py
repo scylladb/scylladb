@@ -4,11 +4,13 @@
 
 # Tests for the CRUD item operations: PutItem, GetItem, UpdateItem, DeleteItem
 
+import json
 import pytest
+import requests
 from concurrent.futures import ThreadPoolExecutor
 from botocore.exceptions import ClientError
 from decimal import Decimal
-from test.alternator.util import random_string, random_bytes
+from test.alternator.util import random_string, random_bytes, manual_request, get_signed_request
 
 # Basic test for creating a new item with a random name, and reading it back
 # with strong consistency.
@@ -941,3 +943,35 @@ def test_attribute_allowed_chars(test_table_s):
         test_table_s.update_item(Key={'p': p},
             AttributeUpdates={chars: {'Value': chars, 'Action': 'PUT'}})
         assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'][chars] == chars
+
+# A large GetItem response, and only a large one, must be streamed, because printing
+# it into one string can stall the reactor (SCYLLADB-5992).
+@pytest.mark.parametrize("large", [False, True])
+def test_get_item_large_response_is_streamed(scylla_only, dynamodb, test_table_s, large):
+    p = random_string()
+    item = {'p': p, 'm': {f'k{i}': ['x' * 100, i] for i in range(2000 if large else 2)}}
+    test_table_s.put_item(Item=item)
+    chunked = []
+    def record(response_dict, **kwargs):
+        chunked.append(response_dict['headers'].get('Transfer-Encoding') == 'chunked')
+    events = dynamodb.meta.client.meta.events
+    events.register('before-parse.dynamodb.GetItem', record)
+    try:
+        assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == item
+        # The size of the response counts, not the size of the item.
+        assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True, ProjectionExpression='p')['Item'] == {'p': p}
+    finally:
+        events.unregister('before-parse.dynamodb.GetItem', record)
+    assert chunked == [large, False]
+
+# A vector takes 4 bytes per element in the table, but many more in the response.
+def test_get_item_large_vector_response_is_streamed(scylla_only, test_table_s):
+    p = random_string()
+    manual_request(test_table_s, 'PutItem', json.dumps({
+        'TableName': test_table_s.name,
+        'Item': {'p': {'S': p}, 'v': {'FLOAT32VECTOR': [1/3] * 12000}}}))
+    req = get_signed_request(test_table_s, 'GetItem', json.dumps({
+        'TableName': test_table_s.name, 'Key': {'p': {'S': p}}, 'ConsistentRead': True}))
+    res = requests.post(req.url, headers=req.headers, data=req.body, verify=False, cert=req.cert)
+    assert res.headers.get('Transfer-Encoding') == 'chunked'
+    assert res.json()['Item']['v']['FLOAT32VECTOR'] == pytest.approx([1/3] * 12000)
