@@ -48,6 +48,10 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> HarnessRun:
 
             scylla_cluster_teardowns.append(lambda: record_event("first cleanup"))
             scylla_cluster_teardowns.append(lambda: record_event("second cleanup"))
+
+        async def test_server_exits(manager):
+            await manager.servers_add(1)
+            manager.servers[1].cmd.returncode = 1
         """)
 
 
@@ -187,8 +191,23 @@ def test_failing_driver_close_does_not_skip_the_drain(run: HarnessRun) -> None:
     assert "RuntimeError: deliberate close failure" in run.output
 
 
+def test_driver_connects_as_the_default_superuser(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The driver logs in as cassandra unless the command line names another user, whatever the test's directory."""
+
+    run = run_with_cluster_fixtures(tmp_path_factory.mktemp("manager_auth"),
+                                    test_mod="""\
+        from test.cluster.cluster_specs import ThreeNodes, use_cluster
+
+        @use_cluster(ThreeNodes)
+        async def test_nodes(manager):
+            pass
+        """)
+
+    assert "cluster1 driver_connect(port=9042, ssl=False, auth=cassandra)" in run.events("test_nodes")
+
+
 def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFactory) -> None:
-    """The prepare_3_* markers add servers before the driver connects, with the connection options from the command line.
+    """ThreeRacks and ThreeNodes add servers before the driver connects, with the connection options from the command line.
 
     check_nodes_for_errors widens the log check and --gather-metrics asks for the IO totals.
     """
@@ -202,12 +221,14 @@ def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFacto
         test_mod="""\
             import pytest
 
-            @pytest.mark.prepare_3_racks_cluster
+            from test.cluster.cluster_specs import ThreeNodes, ThreeRacks, use_cluster
+
+            @use_cluster(ThreeRacks)
             @pytest.mark.check_nodes_for_errors
             async def test_racks(manager):
                 pass
 
-            @pytest.mark.prepare_3_nodes_cluster
+            @use_cluster(ThreeNodes)
             async def test_nodes(manager):
                 pass
             """)
@@ -232,12 +253,72 @@ def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFacto
     ]
 
 
+def test_cluster_without_the_steps_around_a_test_is_refused(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A test file that doesn't ask for its cluster gets OneNode, which doesn't connect the driver or check the logs."""
+
+    run = run_with_cluster_fixtures(tmp_path_factory.mktemp("manager_wrong_spec"),
+                                    test_mod="""\
+        from test.cluster_specs import OneNode, use_cluster
+
+        @use_cluster(OneNode)
+        async def test_nodes(manager):
+            pass
+        """)
+
+    assert run.outcomes("test_nodes") == ["ERROR"]
+    assert "set e.g. pytestmark = use_cluster(EmptyCluster) in the test file" in run.output
+    assert not [event for event in run.all_events if "created" in event]
+
+
 def test_cleanups_run_after_the_cluster_is_recycled(run: HarnessRun) -> None:
     """The cleanups a test leaves in scylla_cluster_teardowns run once its cluster is recycled, the last one first."""
 
     assert run.outcomes("test_cleanups") == ["PASSED"]
     assert run.events("test_cleanups")[-4:] == ["cluster7 recycled", "second cleanup", "first cleanup",
                                                 "seastar_io: None"]
+
+
+def test_server_that_exited_on_its_own_does_not_fail_its_test(run: HarnessRun) -> None:
+    """The tests that use manager stop and crash servers on purpose, so a server's exit status is not an error for them."""
+
+    assert run.outcomes("test_server_exits") == ["PASSED"]
+
+
+def test_module_fixture_outlives_the_clusters_of_its_tests(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A fixture of the module is set up once, though each test of the module gets a cluster of its own.
+
+    The last cluster stops after the module's fixtures are torn down.
+    """
+
+    run = run_with_cluster_fixtures(
+        tmp_path_factory.mktemp("module_fixture"),
+        test_mod="""\
+            import pytest
+
+            from test.pylib_test._stub_cluster import record_event
+
+            @pytest.fixture(scope="module", autouse=True)
+            def module_fixture():
+                record_event("module fixture set up")
+                yield
+                record_event("module fixture torn down")
+
+            async def test_1(manager):
+                pass
+
+            async def test_2(manager):
+                pass
+            """)
+
+    assert run.outcomes("test_1") == run.outcomes("test_2") == ["PASSED"]
+    assert [event for event in run.all_events if "module fixture" in event or "created" in event or "recycled" in event] == [
+        "module fixture set up",
+        "cluster1 created for test_mod::test_1",
+        "cluster1 recycled",
+        "cluster2 created for test_mod::test_2",
+        "module fixture torn down",
+        "cluster2 recycled",
+    ]
 
 
 def test_harness_ignores_the_pytest_settings_of_its_environment(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:

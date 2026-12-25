@@ -22,6 +22,7 @@ from collections import ChainMap, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from functools import reduce, wraps
 from time import time
 from typing import Any, Concatenate, NamedTuple, cast, overload
@@ -72,6 +73,15 @@ class ReplaceConfig(NamedTuple):
     use_host_id: bool
     ignore_dead_nodes: list[IPAddress | HostID] = []
     wait_dead: bool = True
+
+
+@dataclass
+class ServedTest:
+    """A test in the history of a cluster that serves several."""
+
+    name: str
+    log_savepoints: dict[ServerNum, int]  # where the test's part of each server's log starts
+    outcome: str = "running"
 
 
 class Servers(ChainMap[ServerNum, ScyllaServer]):
@@ -194,7 +204,7 @@ class ScyllaCluster:
 
     The cluster runs on its own thread (run_in_thread()) for as long as it
     serves its test or module, and the thread stops the servers when it ends;
-    recycle() then disposes of the cluster.  In test/cluster,
+    recycle() then disposes of the cluster.  With the manager fixture,
     drain_operations() waits for what a passed test left running and
     reports what it leaked.
 
@@ -244,6 +254,8 @@ class ScyllaCluster:
         self.servers = Servers(self.running, self.stopped)
         self.removed: set[ServerNum] = set()                    # removed servers (might be running)
         self.starting: dict[ServerNum, ScyllaServer] = {}       # servers starting right now, not yet running (and not included in "servers").
+        # How many times a server was started, restarts included.
+        self.server_starts = 0
         # The first IP assigned to a server added to the cluster.
         self.initial_seed: IPAddress | None = None
         # cluster is started (but it might not have running servers);
@@ -272,6 +284,11 @@ class ScyllaCluster:
         # drain_operations() drains it after a passed test, and whatever is
         # left over is the leak it reports.
         self.tasks_history: dict[asyncio.Task, str] = {}
+
+        # The tests served so far, oldest first, when the cluster serves
+        # several, as the ClusterSpec that hands it from test to test records
+        # them.  Empty for a cluster that serves one test or a whole module.
+        self.history: list[ServedTest] = []
 
         self.logger.info("Created new cluster %s", self.name)
 
@@ -475,7 +492,7 @@ class ScyllaCluster:
             # the same option, the higher priority one wins):
             # 1. the defaults
             # 2. version-specific options
-            # 3. cluster-wide options (the suite's "extra_scylla_config_options")
+            # 3. cluster-wide options (the ClusterSpec's config_options)
             # 4. options from the test (when servers are added during a test)
             config_options = make_scylla_conf(
                 mode=self.mode,
@@ -486,7 +503,7 @@ class ScyllaCluster:
             ) | version.config | self.config_options | extra_config
 
             # make_scylla_conf() names no snitch of its own, so a snitch here
-            # is one the version, the suite or the test asked for.
+            # is one the version, the ClusterSpec or the test asked for.
             if property_file and "endpoint_snitch" not in config_options:
                 config_options["endpoint_snitch"] = "GossipingPropertyFileSnitch"
 
@@ -506,6 +523,7 @@ class ScyllaCluster:
             await server.install()
             if start:
                 self.logger.info("starting server at host %s in %s...", server.ip_addr, server.workdir.name)
+                self.server_starts += 1
                 try:
                     await server.start(self.api, expected_error, expected_server_up_state)
                 except:
@@ -559,9 +577,24 @@ class ScyllaCluster:
         return next(server.ip_addr for server in self.running.values())
 
     def take_log_savepoint(self) -> None:
-        """Save the log size on all running servers"""
+        """Save the log size of every server that has a log"""
+
+        for server in self.servers.values():
+            if server.log_file is not None:
+                server.take_log_savepoint()
+
+    @cluster_op
+    async def log_savepoints(self) -> dict[ServerNum, int]:
+        """The log size each server had at the last take_log_savepoint(); 0 where none was taken."""
+
+        return {server_id: server.log_savepoint for server_id, server in self.servers.items()}
+
+    @cluster_op
+    async def write_log_marker(self, marker: str) -> None:
+        """Write the marker to the log of every running server."""
+
         for server in self.running.values():
-            server.take_log_savepoint()
+            server.write_log_marker(marker)
 
     def __str__(self):
         # list(): the cluster's thread can change the dicts while another thread formats the cluster.
@@ -620,8 +653,10 @@ class ScyllaCluster:
     async def seastar_io(self) -> dict[str, int]:
         """Sum the reactor IO counters of every running server, across shards.
 
-        The cluster is created per test, so the counters start at zero with it
-        and their current value is this test's total -- no baseline needed.
+        The counters start at zero with the cluster, so for the only test of
+        a cluster, or the first of several, their current value is the test's
+        total -- no baseline needed.  For a later test, the caller subtracts
+        the totals at the test's start.
 
         Best effort, erring towards an undercount rather than charging a test
         for IO it did not do: a server the test stopped takes its counters
@@ -753,6 +788,7 @@ class ScyllaCluster:
 
         if auth_provider is not None:
             server.auth_provider = instance_auth_provider(auth_provider)
+        self.server_starts += 1
         await server.start(
             api=self.api,
             expected_error=expected_error,
@@ -1190,26 +1226,36 @@ class ScyllaCluster:
             self.ccluster.control_connection.refresh_node_list_and_token_map()
 
     async def check_all_errors(self, all_errors: bool = False) -> dict[ServerInfo, dict[str, list[str] | str]]:
+        """Find the errors in the server logs and the servers' core files.
+
+        A log is searched from its server's log savepoint, that is from its
+        beginning unless a savepoint was taken.
+        """
         errors = defaultdict(dict)
+        savepoints = await self.log_savepoints()
+
         # find errors in logs
         for server in await self.all_servers():
             log_file = await self.server_open_log(server_id=server.server_id)
+            from_mark = savepoints.get(server.server_id, 0)
+
             # check if we should ignore cores on this server
             ignore_cores = []
             if self.ignore_cores_log_patterns:
-                if matches := await log_file.grep("|".join(f"({p})" for p in set(self.ignore_cores_log_patterns))):
+                if matches := await log_file.grep("|".join(f"({p})" for p in set(self.ignore_cores_log_patterns)),
+                                                  from_mark=from_mark):
                     self.logger.debug("Will ignore cores on %s. Found the following log messages: %s", server, matches)
                     ignore_cores.append(server)
             critical_error_pattern = r"Assertion.*failed|AddressSanitizer"
             if server not in ignore_cores:
                 critical_error_pattern += "|Aborting on shard"
-            if found_critical := await log_file.grep(critical_error_pattern):
+            if found_critical := await log_file.grep(critical_error_pattern, from_mark=from_mark):
                 errors[server]["critical"] = [e[0] for e in found_critical]
                 # Find the backtraces for the critical errors
-                if found_backtraces := await log_file.find_backtraces():
+                if found_backtraces := await log_file.find_backtraces(from_mark=from_mark):
                     errors[server]["backtraces"] = found_backtraces
             if all_errors:
-                if found_errors := await log_file.grep_for_errors(distinct_errors=True):
+                if found_errors := await log_file.grep_for_errors(distinct_errors=True, from_mark=from_mark):
                     if filtered_errors := await self.filter_errors(found_errors):
                         errors[server]["error"] = filtered_errors
         # find core files

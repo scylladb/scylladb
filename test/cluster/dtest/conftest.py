@@ -12,11 +12,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.dtest.dtest_config import DTestConfig
 from test.cluster.dtest.dtest_setup import DTestSetup
 from test.cluster.dtest.dtest_setup_overrides import DTestSetupOverrides
 from test.pylib.driver_utils import safe_driver_shutdown
-from test.cluster.storage.conftest import volumes_factory
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 def pytest_addoption(parser: Parser) -> None:

@@ -8,8 +8,6 @@
 something has already gone wrong, and that the default test run never
 exercises:
 
-- the after-cluster cleanups of test/cluster's scylla_cluster_teardowns run
-  once the cluster is recycled (SCYLLADB-2471);
 - a cluster whose fixture never recycled it is swept up at session finish;
 - a recycled cluster's server logs outlive the report of the phase that
   recycled it, so a failure in a module's last teardown still gets them;
@@ -31,66 +29,6 @@ from test.pylib import cluster_plugin, runner
 from test.pylib.cluster_plugin import CLUSTER_KEY, recycle_leftover_clusters
 
 pytest_plugins = ["pytester"]
-
-
-def test_cluster_teardowns_run_after_the_cluster_is_recycled(pytester: pytest.Pytester) -> None:
-    """The real scylla_cluster/scylla_cluster_teardowns fixtures, with the
-    cluster factory stubbed: the cleanups must observe a recycled cluster,
-    and fire in LIFO order."""
-    pytester.makeconftest(textwrap.dedent("""\
-        from contextlib import asynccontextmanager
-        import pytest
-        # Registers the two fixtures under test with this conftest.
-        from test.cluster.conftest import scylla_cluster, scylla_cluster_teardowns
-
-        class StubCluster:
-            recycled = False
-
-            async def recycle(self):
-                self.recycled = True
-
-        @pytest.fixture
-        def testpy_cluster_factory():
-            @asynccontextmanager
-            async def lease(node, test_name):
-                cluster = StubCluster()
-                try:
-                    yield cluster
-                finally:
-                    await cluster.recycle()
-            return lease
-
-        @pytest.fixture
-        def testpy_test_name():
-            return "stub::test"
-        """))
-    pytester.makeini(
-        "[pytest]\n"
-        "addopts = -p no:sugar -p no:xdist\n"
-        "asyncio_mode = auto\n"
-        "asyncio_default_fixture_loop_scope = session\n"
-    )
-    pytester.makepyfile(textwrap.dedent("""\
-        import pathlib
-
-        async def test_it(scylla_cluster, scylla_cluster_teardowns):
-            log = pathlib.Path("teardowns.log")
-
-            def record(name):
-                def cleanup():
-                    with log.open("a") as f:
-                        f.write(f"{name} recycled={scylla_cluster.recycled}\\n")
-                return cleanup
-
-            scylla_cluster_teardowns.append(record("first"))
-            scylla_cluster_teardowns.append(record("second"))
-        """))
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=1)
-    assert (pytester.path / "teardowns.log").read_text().splitlines() == [
-        "second recycled=True",
-        "first recycled=True",
-    ]
 
 
 class StubCluster:
@@ -155,16 +93,15 @@ def test_runner_sweep_hook_runs_the_cluster_plugin_sweep(pytester: pytest.Pytest
 
 # Registers the real module-scoped scylla_cluster fixture, its cluster factory
 # and the report hooks, with just enough of test.py's options, stash entries
-# and fixtures around them to run without a suite.
+# and fixtures around them to run outside test/.
 HARNESS_CONFTEST = textwrap.dedent("""\
     import logging
     import pathlib
-    from types import SimpleNamespace
 
     import pytest
 
     from test.pylib import cluster_plugin
-    from test.pylib.runner import BUILD_MODE, TEST_SUITE, coverage_env, pytest_addhooks, pytest_runtest_makereport
+    from test.pylib.runner import BUILD_MODE, coverage_env, pytest_addhooks, pytest_runtest_makereport
 
     def pytest_configure(config):
         # Not in pytest_plugins, which warns about a plugin module that is imported already.
@@ -176,10 +113,15 @@ HARNESS_CONFTEST = textwrap.dedent("""\
         parser.addoption("--coverage", action="store_true")
         parser.addoption("--extra-scylla-cmdline-options", default="")
 
+    @pytest.hookimpl(wrapper=True)
     def pytest_collection_modifyitems(items):
         for item in items:
-            item.stash[BUILD_MODE] = "dev"
-            item.parent.stash[TEST_SUITE] = SimpleNamespace(cfg={})
+            # A module can name its build mode, in BUILD_MODE.
+            item.stash[BUILD_MODE] = getattr(item.module, "BUILD_MODE", "dev")
+        # The tests run in the order they are written in, so that a module chooses which test follows which.
+        written = list(items)
+        yield
+        items[:] = written
 
     @pytest.fixture(scope="module")
     def build_mode():
@@ -214,6 +156,8 @@ class LogWritingCluster:
         self.name = logger.name
         self.workdir = vardir / self.name
         self.servers = self.running = {}
+        self.server_starts = 0
+        self.history = []
 
     async def add_server(self) -> None:
         self.workdir.mkdir(parents=True)
@@ -244,20 +188,22 @@ def run_with_stub_clusters(
     monkeypatch: pytest.MonkeyPatch,
     *options: str,
     exit_status: int | None = None,
+    stub: type = LogWritingCluster,
     **modules: str,
 ) -> tuple[pytest.RunResult, list[str], pathlib.Path]:
     """Run the modules against the harness with the options; return the result, the cluster events and the failed_test dir.
 
-    Every server ends with exit_status when recycled, or with SIGKILL's if it is None.
+    The clusters are the stub's.  Every server ends with exit_status when recycled, or with SIGKILL's if it is None.
     """
     events = []
-    monkeypatch.setattr(cluster_plugin, "ScyllaCluster", partial(LogWritingCluster, events, exit_status))
+    monkeypatch.setattr(cluster_plugin, "ScyllaCluster", partial(stub, events, exit_status))
     pytester.makeconftest(HARNESS_CONFTEST)
     pytester.makeini(
         "[pytest]\n"
         "addopts = -p no:sugar -p no:xdist\n"
         "asyncio_mode = auto\n"
         "asyncio_default_fixture_loop_scope = session\n"
+        "markers = use_cluster\n"
     )
     pytester.makepyfile(**modules)
     tmpdir = pytester.path / "testlog"

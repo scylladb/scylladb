@@ -10,6 +10,10 @@
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
+
 # Test the DescribeContinuousBackups operation on a table where the
 # continuous backup feature was *not* enabled.
 #

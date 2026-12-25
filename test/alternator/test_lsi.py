@@ -14,7 +14,10 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import create_test_table, new_test_table, random_string, full_scan, full_query, multiset, unique_table_name, scylla_config_temporary
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # LSIs support strongly-consistent reads, so the following functions do not
@@ -549,8 +552,8 @@ def test_lsi_paging(test_table_lsi_1):
 # page may end on a deleted item, and its LastEvaluatedKey (which includes the
 # LSI's sort key) must be accepted as the next page's ExclusiveStartKey, also
 # with a condition on the LSI's sort key and in a reversed query. The test is
-# scylla_only because it lowers Scylla's query_tombstone_page_limit.
-def test_lsi_paging_deleted_items(dynamodb, test_table_lsi_1, scylla_only):
+# alternator_only because it lowers Scylla's query_tombstone_page_limit.
+def test_lsi_paging_deleted_items(dynamodb, test_table_lsi_1, alternator_only):
     p = random_string()
     keys = [f'{i:02d}' for i in range(60)]
     live = keys[::10]
@@ -736,12 +739,12 @@ def test_lsi_identical_indexes_with_different_names(dynamodb):
 # test reproduces a bug in URL decoding (#5883). But the goal of this test
 # isn't to insist that a table backing an LSI must have a specific name,
 # but rather that whatever name it does have - it can be addressed.
-def test_lsi_name_rest_api(test_table_lsi_1, rest_api):
+def test_lsi_name_rest_api(test_table_lsi_1, rest_api_url):
     # See that the LSI is listed in list of tables. It will be a table
     # whose CQL name contains the Alternator table's name, and the
     # LSI's name ('hello'). As of this writing, it will actually be
     # alternator_<name>:<name>!:<lsi> - but the test doesn't enshrine this.
-    resp = requests.get(f'{rest_api}/column_family/name')
+    resp = requests.get(f'{rest_api_url}/column_family/name')
     resp.raise_for_status()
     lsi_rest_name = None
     for name in resp.json():
@@ -753,12 +756,12 @@ def test_lsi_name_rest_api(test_table_lsi_1, rest_api):
     # We'll use the compaction_strategy request here, but if for some
     # reason in the future we decide to drop that request, any other
     # request will be fine.
-    resp = requests.get(f'{rest_api}/column_family/compaction_strategy/{lsi_rest_name}')
+    resp = requests.get(f'{rest_api_url}/column_family/compaction_strategy/{lsi_rest_name}')
     resp.raise_for_status()
     # Let's make things difficult for the server by URL encoding the
     # lsi_rest_name - exposing issue #5883.
     encoded_lsi_rest_name = requests.utils.quote(lsi_rest_name)
-    resp = requests.get(f'{rest_api}/column_family/compaction_strategy/{encoded_lsi_rest_name}')
+    resp = requests.get(f'{rest_api_url}/column_family/compaction_strategy/{encoded_lsi_rest_name}')
     resp.raise_for_status()
 
 # Test that when a table has an LSI, then if the indexed attribute is
@@ -882,7 +885,7 @@ def test_lsi_very_long_name_255(dynamodb):
 def test_lsi_very_long_name_256(dynamodb):
     with pytest.raises(ClientError, match='ValidationException'):
         create_lsi(dynamodb, 'n' * 256)
-def test_lsi_very_long_name_222(dynamodb, scylla_only):
+def test_lsi_very_long_name_222(dynamodb, alternator_only):
     # If we subtract from 222 the table's name length (we assume that
     # unique_table_name() always returns the same length) and an extra 2,
     # this is how long the LSI's name may be:

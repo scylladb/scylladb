@@ -6,8 +6,12 @@
 
 import pytest
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, random_bytes, new_test_table
 from decimal import Decimal
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
+
 KB = 1024
 
 # A basic test that gets an item from a table with and without consistency
@@ -477,19 +481,19 @@ def test_multi_table_batch_write_item(test_table_s, test_table):
 # batch_write_item has no option to return the previous value
 # This test uses alternator_force_read_before_write to
 # calculate WCU real values
-def test_batch_write_item_with_true_values(test_table, cql):
+def test_batch_write_item_with_true_values(test_table, alternator_cql):
     p = random_string()
     c = random_string()
     test_table.put_item(Item={'p': p, 'c': c, 'a': 'a' * KB}) # Item with more than 1KB
     p1 = random_string()
     c1 = random_string()
     test_table.put_item(Item={'p': p1, 'c': c1, 'a': 'a' * KB}) # Item with more than 1KB
-    cql.execute("UPDATE system.config set value = 'true' WHERE name = 'alternator_force_read_before_write'")
+    alternator_cql.execute("UPDATE system.config set value = 'true' WHERE name = 'alternator_force_read_before_write'")
     table_items = [{'PutRequest': {'Item': {'p': p, 'c': c , 'a': 'hi'}}}, {'DeleteRequest': {'Key': {'p':  p1, 'c': c1}}}]
     response = test_table.meta.client.batch_write_item(RequestItems = {
         test_table.name: table_items
     }, ReturnConsumedCapacity='TOTAL')
-    cql.execute("UPDATE system.config set value = 'false' WHERE name = 'alternator_force_read_before_write'")
+    alternator_cql.execute("UPDATE system.config set value = 'false' WHERE name = 'alternator_force_read_before_write'")
     assert response['ConsumedCapacity'][0]["CapacityUnits"] == 4
 
 # Test that a Query operation with ReturnConsumedCapacity='TOTAL' returns

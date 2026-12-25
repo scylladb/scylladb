@@ -5,7 +5,7 @@ paths: ["**/*.py"]
 
 # Python Guidelines
 
-**Important:** Match existing code style. Some directories (like `test/cqlpy` and `test/alternator`) prefer simplicity over type hints and docstrings.
+**Important:** Match existing code style. Some tests (those with the `cql_api` or `alternator_api` marker, see `test/cqlpy/README.md`) prefer simplicity over type hints and docstrings.
 
 ## Style
 - Match style of the file and directory you are editing; fall back to PEP 8 if unclear

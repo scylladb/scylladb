@@ -9,8 +9,11 @@ import requests
 import threading
 import time
 
-from ..cqlpy.util import new_test_table, new_test_keyspace
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+from test.cqlpy.util import new_test_table, new_test_keyspace
 from test.rest_api.rest_util import scylla_inject_error
+
+pytestmark = use_cluster(CqlpyNode)
 
 def do_test_column_family_attribute_api_table(cql, this_dc, rest_api, api_name):
     ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"

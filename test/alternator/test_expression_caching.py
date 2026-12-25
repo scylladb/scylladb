@@ -9,8 +9,11 @@ from itertools import count
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, metrics, get_metrics, get_metric
 from test.cqlpy.util import config_value_context
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # This file contains tests for the Alternator expression caching.
 # It tests caching for UpdateExpression, ConditionExpression and ProjectionExpression, based on the metrics: 
@@ -103,8 +106,8 @@ def scylla_shard_count(metrics):
 # Basic test to check that the expressions are cached at all. It uses only UpdateExpression.
 # It does not depend on the shard that handles each request - we measure sums of events from all shards
 # and repeat requests to reach minimal number of events, even if each request is handled by a different shard.
-def test_caching_basic_workflow(cql, metrics, test_table_s):
-    with config_max_cache_entries_per_shard(cql, 2):
+def test_caching_basic_workflow(alternator_cql, metrics, test_table_s):
+    with config_max_cache_entries_per_shard(alternator_cql, 2):
         p = random_string()
         shards_count = scylla_shard_count(metrics)
         counter = count(1)
@@ -131,9 +134,9 @@ def test_caching_basic_workflow(cql, metrics, test_table_s):
 # Basic test that cache has max size and entries are ever evicted.
 # It does not depend on the shard that handles each request - we measure sums of events from all shards
 # and repeat requests to reach minimal number of events, even if each request is handled by a different shard.
-def test_caching_is_ever_evicted(cql, metrics, test_table_s):
+def test_caching_is_ever_evicted(alternator_cql, metrics, test_table_s):
     cache_size = 2
-    with config_max_cache_entries_per_shard(cql, cache_size):
+    with config_max_cache_entries_per_shard(alternator_cql, cache_size):
         p = random_string()
         shards_count = scylla_shard_count(metrics)
         counter = count(1)
@@ -145,8 +148,8 @@ def test_caching_is_ever_evicted(cql, metrics, test_table_s):
 # Basic test that all expressions in all requests are cached.
 # It does not depend on the shard that handles each request - we measure sums of events from all shards.
 # For each case we have a new expression and repeat requests 'shards_count' times to ensure at least one miss and one hit.
-def test_caching_all_expressions(cql, metrics, test_table_s):
-    with config_max_cache_entries_per_shard(cql, 200):
+def test_caching_all_expressions(alternator_cql, metrics, test_table_s):
+    with config_max_cache_entries_per_shard(alternator_cql, 200):
         p = random_string()
         shards_count = scylla_shard_count(metrics)
         counter = count(1)
@@ -240,9 +243,9 @@ def retrying_on_unexpected_operation_count(num_attempts=5):
 # With full cache we have evictions along with misses.
 # It strictly requires that all requests are handled by the same shard, as it checks exact values.
 @retrying_on_unexpected_operation_count()
-def test_caching_update_expression(cql, metrics, test_table_s):
+def test_caching_update_expression(alternator_cql, metrics, test_table_s):
     shard = get_connection_shard(metrics, test_table_s)
-    with config_max_cache_entries_per_shard(cql, 2):
+    with config_max_cache_entries_per_shard(alternator_cql, 2):
         p = random_string()
         labels = {'shard': shard, 'expression': "UpdateExpression"}
         counter = count(1)
@@ -277,9 +280,9 @@ def test_caching_update_expression(cql, metrics, test_table_s):
 # With full cache we have evictions along with misses.
 # It strictly requires that all requests are handled by the same shard, as it checks exact values.
 @retrying_on_unexpected_operation_count()
-def test_caching_condition_expression(cql, metrics, test_table_s):
+def test_caching_condition_expression(alternator_cql, metrics, test_table_s):
     shard = get_connection_shard(metrics, test_table_s)
-    with config_max_cache_entries_per_shard(cql, 2):
+    with config_max_cache_entries_per_shard(alternator_cql, 2):
         p = random_string()
         labels = {'shard': shard, 'expression': "ConditionExpression"}
         counter = count(1)
@@ -333,9 +336,9 @@ def test_caching_condition_expression(cql, metrics, test_table_s):
 # With full cache we have evictions along with misses.
 # It strictly requires that all requests are handled by the same shard, as it checks exact values.
 @retrying_on_unexpected_operation_count()
-def test_caching_projection_expression(cql, metrics, test_table_s):
+def test_caching_projection_expression(alternator_cql, metrics, test_table_s):
     shard = get_connection_shard(metrics, test_table_s)
-    with config_max_cache_entries_per_shard(cql, 2):
+    with config_max_cache_entries_per_shard(alternator_cql, 2):
         p = random_string()
         labels = {'shard': shard, 'expression': "ProjectionExpression"}
         ret = {'a': 'hello'}
@@ -370,9 +373,9 @@ def test_caching_projection_expression(cql, metrics, test_table_s):
 # Test Query separately with all three possible expressions: KeyConditionExpression, FilterExpression and ProjectionExpression.
 # It strictly requires that all requests are handled by the same shard, as it checks exact values.
 @retrying_on_unexpected_operation_count()
-def test_caching_query_expression(cql, metrics, test_table_s):
+def test_caching_query_expression(alternator_cql, metrics, test_table_s):
     shard = get_connection_shard(metrics, test_table_s)
-    with config_max_cache_entries_per_shard(cql, 3):
+    with config_max_cache_entries_per_shard(alternator_cql, 3):
         p = random_string()
         labels = {'shard': shard}
         ret = {'a': 'hello'}
@@ -390,9 +393,9 @@ def test_caching_query_expression(cql, metrics, test_table_s):
 # Test that validation errors will be reported correctly and will not affect cache.
 # It strictly requires that all requests are handled by the same shard, as it checks exact values.
 @retrying_on_unexpected_operation_count()
-def test_caching_invalid_expression(cql, metrics, test_table_s):
+def test_caching_invalid_expression(alternator_cql, metrics, test_table_s):
     shard = get_connection_shard(metrics, test_table_s)
-    with config_max_cache_entries_per_shard(cql, 2):
+    with config_max_cache_entries_per_shard(alternator_cql, 2):
         p = random_string()
         labels = {'shard': shard}
         counter = count(1)
@@ -422,10 +425,10 @@ def test_caching_invalid_expression(cql, metrics, test_table_s):
 # but not shared between connections to different shards.
 # It strictly requires control over which shards processes each request.
 @retrying_on_unexpected_operation_count()
-def test_caching_on_shards(cql, metrics, test_table_s, new_dynamodb_session):
+def test_caching_on_shards(alternator_cql, metrics, test_table_s, new_dynamodb_session):
     p = random_string()
     update_with_value(table=test_table_s, key=p, expression_variable=':val', value="test")
-    with config_max_cache_entries_per_shard(cql, 2):
+    with config_max_cache_entries_per_shard(alternator_cql, 2):
         connection_tables1 = [None] * scylla_shard_count(metrics)
         connection_tables2 = [None] * scylla_shard_count(metrics)
         # Depending on the shard assignment policy in the system,

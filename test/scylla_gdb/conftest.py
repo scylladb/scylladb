@@ -8,8 +8,13 @@ import subprocess
 
 import pytest
 
+from test import DEBUG_AND_SANITIZE_MODES
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_server import ScyllaServer
+
+# scylla-gdb.py needs full debug info (types, variables). Release is built
+# as RelWithDebInfo; other modes have none (dev) or only line tables (sanitize).
+pytestmark = pytest.mark.skip_mode(mode=["dev", *DEBUG_AND_SANITIZE_MODES, "custom_exe"], reason="scylla-gdb.py needs the full debug info of release mode")
 
 
 @pytest.fixture(scope="module")

@@ -8,7 +8,10 @@
 
 import pytest
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import new_test_table, wait_for_gsi, wait_for_gsi_gone, unique_table_name
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # When creating a table with PROVISIONED billing mode, ProvisionedThroughput must be explicitly set,
 # and the same values should be reflected when the table is described.
@@ -301,7 +304,7 @@ def test_gsi_negative_throughput_rejected_by_update_table(dynamodb, gsi_throughp
          'ProvisionedThroughput': {'ReadCapacityUnits': 2, 'WriteCapacityUnits': 3}}],
     ids=['pay_per_request', 'provisioned'])
 @pytest.mark.parametrize('creator', ['create_table', 'update_table'])
-def test_gsi_zero_throughput_accepted(scylla_only, dynamodb, billing_args, creator):
+def test_gsi_zero_throughput_accepted(alternator_only, dynamodb, billing_args, creator):
     gsi = {'IndexName': 'gsi',
            'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}],
            'Projection': {'ProjectionType': 'ALL'},
@@ -324,7 +327,7 @@ def test_gsi_zero_throughput_accepted(scylla_only, dynamodb, billing_args, creat
 @pytest.mark.parametrize('gsi_throughput', [
         {'ReadCapacityUnits': 0, 'WriteCapacityUnits': 5},
         {'ReadCapacityUnits': 4, 'WriteCapacityUnits': 0}])
-def test_gsi_one_zero_capacity_refused_in_pay_per_request_mode(scylla_only, dynamodb, gsi_throughput):
+def test_gsi_one_zero_capacity_refused_in_pay_per_request_mode(alternator_only, dynamodb, gsi_throughput):
     with pytest.raises(ClientError, match='ValidationException.*PAY_PER_REQUEST'):
         with new_test_table(dynamodb,
                 KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],

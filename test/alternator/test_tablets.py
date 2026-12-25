@@ -16,11 +16,14 @@
 import pytest
 from botocore.exceptions import ClientError
 
-from .util import new_test_table, scylla_config_read, scylla_config_temporary
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+from test.alternator.util import new_test_table, scylla_config_read, scylla_config_temporary
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # All tests in this file are scylla-only
 @pytest.fixture(scope="function", autouse=True)
-def all_tests_are_scylla_only(scylla_only):
+def all_tests_are_scylla_only(alternator_only):
     pass
 
 # Utility function for checking if a given table is using tablets

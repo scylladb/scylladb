@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 # Tests for accessing Scylla-only system tables. All tests are marked
-# "scylla_only" so are skipped on DynamoDB.
+# "alternator_only" so are skipped on DynamoDB.
 
 import pytest
 import requests
@@ -11,8 +11,11 @@ import requests
 from botocore.exceptions import ClientError
 from boto3.dynamodb.conditions import Key
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
-from .util import full_scan, scylla_config_read, scylla_config_temporary
+from test.alternator.util import full_scan, scylla_config_read, scylla_config_temporary
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 internal_prefix = '.scylla.alternator.'
 
@@ -22,7 +25,7 @@ internal_prefix = '.scylla.alternator.'
 # which is not true for range tombstones - if clustering key has two columns,
 # use can range delete by specify only first column, which produces key prefix with only first column filled.
 # we use scylla_table_schema_history here, because it has a composite clustering key (schema_version, column_name)
-def test_page_break_over_range_tombstone_asan(scylla_only, dynamodb, rest_api, cql):
+def test_page_break_over_range_tombstone_asan(alternator_only, dynamodb, rest_api_url, alternator_cql):
     client = dynamodb.meta.client
 
     # scylla_table_schema_history has a primary key of (cf_id, schema_version, column_name)
@@ -35,14 +38,14 @@ def test_page_break_over_range_tombstone_asan(scylla_only, dynamodb, rest_api, c
     s = f'72f224cf0000'
     for y in range(0, count):
         c = f'82f224cf{y:04}'
-        cql.execute(f"INSERT INTO system.scylla_table_schema_history (cf_id, schema_version, column_name, clustering_order, column_name_bytes, kind, position, type) VALUES (eee7eb26-a372-4eb4-aeaa-{s}, eee7eb26-a372-4eb4-aeaa-{c}, 'a', 'a', 0x1234, 'k', 1, 't');")
+        alternator_cql.execute(f"INSERT INTO system.scylla_table_schema_history (cf_id, schema_version, column_name, clustering_order, column_name_bytes, kind, position, type) VALUES (eee7eb26-a372-4eb4-aeaa-{s}, eee7eb26-a372-4eb4-aeaa-{c}, 'a', 'a', 0x1234, 'k', 1, 't');")
     # range delete previously created rows by specifing only schema_version (first column of clustering key),
     # skipping second column (column_name) - this will create range tombstone per each delete.
     # we delete each row separately to create multiple range tombstones.
     # leave first and last row intact
     for y in range(1, count - 1):
         c = f'82f224cf{y:04}'
-        cql.execute(f'delete from system.scylla_table_schema_history where cf_id = eee7eb26-a372-4eb4-aeaa-{s} and schema_version = eee7eb26-a372-4eb4-aeaa-{c};')
+        alternator_cql.execute(f'delete from system.scylla_table_schema_history where cf_id = eee7eb26-a372-4eb4-aeaa-{s} and schema_version = eee7eb26-a372-4eb4-aeaa-{c};')
 
     qualified_name = f"{internal_prefix}system.scylla_table_schema_history"
 
@@ -78,13 +81,13 @@ def test_page_break_over_range_tombstone_asan(scylla_only, dynamodb, rest_api, c
             ExpressionAttributeValues={':cf_id': 'eee7eb26-a372-4eb4-aeaa-72f224cf0000'}) == (expected, True)
 
 # Test that fetching key columns from system tables works
-def test_fetch_from_system_tables(scylla_only, dynamodb, rest_api):
+def test_fetch_from_system_tables(alternator_only, dynamodb, rest_api_url):
     client = dynamodb.meta.client
     tables_response = client.scan(TableName=internal_prefix+'system_schema.tables',
             AttributesToGet=['keyspace_name','table_name'])
 
     # #13332 - don't rely on "system" prefix to decide what is user keyspace or not.
-    resp_user = requests.get(f'{rest_api}/storage_service/keyspaces?type=user', timeout=1)
+    resp_user = requests.get(f'{rest_api_url}/storage_service/keyspaces?type=user', timeout=1)
     resp_user.raise_for_status()
     keyspaces_user = resp_user.json()
 
@@ -109,12 +112,12 @@ def test_fetch_from_system_tables(scylla_only, dynamodb, rest_api):
 
     assert keyspaces_done != {}
 
-def test_block_access_to_non_system_tables_with_virtual_interface(scylla_only, test_table_s, dynamodb):
+def test_block_access_to_non_system_tables_with_virtual_interface(alternator_only, test_table_s, dynamodb):
     client = dynamodb.meta.client
     with pytest.raises(ClientError, match='ResourceNotFoundException.*{}'.format(internal_prefix)):
         client.scan(TableName="{}alternator_{}.{}".format(internal_prefix, test_table_s.name, test_table_s.name))
 
-def test_block_creating_tables_with_reserved_prefix(scylla_only, dynamodb):
+def test_block_creating_tables_with_reserved_prefix(alternator_only, dynamodb):
     for wrong_name_postfix in ['', 'a', 'xxx', 'system_auth.roles', 'table_name']:
         with pytest.raises(ClientError, match=internal_prefix):
             dynamodb.create_table(TableName=internal_prefix+wrong_name_postfix,
@@ -129,7 +132,7 @@ def test_block_creating_tables_with_reserved_prefix(scylla_only, dynamodb):
 # Since we are making the Scan request with Boto3, we expect to find in
 # the result of the Scan at least one client using Boto3.
 # Reproduces #24993.
-def test_system_clients(scylla_only, dynamodb):
+def test_system_clients(alternator_only, dynamodb):
     clients = dynamodb.Table(internal_prefix + 'system.clients')
     success = False
     clients = full_scan(clients)
@@ -167,7 +170,7 @@ def test_system_clients(scylla_only, dynamodb):
 # we mark this test skipped if we discover that it's not enabled (our
 # test/alternator/run and test.py do enable it).
 # This feature was requested in issue #12348.
-def test_write_to_config(scylla_only, dynamodb):
+def test_write_to_config(alternator_only, dynamodb):
     config_table = dynamodb.Table('.scylla.alternator.system.config')
     parameter = 'query_tombstone_page_limit'
     # We use query() here instead of the simpler get_item(), because
@@ -212,7 +215,7 @@ def test_write_to_config(scylla_only, dynamodb):
 
 # Same test as above, just using the scylla_config_temporary() utility
 # function (also validating its correctness)
-def test_scylla_config_temporary(scylla_only, dynamodb):
+def test_scylla_config_temporary(alternator_only, dynamodb):
     parameter = 'query_tombstone_page_limit'
     old_val = scylla_config_read(dynamodb, parameter)
     new_val = old_val + "1"

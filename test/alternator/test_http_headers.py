@@ -15,8 +15,11 @@ import time
 import pytest
 import socket
 from botocore.exceptions import ClientError
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import scylla_config_temporary, is_aws
 from test.cqlpy.util import config_value_context
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test that the Server header value is controlled by alternator_http_response_server_header:
 # by default the header is absent (empty config value), a non-empty value
@@ -34,7 +37,7 @@ def test_server_header(dynamodb, test_table_s, request):
     # Set the option through CQL: Alternator can't write its empty default
     # back to the config table (#28225). system.config is node-local, so
     # set it on the node which serves the Alternator requests.
-    cql = request.getfixturevalue('cql')
+    cql = request.getfixturevalue('alternator_cql')
     node = cql.cluster.metadata.get_host(socket.gethostbyname(cql.cluster.contact_points[0]))
 
     # Setting a non-empty value enables the header with that value on both

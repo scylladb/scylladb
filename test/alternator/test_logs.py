@@ -33,9 +33,12 @@ import urllib.parse
 from contextlib import contextmanager
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
 
-from .util import new_test_table, scylla_config_temporary, new_role, new_dynamodb
+from test.alternator.util import new_test_table, scylla_config_temporary, new_role, new_dynamodb
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Utility function for trying to find a local process which is listening to
 # the given local IP address and port. If such a process exists, return its
@@ -77,9 +80,13 @@ def local_process_id(ip, port):
         dir = f'/proc/{proc}/fd/'
         try:
             for fd in os.listdir(dir):
-                if os.readlink(dir + fd) == target:
-                    # Found the process!
-                    return proc
+                try:
+                    if os.readlink(dir + fd) == target:
+                        # Found the process!
+                        return proc
+                except OSError:
+                    # The process closed this file descriptor meanwhile.
+                    pass
         except:
             # Ignore errors. We can't check processes we don't own.
             pass
@@ -233,9 +240,9 @@ def test_log_authentication_failure_1(dynamodb, logfile, test_table_s, enforce_a
 # authentication failure 2: real username, wrong secret key
 # Unfortunately, tests that create a new role need to use CQL too.
 @pytest.mark.parametrize("enforce_auth", [True, False])
-def test_log_authentication_failure_2(dynamodb, cql, logfile, test_table_s, enforce_auth):
+def test_log_authentication_failure_2(dynamodb, alternator_cql, logfile, test_table_s, enforce_auth):
     with scylla_config_auth_temporary(dynamodb, enforce_auth, True):
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, 'bogus_secret_key') as d:
                 tab = d.Table(test_table_s.name)
                 try:
@@ -253,9 +260,9 @@ def test_log_authentication_failure_2(dynamodb, cql, logfile, test_table_s, enfo
 # Authorization failure - a valid user but without permissions to do a
 # given operation.
 @pytest.mark.parametrize("enforce_auth", [True, False])
-def test_log_authorization_failure(dynamodb, cql, logfile, test_table_s, enforce_auth):
+def test_log_authorization_failure(dynamodb, alternator_cql, logfile, test_table_s, enforce_auth):
     with scylla_config_auth_temporary(dynamodb, enforce_auth, True):
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(test_table_s.name)
                 # The new role is not a superuser, so should not have

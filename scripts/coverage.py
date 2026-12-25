@@ -78,7 +78,7 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
       expected at PATH/<suite>.<test_name>.*.profraw, any other raw profile is
       taken to be Scylla's.
     * BUILD_PATH - path to the directory containing the test executables, one
-      subdirectory per suite (e.g. 'boost', 'raft', 'ldap', 'unit'). Used only
+      subdirectory per suite (e.g. 'boost', 'raft', 'storage'). Used only
       by the automatic search (see INPUT_FILES below) to map a raw profile
       back to the executable that produced it.
       The BUILD_PATH is typically 'build/coverage/test' when the script is
@@ -144,7 +144,7 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
             # unit-test raw profiles are named `<suite>.<test_name>.<%m>.profraw`
             # (see test/pylib/cpp/base.py), the executable lives under
             # build_path. Some boost tests have no binary of their own and
-            # are built into a suite-wide `combined_tests` executable instead
+            # are built into the `boost/combined_tests` executable instead
             # (see COMBINED_TESTS in test/pylib/cpp/boost.py), so fall back to
             # that when <test_name> doesn't exist as its own executable.
             suite, _, rest = match.group(1).partition(".")
@@ -152,10 +152,10 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
             if not test_name:
                 test_executables.append(scylla_exe)
                 continue
-            build_suite_dir = suite_build_dir(suite) if suite_build_dir else os.path.join(build_path, suite)
-            exe_path = os.path.join(build_suite_dir, test_name)
+            build_dir = suite_build_dir or (lambda suite: os.path.join(build_path, suite))
+            exe_path = os.path.join(build_dir(suite), test_name)
             if not os.path.isfile(exe_path):
-                exe_path = os.path.join(build_suite_dir, "combined_tests")
+                exe_path = os.path.join(build_dir("boost"), "combined_tests")
             test_executables.append(exe_path)
         maybe_print(f"Found {len(profraw_files)} input files")
 

@@ -10,9 +10,12 @@
 
 import pytest
 from botocore.exceptions import ClientError
-from .util import random_string, full_scan, full_query, multiset, \
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+from test.alternator.util import random_string, full_scan, full_query, multiset, \
     new_test_table, wait_for_gsi, wait_for_gsi_gone, is_aws
-from .test_gsi import assert_index_query
+from test.alternator.test_gsi import assert_index_query
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # All tests in test_gsi.py involved creating a new table with a GSI up-front.
 # This test will be about creating a base table *without* a GSI, putting data
@@ -605,8 +608,8 @@ def test_gsi_updatetable_combined_with_streams(dynamodb, table1):
 # definitions are *not* detected in DynamoDB, and silently ignored.
 # In Alternator, we decided to detect this case anyway - it can help users
 # notice problems (see #19784). So because we differ from DynamoDB on this,
-# this test is marked scylla_only.
-def test_gsi_updatetable_spurious_attribute_definitions(table1, scylla_only):
+# this test is marked alternator_only.
+def test_gsi_updatetable_spurious_attribute_definitions(table1, alternator_only):
     with pytest.raises(ClientError, match='ValidationException.*AttributeDefinitions'):
         table1.meta.client.update_table(TableName=table1.name,
             AttributeDefinitions=[
@@ -788,7 +791,7 @@ def test_gsi_updatetable_very_long_name_256(table1):
     with pytest.raises(ClientError, match='ValidationException'):
         add_and_delete_gsi(table1, 'n' * 256)
 
-def test_gsi_updatetable_very_long_name_222(table1, scylla_only):
+def test_gsi_updatetable_very_long_name_222(table1, alternator_only):
     # If we subtract from 222 the table's name length and an extra 1,
     # this is how long the GSI's name may be:
     max = 222 - len(table1.name) - 1

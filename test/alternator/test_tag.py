@@ -14,10 +14,13 @@ import time
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
 from packaging.version import Version
 
 from test.alternator.util import multiset, create_test_table, get_table_arn, unique_table_name, random_string
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Until August 2024, TagResource was a synchronous operation in DynamoDB -
 # when it returned, the new tags were readable by ListTagsOfResource.
@@ -194,7 +197,7 @@ def test_tag_resource_subtly_incorrect_arn(test_table):
         test_table.meta.client.tag_resource(ResourceArn=incorrect_arn, Tags=[{'Key':'x', 'Value':'y'}])
 
 # Test that only specific values are allowed for write isolation (system:write_isolation tag)
-def test_tag_resource_write_isolation_values(scylla_only, test_table):
+def test_tag_resource_write_isolation_values(alternator_only, test_table):
     arn = get_table_arn(test_table)
     for i in ['f', 'forbid', 'forbid_rmw', 'a', 'always', 'always_use_lwt', 'o', 'only_rmw_uses_lwt', 'u', 'unsafe', 'unsafe_rmw']:
         tag_resource(test_table, arn, [{'Key':'system:write_isolation', 'Value':i}])
@@ -232,11 +235,11 @@ def test_too_long_tags_from_creation(dynamodb):
 
 # This test is similar to the above, but uses another case of forbidden tags -
 # here an illegal value for the system:write_isolation tag. This is a
-# scylla_only test because only Alternator checks the validity of the
+# alternator_only test because only Alternator checks the validity of the
 # system:write_isolation tag.
 # Reproduces issue #6809, where the table creation appeared to fail, but it
 # was actually created (without the tag).
-def test_forbidden_tags_from_creation(scylla_only, dynamodb):
+def test_forbidden_tags_from_creation(alternator_only, dynamodb):
     # The feature of creating a table already with tags was only added to
     # DynamoDB in April 2019, and to the botocore library in version 1.12.136
     # so older versions of the library cannot run this test.

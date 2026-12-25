@@ -7,7 +7,7 @@ rare cases - should pass on both, to ensure that Scylla is compatible with
 Cassandra in most features.
 
 To run all tests against an already-running local installation of Scylla
-or Cassandra on localhost, just run `pytest`. The "--host" and "--port"
+or Cassandra on localhost, run `pytest -m cql_api` in the `test/` directory. The "--host" and "--port"
 can be used to give a different location for the running Scylla or Cassanra.
 The "--ssl" option can be used to use an encrypted (TLSv1.2) connection.
 
@@ -33,10 +33,15 @@ you want to install Cassandra to run tests against it, please refer to the
 appendix below on _Installing Cassandra_.
 
 Additional options can be passed to "pytest" or to "run" / "run-cassandra"
-to control which tests to run:
+to control which tests to run. The two scripts run `pytest` in the `test/`
+directory, and out of the tests that you ask for, or of all tests if you don't
+ask for any, they run those that have the `cql_api` marker:
 
-* To run all tests in a single file, do `pytest test_table.py`.
-* To run a single specific test, do `pytest test_table.py::test_create_table_unsupported_names`.
+* To run all tests in a single file, do `run cql/test_create_table.py`, with
+  the path of the file relative to `test/`.
+* To run a single specific test, do `run cql/test_create_table.py::test_prepared_create_table_after_keyspace_dropped`.
+* `-m` narrows the choice further: `run -m lwt` runs the tests which have both
+  the `cql_api` and the `lwt` marker.
 * To run the same test or tests 100 times, add the `--count=100` option.
   This is faster than running `run` 100 times, because Scylla is only run
   once, and also counts for you how many of the runs failed.
@@ -54,9 +59,9 @@ release collection. For example:
 
 ```
 test/cqlpy/run --release 2022.1 --runxfail \
-            test_prepare.py::test_duplicate_named_bind_marker_prepared
+            cql/test_prepare.py::test_duplicate_named_bind_marker_prepared
 test/cqlpy/run --release 2022.2 --runxfail \
-            test_prepare.py::test_duplicate_named_bind_marker_prepared
+            cql/test_prepare.py::test_duplicate_named_bind_marker_prepared
 ```
 
 can demonstrate a regression of a test between ScyllaDB Enterprise releases
@@ -221,14 +226,14 @@ and practices be followed when writing new tests:
    substrings, not entire error messages. We don't want dozens of tests to
    break every time we change a trivial detail in an error message.
 
-11. **Leave `cassandra_tests` alone**: The subdirectory `cassandra_tests/`
+11. **Leave `cassandra_tests` alone**: The directory `test/cql/cassandra_tests/`
    contains test that were translated from Cassandra's unit tests, and
    they use a small compatibility layer (`cassandra_tests/porting.py`)
    to make this translation easier. If you are not translating additional
    tests, please avoid modifying this directory. In particular, avoid
    changing those tests without good reason, and don't add new tests to
-   any file in it. Put new tests in the `cqlpy` directory, in any
-   place except the `cassandra_tests` subdirectory.
+   any file in it. Put new tests in the directory of the feature that they
+   are about: `test/cql`, `test/mv`, `test/index` and so on.
 
 # Installing Cassandra
 
@@ -309,7 +314,7 @@ as bin/nodetool and other things), which you will ask run-cassandra to use:
 ```
 export CASSANDRA=/tmp/apache-cassandra-4.1.4/bin/cassandra
 export NODETOOL=/tmp/apache-cassandra-4.1.4/bin/nodetool
-test/cqlpy/run-cassandra testfile.py::testfunc
+test/cqlpy/run-cassandra cql/testfile.py::testfunc
 ```
 
 ## Building Cassandra from source code
@@ -341,5 +346,5 @@ with run-cassandra:
 ```
 export CASSANDRA=/tmp/cassandra/bin/cassandra
 export NODETOOL=/tmp/cassandra/bin/nodetool
-test/cqlpy/run-cassandra testfile.py::testfunc
+test/cqlpy/run-cassandra cql/testfile.py::testfunc
 ```

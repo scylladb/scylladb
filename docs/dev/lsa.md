@@ -1160,7 +1160,7 @@ So the critical code should make only the LSA allocations that the reserve
 was sized for, and no standard allocations at all (the sentinel insertion in
 `apply_monotonically()` inserts B-tree nodes in LSA and links them into the
 LRU, which does not allocate, apart from trace-level log messages). The test
-`test_hold_reserve` in `test/boost/logalloc_test.cc` likewise avoids
+`test_hold_reserve` in `test/core/logalloc_test.cc` likewise avoids
 standard allocations, because they "could make the test imprecise".
 
 ## Keeping a position across deferring points
@@ -1337,7 +1337,7 @@ When writing or reviewing code that touches LSA, check that:
    region, and nothing in LSA is accessed from another shard.
 10. **Tests exercise allocation failures**: run the code under Seastar's
     allocation failure injection (`seastar::memory::with_allocation_failures()`,
-    used by many tests in `test/boost/`) to make sure the retry paths work.
+    used by many C++ tests) to make sure the retry paths work.
 
 # Part 5: Debugging and observability
 
@@ -1473,16 +1473,16 @@ tests.
 
 ## Tests
 
-* `test/boost/logalloc_test.cc`: the allocator itself (compaction, eviction,
+* `test/core/logalloc_test.cc`: the allocator itself (compaction, eviction,
   reserves, `lsa_buffer`, `hold_reserve`, ...).
-* `test/boost/logalloc_standard_allocator_segment_pool_backend_test.cc`,
-  `test/boost/managed_bytes_test.cc`, `test/boost/managed_vector_test.cc`,
-  `test/boost/chunked_managed_vector_test.cc`, `test/boost/cached_file_test.cc`.
+* `test/core/logalloc_standard_allocator_segment_pool_backend_test.cc`,
+  `test/core/managed_bytes_test.cc`, `test/core/managed_vector_test.cc`,
+  `test/core/chunked_managed_vector_test.cc`, `test/storage/cached_file_test.cc`.
 * `test/perf/logalloc.cc` (microbenchmark) and
   `test/perf/memory_footprint_test.cc` (memory used per mutation in cache and
   memtables).
-* Row cache and MVCC tests (`test/boost/row_cache_test.cc`,
-  `test/boost/mvcc_test.cc`) exercise LSA under allocation failures and
+* Row cache and MVCC tests (`test/storage/row_cache_test.cc`,
+  `test/storage/mvcc_test.cc`) exercise LSA under allocation failures and
   memory pressure.
 
 ## Further reading

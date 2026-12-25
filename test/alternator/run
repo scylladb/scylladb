@@ -11,7 +11,7 @@ import signal
 # When tests are to be run against AWS (the "--aws" option), it is not
 # necessary to start Scylla at all. All we need to do is to run pytest.
 if '--aws' in sys.argv:
-    success = run.run_pytest(sys.path[0], ['-o', 'xfail_strict=false'] + sys.argv[1:])
+    success = run.run_pytest(sys.path[0], ['-o', 'xfail_strict=false'] + sys.argv[1:], 'alternator_api')
     exit(0 if success else 1)
 
 # check_alternator() below uses verify=False to accept self-signed SSL
@@ -61,7 +61,7 @@ if '--interactive' in sys.argv:
     remove_scylla_options.append('--alternator-enforce-authorization=1')
 
 if "-h" in sys.argv or "--help" in sys.argv:
-    run.run_pytest(sys.path[0], sys.argv)
+    run.run_pytest(sys.path[0], sys.argv[1:], 'alternator_api')
     exit(0)
 
 # run_alternator_cmd runs the same as run_scylla_cmd with *additional*
@@ -174,7 +174,7 @@ pytest_args = ['--url', alternator_url]
 if '--mtls' in sys.argv:
     pytest_args += [f'--client-cert-file={scylla_dir}/client.crt',
                     f'--client-key-file={scylla_dir}/client.key']
-success = run.run_pytest(sys.path[0],  pytest_args + sys.argv[1:])
+success = run.run_pytest(sys.path[0],  pytest_args + sys.argv[1:], 'alternator_api')
 
 run.summary = 'Alternator tests pass' if success else 'Alternator tests failure'
 

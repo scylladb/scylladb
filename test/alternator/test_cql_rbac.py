@@ -21,12 +21,15 @@ from functools import cache
 
 import re
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
-from .util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn
-from .test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
-from .test_gsi import assert_index_query
+from test.alternator.util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn
+from test.alternator.test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
+from test.alternator.test_gsi import assert_index_query
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore, need_tablets_for_vector_search
-from .test_export import unknown_export_id
+from test.alternator.test_export import unknown_export_id
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 @contextmanager
 def new_dynamodb_streams(dynamodb, role, key):
@@ -47,8 +50,8 @@ def new_dynamodb_streams(dynamodb, role, key):
 # A basic test for creating a new role. The ListTables operation is allowed
 # to any role, so it should work in the new role when given the right password
 # and fail with the wrong password.
-def test_new_role(dynamodb, cql):
-    with new_role(cql) as (role, key):
+def test_new_role(dynamodb, alternator_cql):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             # ListTables should not fail (we don't care what is the result)
             d.meta.client.list_tables()
@@ -61,8 +64,8 @@ def test_new_role(dynamodb, cql):
 
 # A role without "login" permissions cannot be used to authenticate requests.
 # Reproduces #19735.
-def test_login_false(dynamodb, cql):
-    with new_role(cql, login=False) as (role, key):
+def test_login_false(dynamodb, alternator_cql):
+    with new_role(alternator_cql, login=False) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             with pytest.raises(ClientError, match='UnrecognizedClientException.*login=false'):
                 d.meta.client.list_tables()
@@ -172,7 +175,7 @@ def cql_keyspace_name(tab):
 # cases like role inheritence. Once we know role inheritence works, the
 # following tests for other DynamoDB API operations will not need to repeat
 # them again and again.
-def test_rbac_getitem(dynamodb, cql, test_table_s):
+def test_rbac_getitem(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     v = random_string()
     item = {'p': p, 'v': v}
@@ -181,32 +184,32 @@ def test_rbac_getitem(dynamodb, cql, test_table_s):
     # role.
     assert item == test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']
     # If we now create a fresh new role, it can't read the item:
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             unauthorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True))
             # If we now add the permissions to read this table, GetItem
             # will work:
-            with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                 assert item == authorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True)['Item'])
             # After revoking the temporary permission grant, we get access
             # denied again:
             unauthorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True))
             # Check that granting permissions to the entire keyspace also works:
-            with temporary_grant(cql, 'SELECT', 'KEYSPACE ' + cql_keyspace_name(tab), role):
+            with temporary_grant(alternator_cql, 'SELECT', 'KEYSPACE ' + cql_keyspace_name(tab), role):
                 assert item == authorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True)['Item'])
             unauthorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True))
             # check that granting permissions to all keyspaces also works:
-            with temporary_grant(cql, 'SELECT', 'ALL KEYSPACES', role):
+            with temporary_grant(alternator_cql, 'SELECT', 'ALL KEYSPACES', role):
                 assert item == authorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True)['Item'])
             unauthorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True))
             # Test an inherited role: Create a second role, give that
             # second role permission to read this table, give the first
             # role the permissions of the second role - and see that the
             # first role can read the table.
-            with new_role(cql, login=False) as (role2, _):
-                with temporary_grant(cql, 'SELECT', cql_table_name(tab), role2):
-                    with temporary_grant_role(cql, role2, role):
+            with new_role(alternator_cql, login=False) as (role2, _):
+                with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role2):
+                    with temporary_grant_role(alternator_cql, role2, role):
                         assert item == authorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True)['Item'])
             unauthorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True))
 
@@ -216,17 +219,17 @@ def test_rbac_getitem(dynamodb, cql, test_table_s):
 # But these operations can also be asked to read old values from the table
 # by using ReturnValues=ALL_OLD, so we have a separate test for this case
 # (checking which permissions it requires) below.
-def test_rbac_putitem_write(dynamodb, cql, test_table_s):
+def test_rbac_putitem_write(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     # In a new role without permissions, we can't write an item:
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             v = random_string()
             unauthorized(lambda: tab.put_item(Item={'p': p, 'v': v}))
             # If we now add the permissions to MODIFY this table, PutItem
             # will work:
-            with temporary_grant(cql, 'MODIFY', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(tab), role):
                 v = random_string()
                 authorized(lambda: tab.put_item(Item={'p': p, 'v': v}))
                 # Let's verify that put_item not only didn't fail, it actually
@@ -238,7 +241,7 @@ def test_rbac_putitem_write(dynamodb, cql, test_table_s):
                 # We don't yet have permissions to read the item back:
                 unauthorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True))
                 # Let's also add SELECT permissions to read the item back:
-                with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                     assert {'p': p, 'v': v} == authorized(lambda: tab.get_item(Key={'p': p}, ConsistentRead=True)['Item'])
             # After revoking the temporary permission grant of MODIFY, we get
             # access denied again on PutItem:
@@ -247,18 +250,18 @@ def test_rbac_putitem_write(dynamodb, cql, test_table_s):
 # As explained above, this test confirms that even when PutItem *reads*
 # an item (by using ReturnValues=ALL_OLD), it still requires only the MODIFY
 # permission and not SELECT.
-def test_rbac_putitem_read(dynamodb, cql, test_table_s):
+def test_rbac_putitem_read(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     v1 = random_string()
     test_table_s.put_item(Item={'p': p, 'v': v1})
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             v2 = random_string()
             unauthorized(lambda: tab.put_item(Item={'p': p, 'v': v2}))
             # With just the MODIFY permission, not SELECT permission, we
             # can PutItem with ReturnValues=ALL_OLD and read the item:
-            with temporary_grant(cql, 'MODIFY', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(tab), role):
                 ret = authorized(lambda: tab.put_item(Item={'p': p, 'v': v2}, ReturnValues='ALL_OLD'))
                 assert ret['Attributes'] == {'p': p, 'v': v1}
     assert {'p': p, 'v': v2} == authorized(lambda: test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'])
@@ -266,29 +269,29 @@ def test_rbac_putitem_read(dynamodb, cql, test_table_s):
 # Test DeleteItem's support of permissions.
 # As PutItem above, DeleteItem requires the "MODIFY" permission, both for
 # its usual write-only operation and also for ReturnValues=ALL_OLD
-def test_rbac_deleteitem_write(dynamodb, cql, test_table_s):
+def test_rbac_deleteitem_write(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     v = random_string()
     test_table_s.put_item(Item={'p': p, 'v': v})
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             unauthorized(lambda: tab.delete_item(Key={'p': p}))
-            with temporary_grant(cql, 'MODIFY', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(tab), role):
                 authorized(lambda: tab.delete_item(Key={'p': p}))
     assert not 'Item' in test_table_s.get_item(Key={'p': p}, ConsistentRead=True)
 
-def test_rbac_deleteitem_read(dynamodb, cql, test_table_s):
+def test_rbac_deleteitem_read(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     v = random_string()
     test_table_s.put_item(Item={'p': p, 'v': v})
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             unauthorized(lambda: tab.delete_item(Key={'p': p}))
             # With just the MODIFY permission, not SELECT permission, we
             # can DeleteItem with ReturnValues=ALL_OLD and read the item:
-            with temporary_grant(cql, 'MODIFY', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(tab), role):
                 ret = authorized(lambda: tab.delete_item(Key={'p': p}, ReturnValues='ALL_OLD'))
                 assert ret['Attributes'] == {'p': p, 'v': v}
     assert not 'Item' in test_table_s.get_item(Key={'p': p}, ConsistentRead=True)
@@ -297,26 +300,26 @@ def test_rbac_deleteitem_read(dynamodb, cql, test_table_s):
 # As PutItem above, UpdateItem requires the "MODIFY" permission, both for
 # its usual write-only operation and also read-modify-write and even for
 # ReturnValues=ALL_OLD.
-def test_rbac_updateitem_write(dynamodb, cql, test_table_s):
+def test_rbac_updateitem_write(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     v = random_string()
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             unauthorized(lambda: tab.update_item(Key={'p': p},
                 UpdateExpression='SET v = :val',
                 ExpressionAttributeValues={':val': v}))
-            with temporary_grant(cql, 'MODIFY', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(tab), role):
                 authorized(lambda: tab.update_item(Key={'p': p},
                     UpdateExpression='SET v = :val',
                     ExpressionAttributeValues={':val': v}))
     assert {'p': p, 'v': v} == test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']
 
-def test_rbac_updateitem_read(dynamodb, cql, test_table_s):
+def test_rbac_updateitem_read(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     v1 = random_string()
     test_table_s.put_item(Item={'p': p, 'v': v1})
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             v2 = 42
@@ -326,7 +329,7 @@ def test_rbac_updateitem_read(dynamodb, cql, test_table_s):
                 ReturnValues='ALL_OLD'))
             # With just the MODIFY permission, not SELECT permission, we
             # can UpdateItem with ReturnValues=ALL_OLD and read the item:
-            with temporary_grant(cql, 'MODIFY', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(tab), role):
                 ret = authorized(lambda: tab.update_item(Key={'p': p},
                     UpdateExpression='SET v = :val',
                     ExpressionAttributeValues={':val': v2},
@@ -340,19 +343,19 @@ def test_rbac_updateitem_read(dynamodb, cql, test_table_s):
     assert {'p': p, 'v': v2 + 1} == test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']
 
 # Test Query's support of permissions - the "SELECT" permission is needed.
-def test_rbac_query(dynamodb, cql, test_table):
+def test_rbac_query(dynamodb, alternator_cql, test_table):
     p = random_string()
     c = random_string()
     item = {'p': p, 'c': c}
     test_table.put_item(Item=item)
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table.name)
             # Without SELECT permissions, the Query will fail:
             unauthorized(lambda: tab.query(ConsistentRead=True,
                 KeyConditions={'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}}))
             # Adding SELECT permissions, the Query will succeed:
-            with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                 assert [item] == authorized(lambda: tab.query(ConsistentRead=True,
                         KeyConditions={'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}})['Items'])
 
@@ -365,7 +368,7 @@ def test_rbac_query(dynamodb, cql, test_table):
 # (tested below) ensures that this role can read the base and all views.
 # So here the table is not created by the role - but rather by the superuser,
 # and the permissions are granted explicitly to the role on a specific table.
-def test_rbac_query_separate_index_permissions(dynamodb, cql):
+def test_rbac_query_separate_index_permissions(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [
@@ -380,7 +383,7 @@ def test_rbac_query_separate_index_permissions(dynamodb, cql):
             } ]
     }
     with new_test_table(dynamodb, **schema) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
                 # Without extra permissions, the new role can read neither
@@ -389,39 +392,39 @@ def test_rbac_query_separate_index_permissions(dynamodb, cql):
                 unauthorized(lambda: tab.query(IndexName='hello', KeyConditions={'x': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
                 # Granting permissions on the base table we can read the
                 # base table but NOT the view:
-                with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                     authorized(lambda: tab.query(KeyConditions={'p': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
                     unauthorized(lambda: tab.query(IndexName='hello', KeyConditions={'x': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
                 # Granting permissions on the GSI we can read the GSI but not
                 # the base table:
-                with temporary_grant(cql, 'SELECT', cql_gsi_name(tab, 'hello'), role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_gsi_name(tab, 'hello'), role):
                     unauthorized(lambda: tab.query(KeyConditions={'p': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
                     authorized(lambda: tab.query(IndexName='hello', KeyConditions={'x': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
 
 # Test Scan's support of permissions - the "SELECT" permission is needed.
-def test_rbac_scan(dynamodb, cql, test_table):
+def test_rbac_scan(dynamodb, alternator_cql, test_table):
     # We will Scan an existing (empty or not empty) table with Limit=1
     # just to check if Scan is`allowed or not - we won't check the results'
     # correctness - there are plenty of other tests for that.
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table.name)
             # Without SELECT permissions, the Scan will fail:
             unauthorized(lambda: tab.scan(ConsistentRead=True, Limit=1))
             # Adding SELECT permissions, the Scan will succeed:
-            with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                 authorized(lambda: tab.scan(ConsistentRead=True, Limit=1))
 
 # Test DeleteTable's permissions checks. The DeleteTable operation requires
 # a DROP permission on the specific table (or on something which contains it -
 # the keyspace or ALL KEYSPACES).
-def test_rbac_deletetable(dynamodb, cql):
+def test_rbac_deletetable(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }]
     }
     with new_test_table(dynamodb, **schema) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
                 # Without DROP permissions, DeleteTable won't work:
@@ -431,7 +434,7 @@ def test_rbac_deletetable(dynamodb, cql):
                 # keyspace, on ALL KEYSPACES, or on an inherited role, but
                 # we already have other tests above for this kind of
                 # inheritence so don't need to test it again for DeleteTable.
-                with temporary_grant(cql, 'DROP', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'DROP', cql_table_name(tab), role):
                     tabname = tab.name
                     authorized(lambda: tab.delete())
                     # officially, the DynamoDB API requires waiting for
@@ -476,7 +479,7 @@ def new_named_table_unauthorized(dynamodb, tabname, **kwargs):
 # the same name, the first role will still have access to it!
 # The following test creates this scenario with two roles, and confirms that
 # DeleteTable revokes the permissions from the table.
-def test_rbac_deletetable_autorevoke(dynamodb, cql):
+def test_rbac_deletetable_autorevoke(dynamodb, alternator_cql):
     # An example table schema, with a GSI to allow us to also test the
     # permissions on the view.
     schema = {
@@ -496,16 +499,16 @@ def test_rbac_deletetable_autorevoke(dynamodb, cql):
     # delete it, and then role2 will re-create it).
     table_name = unique_table_name()
     # Create two roles and two DynamoDB sessions for them (d1, d2):
-    with new_role(cql) as (role1, key1), new_role(cql) as (role2, key2):
+    with new_role(alternator_cql) as (role1, key1), new_role(alternator_cql) as (role2, key2):
         with new_dynamodb(dynamodb, role1, key1) as d1, new_dynamodb(dynamodb, role2, key2) as d2:
             # Allow role1 to create a table, create it and immediately
             # delete it:
-            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role1):
+            with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role1):
                 with new_named_table(d1, table_name, **schema) as tab:
                     pass
             # Allow role2 to re-create a table with the same name that
             # role1 just deleted, and create it:
-            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role2):
+            with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role2):
                 with new_named_table(d2, table_name, **schema) as tab:
                     # At this point, role2 should have permissions to use
                     # this table, but role1 should not!
@@ -526,7 +529,7 @@ def test_rbac_deletetable_autorevoke(dynamodb, cql):
 # Test that additionally, CreateTable's has an "autogrant" feature: If a role
 # is allowed to create a table, this role is automatically given full (SELECT
 # and MODIFY) permissions to the newly-created table.
-def test_rbac_createtable(dynamodb, cql):
+def test_rbac_createtable(dynamodb, alternator_cql):
     # An example table schema, with a GSI to make the example even more
     # interesting (it needs to create a table and a view)
     schema = {
@@ -542,13 +545,13 @@ def test_rbac_createtable(dynamodb, cql):
                 'Projection': { 'ProjectionType': 'ALL' }
             } ]
     }
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             # Without CREATE permissions, CreateTable won't work:
             table_name = unique_table_name()
             new_named_table_unauthorized(d, table_name, **schema)
             # Adding CREATE permissions, it should work
-            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
+            with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role):
                 with new_named_table(d, table_name, **schema) as tab:
                     # After being allowed to create the table, this role
                     # is automatically granted permissions to SELECT or MODIFY
@@ -578,8 +581,8 @@ def test_rbac_createtable(dynamodb, cql):
 # CreateTable checks the CREATE permission before validating the rest of the
 # request, so a role without it gets AccessDeniedException even for an
 # invalid request.
-def test_rbac_createtable_invalid_request(dynamodb, cql):
-    with new_role(cql) as (role, key):
+def test_rbac_createtable_invalid_request(dynamodb, alternator_cql):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             # Missing AttributeDefinitions makes this request invalid.
             with pytest.raises(ClientError, match='AccessDeniedException'):
@@ -590,13 +593,13 @@ def test_rbac_createtable_invalid_request(dynamodb, cql):
 # Test UpdateTable's support for permissions. It requires the "ALTER"
 # permission permission on the given table (or, as usual, something
 # containing it - like a keyspace, all keyspaces, or another role).
-def test_rbac_updatetable(dynamodb, cql):
+def test_rbac_updatetable(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }]
     }
     with new_test_table(dynamodb, **schema) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
                 # Without ALTER permissions, UpdateTable won't work.
@@ -606,7 +609,7 @@ def test_rbac_updatetable(dynamodb, cql):
                 unauthorized(lambda: tab.meta.client.update_table(TableName=tab.name,
                     BillingMode='PAY_PER_REQUEST'))
                 # With ALTER permissions, it works.
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(TableName=tab.name,
                         BillingMode='PAY_PER_REQUEST'))
 
@@ -628,7 +631,7 @@ def test_rbac_updatetable(dynamodb, cql):
 # to create a completely separate and independent table.
 # Below we also have two additional tests for auto-grant when creating a GSI,
 # and auto-revoke when deleting it.
-def test_rbac_updatetable_gsi(dynamodb, cql):
+def test_rbac_updatetable_gsi(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }]
@@ -653,14 +656,14 @@ def test_rbac_updatetable_gsi(dynamodb, cql):
             {  'Delete': { 'IndexName': 'hello' } }
         ]}
     with new_test_table(dynamodb, **schema) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
                 # Without ALTER permissions, UpdateTable GSI Create won't work.
                 unauthorized(lambda: tab.meta.client.update_table(TableName=tab.name,
                     **create_gsi))
                 # With ALTER permissions, it works.
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(TableName=tab.name,
                         **create_gsi))
                 wait_for_gsi(tab, 'hello')
@@ -672,7 +675,7 @@ def test_rbac_updatetable_gsi(dynamodb, cql):
                 unauthorized(lambda: tab.meta.client.update_table(TableName=tab.name,
                     **update_gsi))
                 # With ALTER permissions on the table, it works.
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(TableName=tab.name,
                         **update_gsi))
                 # Without ALTER permissions, UpdateTable GSI Delete won't work.
@@ -693,7 +696,7 @@ def test_rbac_updatetable_gsi(dynamodb, cql):
                 with pytest.raises(ClientError, match='AccessDeniedException'):
                     tab.meta.client.update_table(TableName=tab.name, **delete_gsi)
                 # With ALTER permissions, it works.
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(TableName=tab.name,
                         **delete_gsi))
                 wait_for_gsi_gone(tab, 'hello')
@@ -701,7 +704,7 @@ def test_rbac_updatetable_gsi(dynamodb, cql):
 # Test the "autogrant" feature of UpdateTable's GSI Create feature: If a role
 # is allowed to create a GSI, this role is automatically given full (SELECT)
 # permissions to the newly-created GSI.
-def test_rbac_updatetable_gsi_autogrant(dynamodb, cql):
+def test_rbac_updatetable_gsi_autogrant(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }]
@@ -718,14 +721,14 @@ def test_rbac_updatetable_gsi_autogrant(dynamodb, cql):
         ]
     }
     with new_test_table(dynamodb, **schema) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
                 # Without ALTER permissions, UpdateTable GSI Create won't work:
                 unauthorized(lambda: tab.meta.client.update_table(
                     TableName=tab.name, **create_gsi))
                 # Adding ALTER permissions, it should work
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(
                         TableName=tab.name, **create_gsi))
                 # Check that after being allowed to create the GSI, this role
@@ -747,7 +750,7 @@ def test_rbac_updatetable_gsi_autogrant(dynamodb, cql):
 # on the deleted GSI are revoked. If we forgot to do this revocation, it is
 # possible for role1 to create a GSI, delete it, and then role2 creates a
 # different GSI with the same name and role1 might be able to read it.
-def test_rbac_updatetable_gsi_autorevoke(dynamodb, cql):
+def test_rbac_updatetable_gsi_autorevoke(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [
@@ -778,10 +781,10 @@ def test_rbac_updatetable_gsi_autorevoke(dynamodb, cql):
         ]
     }
     with new_test_table(dynamodb, **schema) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
-                with temporary_grant(cql, 'SELECT', cql_gsi_name(table, 'hello'), role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_gsi_name(table, 'hello'), role):
                     # role was given permission to SELECT this index
                     # so a query on tab's index "hello" should work.
                     authorized(lambda: tab.query(IndexName='hello', KeyConditions={'x': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
@@ -802,8 +805,8 @@ def test_rbac_updatetable_gsi_autorevoke(dynamodb, cql):
 # performed on a new role with no grants. This currently includes
 # ListTables, DescribeTable, DescribeEndpoints, ListTagsOfResource,
 # DescribeTimeToLive, DescribeContinuousBackups
-def test_no_permissions_needed(dynamodb, cql, test_table):
-    with new_role(cql) as (role, key):
+def test_no_permissions_needed(dynamodb, alternator_cql, test_table):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             # Try the various operations that don't need any permissions,
             # and check that they don't fail (we don't check what is the
@@ -822,11 +825,11 @@ def test_no_permissions_needed(dynamodb, cql, test_table):
 # operations in the batch are not permitted, we want the entire batch to
 # fail and not do anything (there is no API to return a separate error
 # for each item in the batch).
-def test_rbac_batchwriteitem(dynamodb, cql, test_table, test_table_s):
+def test_rbac_batchwriteitem(dynamodb, alternator_cql, test_table, test_table_s):
     p = random_string()
     c = random_string()
     v = random_string()
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             # Without MODIFY permission to *both* tables, the BatchWriteItem
             # operation will fail (and we can check through the superuser
@@ -837,13 +840,13 @@ def test_rbac_batchwriteitem(dynamodb, cql, test_table, test_table_s):
                 test_table_s.name: [{'PutRequest': {'Item': {'p': p, 'c': c, 'v': v}}}],
             }
             unauthorized(lambda: d.meta.client.batch_write_item(RequestItems = batch))
-            with temporary_grant(cql, 'MODIFY', cql_table_name(test_table), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(test_table), role):
                 unauthorized(lambda: d.meta.client.batch_write_item(RequestItems = batch))
                 # Verify through the superuser role that until now, neither
                 # item was written.
                 assert not 'Item' in test_table.get_item(Key={'p': p, 'c': c}, ConsistentRead=True)
                 assert not 'Item' in test_table_s.get_item(Key={'p': p}, ConsistentRead=True)
-                with temporary_grant(cql, 'MODIFY', cql_table_name(test_table_s), role):
+                with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(test_table_s), role):
                     # Finally, with both grants, the write should work:
                     authorized(lambda: d.meta.client.batch_write_item(RequestItems = batch))
                     assert 'Item' in test_table.get_item(Key={'p': p, 'c': c}, ConsistentRead=True)
@@ -855,13 +858,13 @@ def test_rbac_batchwriteitem(dynamodb, cql, test_table, test_table_s):
 # operations in the batch are not permitted, we want the entire batch to
 # fail and not do anything (there is no API to return a separate error
 # for each item in the batch).
-def test_rbac_batchgetitem(dynamodb, cql, test_table, test_table_s):
+def test_rbac_batchgetitem(dynamodb, alternator_cql, test_table, test_table_s):
     p = random_string()
     c = random_string()
     v = random_string()
     test_table.put_item(Item={'p': p, 'c': c, 'v': v})
     test_table_s.put_item(Item={'p': p, 'v': v})
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             # Without SELECT permission on *both* tables, the BatchGetItem
             # operation will fail. Only after we grant SELECT to both tables,
@@ -871,9 +874,9 @@ def test_rbac_batchgetitem(dynamodb, cql, test_table, test_table_s):
                 test_table_s.name: {'Keys': [{'p': p}], 'ConsistentRead': True}
             }
             unauthorized(lambda: d.meta.client.batch_get_item(RequestItems = batch))
-            with temporary_grant(cql, 'SELECT', cql_table_name(test_table), role):
+            with temporary_grant(alternator_cql, 'SELECT', cql_table_name(test_table), role):
                 unauthorized(lambda: d.meta.client.batch_get_item(RequestItems = batch))
-                with temporary_grant(cql, 'SELECT', cql_table_name(test_table_s), role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_table_name(test_table_s), role):
                     # Finally, with both grants, the read should work:
                     r = authorized(lambda: d.meta.client.batch_get_item(RequestItems = batch)['Responses'])
                     assert r[test_table.name] == [{'p': p, 'c': c, 'v': v}]
@@ -883,14 +886,14 @@ def test_rbac_batchgetitem(dynamodb, cql, test_table, test_table_s):
 # consider this a variant of UpdateTable, because one of its uses is to
 # modify non-standard parameters of the table (such as its write isolation
 # policy), so require the ALTER permission on both.
-def test_rbac_tagresource(dynamodb, cql):
+def test_rbac_tagresource(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }]
     }
     with new_test_table(dynamodb, **schema) as table:
         arn = table.meta.client.describe_table(TableName=table.name)['Table']['TableArn']
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 # Without ALTER permission, TagResource and UntagResource
                 # are refused
@@ -899,44 +902,44 @@ def test_rbac_tagresource(dynamodb, cql):
                 unauthorized(lambda: d.meta.client.tag_resource(ResourceArn=arn, Tags=tags))
                 unauthorized(lambda: d.meta.client.untag_resource(ResourceArn=arn, TagKeys=['hello']))
                 # With granting ALTER permissions, it works:
-                with temporary_grant(cql, 'ALTER', cql_table_name(table), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(table), role):
                     authorized(lambda: d.meta.client.tag_resource(ResourceArn=arn, Tags=tags))
                     authorized(lambda: d.meta.client.untag_resource(ResourceArn=arn, TagKeys=['hello']))
 
 # Test that UpdateTimeToLive requires the ALTER permissions, similar to
 # UpdateTable.
-def test_rbac_updatetimetolive(dynamodb, cql):
+def test_rbac_updatetimetolive(dynamodb, alternator_cql):
     with new_test_table(dynamodb,
         KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         AttributeDefinitions=[ { 'AttributeName': 'p', 'AttributeType': 'S' }]
     ) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 # Without ALTER permissions, UpdateTimeToLive will fail with
                 # AccessDeniedException. With the ALTER permissions, it will
                 # succeed.
                 unauthorized(lambda: d.meta.client.update_time_to_live(TableName=table.name,
                     TimeToLiveSpecification={'AttributeName': 'dog', 'Enabled': True}))
-                with temporary_grant(cql, 'ALTER', cql_table_name(table), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(table), role):
                     authorized(lambda: d.meta.client.update_time_to_live(TableName=table.name,
                         TimeToLiveSpecification={'AttributeName': 'dog', 'Enabled': True}))
 
 # Test that ExportTableToPointInTime needs both the SELECT permission on the
 # table and the MODIFY permission on ALL OBJECT STORAGE.
-def test_rbac_export_table_to_point_in_time(dynamodb, cql, test_table_s):
+def test_rbac_export_table_to_point_in_time(dynamodb, alternator_cql, test_table_s):
     table_arn = get_table_arn(test_table_s)
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             export = lambda: d.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
-            with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
-                with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                     authorized(export)
                 # MODIFY on ALL OBJECT STORAGE alone is not enough.
                 unauthorized(export)
             # Neither is SELECT on the table alone. GetItem shows that the
             # grant has taken effect.
-            with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                 authorized(lambda: tab.get_item(Key={'p': random_string()}))
                 unauthorized(export)
 
@@ -958,15 +961,15 @@ def describe_unknown_export(client, table_arn):
         lambda client, table_arn: client.list_exports(TableArn=table_arn),
         lambda client, table_arn: client.list_exports()],
     ids=['DescribeExport', 'ListExports_TableArn', 'ListExports'])
-def test_rbac_exports(dynamodb, cql, test_table_s, call):
+def test_rbac_exports(dynamodb, alternator_cql, test_table_s, call):
     table_arn = get_table_arn(test_table_s)
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             unauthorized(lambda: call(d.meta.client, table_arn))
-            with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
+            with temporary_grant(alternator_cql, 'SELECT', 'ALL OBJECT STORAGE', role):
                 authorized(lambda: call(d.meta.client, table_arn))
-            with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
-                with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
+            with temporary_grant(alternator_cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
+                with temporary_grant(alternator_cql, 'SELECT', 'ALL OBJECT STORAGE', role):
                     authorized(lambda: call(d.meta.client, table_arn))
                 unauthorized(lambda: call(d.meta.client, table_arn))
 
@@ -975,23 +978,23 @@ def test_rbac_exports(dynamodb, cql, test_table_s, call):
 # on ALL OBJECT STORAGE. Once the creator deletes the table, which revokes
 # the permissions on it, the SELECT permission on ALL OBJECT STORAGE still
 # allows describing and listing the exports of the table.
-def test_rbac_exports_table_creator(dynamodb, cql):
+def test_rbac_exports_table_creator(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }]
     }
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             client = d.meta.client
-            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
+            with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role):
                 with new_named_table(d, unique_table_name(), **schema) as tab:
                     table_arn = get_table_arn(tab)
                     export = lambda: client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
                     authorized(lambda: tab.get_item(Key={'p': random_string()}))
                     unauthorized(export)
-                    with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
+                    with temporary_grant(alternator_cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
                         authorized(export)
-            with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
+            with temporary_grant(alternator_cql, 'SELECT', 'ALL OBJECT STORAGE', role):
                 authorized(lambda: describe_unknown_export(client, table_arn))
                 authorized(lambda: client.list_exports(TableArn=table_arn))
 
@@ -1010,29 +1013,29 @@ def dot_table(dynamodb):
 # resulting name is not a valid CQL table (the fixture "dot_table" creates
 # a table with such a name). We want to be able to pass such names to GRANT
 # commands.
-def test_rbac_table_name_with_dot(dynamodb, cql, dot_table):
+def test_rbac_table_name_with_dot(dynamodb, alternator_cql, dot_table):
     p = random_string()
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(dot_table.name)
             # Before granting MODIFY permissions, PutItem fails
             unauthorized(lambda: tab.put_item(Item={'p': p}))
             # Check that grant works despite the illegal (CQL-wise) table name
-            with temporary_grant(cql, 'MODIFY', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(tab), role):
                 authorized(lambda: tab.put_item(Item={'p': p}))
 
 # A "superuser" role should be able to do any operation. We'll just test
 # this on PutItem, but assuming the permission-checking code uses the same
 # logic for all operations, it should apply to all operations
-def test_rbac_superuser(dynamodb, cql, test_table_s):
+def test_rbac_superuser(dynamodb, alternator_cql, test_table_s):
     p = random_string()
     # A non-super role can't write to a pre-existing table:
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             unauthorized(lambda: tab.put_item(Item={'p': p}))
     # But a superuser role, can:
-    with new_role(cql, superuser=True) as (role, key):
+    with new_role(alternator_cql, superuser=True) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
             authorized(lambda: tab.put_item(Item={'p': p}))
@@ -1043,7 +1046,7 @@ def test_rbac_superuser(dynamodb, cql, test_table_s):
 # we require the SELECT permissions. The following test checks all that.
 # The test does not intend to test correctness of Alternator Streams, just
 # the permissions, so it uses an empty table with no data.
-def test_rbac_streams(dynamodb, cql):
+def test_rbac_streams(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }],
@@ -1054,7 +1057,7 @@ def test_rbac_streams(dynamodb, cql):
         'Tags': [{'Key': 'system:initial_tablets', 'Value': 'none'}]
     }
     with new_test_table(dynamodb, **schema) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb_streams(dynamodb, role, key) as ds:
                 # Check that we can use ListStreams, DescribeStream and
                 # GetShardIterator without being granted permissions.
@@ -1068,10 +1071,10 @@ def test_rbac_streams(dynamodb, cql):
                 # GetRecords checks the SELECT permissions on the CDC table,
                 # not the base table, so a grant on the base table doesn't
                 # help:
-                with temporary_grant(cql, 'SELECT', cql_table_name(table), role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_table_name(table), role):
                     unauthorized(lambda: ds.get_records(ShardIterator=iter))
                 # Only a grant on the CDC log table helps:
-                with temporary_grant(cql, 'SELECT', cql_cdclog_name(table), role):
+                with temporary_grant(alternator_cql, 'SELECT', cql_cdclog_name(table), role):
                     authorized(lambda: ds.get_records(ShardIterator=iter))
 
 # In the test above (test_rbac_streams), the superuser creates a table and
@@ -1085,7 +1088,7 @@ def test_rbac_streams(dynamodb, cql):
 # (the same missing auto-grant in Alternator).
 @pytest.mark.xfail(reason="SCYLLADB-5248")
 @pytest.mark.parametrize("during_creation", [True, False])
-def test_rbac_streams_autogrant(dynamodb, cql, during_creation):
+def test_rbac_streams_autogrant(dynamodb, alternator_cql, during_creation):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }],
@@ -1097,12 +1100,12 @@ def test_rbac_streams_autogrant(dynamodb, cql, during_creation):
     enable_stream = {'StreamSpecification': {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'}}
     if during_creation:
         schema.update(enable_stream)
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d, new_dynamodb_streams(dynamodb, role, key) as ds:
             # Allow the new role to create a table. The table created in the
             # new role should permission to work on it - in particular to
             # use the stream (GetRecords).
-            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
+            with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role):
                 table_name = unique_table_name()
                 with new_named_table(d, table_name, **schema) as table:
                     if not during_creation:
@@ -1113,14 +1116,14 @@ def test_rbac_streams_autogrant(dynamodb, cql, during_creation):
                     shard_id = desc['StreamDescription']['Shards'][0]['ShardId']
                     iter = ds.get_shard_iterator(StreamArn=arn, ShardId=shard_id, ShardIteratorType='LATEST')['ShardIterator']
                     # Note: use low timeout to avoid slow xfail
-                    authorized(lambda: ds.get_records(ShardIterator=iter), timeout=3*permissions_validity_in_ms(cql))
+                    authorized(lambda: ds.get_records(ShardIterator=iter), timeout=3*permissions_validity_in_ms(alternator_cql))
 
 # Once autogrant works (tested in the above test, test_rbac_streams_autogrant)
 # we also need auto-revoke - i.e., when the stream is deleted the permissions
 # should be deleted - otherwise if role1 creates a table and a stream, deletes
 # it, and later role2 creates a table with the same name, role1 might be able
 # to read the new stream!
-def test_rbac_streams_autorevoke(dynamodb, cql):
+def test_rbac_streams_autorevoke(dynamodb, alternator_cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }],
@@ -1131,9 +1134,9 @@ def test_rbac_streams_autorevoke(dynamodb, cql):
         'Tags': [{'Key': 'system:initial_tablets', 'Value': 'none'}]
     }
     table_name = unique_table_name()
-    with new_role(cql) as (role1, key1), new_role(cql) as (role2, key2):
+    with new_role(alternator_cql) as (role1, key1), new_role(alternator_cql) as (role2, key2):
         with new_dynamodb(dynamodb, role1, key1) as d1, new_dynamodb(dynamodb, role2, key2) as d2, new_dynamodb_streams(dynamodb, role1, key1) as ds1:
-            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role1):
+            with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role1):
                 with new_named_table(d1, table_name, **schema) as table:
                     # role1 created table_name, so autogrant will now give
                     # it permissions to read the table and the CDC log.
@@ -1142,7 +1145,7 @@ def test_rbac_streams_autorevoke(dynamodb, cql):
                     pass
                 # After role1 deleted the table table_name, let's have
                 # role2 create a table with the same name:
-                with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role2):
+                with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role2):
                     with new_named_table(d2, table_name, **schema) as table:
                         # At this point, the new table and its stream should
                         # be readable to role2 but NOT to role1. Let's check
@@ -1158,13 +1161,13 @@ def test_rbac_streams_autorevoke(dynamodb, cql):
 # Test that the ability to read from *any* system table through Alternator
 # requires permissions for this specific table. This is different from the
 # logic in CQL where a table like system_schema.tables is readable to any
-# user (see test/cqlpy/test_permissions.py::test_select_system_table).
+# user (see test/auth/test_permissions.py::test_select_system_table).
 # Allowing unprivileged users to read from arbitrary system tables could
 # have opened many risks, the most serious of which being the ability to
 # read system.roles which contains the secret key of other, possibly more
 # privileged, users.
-def test_rbac_system_table_read(dynamodb, cql):
-    with new_role(cql) as (role, key):
+def test_rbac_system_table_read(dynamodb, alternator_cql):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             client = d.meta.client
             internal_prefix = '.scylla.alternator.'
@@ -1174,7 +1177,7 @@ def test_rbac_system_table_read(dynamodb, cql):
             unauthorized(lambda: client.scan(TableName=internal_prefix+tbl1))
             # Adding SELECT permissions on this specific system table, the
             # read will succeed:
-            with temporary_grant(cql, 'SELECT', tbl1, role):
+            with temporary_grant(alternator_cql, 'SELECT', tbl1, role):
                 authorized(lambda: client.scan(TableName=internal_prefix+tbl1))
 
 # Test that the permissions checks for writing to system tables (as requested
@@ -1184,7 +1187,7 @@ def test_rbac_system_table_read(dynamodb, cql):
 # without this restriction a user given write permissions to ALL KEYSPACES
 # is able to turn itself into a superuser (by writing into the roles table)
 # and gain all other permissions.
-def test_rbac_system_table_write(dynamodb, cql, test_table_s):
+def test_rbac_system_table_write(dynamodb, alternator_cql, test_table_s):
     config_table = dynamodb.Table('.scylla.alternator.system.config')
     # We use the 'query_tombstone_page_limit' configuration option as
     # something we can harmlessly write to (if we write the same value as we
@@ -1208,7 +1211,7 @@ def test_rbac_system_table_write(dynamodb, cql, test_table_s):
             skip_env('need alternator_allow_system_table_write=true')
         else:
             raise
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tbl1 = d.Table('.scylla.alternator.system.config')
             # Without special permissions, writing the system table will
@@ -1231,7 +1234,7 @@ def test_rbac_system_table_write(dynamodb, cql, test_table_s):
                 UpdateExpression='SET #val = :val',
                 ExpressionAttributeNames={'#val': 'value'},
                 ExpressionAttributeValues={':val': old_val}))
-            with temporary_grant(cql, 'MODIFY', 'ALL KEYSPACES', role):
+            with temporary_grant(alternator_cql, 'MODIFY', 'ALL KEYSPACES', role):
                 authorized(lambda: tbl2.update_item(Key={'p': p},
                     UpdateExpression='SET #val = :val',
                     ExpressionAttributeNames={'#val': 'value'},
@@ -1242,7 +1245,7 @@ def test_rbac_system_table_write(dynamodb, cql, test_table_s):
                     ExpressionAttributeValues={':val': old_val}))
             # Finally, if we make the role a superuser, the write to the
             # system table will succeed.
-            cql.execute(f'ALTER ROLE "{role}" WITH SUPERUSER = true')
+            alternator_cql.execute(f'ALTER ROLE "{role}" WITH SUPERUSER = true')
             authorized(lambda: tbl1.update_item(Key={'name': parameter},
                 UpdateExpression='SET #val = :val',
                 ExpressionAttributeNames={'#val': 'value'},
@@ -1276,8 +1279,8 @@ def authorized_vs(fn):
 # Test that a SearchVectors request requires SELECT permission on the table,
 # just like an ordinary Query does (but unlike a Query on a GSI or LSI, which
 # checks permissions on the separate index table).
-def test_rbac_searchvectors(need_vector_search_in_botocore, dynamodb, cql, table_vs):
-    with new_role(cql) as (role, key):
+def test_rbac_searchvectors(need_vector_search_in_botocore, dynamodb, alternator_cql, table_vs):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             # Sanity check: the original superuser (dynamodb) who created the
             # shared table_vs can perform a vector search on it. If the
@@ -1293,7 +1296,7 @@ def test_rbac_searchvectors(need_vector_search_in_botocore, dynamodb, cql, table
                 TableName=tab.name, IndexName='vind',
                 SearchVector=[1, 0, 0], TopK=1))
             # Adding SELECT permission to the table, vector search must succeed:
-            with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
+            with temporary_grant(alternator_cql, 'SELECT', cql_table_name(tab), role):
                 authorized_vs(lambda: tab.meta.client.search_vectors(
                     TableName=tab.name, IndexName='vind',
                     SearchVector=[1, 0, 0], TopK=1))
@@ -1306,7 +1309,7 @@ def test_rbac_searchvectors(need_vector_search_in_botocore, dynamodb, cql, table
 
 # Test that creating a table with a VectorIndexes parameter requires the
 # same CREATE permission as creating a regular table without VectorIndexes.
-def test_rbac_createtable_vectorindexes(need_vector_search_in_botocore, need_tablets_for_vector_search, dynamodb, cql):
+def test_rbac_createtable_vectorindexes(need_vector_search_in_botocore, need_tablets_for_vector_search, dynamodb, alternator_cql):
     schema = {
         'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
         'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
@@ -1316,13 +1319,13 @@ def test_rbac_createtable_vectorindexes(need_vector_search_in_botocore, need_tab
                            'DistanceFunction': 'COSINE',
                            'Projection': {'ProjectionType': 'KEYS_ONLY'}}],
     }
-    with new_role(cql) as (role, key):
+    with new_role(alternator_cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             table_name = unique_table_name()
             # Without CREATE permissions, CreateTable with VectorIndexes fails:
             new_named_table_unauthorized(d, table_name, **schema)
             # With CREATE permissions, CreateTable with VectorIndexes succeeds:
-            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
+            with temporary_grant(alternator_cql, 'CREATE', 'ALL KEYSPACES', role):
                 with new_named_table(d, table_name, **schema):
                     pass
 
@@ -1330,11 +1333,11 @@ def test_rbac_createtable_vectorindexes(need_vector_search_in_botocore, need_tab
 # ALTER permission on the table, just as adding or deleting a GSI does.
 # The vector index is treated as a feature of the base table (like a GSI),
 # so modifying it requires ALTER rather than CREATE/DROP.
-def test_rbac_updatetable_vectorindex(need_vector_search_in_botocore, need_tablets_for_vector_search, dynamodb, cql):
+def test_rbac_updatetable_vectorindex(need_vector_search_in_botocore, need_tablets_for_vector_search, dynamodb, alternator_cql):
     with new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
             AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
                 create_vi = {'VectorIndexUpdates': [{'Create': {
@@ -1349,7 +1352,7 @@ def test_rbac_updatetable_vectorindex(need_vector_search_in_botocore, need_table
                 unauthorized(lambda: tab.meta.client.update_table(
                     TableName=tab.name, **create_vi))
                 # With ALTER permissions, adding a vector index is allowed:
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(
                         TableName=tab.name, **create_vi))
                 # Wait for the vector index to actually exist before we try
@@ -1366,7 +1369,7 @@ def test_rbac_updatetable_vectorindex(need_vector_search_in_botocore, need_table
                 with pytest.raises(ClientError, match='AccessDeniedException'):
                     tab.meta.client.update_table(TableName=tab.name, **delete_vi)
                 # With ALTER permissions, deleting the vector index is allowed:
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(
                         TableName=tab.name, **delete_vi))
 
@@ -1380,16 +1383,16 @@ def test_rbac_updatetable_vectorindex(need_vector_search_in_botocore, need_table
 # another user who has permissions to SELECT the table.
 # This test is needs_vector_store, i.e., it will be skipped if the vector
 # store is not configured.
-def test_rbac_vectorstore_indexing(need_vector_search_in_botocore, dynamodb, needs_vector_store, cql):
+def test_rbac_vectorstore_indexing(need_vector_search_in_botocore, dynamodb, needs_vector_store, alternator_cql):
     with new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
             AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]) as table:
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 tab = d.Table(table.name)
                 # Grant ALTER and MODIFY to the role, but *not* SELECT.
-                with temporary_grant(cql, 'ALTER', cql_table_name(table), role):
-                    with temporary_grant(cql, 'MODIFY', cql_table_name(table), role):
+                with temporary_grant(alternator_cql, 'ALTER', cql_table_name(table), role):
+                    with temporary_grant(alternator_cql, 'MODIFY', cql_table_name(table), role):
                         p1 = random_string()
                         # The role is allowed to insert an item (we haven't
                         # created an index yet, we'll expect this item to be
@@ -1437,7 +1440,7 @@ def test_rbac_vectorstore_indexing(need_vector_search_in_botocore, dynamodb, nee
                             time.sleep(0.1)
                         # If we now grant SELECT permissions to the role, it should
                         # be able to search and find both items:
-                        with temporary_grant(cql, 'SELECT', cql_table_name(table), role):
+                        with temporary_grant(alternator_cql, 'SELECT', cql_table_name(table), role):
                             result = authorized(lambda: tab.meta.client.search_vectors(
                                 TableName=tab.name, IndexName='vind',
                                 SearchVector=[1, 0, 0], TopK=2))

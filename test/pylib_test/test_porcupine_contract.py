@@ -31,8 +31,8 @@ import json
 import pytest
 
 from test.cluster.tools.porcupine import run_porcupine_checker
-from test.cluster.strong_consistency.outcomes import Outcome
-from test.cluster.strong_consistency.register_workload import RegisterWorkload, check_linearizable
+from test.strong_consistency.outcomes import Outcome
+from test.strong_consistency.register_workload import RegisterWorkload, check_linearizable
 
 def _history(*events: dict) -> str:
     return "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in events)

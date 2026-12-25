@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""A stand-in for ScyllaCluster, for tests of the fixtures and hooks around a cluster."""
+"""Stand-ins for ScyllaCluster and its servers, for tests of the cluster and of the fixtures and hooks around it."""
 
 import logging
 import pathlib
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from test.pylib.internal_types import IPAddress, ServerInfo, ServerNum
+from test.pylib.scylla_server import ScyllaServer
 
 # In the current directory, which run_with_cluster_fixtures() makes the inner session's own.
 EVENTS = pathlib.Path("events.log")
@@ -28,6 +29,39 @@ def recorded_events() -> list[str]:
     return EVENTS.read_text().splitlines() if EVENTS.exists() else []
 
 
+class StubApi:
+    """Stands in for the REST API of the servers: the error injections that a test left, by the address of their server."""
+
+    def __init__(self) -> None:
+        self.client = SimpleNamespace(post=self.post)
+        self.injections: dict[IPAddress, list[str]] = {}
+
+    async def post(self, path: str, **kwargs: Any) -> None:
+        pass
+
+    async def get_enabled_injections(self, node_ip: IPAddress) -> list[str]:
+        return self.injections.get(node_ip, [])
+
+
+class StubSession:
+    """Stands in for the CQL session of a server: answers from the attributes that a test can set."""
+
+    def __init__(self) -> None:
+        self.keyspaces = ["system"]
+        self.config = {"cache": "true"}
+        self.tablet_balancing_enabled: bool | None = None
+
+    def execute(self, query: str) -> list[SimpleNamespace]:
+        match query.split(" FROM ")[1]:
+            case "system_schema.keyspaces":
+                return [SimpleNamespace(keyspace_name=keyspace) for keyspace in self.keyspaces]
+            case "system.config":
+                return [SimpleNamespace(name=name, value=value) for name, value in self.config.items()]
+            case "system.topology":
+                return [SimpleNamespace(tablet_balancing_enabled=self.tablet_balancing_enabled)]
+        raise ValueError(query)
+
+
 class StubCluster:
     """Records the calls it gets in events.log, in order, and answers them from attributes a test can set."""
 
@@ -38,12 +72,19 @@ class StubCluster:
         self.vardir = vardir
         self.mode = mode
         self.servers: dict[ServerNum, SimpleNamespace] = {}
+        self.server_starts = 0
+        self.history: list[Any] = []
         self.cql: object | None = None
         self.port = 9042
         self.use_ssl = False
         self.auth_provider: Any = None
+        self.ignore_log_patterns: list[str] = []
+        self.ignore_cores_log_patterns: list[str] = []
+
+        self.api = StubApi()
 
         # What a test sets to script the answers.
+        self.dead: set[int] = set()
         self.found_errors: dict[ServerInfo, dict[str, list[str] | str]] = {}
         self.leak = ""
         self.driver_close_error: Exception | None = None
@@ -64,12 +105,14 @@ class StubCluster:
         self.record(f"servers_add({", ".join([str(servers_num), *(f"{k}={v!r}" for k, v in kwargs.items())])})")
         self.vardir.mkdir(parents=True, exist_ok=True)
         added = []
+        self.server_starts += servers_num
         for _ in range(servers_num):
             server_id = ServerNum(len(self.servers) + 1)
             workdir = self.vardir / f"{self.name}-server{server_id}"
             log = workdir.with_suffix(".log")
             log.write_text(f"log of server {server_id} of {self.name}\n")
-            self.servers[server_id] = SimpleNamespace(server_id=server_id, workdir=workdir, log_filename=log)
+            self.servers[server_id] = SimpleNamespace(server_id=server_id, workdir=workdir, log_filename=log, cmd=SimpleNamespace(returncode=None),
+                                                      control_connection=StubSession())
             added.append(self.server_info(server_id))
         return added
 
@@ -78,10 +121,26 @@ class StubCluster:
         ip_addr = IPAddress(f"127.0.0.{server_id}")
         return ServerInfo(server_id, ip_addr, ip_addr, "dc1", "rack1", 1000 + server_id)
 
+    @property
+    def running(self) -> dict[ServerNum, SimpleNamespace]:
+        return self.servers
+
     async def running_servers(self) -> list[ServerInfo]:
         return [self.server_info(server_id) for server_id in self.servers]
 
     all_servers = running_servers
+
+    async def server_is_alive(self, server_id: ServerNum) -> bool:
+        return server_id not in self.dead
+
+    def take_log_savepoint(self) -> None:
+        pass
+
+    async def log_savepoints(self) -> dict[ServerNum, int]:
+        return {}
+
+    async def write_log_marker(self, marker: str) -> None:
+        pass
 
     async def server_open_log(self, server_id: ServerNum) -> SimpleNamespace:
         self.record(f"server_open_log({server_id})")
@@ -117,3 +176,31 @@ class StubCluster:
 
     def __str__(self) -> str:
         return self.name
+
+
+class StandInServer:
+    """Stands in for a running ScyllaServer: a real log file, with the real savepoint and marker, and the attributes a cluster reads."""
+
+    take_log_savepoint = ScyllaServer.take_log_savepoint
+    write_log_marker = ScyllaServer.write_log_marker
+
+    def __init__(self, server_id: int, log_filename: pathlib.Path) -> None:
+        self.server_id = ServerNum(server_id)
+        self.ip_addr = self.rpc_address = IPAddress(f"127.0.0.{server_id}")
+        self.workdir = log_filename.with_suffix("")
+        self.log_filename = log_filename
+        self.log_file = log_filename.open("wb")
+        self.log_savepoint = 0
+        self.maintenance_socket_dir = SimpleNamespace(cleanup=lambda: None)
+        self.cmd = SimpleNamespace(pid=1000 + server_id, returncode=None)
+        self.io = 0  # the value of each of its IO counters
+
+    def log(self, *lines: str) -> None:
+        self.log_file.write("".join(f"{line}\n" for line in lines).encode())
+        self.log_file.flush()
+
+    def server_info(self) -> ServerInfo:
+        return ServerInfo(self.server_id, self.ip_addr, self.rpc_address, "dc1", "rack1", self.cmd.pid)
+
+    async def stop(self) -> None:
+        pass

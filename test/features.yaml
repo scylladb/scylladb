@@ -1,0 +1,136 @@
+# The feature that each test file is about: `feature: [patterns]`.
+#
+# A test file is in the directory of its feature, test/<feature>, so a new one
+# needs no change here.  The patterns are for that directory, for the
+# directories with tests of several features, cluster/dtest and
+# cql/cassandra_tests, and for the C++ programs that test.py does not run.
+#
+# test/pylib/feature_marks.py marks every test with its file's feature, so that
+# `./test.py --markers tablets` selects the tests of tablets in every directory.
+#
+# A pattern is matched against the file's path relative to test/, and its `*`
+# matches `/` too.  When several patterns match, the one with the most
+# characters other than `*` wins.  So `cql/cassandra_tests/view_*` wins over
+# `cql/*`, which catches the files of test/cql that nothing else does.
+#
+# A new feature needs a marker in test/pytest.ini as well.
+
+tablets:
+  - tablets/*
+
+topology:
+  - cluster/dtest/rebuild_test.py
+  - manual/ec2_snitch_test.cc
+  - manual/gce_snitch_test.cc
+  - topology/*
+
+raft:
+  - raft/*
+
+strong_consistency:
+  - strong_consistency/*
+
+# Repair and the other ways in which replicas catch up: read repair, hints and
+# the batchlog.
+repair:
+  - manual/hint_test.cc
+  - repair/*
+
+mv:
+  - cql/cassandra_tests/view_*
+  - manual/row_locker_test.cc
+  - mv/*
+
+index:
+  - cql/cassandra_tests/index/*
+  - cql/cassandra_tests/index_*
+  - cql/cassandra_tests/validation/entities/secondary_index_*
+  - index/*
+
+vector_search:
+  - cql/cassandra_tests/functions/vector_*
+  - cql/cassandra_tests/validation/entities/vectors_test.py
+  - cql/cassandra_tests/validation/operations/cql_vector_test.py
+  - cql/cassandra_tests/vector_*
+  - vector_search/*
+
+lwt:
+  - cql/cassandra_tests/validation/operations/insert_update_if_condition_*
+  - lwt/*
+
+cdc:
+  - cdc/*
+
+# Authentication, authorization, audit and service levels.
+auth:
+  - auth/*
+  - cluster/dtest/auth_*
+  - cql/cassandra_tests/auth/*
+  - cql/cassandra_tests/statements/list_super_users_statement_test.py
+  - cql/cassandra_tests/validation/entities/uf_auth_test.py
+  - cql/cassandra_tests/validation/miscellaneous/role_syntax_test.py
+
+alternator:
+  - alternator/*
+  - cluster/dtest/alternator_tests.py
+
+# The CQL language, its types and functions, and the CQL protocol.
+cql:
+  - cluster/dtest/batch_test.py
+  - cluster/dtest/counter_test.py
+  - cluster/dtest/limits_test.py
+  - cql/*
+
+# SSTables, compaction, the commitlog, memtables, the row cache, logstor and
+# encryption at rest.
+storage:
+  - cluster/dtest/bypass_cache_test.py
+  - cluster/dtest/cfid_test.py
+  - cluster/dtest/commitlog_test.py
+  - cluster/dtest/scrub_test.py
+  - cql/cassandra_tests/*_with_indexed_sstable_test.py
+  - cql/cassandra_tests/db/row_cache_cql_test.py
+  - manual/bti_*
+  - manual/enormous_table_scan_test.cc
+  - manual/partition_data_test.cc
+  - manual/sstable_*
+  - storage/*
+
+# Snapshots, backup and restore, and the object storage they use.
+backup:
+  - backup/*
+  - manual/s3_*
+
+gossip:
+  - gossip/*
+
+schema:
+  - cluster/dtest/schema_management_test.py
+  - cql/cassandra_tests/schema/*
+  - schema/*
+
+tasks:
+  - tasks/*
+
+tools:
+  - dist_test/*
+  - pylib_test/*
+  - scylla_gdb/*
+  - tools/*
+
+rest_api:
+  - rest_api/*
+
+# Cluster features and upgrades.
+upgrade:
+  - upgrade/*
+
+# No product feature: utilities, allocators, configuration, RPC, the test
+# framework's examples.
+core:
+  - cluster/dtest/error_example_test.py
+  - cluster/dtest/set_smp_test.py
+  - core/*
+  - lib/*
+  - manual/*
+  - perf/*

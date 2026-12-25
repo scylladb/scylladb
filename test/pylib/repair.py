@@ -86,6 +86,15 @@ async def create_table_insert_data_for_repair(manager, rf=3, tablets=8, fast_sta
             servers.append(await manager.server_add(config=config, cmdline=cmdline, property_file=property_file))
     else:
         servers = await manager.servers_add(len(property_files), config=config, cmdline=cmdline, property_file=property_files)
+    return await create_table_for_repair(manager, servers, rf=rf, tablets=tablets, nr_keys=nr_keys)
+
+async def create_table_for_repair(manager, servers=None, rf=3, tablets=8, nr_keys=256) -> tuple[list[ServerInfo], CassandraSession, list[Host], str, str]:
+    """Create a table with data in a keyspace of its own, on the given servers or on those that run, in the order of their racks.
+
+    A test that shares its cluster drops the keyspace.
+    """
+    if servers is None:
+        servers = sorted(await manager.running_servers(), key=lambda server: server.rack)
     cql = manager.get_cql()
     ks = await create_new_test_keyspace(cql, "WITH replication = {{'class': 'NetworkTopologyStrategy', "
                   "'replication_factor': {}}} AND tablets = {{'initial': {}}};".format(rf, tablets))

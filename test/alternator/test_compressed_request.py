@@ -36,8 +36,11 @@ import requests
 import pytest
 from botocore import UNSIGNED
 
-from .util import random_string, get_cert
-from .test_manual_requests import get_signed_request
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+from test.alternator.util import random_string, get_cert
+from test.alternator.test_manual_requests import get_signed_request
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # The compressed_req fixture is like the dynamodb fixture - providing a
 # connection to a DynamDB-API server. But the unique feature of compressed_req
@@ -332,7 +335,7 @@ def test_deflate_request_not_deflated(dynamodb, test_table):
 # than one compressed stream can be concatenated. In Alternator we decided to
 # allow it - and this test verifies this - but DynamoDB doesn't so this
 # test fails there.
-def test_deflate_request_two_deflates(dynamodb, test_table, scylla_only):
+def test_deflate_request_two_deflates(dynamodb, test_table, alternator_only):
     p = random_string()
     v = random_string()
     payload = '{"TableName": "' + test_table.name + '", "Item": {"p": {"S": "' + p + '"}, "c": {"S": "x"}, "v": {"S": "' + v + '"}}}'

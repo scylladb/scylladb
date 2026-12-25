@@ -457,9 +457,9 @@ Primary areas common to all categories:
 
 Main files:
 
-- `test/boost/cluster_config_manager_test.cc` — registry, resolution, and manager behavior
-- `test/boost/schema_change_test.cc` — schema-version/digest effects of config writes
-- `test/boost/cql_query_test.cc` — `ALTER ... WITH ...` CQL surface, including the node-oriented path via a test-only injected option
+- `test/core/cluster_config_manager_test.cc` — registry, resolution, and manager behavior
+- `test/schema/schema_change_test.cc` — schema-version/digest effects of config writes
+- `test/cql/cql_query_test.cc` — `ALTER ... WITH ...` CQL surface, including the node-oriented path via a test-only injected option
 
 ### Cluster Tests
 
@@ -471,7 +471,7 @@ Primary areas common to all categories:
 
 Main file:
 
-- `test/cluster/test_cluster_config.py`
+- `test/core/test_cluster_config.py`
 
 Each category section lists the additional, category-specific test areas.
 
@@ -611,7 +611,7 @@ The shared test areas and main test files are listed in [Tests](#tests) above. C
 - options without callbacks are persisted and resolved but cause no behavioral side effect
 - registry validation and scope rejection for newly added native keys
 
-The proposed v1 implementation should cover `auto_repair_enabled` in these areas: the table-oriented CQL surface and persistence in `test/boost/cql_query_test.cc`, and the schema-version/digest and prepared-statement behavior in `test/boost/schema_change_test.cc`.
+The proposed v1 implementation should cover `auto_repair_enabled` in these areas: the table-oriented CQL surface and persistence in `test/cql/cql_query_test.cc`, and the schema-version/digest and prepared-statement behavior in `test/schema/schema_change_test.cc`.
 
 ## Options Migrated From `db::config.cc`
 
@@ -703,7 +703,7 @@ The shared test areas are listed in [Tests](#tests) above. Category-specific are
 
 Cluster tests: an override is reported by `system.config` on every node with source `cluster_config` while a node-local `UPDATE system.config` is refused, removing it returns each node to its own yaml value and source, a restarted node re-applies the override, and a node that joins after the override was set applies it.
 
-The first migrated option, `tablets_per_shard_goal`, is covered in `test/boost/cluster_config_manager_test.cc` and `test/cluster/test_cluster_config.py`. `object_storage_endpoints` is covered in the same boost file and in `test/cluster/object_store/test_cluster_config_endpoints.py`. The node-oriented chain itself is covered by the test-only node-oriented option in the same boost file.
+The first migrated option, `tablets_per_shard_goal`, is covered in `test/core/cluster_config_manager_test.cc` and `test/core/test_cluster_config.py`. `object_storage_endpoints` is covered in the same boost file and in `test/backup/test_cluster_config_endpoints.py`. The node-oriented chain itself is covered by the test-only node-oriented option in the same boost file.
 
 ### Extending the Feature: Migrating a `db::config` Option
 

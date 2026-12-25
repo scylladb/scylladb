@@ -22,7 +22,8 @@ from _pytest._code.code import ReprFileLocation
 from scripts import coverage as coverage_script
 from test import DEBUG_AND_SANITIZE_MODES, TEST_DIR, TOP_SRC_DIR, asan_options, path_to, ubsan_options, use_traditional_build
 from test.pylib.coverage_utils import coverage_dir
-from test.pylib.runner import BUILD_MODE, CPP_TEST_LOG, CPP_TEST_LOG_KEPT, RUN_ID, TEST_SUITE, coverage_enabled
+from test.pylib.cpp import settings
+from test.pylib.runner import BUILD_MODE, CPP_TEST_LOG, CPP_TEST_LOG_KEPT, RUN_ID, coverage_enabled
 from test.pylib.scylla_server import merge_cmdline_options
 from test.pylib.util import get_configured_tests, ninja_build, ninja_cwd
 
@@ -58,6 +59,10 @@ class CppFile(pytest.File, ABC):
         super().__init__(**kwargs)
 
         self.test_name = self.path.stem
+        self.settings_key = settings.key_of(self.path)
+        self.directory = self.settings_key.partition("/")[0]
+        if self.settings_key in settings.RUN_FIRST:
+            self.add_marker("run_first")
 
     # Implement following properties as cached_property because they are read-only, and based on stash items which
     # will be assigned in test/pylib/runner.py::pytest_collect_file() and modify_pytest_item() after instance creation.
@@ -66,15 +71,10 @@ class CppFile(pytest.File, ABC):
     def build_mode(self) -> str:
         return self.stash[BUILD_MODE]
 
-    @cached_property
-    def suite_config(self) -> dict[str, Any]:
-        return self.stash[TEST_SUITE].cfg
+    def built_path(self, exe_name: str) -> pathlib.Path:
+        """Where the build system puts one of exe_names."""
 
-    @cached_property
-    def build_basedir(self) -> pathlib.Path:
-        # path_to() takes the path of a file: the cmake build puts the mode
-        # directory between the directory and the file name.
-        return pathlib.Path(path_to(self.build_mode, "test", self.stash[TEST_SUITE].name, self.test_name)).parent
+        return pathlib.Path(path_to(self.build_mode, *exe_name.split("/")))
 
     @cached_property
     def log_dir(self) -> pathlib.Path:
@@ -87,8 +87,14 @@ class CppFile(pytest.File, ABC):
             # executable and a shared one when the build is re-configured,
             # and the executable it used to be built into is left behind, so
             # picking by what is on disk can run stale code.
-            return self.build_basedir / self.configured_exe_name
-        return self.build_basedir / self.test_name
+            return self.built_path(self.configured_exe_name)
+        return self.built_path(self.exe_names[0])
+
+    def is_built(self) -> bool:
+        try:
+            return self.exe_path.is_file()
+        except FileNotFoundError:
+            return False
 
     @cached_property
     def debug_exe_path(self) -> pathlib.Path:
@@ -107,21 +113,20 @@ class CppFile(pytest.File, ABC):
 
     @property
     def exe_names(self) -> list[str]:
-        """Names of the executables which can run this test file, most specific first.
+        """Executables which can run this test file, most specific first.
 
-        Only used to find the one the build system is configured to build.
+        They are named as in get_configured_tests(), `test/<directory>/<name>`.
         """
 
-        return [self.test_name]
+        return [f"test/{self.settings_key}"]
 
     @cached_property
     def configured_exe_name(self) -> str:
         """The name of the executable the build system builds this test into."""
 
-        suite_name = self.stash[TEST_SUITE].name
         configured_tests = get_configured_tests()
         for exe_name in self.exe_names:
-            if f"test/{suite_name}/{exe_name}" in configured_tests:
+            if exe_name in configured_tests:
                 return exe_name
         raise FileNotFoundError(
             f"None of the executables which can run {self.path.name} ({', '.join(self.exe_names)})"
@@ -138,9 +143,9 @@ class CppFile(pytest.File, ABC):
         exe_name = self.configured_exe_name
         # In both build systems a test executable is a ninja target named
         # after its path, relative to the directory ninja runs in.  Derive it
-        # from build_basedir, the directory exe_path looks the executable up
-        # in, so that what is built is what the test will run.
-        target = os.path.relpath(self.build_basedir / exe_name, ninja_cwd())
+        # from built_path(), which exe_path uses too, so that what is built is
+        # what the test will run.
+        target = os.path.relpath(self.built_path(exe_name), ninja_cwd())
         targets = (target,)
         if self.config.getoption("--gdb") and use_traditional_build():
             # The test cases are listed by running the executable itself, so
@@ -170,7 +175,7 @@ class CppFile(pytest.File, ABC):
             **BASE_TEST_ENV,
             "TMPDIR": str(self.log_dir),
         }
-        if coverage_enabled(self.config, self.build_mode, self.stash[TEST_SUITE]):
+        if coverage_enabled(self.config, self.build_mode):
             # "%m" in LLVM_PROFILE_FILE expands to a value unique to this
             # binary and makes the profile runtime merge counters into the
             # resulting file (under a file lock) rather than overwrite it.
@@ -178,25 +183,30 @@ class CppFile(pytest.File, ABC):
             # accumulate into a single profile instead of each dumping a
             # full separate one -- for a large multi-object boost binary
             # that would balloon disk usage by the number of cases.
-            # The suite is in the name for scripts/coverage.py, which looks up the executable by it.
-            profile_base = coverage_dir(self.log_dir) / f"{self.stash[TEST_SUITE].name}.{self.test_name}.%m"
+            # The directory is in the name for scripts/coverage.py, which looks up the executable by it.
+            profile_base = coverage_dir(self.log_dir) / f"{self.directory}.{self.test_name}.%m"
             variables.update(coverage_script.env(profile_base))
         return variables
 
     @cached_property
     def test_args(self) -> list[str]:
-        args = merge_cmdline_options(DEFAULT_SCYLLA_ARGS, self.suite_config.get("extra_scylla_cmdline_options", []))
+        args = merge_cmdline_options(DEFAULT_SCYLLA_ARGS, merge_cmdline_options(
+            [] if self.settings_key in settings.UNIT_TESTS else settings.BOOST_SCYLLA_OPTIONS,
+            self.config.getoption("--extra-scylla-cmdline-options").split(),
+        ))
         if x_log2_compaction_groups := self.config.getoption("--x-log2-compaction-groups"):
-            if all_can_run_compaction_groups_except := self.suite_config.get("all_can_run_compaction_groups_except"):
-                if self.test_name not in all_can_run_compaction_groups_except:
-                    args.append(f"--x-log2-compaction-groups={x_log2_compaction_groups}")
+            if self.settings_key not in settings.NO_COMPACTION_GROUPS:
+                args.append(f"--x-log2-compaction-groups={x_log2_compaction_groups}")
         return args
 
     def collect(self) -> Iterator[CppTestCase]:
         if self.config.getoption("--build"):
             self.build()
+        elif not any(map(self.session.isinitpath, (self.path, TEST_DIR))) and not self.is_built():
+            # The Python tests of a directory need nothing but the scylla binary.
+            pytest.skip(f"{self.path.name} is not built. Pass --build to pytest or build it to run its tests.")
 
-        custom_args = self.suite_config.get("custom_args", {}).get(self.test_name, DEFAULT_CUSTOM_ARGS)
+        custom_args = settings.CUSTOM_ARGS.get(self.settings_key, DEFAULT_CUSTOM_ARGS)
 
         for test_case in self.list_test_cases():
             if isinstance(test_case, list):
@@ -215,12 +225,6 @@ class CppFile(pytest.File, ABC):
                     test_custom_args=shlex.split(args),
                     own_markers=test_labels,
                 )
-
-    @classmethod
-    def pytest_collect_file(cls, file_path: pathlib.Path, parent: pytest.Collector) -> pytest.Collector | None:
-        if file_path.name.endswith("_test.cc"):
-            return cls.from_parent(parent=parent, path=file_path)
-        return None
 
 
 class CppTestCase(pytest.Item):

@@ -8,7 +8,10 @@ import pytest
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, random_bytes, full_scan, full_scan_and_count, multiset, new_test_table, scylla_config_read
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # Test that scanning works fine with/without pagination
@@ -321,7 +324,7 @@ def test_scan_paging_bytes(test_table_b):
 # A test using this fixture will be skipped if the test is not running
 # against Scylla.
 @pytest.fixture(scope="module")
-def query_tombstone_page_limit(dynamodb, scylla_only):
+def query_tombstone_page_limit(dynamodb, alternator_only):
     return int(scylla_config_read(dynamodb, 'query_tombstone_page_limit'))
 
 # The following two tests reproduced issue #7933, where a scan encounters a
@@ -350,7 +353,7 @@ def query_tombstone_page_limit(dynamodb, scylla_only):
 # to the number of tombstones), and retrieving a single page must take a
 # bounded amount of time. Reproduces issue #7933.
 #
-# This test is marked "scylla_only" because it doesn't really test something
+# This test is marked "alternator_only" because it doesn't really test something
 # that *has* to happen - there is no reason in the DynamoDB API why reading
 # a partition with a lot of deleted data must take a long time, or that if
 # we do, that it will stop after a known number of tombstones. But we do

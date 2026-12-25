@@ -141,7 +141,7 @@ scripts/compare_build_systems.py
 - Identify each discrepancy (missing sources, missing targets, extra
   libraries, missing defines).
 - Trace root causes — e.g., a test added to `configure.py` but not to
-  `test/boost/CMakeLists.txt`, or an unnecessary `Boost::filesystem`
+  `test/core/CMakeLists.txt`, or an unnecessary `Boost::filesystem`
   link in a CMake target.
 - Apply fixes to the appropriate `CMakeLists.txt` files.
 - Re-run cmake and the comparison script to verify the fix.

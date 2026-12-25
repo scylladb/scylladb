@@ -5,6 +5,10 @@
 import pytest
 import requests
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+
+pytestmark = use_cluster(CqlpyNode)
+
 def test_system_uptime_ms(rest_api):
     resp = rest_api.send('GET', "system/uptime_ms")
     resp.raise_for_status()

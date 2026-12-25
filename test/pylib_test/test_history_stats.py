@@ -22,9 +22,9 @@ from __future__ import annotations
 
 import pytest
 
-from test.cluster.strong_consistency import register_workload as workload_module
-from test.cluster.strong_consistency.outcomes import Outcome
-from test.cluster.strong_consistency.register_workload import (
+from test.strong_consistency import register_workload as workload_module
+from test.strong_consistency.outcomes import Outcome
+from test.strong_consistency.register_workload import (
     HistoryRecorder,
     RegisterWorkload,
     Stats,

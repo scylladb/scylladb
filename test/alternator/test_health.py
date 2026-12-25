@@ -4,9 +4,13 @@
 
 # Tests for the health check
 
+import pytest
 import requests
 
-from .util import get_cert
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+from test.alternator.util import get_cert
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test that a health check can be performed with a GET packet
 def test_health_works(dynamodb):

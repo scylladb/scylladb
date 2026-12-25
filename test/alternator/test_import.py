@@ -24,10 +24,13 @@ import pytest
 from boto3.dynamodb.types import Binary, TypeSerializer
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import (ManualRequestError, client_no_transform,
                                   full_scan, get_table_arn, is_aws,
                                   manual_request, multiset, random_string,
                                   unique_table_name)
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 COMPRESSORS = {
@@ -509,7 +512,7 @@ def test_import_into_existing_table_rejected(dynamodb):
 
 # Two imports into one table. The table must hold the items of both.
 @pytest.mark.xfail(reason="SCYLLADB-1369")
-def test_import_into_existing_table(dynamodb, scylla_only):
+def test_import_into_existing_table(dynamodb, alternator_only):
     client = dynamodb.meta.client
     s3 = make_s3_client(dynamodb)
     first_half, second_half = GROUND_TRUTH_ITEMS[:6], GROUND_TRUTH_ITEMS[6:]

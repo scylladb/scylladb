@@ -2,6 +2,10 @@ import requests
 import urllib.parse
 import base64
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
+
+pytestmark = use_cluster(CqlpyNode)
+
 def test_sync_point_checksum(rest_api):
     resp = rest_api.send('POST', "hinted_handoff/sync_point")
     sync_point = resp.json()

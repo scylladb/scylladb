@@ -18,7 +18,10 @@ import pytest
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, random_bytes, full_query, multiset, scylla_config_temporary
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 python_compare_op_dict = {"LE": operator.le, "LT": operator.lt, "GE": operator.ge, "GT": operator.gt}
 
@@ -472,9 +475,9 @@ def test_query_no_sort_key_paging(test_table_s):
 
 # Like test_query_no_sort_key_paging, but without a Limit: The item is bigger
 # than Scylla's page size limit (1 MB), so the page stops after it, without
-# knowing that no more items follow. This test is scylla_only because
+# knowing that no more items follow. This test is alternator_only because
 # DynamoDB limits items to 400 KB.
-def test_query_no_sort_key_paging_big_item(test_table_s, scylla_only):
+def test_query_no_sort_key_paging_big_item(test_table_s, alternator_only):
     p = random_string()
     item = {'p': p, 'big': 'x' * 1200000}
     test_table_s.put_item(Item=item)
@@ -487,9 +490,9 @@ def test_query_no_sort_key_paging_big_item(test_table_s, scylla_only):
 # (of the item's deletion), and query_tombstone_page_limit is lowered to 1.
 # The read of a deleted item then ends after a tombstone, with no item. Such
 # a page must not have a LastEvaluatedKey, and an item written again after
-# its deletion must be returned. The test is scylla_only because it lowers
+# its deletion must be returned. The test is alternator_only because it lowers
 # Scylla's query_tombstone_page_limit.
-def test_query_no_sort_key_paging_tombstones(dynamodb, test_table_s, scylla_only):
+def test_query_no_sort_key_paging_tombstones(dynamodb, test_table_s, alternator_only):
     p1 = random_string()
     p2 = random_string()
     # p1 is deleted, p2 is deleted and then written again.
@@ -716,9 +719,9 @@ def test_query_reverse_paging(sort_key_op, test_table_sn):
 # exist. It must be accepted as the next page's ExclusiveStartKey, also when
 # the query has a condition on the sort key and when it is reversed. We
 # temporarily lower query_tombstone_page_limit, so the test doesn't need many
-# thousands of deletions. The test is scylla_only because DynamoDB doesn't
+# thousands of deletions. The test is alternator_only because DynamoDB doesn't
 # have this limit.
-def test_query_paging_deleted_items(dynamodb, test_table_sn, scylla_only):
+def test_query_paging_deleted_items(dynamodb, test_table_sn, alternator_only):
     p = random_string()
     live = [c for c in range(100) if c % 10 == 0]
     with test_table_sn.batch_writer() as batch:
@@ -762,9 +765,9 @@ def test_query_paging_deleted_items(dynamodb, test_table_sn, scylla_only):
 # which only has the key attributes - can't represent. Check that paging such
 # a query neither skips an item, nor gets stuck - returning the same
 # LastEvaluatedKey over and over - as it used to, but either returns the
-# right items or fails with a clear error. The test is scylla_only because
+# right items or fails with a clear error. The test is alternator_only because
 # it uses CQL and lowers Scylla's query_tombstone_page_limit.
-def test_query_paging_cql_range_tombstones(dynamodb, cql, test_table_ss, scylla_only):
+def test_query_paging_cql_range_tombstones(dynamodb, alternator_cql, test_table_ss, alternator_only):
     p = random_string()
     # 'l' and 'y' are just after the end of a range tombstone, so a page may
     # end just before them.
@@ -774,7 +777,7 @@ def test_query_paging_cql_range_tombstones(dynamodb, cql, test_table_ss, scylla_
             batch.put_item({'p': p, 'c': c})
     ks = 'alternator_' + test_table_ss.name
     for low, high in [('b', 'l'), ('n', 'y')]:
-        cql.execute(f'DELETE FROM "{ks}"."{test_table_ss.name}" WHERE p = %s AND c > %s AND c < %s',
+        alternator_cql.execute(f'DELETE FROM "{ks}"."{test_table_ss.name}" WHERE p = %s AND c > %s AND c < %s',
             [p, low, high])
     key_conditions = {'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}}
     # Before range tombstones were refused, paging got stuck with a limit of

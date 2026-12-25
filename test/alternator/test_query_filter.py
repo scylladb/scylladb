@@ -11,7 +11,10 @@ import random
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import full_query, full_query_and_counts, random_string, random_bytes
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # The test_table_sn_with_data fixture is the regular test_table_sn fixture

@@ -42,11 +42,14 @@ from decimal import Decimal
 
 import pytest
 
-from .util import new_test_table, random_string
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+from test.alternator.util import new_test_table, random_string
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # All tests in this file are scylla-only (they access CQL internals)
 @pytest.fixture(scope="function", autouse=True)
-def all_tests_are_scylla_only(scylla_only):
+def all_tests_are_scylla_only(alternator_only):
     pass
 
 # A module-scoped table with both a GSI and an LSI, where "x" is the
@@ -121,7 +124,7 @@ def _serialize_number(s):
 # Multiple N values are stored to exercise _serialize_number() with diverse
 # inputs: positive scale, zero, negative unscaled, negative scale, and a
 # large number whose unscaled value requires multiple bytes.
-def test_attrs_encoding(dynamodb, cql, test_table_ss):
+def test_attrs_encoding(dynamodb, alternator_cql, test_table_ss):
     p = random_string()
     c = random_string()
     test_table_ss.put_item(Item={
@@ -145,7 +148,7 @@ def test_attrs_encoding(dynamodb, cql, test_table_ss):
     })
 
     ks = 'alternator_' + test_table_ss.name
-    rows = list(cql.execute(
+    rows = list(alternator_cql.execute(
         f'SELECT ":attrs" FROM "{ks}"."{test_table_ss.name}" WHERE p = %s AND c = %s',
         [p, c]
     ))
@@ -206,10 +209,10 @@ def test_attrs_encoding(dynamodb, cql, test_table_ss):
 #   B (binary) -> CQL blob
 #   N (number) -> CQL decimal
 # These type mappings are part of the on-disk format and must not change.
-def test_key_column_types(dynamodb, cql, test_table_sn, test_table_b, test_table_ss, test_table_sb):
+def test_key_column_types(dynamodb, alternator_cql, test_table_sn, test_table_b, test_table_ss, test_table_sb):
     def get_col_type(table, col_name):
         ks = 'alternator_' + table.name
-        rows = list(cql.execute(
+        rows = list(alternator_cql.execute(
             "SELECT type FROM system_schema.columns "
             f"WHERE keyspace_name = '{ks}' AND table_name = '{table.name}' "
             f"AND column_name = '{col_name}'"
@@ -242,12 +245,12 @@ def test_key_column_types(dynamodb, cql, test_table_sn, test_table_b, test_table
 # changing it would break access to existing data.
 # See also test_cql_schema.py::test_cql_keyspace_and_table which tests this
 # in a different way.
-def test_table_naming(cql, test_table_s):
+def test_table_naming(alternator_cql, test_table_s):
     table_name = test_table_s.name
     ks = 'alternator_' + table_name
     # Verify we can query the underlying CQL table using the expected keyspace
     # and table name. The query will succeed only if naming is as expected.
-    cql.execute(f'SELECT p FROM "{ks}"."{table_name}"')
+    alternator_cql.execute(f'SELECT p FROM "{ks}"."{table_name}"')
 
 # Test that GSI and LSI view names in the underlying CQL schema follow the
 # expected naming convention:
@@ -256,7 +259,7 @@ def test_table_naming(cql, test_table_s):
 # These naming conventions must remain stable, as changing them would break
 # access to existing data. See also test_cql_schema.py::test_alternator_aux_tables
 # which tests related properties in a different way.
-def test_index_naming(cql, table_with_indexes):
+def test_index_naming(alternator_cql, table_with_indexes):
     table_name = table_with_indexes.name
     ks = 'alternator_' + table_name
     gsi_view = table_name + ':gsi1'
@@ -264,12 +267,12 @@ def test_index_naming(cql, table_with_indexes):
     # Check the view names in system_schema.views (the view names contain
     # special characters such as '!' and ':', so we look them up in the
     # system table rather than attempting to query the views directly).
-    rows = list(cql.execute(
+    rows = list(alternator_cql.execute(
         "SELECT view_name FROM system_schema.views "
         f"WHERE keyspace_name = '{ks}' AND view_name = '{gsi_view}'"
     ))
     assert len(rows) == 1, f"Expected GSI view '{gsi_view}' not found in system_schema.views"
-    rows = list(cql.execute(
+    rows = list(alternator_cql.execute(
         "SELECT view_name FROM system_schema.views "
         f"WHERE keyspace_name = '{ks}' AND view_name = '{lsi_view}'"
     ))
@@ -283,13 +286,13 @@ def test_index_naming(cql, table_with_indexes):
 # LSI key columns (and before an even earlier change, also GSI key columns) were
 # added as real schema columns. Now all non-base-table-key attributes, including
 # GSI and LSI key attributes, are stored in ":attrs".
-def test_index_key_not_schema_column(dynamodb, cql, table_with_indexes):
+def test_index_key_not_schema_column(dynamodb, alternator_cql, table_with_indexes):
     table = table_with_indexes
     ks = 'alternator_' + table.name
     # Neither "x" (GSI key) nor "y" (LSI key) must appear as columns in the
     # base table's CQL schema.
     for attr in ('x', 'y'):
-        rows = list(cql.execute(
+        rows = list(alternator_cql.execute(
             "SELECT column_name FROM system_schema.columns "
             f"WHERE keyspace_name = '{ks}' AND table_name = '{table.name}' "
             f"AND column_name = '{attr}'"
@@ -299,7 +302,7 @@ def test_index_key_not_schema_column(dynamodb, cql, table_with_indexes):
     p = random_string()
     c = random_string()
     table.put_item(Item={'p': p, 'c': c, 'x': 'hello', 'y': 'world'})
-    rows = list(cql.execute(
+    rows = list(alternator_cql.execute(
         f'SELECT ":attrs" FROM "{ks}"."{table.name}" WHERE p = %s AND c = %s',
         [p, c]
     ))

@@ -148,6 +148,22 @@ async def gather_related_logs(cluster: ScyllaCluster, failed_test_path_dir: path
         log_file = await cluster.server_open_log(server_id=server.server_id)
         shutil.copyfile(log_file.file, failed_test_path_dir / f"{pathlib.Path(log_file.file).name}")
         allure.attach(log_file.file.read_bytes(), name=log_file.file.name, attachment_type=allure.attachment_type.TEXT)
+    save_history(cluster, failed_test_path_dir)
+
+
+def save_history(cluster: ScyllaCluster, failed_test_path_dir: pathlib.Path) -> None:
+    """Save the history of a cluster that served several tests with a failed test's logs."""
+
+    if len(cluster.history) < 2:
+        return
+    lines = [f"Cluster {cluster.name} served these tests, oldest first.",
+             "With each: where its part of every server's log starts."]
+    for test in cluster.history:
+        savepoints = ", ".join(f"server {server_id}: {size}" for server_id, size in test.log_savepoints.items())
+        lines.append(f"{test.name}: {test.outcome} ({savepoints})")
+    history = "\n".join(lines) + "\n"
+    (failed_test_path_dir / "cluster_history.txt").write_text(history)
+    allure.attach(history, name="cluster_history.txt", attachment_type=allure.attachment_type.TEXT)
 
 
 def save_failed_phase_logs(item: pytest.Item, report: pytest.TestReport, clusters: list[ScyllaCluster],
@@ -160,6 +176,8 @@ def save_failed_phase_logs(item: pytest.Item, report: pytest.TestReport, cluster
     for server in chain.from_iterable(cluster.servers.values() for cluster in clusters):
         if server.log_filename.is_file():
             shutil.copyfile(server.log_filename, failed_test_dir_path / server.log_filename.name)
+    for cluster in clusters:
+        save_history(cluster, failed_test_dir_path)
     record_failed_test_artifacts(
         config=item.config,
         properties=item.user_properties,

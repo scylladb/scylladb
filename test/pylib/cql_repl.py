@@ -65,12 +65,13 @@ class CqlTest(pytest.Item):
 
         # Stuff needed for fixture support.
         self.obj = None
+        self.add_marker(pytest.mark.usefixtures("keyspace", "output_path", "cql_file_connection"))
         self._fixtureinfo = self.session._fixturemanager.getfixtureinfo(node=self, func=None, cls=None)
         self.fixturenames = self._fixtureinfo.names_closure
         self._initrequest()
 
     def _initrequest(self) -> None:
-        self.funcargs: dict[str, Any] = {}  # fixtures need to be used automatically to appear in this dict
+        self.funcargs: dict[str, Any] = {}  # the fixtures of the marker above, and those that they use
         self._request = TopRequest(self, _ispytest=True)  # type: ignore[arg-type]
 
     def setup(self) -> None:

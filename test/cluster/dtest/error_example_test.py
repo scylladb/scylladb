@@ -4,7 +4,12 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+import pytest
+
+from test import DEBUG_MODES
 from dtest_class import Tester, create_ks
+
+pytestmark = pytest.mark.skip_mode(mode=["release", *DEBUG_MODES, "custom_exe"], reason="dev and sanitize modes are enough for this test")
 
 
 MY_NODE = 0

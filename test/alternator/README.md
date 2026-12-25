@@ -11,7 +11,7 @@ Both pytest and boto3 are easily available on Linux distributions, or via
 "pip install".
 
 To run all tests against an already-running installation of Alternator
-listening on http://localhost:8000, just run `pytest` in this directory.
+listening on http://localhost:8000, run `pytest -m alternator_api` in this directory.
 The `--url` option can be used to specify a different address where Alternator
 is listening. Use the `--aws` option to run tests against AWS DynamoDB.
 
@@ -26,7 +26,9 @@ much faster.
 `build/*/scylla` - but this choice of Scylla executable can be overridden with
 the `SCYLLA` environment variable.
 
-By default, `pytest` or `test/alternator/run` run all Alternator tests.
+By default, `test/alternator/run` runs all the tests in this directory which
+have the `alternator_api` marker. The few files without it test clusters of
+several nodes that they build themselves, and run only under `test.py`.
 You can pass different options to control which tests run:
 
 * To run all tests in a single file, do `pytest` (or `run`) `test_gsi.py`.
@@ -210,7 +212,7 @@ and practices be followed when writing new tests:
    instead of hard-coded keys that can break if another test accidentally
    uses the same key. Because the DynamoDB data model is mostly schema-less,
    we can often reuse the same table in many - even hundreds - of different
-   tests. test/alternator/conftest.py contains a few common fixtures like
+   tests. test/alternator/fixtures.py contains a few common fixtures like
    that - for example `test_table_ss` is a table with a string hash key
    and string sort key which many tests reuse.
    The heavy use of fixtures - instead of creating a new table in each
@@ -233,14 +235,14 @@ and practices be followed when writing new tests:
 5. **Run your test against DynamoDB**: It is not enough to run your
    test against Alternator and see that it passes. Run it against DynamoDB as
    well, using `test/alternator/run --aws`. If the feature being tested is
-   Scylla-only, the test can be skipped on DynamoDB by using the `scylla_only`
+   Scylla-only, the test can be skipped on DynamoDB by using the `alternator_only`
    fixture. But most of Scylla's Alternator features are identical to
    DynamoDB's and therefore most of our Alternator tests should pass on
    DynamoDB. If a test does not pass on DynamoDB, the test itself is likely
    wrong, and should be fixed. In rare cases, the test fails on DynamoDB
    because of a known bug in DynamoDB or a deliberate difference
    between Scylla and DynamoDB; In these rare cases, the test can be
-   skipped by using the `scylla_only` fixture. However, make sure that
+   skipped by using the `alternator_only` fixture. However, make sure that
    you explain in a comment why you did this.
 
 6. **Think about risky cases, don't just randomize**: One of the benefits

@@ -20,20 +20,22 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # test/cluster's fixtures, the cluster factory and the report hook, with just
 # enough of test.py's options, stash entries and fixtures around them to run
-# without a suite.  The clusters are StubCluster's.
+# outside test/.  The clusters are StubCluster's.
 CONFTEST = textwrap.dedent("""\
     import logging
     import pathlib
-    from types import SimpleNamespace
 
     import pytest
 
     from test.cluster import cluster_specs
-    from test.cluster import conftest as cluster_conftest
-    from test.cluster.conftest import manager, scylla_cluster, scylla_cluster_teardowns
-    from test.pylib import cluster_plugin
-    from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, TEST_SUITE, coverage_env, pytest_addhooks, pytest_runtest_makereport, testpy_test_name
+    from test.cluster.fixtures import manager, scylla_cluster_teardowns
+    from test.pylib import cluster_boots, cluster_plugin, connect_options
+    from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, coverage_env, pytest_addhooks, pytest_runtest_makereport
     from test.pylib_test._stub_cluster import StubCluster, record_event
+
+    # The cluster of the tests that name no other.
+    pytestmark = cluster_specs.use_cluster(cluster_specs.EmptyCluster)
+    pytest_plugins = ["test.pylib.conftest_marks"]
 
     cluster_plugin.ScyllaCluster = StubCluster
 
@@ -44,10 +46,12 @@ CONFTEST = textwrap.dedent("""\
 
     def pytest_configure(config):
         # Not in pytest_plugins, which warns about a plugin module that is imported already.
+        config.pluginmanager.register(cluster_boots)
         config.pluginmanager.register(cluster_plugin)
 
     def pytest_addoption(parser):
-        cluster_conftest.pytest_addoption(parser)
+        connect_options.add_cql_connection_options(parser)
+        connect_options.add_s3_options(parser)
         parser.addoption("--tmpdir")
         parser.addoption("--save-log-on-success", action="store_true", dest="save_log_on_success")
         parser.addoption("--coverage", action="store_true")
@@ -57,7 +61,6 @@ CONFTEST = textwrap.dedent("""\
     def pytest_collection_modifyitems(items):
         for item in items:
             item.stash[BUILD_MODE] = "dev"
-            item.parent.stash[TEST_SUITE] = SimpleNamespace(cfg={})
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(item):
@@ -95,8 +98,6 @@ INI = textwrap.dedent("""\
     asyncio_default_fixture_loop_scope = session
     xfail_strict = true
     markers =
-        prepare_3_nodes_cluster
-        prepare_3_racks_cluster
         check_nodes_for_errors
     """)
 
@@ -124,7 +125,7 @@ class HarnessRun:
 def run_with_cluster_fixtures(path: pathlib.Path, *args: str, **modules: str) -> HarnessRun:
     """Run the modules in a pytest session of their own, in the given empty directory.
 
-    A subprocess, because test/cluster/conftest.py cannot be imported twice in one process.
+    A subprocess, because the harness replaces ScyllaCluster in a plugin that this session uses too.
     """
     (path / "conftest.py").write_text(CONFTEST)
     (path / "pytest.ini").write_text(INI)

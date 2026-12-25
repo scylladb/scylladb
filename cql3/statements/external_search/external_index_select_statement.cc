@@ -194,7 +194,7 @@ future<::shared_ptr<cql_transport::messages::result_message>> external_index_sel
         query_processor& qp, service::query_state& state, const query_options& options, uint64_t limit) const {
 
     if (limit > max_query_limit) {
-        // The ANN wording is pinned by test/cqlpy/cassandra_tests/vector_invalid_query_test.py.
+        // The ANN wording is pinned by test/cql/cassandra_tests/vector_invalid_query_test.py.
         co_await coroutine::return_exception(exceptions::invalid_request_exception(is_ann_only(_sources)
                         ? seastar::format("Use of ANN OF in an ORDER BY clause requires a LIMIT that is not greater than {}. LIMIT was {}",
                                   max_query_limit, limit)

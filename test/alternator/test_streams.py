@@ -15,8 +15,11 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import is_aws, scylla_config_temporary, unique_table_name, create_test_table, new_test_table, random_string, full_scan, freeze, get_table_arn, list_tables, get_region, manual_request
 from test.pylib.skip_types import skip_env
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 TAGS = []
 # The following fixture is to ensure that tests in this module will be tested with both vnodes and tablets.
@@ -798,7 +801,7 @@ def test_table_ss_old_image(dynamodb, dynamodbstreams):
         yield stream
 
 @pytest.fixture(scope="module")
-def test_table_ss_new_and_old_images_write_isolation_always(dynamodb, dynamodbstreams, scylla_only):
+def test_table_ss_new_and_old_images_write_isolation_always(dynamodb, dynamodbstreams, alternator_only):
     with create_table_ss(dynamodb, dynamodbstreams, 'NEW_AND_OLD_IMAGES', additional_tags = [{'Key': 'system:write_isolation', 'Value': 'always'}]) as stream:
         yield stream
 
@@ -2510,7 +2513,7 @@ def test_stream_table_name_length_192_update(dynamodb, dynamodbstreams):
 # This is a Scylla-only test because it checks write isolation modes, which
 # don't exist in DynamoDB.
 @pytest.mark.parametrize('mode', ['only_rmw_uses_lwt', 'always_use_lwt', 'unsafe_rmw', 'forbid_rmw'])
-def test_streams_multiple_items_one_partition(dynamodb, dynamodbstreams, scylla_only, mode):
+def test_streams_multiple_items_one_partition(dynamodb, dynamodbstreams, alternator_only, mode):
     with create_table_ss(dynamodb, dynamodbstreams, 'NEW_AND_OLD_IMAGES') as stream:
         table, stream_arn = stream
         # Set write isolation mode on the table to the chosen "mode":

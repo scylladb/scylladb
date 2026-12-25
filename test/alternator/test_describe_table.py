@@ -18,9 +18,12 @@ import pytest
 from botocore.exceptions import ClientError
 import re
 import time
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import multiset, new_test_table, random_string, scylla_config_temporary
 
 import requests
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Test that DescribeTable correctly returns the table's name and state
 def test_describe_table_basic(test_table):
@@ -134,7 +137,7 @@ def test_describe_table_size(test_table):
 # this is scylla-only test - it uses scylla's configuration option to stabilize test
 # we also don't have any guarantees about sizes returned by dynamodb
 @pytest.mark.parametrize("cache_validity_in_seconds", [0, 3600])
-def test_describe_table_size_with_N_timeout(scylla_only, dynamodb, rest_api, cache_validity_in_seconds):
+def test_describe_table_size_with_N_timeout(alternator_only, dynamodb, rest_api_url, cache_validity_in_seconds):
     '''
     This tests side effect of how describe table works in ScyllaDB - it caches calculated
     values. The cache validity is set to 1 hour (long enough to cover whole test duration).
@@ -165,7 +168,7 @@ def test_describe_table_size_with_N_timeout(scylla_only, dynamodb, rest_api, cac
             cf = test_table.name
             # We need to flush memtables to make sure size is updated, as current implementation
             # calculates size based on sstables only
-            response = requests.post(rest_api+f'/storage_service/keyspace_flush/{ks}', params={'cf' : cf})
+            response = requests.post(rest_api_url+f'/storage_service/keyspace_flush/{ks}', params={'cf' : cf})
             assert response.ok
 
             got2 = test_table.meta.client.describe_table(TableName=test_table.name)['Table']

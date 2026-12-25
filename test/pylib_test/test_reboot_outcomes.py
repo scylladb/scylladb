@@ -21,12 +21,12 @@ from cassandra.connection import ConnectionShutdown
 from cassandra.policies import FallthroughRetryPolicy
 from cassandra.protocol import ServerError
 
-from test.cluster.strong_consistency.outcomes import (
+from test.strong_consistency.outcomes import (
     FailureContext,
     Outcome,
     tolerate_reboot,
 )
-from test.cluster.strong_consistency.register_workload import RegisterWorkload
+from test.strong_consistency.register_workload import RegisterWorkload
 
 
 def _workload() -> RegisterWorkload:

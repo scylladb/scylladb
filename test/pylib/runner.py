@@ -18,7 +18,6 @@ import time
 from argparse import BooleanOptionalAction
 from collections import defaultdict
 from itertools import chain, count
-from functools import cache, cached_property
 from random import randint
 from typing import TYPE_CHECKING, Callable
 from types import SimpleNamespace
@@ -26,13 +25,13 @@ from types import SimpleNamespace
 import pytest
 import universalasync
 import xdist
-import yaml
 from _pytest.junitxml import xml_key
 
 
-from test import ALL_MODES, DEBUG_AND_SANITIZE_MODES, DEBUG_MODES, TEST_DIR, TOP_SRC_DIR, path_to
+from test import ALL_MODES, TEST_DIR, TOP_SRC_DIR, path_to
 from test.pylib.artifact_registry import ArtifactRegistry as artifacts
 from test.pylib.coverage_utils import coverage_dir
+from test.pylib.cpp.settings import is_disabled
 from test.pylib.ldap_server import start_ldap
 from test.pylib.s3mock_server import S3MockServer
 from test.pylib.resource_gather import setup_cgroup, setup_worker_cgroup, get_resource_gather, SystemResourceMonitor, \
@@ -42,7 +41,6 @@ from test.pylib.db.writer import SQLiteWriter, DEFAULT_DB_NAME, HOST_INFO_TABLE
 from test.pylib.host_registry import HostRegistry
 from test.pylib.s3_proxy import S3ProxyServer
 from test.pylib.s3_server_mock import MockS3Server
-from test.pylib.scylla_server import merge_cmdline_options
 from test.pylib.skip_reason_plugin import skip_marker
 from test.pylib.testpy_logs import FAILED_TEST_DIR, PYTEST_TESTS_LOGS_FOLDER, finish_session_log, save_phase_log, setup_session_log
 from test.pylib.util import NO_BUILD_CONFIGURED, build_is_configured, get_modes_to_run, scale_timeout_by_mode, \
@@ -56,8 +54,6 @@ if TYPE_CHECKING:
     import _pytest.scope
     from _pytest.terminal import TerminalReporter
 
-
-TEST_CONFIG_FILENAME = "test_config.yaml"
 
 # Names of the user properties a C++ test case records for the log it wrote.
 # User properties travel with the report, so they reach the terminal summary
@@ -77,7 +73,7 @@ _pytest_config: pytest.Config | None = None
 
 
 # Loaded by name once the runner is registered: these plugins import the runner.
-pytest_plugins = ["test.pylib.cluster_plugin"]
+pytest_plugins = ["test.pylib.cluster_boots", "test.pylib.cluster_plugin", "test.pylib.cpp.collect"]
 
 
 class RunnerHooks:
@@ -271,14 +267,11 @@ def build_mode(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="module")
-def testpy_shortname(request: pytest.FixtureRequest) -> str:
-    return str(request.path.relative_to(get_params_stash(node=request.node)[TEST_SUITE].path).with_suffix(""))
+def testpy_uname(request: pytest.FixtureRequest) -> str:
+    """The module's unique name, e.g. gw0.mv.tablets_test_mv_tablets.1 for test/mv/tablets/test_mv_tablets.py."""
 
-
-@pytest.fixture(scope="module")
-def testpy_uname(request: pytest.FixtureRequest, testpy_shortname: str) -> str:
-    params_stash = get_params_stash(node=request.node)
-    uname = f"{params_stash[TEST_SUITE].name}.{testpy_shortname.replace("/", "_")}.{params_stash[RUN_ID]}"
+    directory, *rest = request.path.relative_to(TEST_DIR).with_suffix("").parts
+    uname = f"{directory}.{"_".join(rest)}.{get_params_stash(node=request.node)[RUN_ID]}"
     if worker_id := get_xdist_worker_id():
         uname = f"{worker_id}.{uname}"
     return uname
@@ -304,24 +297,20 @@ def scale_timeout(build_mode: str) -> Callable[[int | float], int | float]:
     return scale_timeout_inner
 
 
-def coverage_enabled(config: pytest.Config, build_mode: str, suite_config: TestSuiteConfig | None) -> bool:
-    """Whether profiles of instrumented binaries run for the suite should be routed to its coverage dir.
+def coverage_enabled(config: pytest.Config, build_mode: str) -> bool:
+    """Whether profiles of instrumented binaries that the tests run should be routed to the coverage dir.
 
     Any mode can be instrumented (`configure.py --coverage`), so besides the coverage mode itself,
     route the profiles of every mode coverage was requested for.
     """
-    if suite_config is None or not suite_config.cfg.get("coverage", True):
-        return False
     options = config.option
     return build_mode == "coverage" or (options.coverage and (not options.coverage_modes or build_mode in options.coverage_modes))
 
 
 @pytest.fixture(scope="module")
 def coverage_env(request: pytest.FixtureRequest, build_mode: str, suite_log_dir: pathlib.Path) -> dict[str, str]:
-    """Environment routing the coverage profile of an instrumented process started for the current suite."""
-    suite_config = get_params_stash(node=request.node)[TEST_SUITE]
-
-    if coverage_enabled(request.config, build_mode, suite_config):
+    """Environment routing the coverage profile of an instrumented process started for the tests."""
+    if coverage_enabled(request.config, build_mode):
         # Set the coverage data from each instrumented object to use the same file (and merged into it with locking)
         # as long as we don't need test specific coverage data, this looks sufficient. The benefit of doing this in
         # this way is that the storage will not be bloated with coverage files (each can weigh 10s of MBs so for several
@@ -382,11 +371,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item], config: pytest.Confi
     for item in items:
         modify_pytest_item(item=item, run_ids=run_ids)
 
-    suites_order = defaultdict(count().__next__)  # number suites in order of appearance
+    directories_order = defaultdict(count().__next__)  # number the directories under test/ in order of appearance
 
     def sort_key(item: pytest.Item) -> tuple[int, bool]:
-        suite = item.stash[TEST_SUITE]
-        return suites_order[suite], suite and item.path.stem not in suite.cfg.get("run_first", [])
+        directory = os.path.relpath(item.path, TEST_DIR).split(os.sep)[0]
+        return directories_order[directory], not item.get_closest_marker("run_first")
 
     items.sort(key=sort_key)
 
@@ -641,7 +630,7 @@ def pytest_configure_node(node) -> None:
 
 class DisabledFile(pytest.File):
     def collect(self) -> list[pytest.Item]:
-        pytest.skip("All tests in this file are disabled in requested modes according to the suite config.")
+        pytest.skip("All tests in this file are disabled in requested modes by test/pylib/cpp/settings.py.")
 
 
 @pytest.hookimpl(wrapper=True)
@@ -652,12 +641,7 @@ def pytest_collect_file(file_path: pathlib.Path,
     if len(collectors) == 1 and file_path not in parent.stash.setdefault(REPEATING_FILES, set()):
         parent.stash[REPEATING_FILES].add(file_path)
 
-        build_modes = parent.config.build_modes
-        if suite_config := TestSuiteConfig.from_pytest_node(node=collectors[0]):
-            build_modes = (
-                mode for mode in build_modes
-                if not suite_config.is_test_disabled(build_mode=mode, path=file_path)
-            )
+        build_modes = [mode for mode in parent.config.build_modes if not is_disabled(file_path, mode)]
         if repeats := [mode for mode in build_modes for _ in range(parent.config.getoption("--repeat"))]:
             ihook = parent.ihook
             collectors = list(chain(collectors, chain.from_iterable(
@@ -665,7 +649,6 @@ def pytest_collect_file(file_path: pathlib.Path,
             )))
             for build_mode, collector in zip(repeats, collectors, strict=True):
                 collector.stash[BUILD_MODE] = build_mode
-                collector.stash[TEST_SUITE] = suite_config
         else:
             collectors = [DisabledFile.from_parent(parent=parent, path=file_path)]
 
@@ -691,96 +674,26 @@ def pytest_runtest_makereport(item, call):
     save_phase_log(item, report)
 
 
-class TestSuiteConfig:
-    def __init__(self, config_file: pathlib.Path):
-        self.path = config_file.parent
-        self.cfg = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
-
-    @cached_property
-    def name(self) -> str:
-        return self.path.name
-
-    @cached_property
-    def _run_in_specific_mode(self) -> set[str]:
-        return set(chain.from_iterable(self.cfg.get(f"run_in_{mode}", []) for mode in [*ALL_MODES, "debug_modes"]))
-
-    @cache
-    def disabled_tests(self, build_mode: str) -> set[str]:
-        result = set(self.cfg.get("disable", []))
-        result.update(self.cfg.get(f"skip_in_{build_mode}", []))
-        run_in_this_mode = set(self.cfg.get(f"run_in_{build_mode}", []))
-        if build_mode in DEBUG_MODES:
-            result.update(self.cfg.get("skip_in_debug_modes", []))
-        # Sanitize is fast enough to run what the debug modes skip, but it still
-        # runs the tests that need the checks only the debug modes and it have.
-        if build_mode in DEBUG_AND_SANITIZE_MODES:
-            run_in_this_mode.update(self.cfg.get("run_in_debug_modes", []))
-        result.update(self._run_in_specific_mode - run_in_this_mode)
-        return result
-
-    def is_test_disabled(self, build_mode: str, path: pathlib.Path) -> bool:
-        return str(path.relative_to(self.path).with_suffix("")) in self.disabled_tests(build_mode=build_mode)
-
-    @classmethod
-    def from_path(cls, path: pathlib.Path) -> TestSuiteConfig | None:
-        """The config of the nearest ancestor directory that has one, up to test/."""
-        for directory in path.parents:
-            config_file = directory / TEST_CONFIG_FILENAME
-            if config_file.is_file():
-                return cls(config_file=config_file)
-            if directory == TEST_DIR:
-                break
-        return None
-
-    @classmethod
-    def from_pytest_node(cls, node: _pytest.nodes.Node) -> TestSuiteConfig | None:
-        config_file = node.path / TEST_CONFIG_FILENAME
-        if config_file.is_file():
-            suite = cls(config_file=config_file)
-        else:
-            if node.parent is None:
-                return None
-            suite = node.parent.stash.get(TEST_SUITE, None)
-            if suite is None:
-                suite = cls.from_pytest_node(node=node.parent)
-        if suite:
-            extra_opts = node.config.getoption("--extra-scylla-cmdline-options")
-            if extra_opts:
-                extra_cmd = suite.cfg.get('extra_scylla_cmdline_options', [])
-                extra_cmd = merge_cmdline_options(extra_cmd, extra_opts.split())
-                suite.cfg['extra_scylla_cmdline_options'] = extra_cmd
-            node.stash[TEST_SUITE] = suite
-        return suite
-
-
 def drop_disabled_tests(args: list[str], modes: list[str]) -> list[str]:
-    """Drop ``file::test`` arguments whose file the suite config disables in
-    every requested mode.
+    """Drop ``file::test`` arguments whose file is disabled in every requested
+    mode.
 
     Such a file collects nothing, which pytest accepts for a plain file
     argument but reports as "found no collectors" (exit code 4) for a test
     inside it.
     """
-    suites: dict[pathlib.Path, TestSuiteConfig | None] = {}
     kept = []
     for arg in args:
         strpath, sep, _ = arg.partition("::")
-        path = pathlib.Path(strpath).absolute()
-        suite = None
-        if sep and path.is_file():
-            if path.parent not in suites:
-                suites[path.parent] = TestSuiteConfig.from_path(path)
-            suite = suites[path.parent]
-        if suite and all(suite.is_test_disabled(build_mode=mode, path=path) for mode in modes):
+        path = pathlib.Path(os.path.abspath(strpath))
+        if sep and path.is_file() and all(is_disabled(path, mode) for mode in modes):
             print(f"skipping {arg}: disabled in {', '.join(modes)} mode", file=sys.stderr)
             continue
         kept.append(arg)
     return kept
 
 
-TEST_SUITE = pytest.StashKey[TestSuiteConfig | None]()
-
-_STASH_KEYS_TO_COPY = BUILD_MODE, TEST_SUITE, RUN_ID
+_STASH_KEYS_TO_COPY = BUILD_MODE, RUN_ID
 
 
 def get_params_stash(node: _pytest.nodes.Node) -> pytest.Stash | None:

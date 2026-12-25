@@ -18,7 +18,7 @@ env:
   CLEANER_OUTPUT_PATH: build/clang-include-cleaner.log
   # the "idl" subdirectory does not contain C++ source code. the .hh files in it are
   # supposed to be processed by idl-compiler.py, so we don't check them using the cleaner
-  CLEANER_DIRS: test/unit exceptions alternator api auth cdc compaction db dht gms index lang message mutation mutation_writer node_ops raft redis replica service
+  CLEANER_DIRS: test/core/cross_shard_barrier_test.cc test/core/lsa_async_eviction_test.cc test/core/lsa_sync_eviction_test.cc test/storage/row_cache_alloc_stress_test.cc test/storage/row_cache_stress_test.cc exceptions alternator api auth cdc compaction db dht gms index lang message mutation mutation_writer node_ops raft redis replica service
   SEASTAR_BAD_INCLUDE_OUTPUT_PATH: build/seastar-bad-include.log
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 

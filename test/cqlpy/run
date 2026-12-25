@@ -65,7 +65,7 @@ if vector_store:
     cmd = run_with_vector_store
 
 if "-h" in sys.argv or "--help" in sys.argv:
-    run.run_pytest(sys.path[0], sys.argv)
+    run.run_pytest(run.test_path, sys.argv[1:], 'cql_api')
     exit(0)
 
 pid = run.run_with_temporary_dir(cmd)
@@ -77,7 +77,7 @@ run.wait_for_services(pid, [
     lambda: run.check_rest_api(ip),
     lambda: check_cql(ip)
 ])
-success = run.run_pytest(sys.path[0], ['--no-s3']+['--host=' + ip] + sys.argv[1:])
+success = run.run_pytest(run.test_path, ['--no-s3']+['--host=' + ip] + sys.argv[1:], 'cql_api')
 
 run.summary = 'Scylla tests pass' if success else 'Scylla tests failure'
 

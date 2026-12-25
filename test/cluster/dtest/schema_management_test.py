@@ -26,6 +26,8 @@ from tools.cluster_topology import generate_cluster_topology
 from tools.data import create_c1c2_table, insert_c1c2, query_c1c2, rows_to_list
 
 logger = logging.getLogger(__name__)
+pytestmark = pytest.mark.skip_mode(mode=["release", *DEBUG_MODES, "custom_exe"], reason="dev and sanitize modes are enough for this test")
+
 
 class TestSchemaManagement(Tester):
     def prepare(self, racks_num: int, has_config: bool = True):

@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
-"""Tests for deciding which suites have their coverage profiles routed."""
+"""Tests for deciding when coverage profiles are routed."""
 
 from types import SimpleNamespace
 
@@ -16,10 +16,6 @@ def config(coverage: bool, coverage_modes: list[str] | None) -> SimpleNamespace:
     return SimpleNamespace(option=SimpleNamespace(coverage=coverage, coverage_modes=coverage_modes))
 
 
-def suite(**cfg) -> SimpleNamespace:
-    return SimpleNamespace(cfg=cfg)
-
-
 @pytest.mark.parametrize("collect, modes, mode, expected", [
     (False, None, "dev", False),
     (False, None, "coverage", True),
@@ -29,8 +25,4 @@ def suite(**cfg) -> SimpleNamespace:
     (True, ["dev"], "release", False),
 ])
 def test_coverage_enabled(collect: bool, modes: list[str] | None, mode: str, expected: bool) -> None:
-    assert coverage_enabled(config(collect, modes), mode, suite()) == expected
-
-
-def test_coverage_disabled_for_suite() -> None:
-    assert not coverage_enabled(config(True, None), "coverage", suite(coverage=False))
+    assert coverage_enabled(config(collect, modes), mode) == expected

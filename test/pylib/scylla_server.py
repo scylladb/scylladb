@@ -61,7 +61,7 @@ def make_scylla_conf(mode: str, host_addr: str, seed_addrs: List[str], cluster_n
     # background writes' handlers time out. We don't want to slow down tests for no
     # reason, so we increase the timeouts according to each mode's needs. The client
     # should avoid timing out its requests before the server times out - for this reason
-    # we increase the CQL driver's client-side timeout in conftest.py.
+    # we increase the CQL driver's client-side timeout in cqlpy's fixtures.py.
     request_timeout_in_ms = scale_timeout_by_mode(mode, 30000)
 
     return {
@@ -648,8 +648,8 @@ class ScyllaServer:
         self.cmdline_options = cmdline_options
 
     def take_log_savepoint(self) -> None:
-        """Save the server current log size when a test starts so that if
-        the test fails, we can only capture the relevant lines of the log"""
+        """Remember the log's current size: read_log() and the cluster's check after a test, check_all_errors(), look only at what is logged next."""
+
         self.log_savepoint = self.log_file.tell()
 
     def read_log(self) -> str:

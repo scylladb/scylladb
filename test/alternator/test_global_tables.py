@@ -23,9 +23,12 @@ from botocore.exceptions import ClientError
 import pytest
 import requests
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
-from .util import new_test_table, unique_table_name, random_string, get_region
-from .test_streams import list_shards, fetch_more
+from test.alternator.util import new_test_table, unique_table_name, random_string, get_region
+from test.alternator.test_streams import list_shards, fetch_more
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 # Timeout (in seconds) for retry loops that wait for a write to reach the
 # other region, or to appear in the stream.

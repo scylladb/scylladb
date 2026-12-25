@@ -51,10 +51,13 @@
 
 import pytest
 from botocore.exceptions import ClientError
-from .util import create_test_table, random_string, new_test_table
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
+from test.alternator.util import create_test_table, random_string, new_test_table
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 @pytest.fixture(scope="function", autouse=True)
-def all_tests_are_scylla_only(scylla_only):
+def all_tests_are_scylla_only(alternator_only):
     pass
 
 # The error that RMW (read-modify-write) operations return in forbid_rmw 
@@ -64,10 +67,10 @@ rmw_forbidden='ValidationException.*write isolation policy'
 # The "table_*" fixtures are the same as test_table_s (table with a string
 # hash key), except with each a different write isolation mode.
 # Because write isolation modes are a Scylla-only feature, these fixtures
-# are marked scylla_only, so all tests that use one of them are skipped
+# are marked alternator_only, so all tests that use one of them are skipped
 # when not running against Scylla.
 @pytest.fixture(scope='module')
-def table_forbid_rmw(dynamodb, scylla_only):
+def table_forbid_rmw(dynamodb, alternator_only):
     table = create_test_table(dynamodb,
         Tags=[{'Key': 'system:write_isolation', 'Value': 'forbid_rmw'}],
         KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }, ],
@@ -76,7 +79,7 @@ def table_forbid_rmw(dynamodb, scylla_only):
     table.delete()
 
 @pytest.fixture(scope='module')
-def table_always_use_lwt(dynamodb, scylla_only):
+def table_always_use_lwt(dynamodb, alternator_only):
     table = create_test_table(dynamodb,
         Tags=[{'Key': 'system:write_isolation', 'Value': 'always_use_lwt'}],
         KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }, ],
@@ -85,7 +88,7 @@ def table_always_use_lwt(dynamodb, scylla_only):
     table.delete()
 
 @pytest.fixture(scope='module')
-def table_only_rmw_uses_lwt(dynamodb, scylla_only):
+def table_only_rmw_uses_lwt(dynamodb, alternator_only):
     table = create_test_table(dynamodb,
         Tags=[{'Key': 'system:write_isolation', 'Value': 'only_rmw_uses_lwt'}],
         KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }, ],
@@ -94,7 +97,7 @@ def table_only_rmw_uses_lwt(dynamodb, scylla_only):
     table.delete()
 
 @pytest.fixture(scope='module')
-def table_unsafe_rmw(dynamodb, scylla_only):
+def table_unsafe_rmw(dynamodb, alternator_only):
     table = create_test_table(dynamodb,
         Tags=[{'Key': 'system:write_isolation', 'Value': 'unsafe_rmw'}],
         KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }, ],

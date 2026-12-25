@@ -36,12 +36,15 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.test_cql_rbac import new_dynamodb, new_dynamodb_streams, new_role
 from test.alternator.test_import import delete_table_afterwards
 from test.alternator.util import random_string, new_test_table, is_aws, scylla_config_read, scylla_config_temporary, get_signed_request, unique_table_name, metrics, get_metrics, get_metric, check_increases_metric, check_increases_metric_exact, check_increases_operation, check_table_increases_operation
 from test.pylib.skip_types import skip_env
 from test.alternator.test_streams import wait_for_active_stream
 from test.alternator.test_export import accepted_export_row, export_metadata, unstarted_export_arn
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 @lru_cache
 def histogram_bucket_offsets(size, ratio=1.2):
@@ -214,11 +217,11 @@ def test_table_batch_get_item_counted_on_validation_error(test_table_s, metrics)
             test_table_s.meta.client.batch_get_item(RequestItems = {
                 test_table_s.name: {'Keys': [{'p': p}, {'p': p}], 'ConsistentRead': True}})
 
-def test_table_batch_get_item_counted_on_authorization_error(dynamodb, cql, test_table_s, metrics):
-    with new_role(cql, superuser=True) as (super_role, super_key):
+def test_table_batch_get_item_counted_on_authorization_error(dynamodb, alternator_cql, test_table_s, metrics):
+    with new_role(alternator_cql, superuser=True) as (super_role, super_key):
         with new_dynamodb(dynamodb, super_role, super_key) as auth_dynamodb:
             with scylla_config_auth_temporary(auth_dynamodb, True, False):
-                with new_role(cql) as (role, key):
+                with new_role(alternator_cql) as (role, key):
                     with new_dynamodb(dynamodb, role, key) as d:
                         with check_table_increases_operation(metrics, ['BatchGetItem'], test_table_s.name, expected_value=1):
                             with pytest.raises(ClientError, match='AccessDeniedException'):
@@ -375,11 +378,11 @@ def test_export_table_operations(test_table_s, metrics):
 # not - the counter tracks the request, not its outcome. A table outside Alternator gets no per-table
 # counter. Nothing writes export rows until export orchestration lands, so the existing export's row
 # is put there over CQL, as test_export.py does.
-def test_describe_export_operations(test_table_s, cql, metrics):
+def test_describe_export_operations(test_table_s, alternator_cql, metrics):
     client = test_table_s.meta.client
     table_arn = client.describe_table(TableName=test_table_s.name)['Table']['TableArn']
     export_arn = unstarted_export_arn(client, table_arn)
-    with export_metadata(cql, export_arn, accepted_export_row(table_arn)):
+    with export_metadata(alternator_cql, export_arn, accepted_export_row(table_arn)):
         with check_increases_operation(metrics, ['DescribeExport']):
             with check_table_increases_operation(metrics, ['DescribeExport'], test_table_s.name):
                 client.describe_export(ExportArn=export_arn)
@@ -389,7 +392,7 @@ def test_describe_export_operations(test_table_s, cql, metrics):
                 client.describe_export(ExportArn=f'{table_arn}/export/01790264607542-abcdef12')
     with pytest.raises(ClientError, match='ExportNotFoundException'):
         client.describe_export(ExportArn='arn:aws:dynamodb:us-east-1:000000000000:table/system@peers/export/01790264607542-abcdef12')
-    assert get_metric(metrics, 'scylla_alternator_table_operation', {'ks': 'system', 'cf': 'peers'}) == 0
+    assert get_metric(metrics, 'scylla_alternator_table_operation', {'op': 'DescribeExport', 'ks': 'system', 'cf': 'peers'}) == 0
 
 # ListExports has no table of its own, so like ListTables it only counts against the cluster.
 def test_list_exports_operations(dynamodb, metrics):
@@ -1073,9 +1076,9 @@ def test_authentication_failure_1(dynamodb, metrics, test_table_s, enforce_auth,
 # Unfortunately, tests that create a new role need to use CQL too.
 @pytest.mark.parametrize("enforce_auth", [True, False])
 @pytest.mark.parametrize("warn_auth", [True, False])
-def test_authentication_failure_2(dynamodb, cql, metrics, test_table_s, enforce_auth, warn_auth):
+def test_authentication_failure_2(dynamodb, alternator_cql, metrics, test_table_s, enforce_auth, warn_auth):
     with scylla_config_auth_temporary(dynamodb, enforce_auth, warn_auth):
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, 'bogus_secret_key') as d:
                 saved_auth_failures = get_metric(metrics, 'scylla_alternator_authentication_failures')
                 tab = d.Table(test_table_s.name)
@@ -1099,9 +1102,9 @@ def test_authentication_failure_2(dynamodb, cql, metrics, test_table_s, enforce_
 # given operation.
 @pytest.mark.parametrize("enforce_auth", [True, False])
 @pytest.mark.parametrize("warn_auth", [True, False])
-def test_authorization_failure(dynamodb, cql, metrics, test_table_s, enforce_auth, warn_auth):
+def test_authorization_failure(dynamodb, alternator_cql, metrics, test_table_s, enforce_auth, warn_auth):
     with scylla_config_auth_temporary(dynamodb, enforce_auth, warn_auth):
-        with new_role(cql) as (role, key):
+        with new_role(alternator_cql) as (role, key):
             with new_dynamodb(dynamodb, role, key) as d:
                 saved_auth_failures = get_metric(metrics, 'scylla_alternator_authorization_failures')
                 tab = d.Table(test_table_s.name)
@@ -1206,8 +1209,8 @@ def test_cf_read_write_latency_metrics(test_table_s, metrics):
 # This currently fails for a table using vnodes instead of tablets: its range
 # scans are read on the replica without table::query(), which is where this
 # metric is incremented (SCYLLADB-5105).
-def test_cf_read_latency_metrics_scan(test_table_s, metrics, has_tablets, request):
-    if not has_tablets:
+def test_cf_read_latency_metrics_scan(test_table_s, metrics, alternator_has_tablets, request):
+    if not alternator_has_tablets:
         request.node.add_marker(pytest.mark.xfail(reason='SCYLLADB-5105: per-table read metrics do not count range scans with vnodes'))
     read_count = 'scylla_column_family_read_latency_count'
     cf = {'cf': test_table_s.name}
@@ -1510,7 +1513,7 @@ def test_metric_reads_before_write(dynamodb, metrics, write_isolation):
 # metric but not the per-table metric on authorization failure, and issue
 # #30754 where some operations never incremented the per-table metric at
 # all (not even on success).
-def test_unauthorized_operation_counted(dynamodb, cql, dynamodbstreams, metrics):
+def test_unauthorized_operation_counted(dynamodb, alternator_cql, dynamodbstreams, metrics):
     # Since "GetRecords" is one of the operations we want to test, we need
     # a table with a stream enabled to be able to get a shard iterator
     # to pass to GetRecords.
@@ -1558,7 +1561,7 @@ def test_unauthorized_operation_counted(dynamodb, cql, dynamodbstreams, metrics)
             ('DeleteTable', False, lambda tab, streams: tab.meta.client.delete_table(TableName=tab.name)),
         ]
         with scylla_config_auth_temporary(dynamodb, True, False):
-            with new_role(cql) as (role, key):
+            with new_role(alternator_cql) as (role, key):
                 with new_dynamodb(dynamodb, role, key) as d:
                     with new_dynamodb_streams(dynamodb, role, key) as streams:
                         tab = d.Table(table.name)

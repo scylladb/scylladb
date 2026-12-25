@@ -25,9 +25,12 @@ from botocore.exceptions import ClientError
 import boto3.dynamodb.types
 import botocore
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
-from .util import random_string, new_test_table, unique_table_name, scylla_config_read, scylla_config_write, scylla_config_temporary, client_no_transform, is_aws, manual_request, metrics, check_increases_operation, check_table_increases_operation, get_metrics, get_metric, check_increases_metric_exact
-from .test_streams import wait_for_status_active, wait_for_active_stream, list_shards, fetch_more
+from test.alternator.util import random_string, new_test_table, unique_table_name, scylla_config_read, scylla_config_write, scylla_config_temporary, client_no_transform, is_aws, manual_request, metrics, check_increases_operation, check_table_increases_operation, get_metrics, get_metric, check_increases_metric_exact
+from test.alternator.test_streams import wait_for_status_active, wait_for_active_stream, list_shards, fetch_more
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 # Support for the new DynamoDB vector search API was added in Botocore 1.43.64
@@ -49,8 +52,8 @@ def all_tests_need_vector_search_in_botocore(need_vector_search_in_botocore):
 # docs/alternator/vector-search.md), so vector search tests are skipped when
 # running on Scylla without tablets.
 @pytest.fixture(scope='module')
-def need_tablets_for_vector_search(dynamodb, has_tablets):
-    if not is_aws(dynamodb) and not has_tablets:
+def need_tablets_for_vector_search(dynamodb, alternator_has_tablets):
+    if not is_aws(dynamodb) and not alternator_has_tablets:
         skip_env("Vector search requires tablets")
 
 # A few tests in this file don't create a vector index and would pass without
@@ -189,7 +192,7 @@ def test_createtable_vectorindexes(dynamodb):
 # are mandatory: IndexName, VectorAttribute, Dimensions, DistanceFunction
 # and Projection. None of these have defaults, and if any one of these is
 # missing, we get a ValidationException.
-# Note: in new_dynamodb_session in conftest.py, we used
+# Note: in new_dynamodb_session in fixtures.py, we used
 # parameter_validation=False by default, so boto3 doesn't do the validation
 # of missing parameters for us, which is good, because it allows us to send
 # requests with missing fields and see the server catch that error.
@@ -5768,7 +5771,7 @@ def test_searchconditionexpression_only_eq(dynamodb, needs_vector_store):
 # that these comparison operators work as expected.
 # The SearchSchema's HASH attribute stays equality-only even with the option
 # enabled, because it partitions the vector index.
-def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store, scylla_only):
+def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store, alternator_only):
     with scylla_config_temporary(dynamodb, 'alternator_vector_search_extra_operators', 'true'), \
             new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
@@ -7005,7 +7008,7 @@ def test_vectorindex_disabled_stream_gets_no_new_records(dynamodb, dynamodbstrea
 # to test this case with just public APIs because if the vector store happens
 # to have read the CDC log quickly enough before it was deleted, we might not
 # be able to observe that any items were lost on the vector index.
-def test_enabling_stream_keeps_vectorindex_cdc_log(dynamodb, cql):
+def test_enabling_stream_keeps_vectorindex_cdc_log(dynamodb, alternator_cql):
     with new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
             AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
@@ -7019,7 +7022,7 @@ def test_enabling_stream_keeps_vectorindex_cdc_log(dynamodb, cql):
         ks = 'alternator_' + table.name
         log = table.name + '_scylla_cdc_log'
         def scan_cdc_log():
-            return sorted(cql.execute(f'SELECT p, "cdc$time" FROM "{ks}"."{log}"'))
+            return sorted(alternator_cql.execute(f'SELECT p, "cdc$time" FROM "{ks}"."{log}"'))
         # Write an item. The write is recorded in the CDC log, which is what
         # the vector store later reads to index the item.
         table.put_item(Item={'p': random_string(), 'v': [1, 0, 0]})
@@ -7150,7 +7153,7 @@ def test_vector_with_new_image_stream(dynamodb, needs_vector_store, dynamodbstre
     if is_aws(dynamodb):
         cql = None
     else:
-        cql = request.getfixturevalue('cql')
+        cql = request.getfixturevalue('alternator_cql')
     stream_spec = {'StreamEnabled': True, 'StreamViewType': 'NEW_IMAGE'}
     vector_index_spec = {
         'IndexName': 'vind',
@@ -7361,7 +7364,7 @@ def test_vector_with_old_image_stream(dynamodb, dynamodbstreams, needs_vector_st
     if is_aws(dynamodb):
         cql = None
     else:
-        cql = request.getfixturevalue('cql')
+        cql = request.getfixturevalue('alternator_cql')
     stream_spec = {'StreamEnabled': True, 'StreamViewType': 'OLD_IMAGE'}
     vector_index_spec = {
         'IndexName': 'vind',
@@ -7529,8 +7532,8 @@ def test_searchvectors_expression_attribute_names(dynamodb, needs_vector_store):
 # of tablets, then it can't use a vector index because vector index is only
 # supported with tablets. When we finally remove vnode support from the code,
 # this test should be deleted.
-# This test is scylla_only because the concept of "vnodes" is Scylla-only.
-def test_createtable_vectorindexes_vnodes_forbidden(dynamodb, scylla_only):
+# This test is alternator_only because the concept of "vnodes" is Scylla-only.
+def test_createtable_vectorindexes_vnodes_forbidden(dynamodb, alternator_only):
     with pytest.raises(ClientError, match='ValidationException.*vnodes'):
         with new_test_table(dynamodb,
             # set system:initial_tablets to a non-number to disable tablets:
@@ -7553,8 +7556,8 @@ def test_createtable_vectorindexes_vnodes_forbidden(dynamodb, scylla_only):
 # of a similar test for CreateTable above.
 # When we finally remove vnode support from the code, this test should be
 # deleted.
-# This test is scylla_only because the concept of "vnodes" is Scylla-only.
-def test_updatetable_vectorindex_vnodes_forbidden(dynamodb, scylla_only):
+# This test is alternator_only because the concept of "vnodes" is Scylla-only.
+def test_updatetable_vectorindex_vnodes_forbidden(dynamodb, alternator_only):
     with new_test_table(dynamodb,
         # set system:initial_tablets to a non-number to disable tablets:
         Tags=[{'Key': 'system:initial_tablets', 'Value': 'none'}],
@@ -7598,10 +7601,10 @@ def unconfigured_vector_store(dynamodb):
         scylla_config_write(dynamodb, 'vector_store_primary_uri', original_value)
 
 # If the vector store is not configured, then SearchVectors is rejected with a
-# ValidationException saying "Vector Store is disabled". This is a scylla_only
+# ValidationException saying "Vector Store is disabled". This is an alternator_only
 # test because it tries to disable ScyllaDB's vector store, an action which has
 # no parallel in DynamoDB.
-def test_query_vector_store_disabled(dynamodb, table_vs, scylla_only):
+def test_query_vector_store_disabled(dynamodb, table_vs, alternator_only):
     with unconfigured_vector_store(dynamodb):
         with pytest.raises(ClientError, match='ValidationException.*Vector Store is disabled'):
             table_vs.meta.client.search_vectors(
@@ -7635,9 +7638,9 @@ def unreachable_vector_store(dynamodb):
 # query is incorrect and must not be retried.
 # This test configures the vector store to point to an unreachable URI, which
 # is one kind of such temporary failure.
-# This is a scylla_only test because it reconfigures ScyllaDB's vector store,
+# This is an alternator_only test because it reconfigures ScyllaDB's vector store,
 # an action which has no parallel in DynamoDB.
-def test_search_vectors_vector_store_unreachable(dynamodb, table_vs, needs_vector_store, scylla_only):
+def test_search_vectors_vector_store_unreachable(dynamodb, table_vs, needs_vector_store, alternator_only):
     with unreachable_vector_store(dynamodb):
         with pytest.raises(ClientError, match='InternalServerError'):
             table_vs.meta.client.search_vectors(
@@ -7649,7 +7652,7 @@ def test_search_vectors_vector_store_unreachable(dynamodb, table_vs, needs_vecto
 # I'm not convinced it is a good idea to allow create vector indexes if
 # the vector store isn't even configured in Scylla, but currently we do
 # allow it.
-def test_vectorindex_status_without_vector_store(dynamodb, scylla_only):
+def test_vectorindex_status_without_vector_store(dynamodb, alternator_only):
     with unconfigured_vector_store(dynamodb):
         with new_test_table(dynamodb,
                 KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
@@ -7830,7 +7833,7 @@ def test_float32vector_precision(test_table_s, dynamodb_with_float32vector):
 # important that we don't unintentionally change this encoding, because the
 # vector store needs to know how to read it.
 # This test is similar to the tests in test_encoding.py.
-def test_float32vector_encoding(test_table_s, dynamodb_with_float32vector, cql):
+def test_float32vector_encoding(test_table_s, dynamodb_with_float32vector, alternator_cql):
     table = dynamodb_with_float32vector.Table(test_table_s.name)
     p = random_string()
     # We pick example values that have an accurate representation in
@@ -7838,7 +7841,7 @@ def test_float32vector_encoding(test_table_s, dynamodb_with_float32vector, cql):
     table.put_item(Item={'p': p, 'v': Vector([1.0, 2.5, -3.25])})
     ks = 'alternator_' + table.name
     cf = table.name
-    rows = list(cql.execute(
+    rows = list(alternator_cql.execute(
         f'SELECT ":attrs" FROM "{ks}"."{cf}" WHERE p = \'{p}\''))
     assert len(rows) == 1
     attrs = rows[0][0]

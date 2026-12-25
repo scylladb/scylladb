@@ -9,8 +9,11 @@
 import pytest
 from botocore.exceptions import ClientError
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import random_string, new_test_table, full_query
 from test.alternator.test_gsi import assert_index_query
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 #############################################################################
@@ -591,7 +594,7 @@ def test_deeply_nested_expression_1(test_table_s):
 # parentheses. This is a Scylla-only test - DynamoDB doesn't make
 # this distinction, and the specific error message is not important.
 # But I wanted to test that Alternator's error messages are as designed.
-def test_deeply_nested_expression_1a(test_table_s, scylla_only):
+def test_deeply_nested_expression_1a(test_table_s, alternator_only):
     p = random_string()
     with pytest.raises(ClientError, match='ValidationException.*ConditionExpression.*syntax error'):
         test_table_s.update_item(Key={'p': p},
@@ -646,7 +649,7 @@ def test_deeply_nested_expression_2(test_table_s):
 # In DynamoDB, there is a limit of 300 on the number of OR operators, so this
 # expression will not be allowed, but we decided not to implement this
 # specific limit in Scylla. So this test is Scylla-only.
-def test_deeply_nested_expression_2a(test_table_s, scylla_only):
+def test_deeply_nested_expression_2a(test_table_s, alternator_only):
     p = random_string()
     test_table_s.update_item(Key={'p': p},
             AttributeUpdates={'a': {'Value': 1, 'Action': 'PUT'},

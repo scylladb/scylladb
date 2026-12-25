@@ -17,10 +17,13 @@ import urllib3
 from botocore.exceptions import BotoCoreError, ClientError
 from packaging.version import Version
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
 
 from test.alternator.util import random_bytes, random_string, get_signed_request, client_ssl_context, manual_request, ManualRequestError, new_test_table
 from test.cqlpy.util import config_value_context
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 
 def gen_json(n):
@@ -685,7 +688,7 @@ class retrying_config_value_context(config_value_context):
 # The test uses http.client directly to hold exactly one connection with no
 # automatic reconnection or retry, and sets max_concurrent_requests_per_shard
 # to 0 (it's live-updatable) so every request is rejected.
-def test_request_limit_exceeded_connection_reuse(dynamodb, cql):
+def test_request_limit_exceeded_connection_reuse(dynamodb, alternator_cql):
     url = urllib.parse.urlsplit(dynamodb.meta.client._endpoint.host)
     if url.scheme == 'https':
         conn = http.client.HTTPSConnection(url.hostname, url.port, context=client_ssl_context(dynamodb), timeout=60)
@@ -712,7 +715,7 @@ def test_request_limit_exceeded_connection_reuse(dynamodb, cql):
         # is in flight on the same shard - hence the retry above. Aligning the
         # two conditions would break this test for good: the CQL restore would
         # be shed unconditionally, leaving the limit at 0 for later tests.
-        with retrying_config_value_context(cql, 'max_concurrent_requests_per_shard', '0'):
+        with retrying_config_value_context(alternator_cql, 'max_concurrent_requests_per_shard', '0'):
             # The interesting part: each rejection must leave the connection
             # usable. Before the fix the server closed it right after the
             # first one, so the next do_request() raised an exception

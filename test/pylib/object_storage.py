@@ -7,7 +7,7 @@
 """Reusable object-storage helpers for S3 and GCS test fixtures.
 
 Classes, factory functions, and shared pytest fixtures used by
-test/cluster/object_store/ and test/cqlpy/ tests.
+the tests of test/backup and of other features.
 """
 
 import asyncio

@@ -43,7 +43,8 @@ run.wait_for_services(pid, [
     lambda: check_cql(ip)
 ])
 
-success = run.run_pytest(sys.path[0], ['--host', ip] + sys.argv[1:])
+# This test starts its own node, which needs test.py.
+success = run.run_pytest(sys.path[0], ['--ignore=test_rest_api_on_startup.py', '--host', ip] + sys.argv[1:])
 
 run.summary = 'Scylla tests pass' if success else 'Scylla tests failure'
 

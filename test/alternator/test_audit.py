@@ -14,14 +14,17 @@ import pytest
 from cassandra import ConsistencyLevel, InvalidRequest
 from cassandra.query import SimpleStatement
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.alternator.util import new_test_table, unique_table_name
 from test.alternator.test_import import delete_table_afterwards
 from test.alternator.test_vector import need_vector_search_in_botocore, need_tablets_for_vector_search
 
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
+
 
 # Skip the entire module when running against AWS DynamoDB.
 @pytest.fixture(autouse=True)
-def _scylla_only(scylla_only):
+def _scylla_only(alternator_only):
     pass
 
 
@@ -185,11 +188,11 @@ def _set_audit_rules(cql, rules):
 # The main config flag "audit" is not live updatable, so it is required to be already enabled.
 # After the test, the previous audit settings are restored.
 @pytest.fixture(scope="function")
-def alternator_audit_enabled(cql):
+def alternator_audit_enabled(alternator_cql):
     # Store current values of audit config keys in the system.config table
     names = ("audit_categories", "audit_keyspaces", "audit_tables", "audit_rules")
     names_in_clause = ", ".join(f"'{n}'" for n in names)
-    rows = cql.execute(f"SELECT name, value FROM system.config WHERE name IN ({names_in_clause})")
+    rows = alternator_cql.execute(f"SELECT name, value FROM system.config WHERE name IN ({names_in_clause})")
     original_config_vals = {row.name: row.value for row in rows}
 
     def get_original_config_vals(name, default):
@@ -198,7 +201,7 @@ def alternator_audit_enabled(cql):
 
     # Enable auditing for all categories of operations
     # Note: "audit" itself is not changed here, assuming that auditing is already enabled
-    cql.execute(
+    alternator_cql.execute(
         "UPDATE system.config SET value=%s WHERE name='audit_categories'",
         ("ADMIN,AUTH,QUERY,DML,DDL,DCL",),
     )
@@ -207,15 +210,15 @@ def alternator_audit_enabled(cql):
     for name in names:
         if name in original_config_vals:
             original_val = get_original_config_vals(name, "")
-            cql.execute("UPDATE system.config SET value=%s WHERE name=%s", (original_val, name))
-            restored = cql.execute("SELECT value FROM system.config WHERE name=%s", (name,)).one()
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name=%s", (original_val, name))
+            restored = alternator_cql.execute("SELECT value FROM system.config WHERE name=%s", (name,)).one()
             restored_value = _strip_config_quotes(restored.value) if restored else None
             assert restored_value == original_val, (
                 f"Config '{name}' not properly restored: expected '{original_val}', got '{restored_value}'"
             )
         else:
             # If the key wasn't present before the test, remove it so we don't leave test artifacts behind
-            cql.execute("DELETE FROM system.config WHERE name=%s", (name,))
+            alternator_cql.execute("DELETE FROM system.config WHERE name=%s", (name,))
 
 def _wait_for_active_stream(client, table_name, timeout=10):
     # Wait until the table has an active stream and return the stream ARN.
@@ -233,15 +236,15 @@ def _wait_for_active_stream(client, table_name, timeout=10):
 
 # Test auditing of DML item operations: PutItem, UpdateItem, DeleteItem.
 # One call per operation type, producing 3 audit entries total.
-def test_audit_dml_operations(dynamodb, cql, alternator_audit_enabled):
+def test_audit_dml_operations(dynamodb, alternator_cql, alternator_audit_enabled):
     # Use a schema with both hash and range keys, to allow more varied Query-s.
     with new_test_table(dynamodb, **HASH_AND_RANGE_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         # Enable audit for the current table's keyspace. The `alternator_audit_enabled` fixture
         # ensures that `audit_keyspaces` in system.config has been already stored too and will be
         # restored after the test.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         # The format inside expected is: (category, consistency, error(bool), keyspace_name, table_name, [fragments that should appear in the operation text])
         expected = []
         # PutItem
@@ -254,21 +257,21 @@ def test_audit_dml_operations(dynamodb, cql, alternator_audit_enabled):
         table.delete_item(Key={"p": "pk_0", "c": "ck_0"})
         expected.append(("DML", "LOCAL_QUORUM", False, ks_name, table.name, ["DeleteItem", "pk_0", "ck_0"]))
         # Each individual Alternator call above must be audited.
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
         _assert_audit_entries(new_rows, expected, ks_name, table.name)
 
 
 # Test auditing of the DML batch operation: BatchWriteItem.
 # A single BatchWriteItem call produces one audit entry regardless of the number of items in the batch.
 # Batch operations leave keyspace_name empty because they can span multiple tables.
-def test_audit_dml_batch_operations(dynamodb, cql, alternator_audit_enabled):
+def test_audit_dml_batch_operations(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         # Enable audit for the current table's keyspace. The `alternator_audit_enabled` fixture
         # ensures that `audit_keyspaces` in system.config has been already stored too and will be
         # restored after the test.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         client = table.meta.client
         # BatchWriteItem with PutRequest items targeting a single table.
         client.batch_write_item(RequestItems={
@@ -279,22 +282,22 @@ def test_audit_dml_batch_operations(dynamodb, cql, alternator_audit_enabled):
             ("DML", "LOCAL_QUORUM", False, "", table.name, ["BatchWriteItem", "pk_0", "val_0", "pk_1", "val_1", "pk_2", "val_2", "pk_3", "val_3"]),
         ]
         # Each individual Alternator call above must be audited.
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
         _assert_audit_entries(new_rows, expected, table_name=table.name)
 
 
 # Test auditing of QUERY item operations: GetItem, Query, Scan.
 # Exercises both ConsistentRead=True (LOCAL_QUORUM) and False (LOCAL_ONE),
 # as well as range vs. exact Query predicates and Scan with/without FilterExpression.
-def test_audit_query_item_operations(dynamodb, cql, alternator_audit_enabled):
+def test_audit_query_item_operations(dynamodb, alternator_cql, alternator_audit_enabled):
     # Use a schema with both hash and range keys, to allow more varied Query-s.
     with new_test_table(dynamodb, **HASH_AND_RANGE_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         # Enable audit for the current table's keyspace. The `alternator_audit_enabled` fixture
         # ensures that `audit_keyspaces` in system.config has been already stored too and will be
         # restored after the test.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         # The format inside expected is: (category, consistency, error(bool), keyspace_name, table_name, [fragments that should appear in the operation text])
         expected = []
         # GetItem: one strongly consistent, one eventually consistent.
@@ -336,7 +339,7 @@ def test_audit_query_item_operations(dynamodb, cql, alternator_audit_enabled):
         table.scan()
         expected.append(("QUERY", "LOCAL_ONE", False, ks_name, table.name, ["Scan"]))
         # Each individual Alternator call above must be audited.
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
         _assert_audit_entries(new_rows, expected, ks_name, table.name)
 
 
@@ -349,7 +352,7 @@ def test_audit_query_item_operations(dynamodb, cql, alternator_audit_enabled):
 # regardless of whether the search itself succeeds or fails (e.g., with
 # "Vector Store is disabled" if none is configured) - hence we don't check
 # the error(bool) field here, unlike the other audit tests above.
-def test_audit_search_vectors(dynamodb, cql, alternator_audit_enabled, need_vector_search_in_botocore, need_tablets_for_vector_search):
+def test_audit_search_vectors(dynamodb, alternator_cql, alternator_audit_enabled, need_vector_search_in_botocore, need_tablets_for_vector_search):
     with new_test_table(dynamodb,
             KeySchema=[{"AttributeName": "p", "KeyType": "HASH"}],
             AttributeDefinitions=[{"AttributeName": "p", "AttributeType": "S"}],
@@ -364,14 +367,14 @@ def test_audit_search_vectors(dynamodb, cql, alternator_audit_enabled, need_vect
         # Enable audit for the current table's keyspace. The `alternator_audit_enabled` fixture
         # ensures that `audit_keyspaces` in system.config has been already stored too and will be
         # restored after the test.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         try:
             table.meta.client.search_vectors(
                 TableName=table.name, IndexName="vind", SearchVector=[1, 0, 0], TopK=1)
         except ClientError:
             pass
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
         assert len(new_rows) == 1
         row = new_rows[0]
         assert row.category == "QUERY"
@@ -386,7 +389,7 @@ def test_audit_search_vectors(dynamodb, cql, alternator_audit_enabled, need_vect
 # A single BatchGetItem call produces one audit entry.
 # The audit entry records CL=ANY as a placeholder; per-item consistency is set individually.
 # Batch operations leave keyspace_name empty because they can span multiple tables.
-def test_audit_query_batch_operations(dynamodb, cql, alternator_audit_enabled):
+def test_audit_query_batch_operations(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         # Pre-populate the table.
@@ -395,13 +398,13 @@ def test_audit_query_batch_operations(dynamodb, cql, alternator_audit_enabled):
         # Enable audit for the current table's keyspace. The `alternator_audit_enabled` fixture
         # ensures that `audit_keyspaces` in system.config has been already stored too and will be
         # restored after the test.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         client = table.meta.client
         client.batch_get_item(RequestItems={table.name: {"Keys": [{"p": f"pk_{i}"} for i in range(4)]}})
         expected = [("QUERY", "ANY", False, "", table.name, ["BatchGetItem", "pk_0", "pk_1", "pk_2", "pk_3"]),]
         # Each individual Alternator call above must be audited.
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
         _assert_audit_entries(new_rows, expected, table_name=table.name)
 
 
@@ -410,22 +413,22 @@ def test_audit_query_batch_operations(dynamodb, cql, alternator_audit_enabled):
 # log entries for that table. A batch touching only non-audited tables should
 # produce no audit entry at all. A batch touching both audited and non-audited
 # tables should only include the audited table in the log entry.
-def test_audit_batch_write_item_respects_table_filter(dynamodb, cql, alternator_audit_enabled):
+def test_audit_batch_write_item_respects_table_filter(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_a:
         with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_b:
             ks_a = f"alternator_{table_a.name}"
             # Only audit table_a via audit_tables.
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_tables'",
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_tables'",
                         (f"alternator.{table_a.name}",))
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
             client = table_a.meta.client
 
             # --- Batch 1: only table_a (audited) ---
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
             client.batch_write_item(RequestItems={
                 table_a.name: [{"PutRequest": {"Item": {"p": "pk_a"}}}]
             })
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, [
                 ("DML", "LOCAL_QUORUM", False, "", table_a.name,
                  ["BatchWriteItem", "pk_a"]),
@@ -434,12 +437,12 @@ def test_audit_batch_write_item_respects_table_filter(dynamodb, cql, alternator_
             # --- Batch 2: only table_b (not audited) ---
             # Send a fence PutItem to table_a right after so we can wait for
             # a known entry and then safely assume table_b produced nothing.
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
             client.batch_write_item(RequestItems={
                 table_b.name: [{"PutRequest": {"Item": {"p": "pk_b"}}}]
             })
             table_a.put_item(Item={"p": "pk_fence"})
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, [
                 ("DML", "LOCAL_QUORUM", False, ks_a, table_a.name,
                  ["PutItem", "pk_fence"]),
@@ -447,12 +450,12 @@ def test_audit_batch_write_item_respects_table_filter(dynamodb, cql, alternator_
             _assert_no_audit_entries_for(new_rows, table_name=table_b.name, category="DML")
 
             # --- Batch 3: both tables (only table_a should appear) ---
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
             client.batch_write_item(RequestItems={
                 table_a.name: [{"PutRequest": {"Item": {"p": "pk_a"}}}],
                 table_b.name: [{"PutRequest": {"Item": {"p": "pk_b"}}}],
             })
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, [
                 ("DML", "LOCAL_QUORUM", False, "", table_a.name,
                  ["BatchWriteItem", "pk_a"]),
@@ -465,7 +468,7 @@ def test_audit_batch_write_item_respects_table_filter(dynamodb, cql, alternator_
 # This mirrors test_audit_batch_write_item_respects_table_filter for QUERY
 # batches: only audited tables should appear in the audit row, and the JSON
 # request stored in the operation field should not contain non-audited tables.
-def test_audit_batch_get_item_respects_table_filter(dynamodb, cql, alternator_audit_enabled):
+def test_audit_batch_get_item_respects_table_filter(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_a:
         with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_b:
             table_a.put_item(Item={"p": "pk_a"})
@@ -473,17 +476,17 @@ def test_audit_batch_get_item_respects_table_filter(dynamodb, cql, alternator_au
 
             ks_a = f"alternator_{table_a.name}"
             # Only audit table_a via audit_tables.
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_tables'",
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_tables'",
                         (f"alternator.{table_a.name}",))
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
             client = table_a.meta.client
 
             # --- Batch 1: only table_a (audited) ---
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
             client.batch_get_item(RequestItems={
                 table_a.name: {"Keys": [{"p": "pk_a"}]}
             })
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, [
                 ("QUERY", "ANY", False, "", table_a.name,
                  ["BatchGetItem", "pk_a"]),
@@ -492,12 +495,12 @@ def test_audit_batch_get_item_respects_table_filter(dynamodb, cql, alternator_au
             # --- Batch 2: only table_b (not audited) ---
             # Send a fence GetItem to table_a right after so we can wait for
             # a known entry and then safely assume table_b produced nothing.
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
             client.batch_get_item(RequestItems={
                 table_b.name: {"Keys": [{"p": "pk_b"}]}
             })
             table_a.get_item(Key={"p": "pk_a"})
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, [
                 ("QUERY", "LOCAL_ONE", False, ks_a, table_a.name,
                  ["GetItem", "pk_a"]),
@@ -505,12 +508,12 @@ def test_audit_batch_get_item_respects_table_filter(dynamodb, cql, alternator_au
             _assert_no_audit_entries_for(new_rows, table_name=table_b.name, category="QUERY")
 
             # --- Batch 3: both tables (only table_a should appear) ---
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
             client.batch_get_item(RequestItems={
                 table_a.name: {"Keys": [{"p": "pk_a"}]},
                 table_b.name: {"Keys": [{"p": "pk_b"}]},
             })
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, [
                 ("QUERY", "ANY", False, "", table_a.name,
                  ["BatchGetItem", "pk_a"]),
@@ -524,15 +527,15 @@ def test_audit_batch_get_item_respects_table_filter(dynamodb, cql, alternator_au
 # DDL and metadata-query operations have no meaningful CL (stored as "").
 # The DescribeTable call (used to fetch the TableArn) also produces a QUERY entry.
 # Produces 8 audit entries.
-def test_audit_ddl_operations(dynamodb, cql, alternator_audit_enabled):
+def test_audit_ddl_operations(dynamodb, alternator_cql, alternator_audit_enabled):
     client = dynamodb.meta.client
     table_name = unique_table_name()
     ks_name = f"alternator_{table_name}"
     # Enable audit for the current table's keyspace. The `alternator_audit_enabled` fixture
     # ensures that `audit_keyspaces` in system.config has been already stored too and will be
     # restored after the test.
-    cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-    before_rows = _get_audit_log_rows(cql)
+    alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+    before_rows = _get_audit_log_rows(alternator_cql)
     # The format inside expected is: (category, consistency, error(bool), keyspace_name, table_name, [fragments that should appear in the operation text])
     expected = []
     with delete_table_afterwards(client, table_name):
@@ -595,7 +598,7 @@ def test_audit_ddl_operations(dynamodb, cql, alternator_audit_enabled):
         )
         expected.append(("DDL", "", False, ks_name, table_name, ["ImportTable", table_name, "my-bucket"]))
         # Each individual Alternator call above must be audited.
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
         _assert_audit_entries(new_rows, expected, ks_name, table_name)
 
 
@@ -604,14 +607,14 @@ def test_audit_ddl_operations(dynamodb, cql, alternator_audit_enabled):
 # ListExports, ListTables, DescribeEndpoints.
 # ListTables and DescribeEndpoints have empty keyspace/table.
 # Produces 9 audit entries.
-def test_audit_query_table_operations(dynamodb, cql, alternator_audit_enabled):
+def test_audit_query_table_operations(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         # Enable audit for the current table's keyspace. The `alternator_audit_enabled` fixture
         # ensures that `audit_keyspaces` in system.config has been already stored too and will be
         # restored after the test.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         expected = []
         client = table.meta.client
         # DescribeTable
@@ -649,7 +652,7 @@ def test_audit_query_table_operations(dynamodb, cql, alternator_audit_enabled):
         client.describe_endpoints()
         expected.append(("QUERY", "", False, "", "", ["DescribeEndpoints"]))
         # Each individual Alternator call above must be audited.
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
         _assert_audit_entries(new_rows, expected)
 
 
@@ -667,7 +670,7 @@ def test_audit_query_table_operations(dynamodb, cql, alternator_audit_enabled):
 #   - GetRecords: keyspace is the CDC log table's keyspace,
 #     table is pipe-separated "base_table|cdc_table". CL=LOCAL_QUORUM.
 # Produces 5 audit entries.
-def test_audit_streams_operations(dynamodb, dynamodbstreams, cql, alternator_audit_enabled):
+def test_audit_streams_operations(dynamodb, dynamodbstreams, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, StreamSpecification={"StreamEnabled": True, "StreamViewType": "NEW_AND_OLD_IMAGES"}, **HASH_ONLY_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         client = table.meta.client
@@ -681,8 +684,8 @@ def test_audit_streams_operations(dynamodb, dynamodbstreams, cql, alternator_aud
         # Enable audit for the current table's keyspace.
         # The `alternator_audit_enabled` fixture ensures that `audit_keyspaces` in system.config
         # has been already stored too and will be restored after the test.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         expected = []
         # ListStreams - audits the input table name when TableName is given.
         dynamodbstreams.list_streams(TableName=table.name)
@@ -703,7 +706,7 @@ def test_audit_streams_operations(dynamodb, dynamodbstreams, cql, alternator_aud
         dynamodbstreams.get_records(ShardIterator=iter_resp['ShardIterator'])
         expected.append(("QUERY", "LOCAL_QUORUM", False, ks_name, piped_table, ["GetRecords"]))
         # Each individual Alternator call above must be audited.
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
         _assert_audit_entries(new_rows, expected)
 
 
@@ -718,45 +721,45 @@ def test_audit_streams_operations(dynamodb, dynamodbstreams, cql, alternator_aud
 # and a negative (should-NOT-be-logged) operation. The negative event is performed first;
 # once the positive event's audit entry arrives, the absence of the negative entry is
 # conclusive — they share the same audit pipeline.
-def test_audit_category_filtering(dynamodb, cql, alternator_audit_enabled):
+def test_audit_category_filtering(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_AND_RANGE_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         client = table.meta.client
         # Pre-populate so reads return data.
         table.put_item(Item={"p": "pk_0", "c": "ck_0", "v": "val"})
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
 
         # Phase A: DML excluded (only QUERY enabled).
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("QUERY",))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("QUERY",))
+        before_rows = _get_audit_log_rows(alternator_cql)
         # Negative: PutItem is DML — should NOT be logged.
         table.put_item(Item={"p": "pk_neg", "c": "ck_neg", "v": "neg"})
         # Positive: GetItem is QUERY — should be logged.
         table.get_item(Key={"p": "pk_0", "c": "ck_0"})
         expected_a = [("QUERY", "LOCAL_ONE", False, ks_name, table.name, ["GetItem", "pk_0", "ck_0"])]
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
         _assert_audit_entries(new_rows, expected_a, ks_name, table.name)
         _assert_no_audit_entries_for(new_rows, category="DML")
         with pytest.raises(AssertionError):
             _assert_no_audit_entries_for(new_rows, category="QUERY")  # sanity check
 
         # Phase B: QUERY excluded (only DML enabled).
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("DML",))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("DML",))
+        before_rows = _get_audit_log_rows(alternator_cql)
         # Negative: GetItem is QUERY — should NOT be logged.
         table.get_item(Key={"p": "pk_0", "c": "ck_0"})
         # Positive: PutItem is DML — should be logged.
         table.put_item(Item={"p": "pk_pos_b", "c": "ck_pos_b", "v": "pos_b"})
         expected_b = [("DML", "LOCAL_QUORUM", False, ks_name, table.name, ["PutItem", "pk_pos_b"])]
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
         _assert_audit_entries(new_rows, expected_b, ks_name, table.name)
         _assert_no_audit_entries_for(new_rows, category="QUERY")
         with pytest.raises(AssertionError):
             _assert_no_audit_entries_for(new_rows, category="DML")  # sanity check
 
         # Phase C: DDL excluded (only DML and QUERY enabled).
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("DML,QUERY",))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("DML,QUERY",))
+        before_rows = _get_audit_log_rows(alternator_cql)
         # Get table ARN for TagResource (a DDL operation).
         desc = client.describe_table(TableName=table.name)
         table_arn = desc['Table']['TableArn']
@@ -769,7 +772,7 @@ def test_audit_category_filtering(dynamodb, cql, alternator_audit_enabled):
             ("QUERY", "", False, ks_name, table.name, ["DescribeTable", table.name]),
             ("DML", "LOCAL_QUORUM", False, ks_name, table.name, ["PutItem", "pk_pos_c"]),
         ]
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=2)
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=2)
         _assert_audit_entries(new_rows, expected_c, ks_name, table.name)
         _assert_no_audit_entries_for(new_rows, category="DDL")
         with pytest.raises(AssertionError):
@@ -782,21 +785,21 @@ def test_audit_category_filtering(dynamodb, cql, alternator_audit_enabled):
 # Two tables are created; audit_keyspaces is set to only one table's keyspace.
 # Operations on the non-audited table should produce no entries, while operations
 # on the audited table (positive canary) confirm the audit pipeline is working.
-def test_audit_keyspace_filtering(dynamodb, cql, alternator_audit_enabled):
+def test_audit_keyspace_filtering(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_a:
         with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_b:
             ks_a = f"alternator_{table_a.name}"
             ks_b = f"alternator_{table_b.name}"
             # Audit only table_a's keyspace.
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_a,))
-            before_rows = _get_audit_log_rows(cql)
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_a,))
+            before_rows = _get_audit_log_rows(alternator_cql)
             # Negative: operations on table_b (wrong keyspace) — should NOT be logged.
             table_b.put_item(Item={"p": "pk_b"})
             table_b.get_item(Key={"p": "pk_b"})
             # Positive: PutItem on table_a (correct keyspace) — should be logged.
             table_a.put_item(Item={"p": "canary_a"})
             expected = [("DML", "LOCAL_QUORUM", False, ks_a, table_a.name, ["PutItem", "canary_a"])]
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, expected, ks_a, table_a.name)
             _assert_no_audit_entries_for(new_rows, ks_name=ks_b)
             with pytest.raises(AssertionError):
@@ -809,14 +812,14 @@ def test_audit_keyspace_filtering(dynamodb, cql, alternator_audit_enabled):
 # attribute covers the throwing path after audit_info is set. PutItem with an
 # unmet condition covers the returned api_error path. A normal GetItem follows
 # as the positive canary (error=False). All entries should be present.
-def test_audit_error_entry(dynamodb, cql, alternator_audit_enabled):
+def test_audit_error_entry(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         # Insert data so the GetItems have something to return.
         table.put_item(Item={"p": "pk_0"})
         table.put_item(Item={"p": "canary_0"})
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", (ks_name,))
+        before_rows = _get_audit_log_rows(alternator_cql)
         # Negative operation: GetItem with an extra key attribute beyond the schema.
         # The table has only "p" as the hash key, so passing "bogus" triggers check_key()
         # which throws api_error::validation after audit_info is already set.
@@ -833,7 +836,7 @@ def test_audit_error_entry(dynamodb, cql, alternator_audit_enabled):
             ("DML", "LOCAL_QUORUM", True, ks_name, table.name, ["PutItem", "pk_0", "attribute_not_exists"]),
             ("QUERY", "LOCAL_ONE", False, ks_name, table.name, ["GetItem", "canary_0"]),
         ]
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=3)
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=3)
         _assert_audit_entries(new_rows, expected, ks_name, table.name)
 
 
@@ -842,15 +845,15 @@ def test_audit_error_entry(dynamodb, cql, alternator_audit_enabled):
 # should_log() function short-circuits on keyspace().empty().
 # Meanwhile, operations with a non-empty keyspace that is NOT in audit_keyspaces
 # should NOT be logged.
-def test_audit_empty_keyspace_bypass(dynamodb, cql, alternator_audit_enabled):
+def test_audit_empty_keyspace_bypass(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
         ks_name = f"alternator_{table.name}"
         client = table.meta.client
         # Set audit_keyspaces to an unrelated keyspace — NOT the table's keyspace
         # and NOT an empty string. This means table-scoped operations on our table
         # should be filtered out, but empty-keyspace operations should still pass.
-        cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("nonexistent_ks",))
-        before_rows = _get_audit_log_rows(cql)
+        alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("nonexistent_ks",))
+        before_rows = _get_audit_log_rows(alternator_cql)
         # Negative: PutItem on the table (non-empty keyspace, not in audit_keyspaces) — should NOT be logged.
         table.put_item(Item={"p": "pk_0"})
         # Positive: ListTables and DescribeEndpoints (empty keyspace) — should be logged.
@@ -860,7 +863,7 @@ def test_audit_empty_keyspace_bypass(dynamodb, cql, alternator_audit_enabled):
             ("QUERY", "", False, "", "", ["ListTables"]),
             ("QUERY", "", False, "", "", ["DescribeEndpoints"]),
         ]
-        new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=2)
+        new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=2)
         _assert_audit_entries(new_rows, expected)
         _assert_no_audit_entries_for(new_rows, ks_name=ks_name)
         with pytest.raises(AssertionError):
@@ -871,23 +874,23 @@ def test_audit_empty_keyspace_bypass(dynamodb, cql, alternator_audit_enabled):
 # audit_tables=alternator.<table_a>, the parser expands this to the internal
 # keyspace name alternator_<table_a> with table <table_a>. Only operations on
 # table_a should be audited; operations on table_b should NOT appear.
-def test_audit_tables_filtering(dynamodb, cql, alternator_audit_enabled):
+def test_audit_tables_filtering(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_a:
         with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_b:
             ks_a = f"alternator_{table_a.name}"
             ks_b = f"alternator_{table_b.name}"
             # Use the alternator.<table> shorthand in audit_tables.
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_tables'",
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_tables'",
                         (f"alternator.{table_a.name}",))
             # Clear audit_keyspaces so it doesn't interfere with the test.
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
-            before_rows = _get_audit_log_rows(cql)
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
+            before_rows = _get_audit_log_rows(alternator_cql)
             # Negative: PutItem on table_b — should NOT be logged.
             table_b.put_item(Item={"p": "pk_b"})
             # Positive canary: PutItem on table_a — should be logged.
             table_a.put_item(Item={"p": "canary_a"})
             expected = [("DML", "LOCAL_QUORUM", False, ks_a, table_a.name, ["PutItem", "canary_a"])]
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=1)
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=1)
             _assert_audit_entries(new_rows, expected, ks_a, table_a.name)
             _assert_no_audit_entries_for(new_rows, ks_name=ks_b)
             with pytest.raises(AssertionError):
@@ -896,17 +899,17 @@ def test_audit_tables_filtering(dynamodb, cql, alternator_audit_enabled):
 
 # Verify that single-table operations respect audit_rules filtering:
 # only operations on a table matched by a rule are logged.
-def test_audit_rules_basic_filtering(dynamodb, cql, alternator_audit_enabled):
+def test_audit_rules_basic_filtering(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_a:
         with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_b:
             ks_a = f"alternator_{table_a.name}"
             ks_b = f"alternator_{table_b.name}"
             # Clear legacy config so only audit_rules controls auditing.
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("",))
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
-            _set_audit_rules(cql, [{"sinks": ["table"], "categories": ["DML", "QUERY"],
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("",))
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
+            _set_audit_rules(alternator_cql, [{"sinks": ["table"], "categories": ["DML", "QUERY"],
                                     "qualified_table_names": [f"{ks_a}.*"], "roles": ["*"]}])
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
 
             # Matched by the rule — should be logged.
             table_a.put_item(Item={"p": "pk_a"})
@@ -919,7 +922,7 @@ def test_audit_rules_basic_filtering(dynamodb, cql, alternator_audit_enabled):
                 ("DML", "LOCAL_QUORUM", False, ks_a, table_a.name, ["PutItem", "pk_a"]),
                 ("QUERY", "LOCAL_ONE", False, ks_a, table_a.name, ["GetItem", "pk_a"]),
             ]
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
             _assert_audit_entries(new_rows, expected, ks_a, table_a.name)
             _assert_no_audit_entries_for(new_rows, ks_name=ks_b)
 
@@ -927,17 +930,17 @@ def test_audit_rules_basic_filtering(dynamodb, cql, alternator_audit_enabled):
 # Verify that Alternator's cross-table batch operations respect audit_rules filtering:
 # only matching tables are recorded, and non-matching table data is not
 # leaked into the audit operation text.
-def test_audit_rules_batch_filtering(dynamodb, cql, alternator_audit_enabled):
+def test_audit_rules_batch_filtering(dynamodb, alternator_cql, alternator_audit_enabled):
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_a:
         with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table_b:
             ks_a = f"alternator_{table_a.name}"
             client = table_a.meta.client
             # Clear legacy config so only audit_rules controls auditing.
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("",))
-            cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
-            _set_audit_rules(cql, [{"sinks": ["table"], "categories": ["DML", "QUERY"],
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_categories'", ("",))
+            alternator_cql.execute("UPDATE system.config SET value=%s WHERE name='audit_keyspaces'", ("",))
+            _set_audit_rules(alternator_cql, [{"sinks": ["table"], "categories": ["DML", "QUERY"],
                                     "qualified_table_names": [f"{ks_a}.*"], "roles": ["*"]}])
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
 
             # Batch spanning two tables. The rule matches only table_a, so the
             # audit row should include only table_a and its request body.
@@ -949,7 +952,7 @@ def test_audit_rules_batch_filtering(dynamodb, cql, alternator_audit_enabled):
             expected = [
                 ("DML", "LOCAL_QUORUM", False, "", table_a.name, ["BatchWriteItem", "batch_a"]),
             ]
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
             _assert_audit_entries(new_rows, expected)
             _assert_no_audit_entries_for(new_rows, table_name=table_b.name, category="DML")
             _assert_audit_operation_excludes(new_rows[0], [table_b.name, "batch_b"])
@@ -957,7 +960,7 @@ def test_audit_rules_batch_filtering(dynamodb, cql, alternator_audit_enabled):
             # Batch touching only non-matching tables should not produce a batch
             # audit entry. Use a matching PutItem canary so the test can wait for
             # a known audit row before checking the negative case.
-            before_rows = _get_audit_log_rows(cql)
+            before_rows = _get_audit_log_rows(alternator_cql)
             client.batch_write_item(RequestItems={
                 table_b.name: [{"PutRequest": {"Item": {"p": "batch_b_only"}}}],
             })
@@ -966,7 +969,7 @@ def test_audit_rules_batch_filtering(dynamodb, cql, alternator_audit_enabled):
             expected = [
                 ("DML", "LOCAL_QUORUM", False, ks_a, table_a.name, ["PutItem", "canary_a"]),
             ]
-            new_rows = _get_new_audit_log_rows(cql, before_rows, expected_new_row_count=len(expected))
+            new_rows = _get_new_audit_log_rows(alternator_cql, before_rows, expected_new_row_count=len(expected))
             _assert_audit_entries(new_rows, expected, ks_name=ks_a, table_name=table_a.name)
             _assert_no_audit_entries_for(new_rows, table_name=table_b.name, category="DML")
             for row in new_rows:

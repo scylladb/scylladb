@@ -12,7 +12,7 @@ from test.pylib.skip_types import skip_env
 # If no tag is given, a unique tag will be computed using the current time, in milliseconds.
 # It can be used in a "with", as:
 #   with new_test_snapshot(cql, tag, keyspace, [table(s)]) as snapshot:
-# This is not a fixture - see those in conftest.py.
+# This is not a fixture - see those in fixtures.py.
 @contextmanager
 def new_test_snapshot(rest_api, keyspaces=[], tables=[], tag=""):
     if not tag:

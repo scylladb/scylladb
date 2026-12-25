@@ -14,8 +14,11 @@ import urllib3
 import urllib.parse
 import ssl
 
+from test.alternator.cluster_specs import AlternatorNode, use_cluster
 from test.pylib.skip_types import skip_env
-from .util import get_cert, client_ssl_context
+from test.alternator.util import get_cert, client_ssl_context
+
+pytestmark = [use_cluster(AlternatorNode), pytest.mark.usefixtures("dynamodb_test_connection"), pytest.mark.alternator_api]
 
 @pytest.fixture(scope="module")
 def https_url(dynamodb):
