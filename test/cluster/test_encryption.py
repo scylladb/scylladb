@@ -5,7 +5,9 @@
 #
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 import tempfile
 import time
 import glob
@@ -26,12 +28,15 @@ from test.pylib.sstable_files import glob_live_sstable_files
 
 from test.pylib import nodetool
 
-from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KMSKeyProviderFactory, LocalFileSystemKeyProviderFactory
+from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KmipKeyProviderFactory, KMSKeyProviderFactory, LocalFileSystemKeyProviderFactory
 from test.cluster.util import new_test_keyspace, new_test_table, FeatureConfig
 from test.cluster.dtest.tools.assertions import assert_one
 from test.cqlpy.test_tools import _generate_key_for_shard
 
 from typing import Callable, Coroutine
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.padding import PKCS7
 
 from cassandra import ConsistencyLevel
 from cassandra.cluster import Session as CassandraSession, NoHostAvailable
@@ -305,6 +310,46 @@ async def test_reboot(manager, key_provider):
                       options=options,
                       num_servers=num_servers,
                       restart=restart)
+
+@pytest.mark.parametrize("option", ["user_info_encryption"])
+async def test_encrypted_kmip_password(manager: ScyllaClusterManager, tmpdir, scylla_binary, option):
+    """The node must start, and log in to the KMIP server with the decrypted password. Reproduces SCYLLADB-7379."""
+    async with KmipKeyProviderFactory(tmpdir) as kmip:
+        key_file = os.path.join(kmip.system_key_location, "system_key")
+        subprocess.run([scylla_binary, "local-file-key-generator", "generate", key_file], check=True)
+        with open(key_file, encoding="utf-8") as f:
+            key = base64.b64decode(f.read().strip().split(":")[2])
+
+        password = "kmip password"
+        padder = PKCS7(128).padder()
+        encryptor = Cipher(algorithms.AES(key), modes.CBC(hashlib.sha256(key).digest()[:16])).encryptor()
+        encrypted = encryptor.update(padder.update(password.encode()) + padder.finalize()) + encryptor.finalize()
+
+        # PyKMIP doesn't check passwords, so record what the node sends.
+        # pylint: disable=protected-access
+        passwords = set()
+        engine = kmip.kmip_server_wrapper.kmip_server._engine
+        process_request = engine.process_request
+
+        def record_password(request, *args, **kwargs):
+            # The first request of a connection, to agree on a version, has none.
+            if authentication := request.request_header.authentication:
+                passwords.update(c.credential_value.password for c in authentication.credentials)
+            return process_request(request, *args, **kwargs)
+
+        engine.process_request = record_password
+
+        config = kmip.configuration_parameters()
+        config["kmip_hosts"][kmip.kmip_host] |= {"username": "scylla", "password": base64.b64encode(encrypted).decode()}
+        config |= {
+            "config_encryption_active": True,
+            "config_encryption_key_name": "system_key",
+            option: {"enabled": True, "key_provider": KeyProvider.kmip.value, "kmip_host": kmip.kmip_host},
+        }
+        # All shards decrypt the password at the same time.
+        await manager.server_add(config=config, cmdline=["--smp=8"])
+        assert passwords == {password}
+
 
 def get_sstables(node_workdir, ks:str, table:str, sst_type = None):
     """Glob sstable files (of type) of live sstables at node_workdir"""
