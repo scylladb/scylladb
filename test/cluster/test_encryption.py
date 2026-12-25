@@ -311,9 +311,9 @@ async def test_reboot(manager, key_provider):
                       num_servers=num_servers,
                       restart=restart)
 
-@pytest.mark.parametrize("option", ["user_info_encryption"])
+@pytest.mark.parametrize("option", ["user_info_encryption", "system_info_encryption"])
 async def test_encrypted_kmip_password(manager: ScyllaClusterManager, tmpdir, scylla_binary, option):
-    """The node must start, and log in to the KMIP server with the decrypted password. Reproduces SCYLLADB-7379."""
+    """The node must start, and log in to the KMIP server with the decrypted password. Reproduces SCYLLADB-7379 and SCYLLADB-7385."""
     async with KmipKeyProviderFactory(tmpdir) as kmip:
         key_file = os.path.join(kmip.system_key_location, "system_key")
         subprocess.run([scylla_binary, "local-file-key-generator", "generate", key_file], check=True)

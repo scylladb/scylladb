@@ -1140,6 +1140,11 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             return opts;
         };
 
+        // The options below create hosts, which decrypt their credentials only once.
+        if (cfg.config_encryption_active()) {
+            co_await ctxt->load_config_encryption_key(cfg.config_encryption_key_name());
+        }
+
         auto opts = maybe_get_options(cfg.system_info_encryption(), "system table encryption");
 
         if (opts) {
@@ -1158,10 +1163,6 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
                     exts.add_extension_to_schema(s, encryption_attribute, f(*opts));
                 }
             });
-        }
-
-        if (cfg.config_encryption_active()) {
-            co_await ctxt->load_config_encryption_key(cfg.config_encryption_key_name());
         }
 
 
