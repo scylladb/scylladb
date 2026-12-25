@@ -3201,6 +3201,43 @@ async def test_cluster_backup_rejects_table_missing_from_snapshot(manager: Scyll
 
 
 @pytest.mark.asyncio
+async def test_snapshot_tag_stays_in_snapshots_directory(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that a tag which names a directory other than its own one under snapshots/ is refused by
+    a cluster backup, which would take the snapshot itself, and by both kinds of snapshot,
+    and that the table's own files are left alone.
+    Reproduces SCYLLADB-7403.
+    """
+    servers, _ = await create_cluster(topo(rf=3, nodes=3, racks=3, dcs=1), manager, logger, object_storage)
+    server = servers[0]
+    workdirs = [await manager.server_get_workdir(s.server_id) for s in servers]
+
+    def table_files(ks, cf):
+        return {f for w in workdirs for f in glob.glob(f'{w}/data/{ks}/{cf}-*/*')}
+
+    async with new_test_keyspace(manager, "WITH REPLICATION = { 'replication_factor' : 3 } AND tablets = {'initial': 1 }") as ks:
+        # One table for each tag, as a table's first snapshot creates its snapshots/ directory.
+        tags = {'t1': '..', 't2': '..\0', 't3': '.'}
+        await create_tables_with_data(manager.get_cql(), [ks], list(tags))
+        await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+        for cf, tag in tags.items():
+            files = table_files(ks, cf)
+            assert any(f.endswith('-Data.db') for f in files)
+            with pytest.raises(HTTPError, match='Invalid snapshot tag'):
+                tid = await manager.api.client.post_json("/storage_service/tablets/backup", host=server.ip_addr,
+                                                         params={'keyspace': ks, 'table': cf, 'snapshot': tag, 'move_files': 'true'},
+                                                         json=[cluster_backup_location(server, object_storage, unique_name('backup_'))])
+                await manager.api.wait_task(server.ip_addr, tid)
+            assert files <= table_files(ks, cf), f'backup of {tag=} removed files of the table'
+            with pytest.raises(HTTPError, match='Invalid snapshot tag'):
+                await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            for tables in [None, [cf]]:
+                with pytest.raises(HTTPError, match='Invalid snapshot tag'):
+                    await manager.api.take_snapshot(server.ip_addr, ks, tag, tables=tables)
+            assert table_files(ks, cf) == files
+
+
+@pytest.mark.asyncio
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_queued_backup_task_is_abortable(manager: ScyllaClusterManager, object_storage):
     """A backup task waiting for the snapshot lock must honour abort_task.

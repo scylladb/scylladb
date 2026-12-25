@@ -67,7 +67,7 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
     });
     ser::snapshot_backup_rpc_verbs::register_clear_snapshot_directory(&_ms, [this] (sstring tag) {
         // An empty tag would match every snapshot on the node.
-        if (!db::is_valid_user_snapshot_tag(tag)) {
+        if (!db::is_valid_snapshot_tag_to_clear(tag)) {
             return make_exception_future<>(std::invalid_argument(fmt::format("Invalid snapshot tag '{}'", tag)));
         }
         return clear_snapshot(std::move(tag), {}, "");
@@ -133,7 +133,7 @@ future<> snapshot_ctl::take_snapshot(sstring tag, std::vector<sstring> keyspace_
         throw std::runtime_error("You must supply a snapshot name.");
     }
     if (!db::is_valid_user_snapshot_tag(tag)) {
-        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must not contain '/'", tag));
+        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty, not '.' or '..', and without '/' or NUL", tag));
     }
 
     if (keyspace_names.size() == 0) {
@@ -165,7 +165,7 @@ future<> snapshot_ctl::take_column_family_snapshot(sstring ks_name, std::vector<
         throw std::runtime_error("You must supply a snapshot name.");
     }
     if (!db::is_valid_user_snapshot_tag(tag)) {
-        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must not contain '/'", tag));
+        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty, not '.' or '..', and without '/' or NUL", tag));
     }
 
     return run_snapshot_modify_operation([this, ks_name = std::move(ks_name), tables = std::move(tables), tag = std::move(tag), opts] () mutable {
@@ -220,7 +220,7 @@ future<> snapshot_ctl::do_take_cluster_column_family_snapshot(std::unordered_mul
     // A cluster snapshot attempt is named "{tag}/{attempt}" in the catalog,
     // so the user tag itself cannot contain '/'.
     if (!db::is_valid_user_snapshot_tag(tag)) {
-        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty and must not contain '/'", tag));
+        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty, not '.' or '..', and without '/' or NUL", tag));
     }
     // The tables to check per keyspace. No list means the whole keyspace was asked for.
     std::unordered_map<sstring, std::optional<std::vector<sstring>>> filters;
@@ -417,7 +417,7 @@ future<tasks::task_id> snapshot_ctl::clear_cluster_snapshot(sstring tag) {
     if (!_sp.local().features().cluster_clear_snapshot) {
         throw std::invalid_argument("Cannot clear a cluster snapshot. Feature 'cluster_clear_snapshot' is not available in cluster");
     }
-    if (!db::is_valid_user_snapshot_tag(tag)) {
+    if (!db::is_valid_snapshot_tag_to_clear(tag)) {
         throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty and must not contain '/'", tag));
     }
     co_await coroutine::switch_to(_config.backup_sched_group);
@@ -437,7 +437,7 @@ future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstr
     }
     // The backup may take the snapshot itself, so tag should be valid.
     if (!db::is_valid_user_snapshot_tag(tag)) {
-        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty and must not contain '/'", tag));
+        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty, not '.' or '..', and without '/' or NUL", tag));
     }
     if (requested.empty()) {
         for (const auto& ks_name : _db.local().get_keyspaces() | std::views::keys) {

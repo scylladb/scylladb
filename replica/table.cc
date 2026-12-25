@@ -4958,6 +4958,10 @@ future<> database::snapshot_table_on_all_shards(sharded<database>& sharded_db, c
     // The snapshot directory and the per-node manifest keep the user tag,
     // the catalog rows written through `ssc` keep the attempt name.
     const sstring dir_name(db::snapshot_user_tag(name));
+    // The coordinator may run an older version, which accepts "..".
+    if (!db::is_valid_user_snapshot_tag(dir_name)) {
+        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}'", dir_name));
+    }
     auto writer = std::visit(overloaded_functor{
         [&dir_name, &opts] (const data_dictionary::storage_options::local& loc) -> std::unique_ptr<snapshot_writer> {
             if (loc.dir.empty()) {
