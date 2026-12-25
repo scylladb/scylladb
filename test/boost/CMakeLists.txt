@@ -378,7 +378,7 @@ add_scylla_test(combined_tests
     table_streaming_reader_test.cc
     cache_algorithm_test.cc
     castas_fcts_test.cc
-    cdc_test.cc
+    ../cdc/cdc_test.cc
     cluster_config_manager_test.cc
     column_mapping_test.cc
     commitlog_cleanup_test.cc
@@ -395,7 +395,7 @@ add_scylla_test(combined_tests
     disk_space_monitor_test.cc
     digest_checked_data_source_test.cc
     error_injection_test.cc
-    external_index_test.cc
+    ../index/external_index_test.cc
     external_search_test.cc
     extensions_test.cc
     filtering_test.cc
@@ -403,7 +403,7 @@ add_scylla_test(combined_tests
     group0_test.cc
     group0_voter_calculator_test.cc
     hints_batchlog_flusher_test.cc
-    index_with_paging_test.cc
+    ../index/index_with_paging_test.cc
     initial_cluster_config_test.cc
     json_cql_query_test.cc
     large_data_guardrail_test.cc
@@ -420,7 +420,7 @@ add_scylla_test(combined_tests
     mutation_reader_test.cc
     mutation_writer_test.cc
     network_topology_strategy_test.cc
-    paxos_state_test.cc
+    ../lwt/paxos_state_test.cc
     per_partition_rate_limit_test.cc
     pluggable_test.cc
     querier_cache_test.cc
@@ -435,7 +435,7 @@ add_scylla_test(combined_tests
     schema_change_cross_shard_test.cc
     schema_registry_test.cc
     scrub_test.cc
-    secondary_index_test.cc
+    ../index/secondary_index_test.cc
     sessions_test.cc
     simple_value_with_expiry_test.cc
     speculative_retry_config_test.cc
@@ -452,7 +452,7 @@ add_scylla_test(combined_tests
     tracing_test.cc
     user_function_test.cc
     user_types_test.cc
-    view_build_test.cc
+    ../mv/view_build_test.cc
     virtual_reader_test.cc
     virtual_table_test.cc
     vnodes_to_tablets_migration_test.cc

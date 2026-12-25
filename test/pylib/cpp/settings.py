@@ -78,10 +78,10 @@ NO_PARALLEL_CASES = {
 
 # Long tests, which start before the others of their directory.
 RUN_FIRST = {
-    "boost/index_with_paging_test",
+    "index/index_with_paging_test",
     "boost/schema_changes_test",
     "boost/sstable_conforms_to_mutation_source_test",
-    "boost/secondary_index_test",
+    "index/secondary_index_test",
     "boost/mutation_reader_test",
     "boost/multishard_combining_reader_as_mutation_source_test",
     "boost/database_test",

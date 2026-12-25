@@ -56,15 +56,11 @@ repair:
   - repair/*
 
 mv:
-  - boost/view_build_test.cc
   - cql/cassandra_tests/view_*
   - manual/row_locker_test.cc
   - mv/*
 
 index:
-  - boost/external_index_test.cc
-  - boost/index_with_paging_test.cc
-  - boost/secondary_index_test.cc
   - cql/cassandra_tests/index/*
   - cql/cassandra_tests/index_*
   - cql/cassandra_tests/validation/entities/secondary_index_*
@@ -79,12 +75,10 @@ vector_search:
   - vector_search/*
 
 lwt:
-  - boost/paxos_state_test.cc
   - cql/cassandra_tests/validation/operations/insert_update_if_condition_*
   - lwt/*
 
 cdc:
-  - boost/cdc_test.cc
   - cdc/*
 
 # Authentication, authorization, audit and service levels.

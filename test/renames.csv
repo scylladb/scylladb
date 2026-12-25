@@ -675,3 +675,9 @@ test/cqlpy/test_utf8.py,test/cql/test_utf8.py
 test/cqlpy/test_validation.py,test/cql/test_validation.py
 test/cqlpy/test_virtual_tables.py,test/cql/test_virtual_tables.py
 test/cqlpy/test_wasm.py,test/cql/test_wasm.py
+test/boost/cdc_test.cc,test/cdc/cdc_test.cc
+test/boost/external_index_test.cc,test/index/external_index_test.cc
+test/boost/index_with_paging_test.cc,test/index/index_with_paging_test.cc
+test/boost/paxos_state_test.cc,test/lwt/paxos_state_test.cc
+test/boost/secondary_index_test.cc,test/index/secondary_index_test.cc
+test/boost/view_build_test.cc,test/mv/view_build_test.cc

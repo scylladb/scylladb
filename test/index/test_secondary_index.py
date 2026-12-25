@@ -1646,7 +1646,7 @@ def test_disallow_local_indexes_on_static_columns(scylla_only, cql, test_keyspac
 # should hold the list of matching p's in token order, and for the
 # query planner to understand this (so ALLOW FILTERING isn't necessary).
 # Reproduces issue #7043. See also C++ tests
-# test_select_with_token_range_*() in test/boost/secondary_index_test.cc
+# test_select_with_token_range_*() in test/index/secondary_index_test.cc
 def test_index_filter_by_token(cql, test_keyspace):
     schema = 'p int, v int, primary key (p)'
     with new_test_table(cql, test_keyspace, schema) as table:
