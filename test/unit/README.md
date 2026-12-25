@@ -6,7 +6,7 @@ pytest test/unit
 ```
 To execute only one file, provide the path filename
 ```bash
-pytest test/unit/lsa_async_eviction_test.cc
+pytest test/core/lsa_async_eviction_test.cc
 ```
 Since it's a normal path, autocompletion works in the terminal out of the box.
 

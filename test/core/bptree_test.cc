@@ -14,9 +14,9 @@
 #include <seastar/util/alloc_failure_injector.hh>
 #include "utils/assert.hh"
 #include "utils/bptree.hh"
-#include "collection_stress.hh"
+#include "test/boost/collection_stress.hh"
 #include "bptree_validation.hh"
-#include "tree_test_key.hh"
+#include "test/boost/tree_test_key.hh"
 
 struct int_compare {
     bool operator()(const int& a, const int& b) const noexcept { return a < b; }

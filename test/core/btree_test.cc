@@ -21,9 +21,9 @@
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/defer.hh>
-#include "collection_stress.hh"
+#include "test/boost/collection_stress.hh"
 #include "btree_validation.hh"
-#include "tree_test_key.hh"
+#include "test/boost/tree_test_key.hh"
 #include "utils/intrusive_btree.hh"
 
 using namespace intrusive_b;

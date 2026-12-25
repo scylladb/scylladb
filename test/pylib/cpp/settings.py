@@ -18,9 +18,9 @@ NOT_COLLECTED = {"lib", "manual", "perf"}
 
 # The tests with a main() of their own.  All the others use the Boost test framework.
 UNIT_TESTS = {
-    "unit/cross_shard_barrier_test",
-    "unit/lsa_async_eviction_test",
-    "unit/lsa_sync_eviction_test",
+    "core/cross_shard_barrier_test",
+    "core/lsa_async_eviction_test",
+    "core/lsa_sync_eviction_test",
     "storage/row_cache_alloc_stress_test",
     "storage/row_cache_stress_test",
 }
@@ -52,7 +52,7 @@ CUSTOM_ARGS = {
     "backup/gcp_object_storage_test": ["-c2 -m2G --logger-log-level gcp_storage=debug"],
     "repair/batchlog_manager_test": ["-c2 -m2G --logger-log-level batchlog_manager=trace:debug_error_injection=trace:testlog=trace"],
     # Purely CPU-bound, single-threaded, and it allocates nothing but its own buffers.
-    "boost/stream_compressor_test": ["-c1 -m512M"],
+    "core/stream_compressor_test": ["-c1 -m512M"],
     # Required for test_table_size_estimate_singlenode_many_shards.
     "tablets/vnodes_to_tablets_migration_test": ["-c2 -m2G"],
     "storage/table_streaming_reader_test": ["-c1 -m2G"],
@@ -60,8 +60,8 @@ CUSTOM_ARGS = {
     "vector_search/filter_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
     "vector_search/load_balancer_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
     "vector_search/vector_store_client_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
-    "unit/lsa_async_eviction_test": ["-c1 -m200M --size 1024 --batch 3000 --count 2000000"],
-    "unit/lsa_sync_eviction_test": [
+    "core/lsa_async_eviction_test": ["-c1 -m200M --size 1024 --batch 3000 --count 2000000"],
+    "core/lsa_sync_eviction_test": [
         "-c1 -m100M --count 10 --standard-object-size 3000000",
         "-c1 -m100M --count 24000 --standard-object-size 2048",
         "-c1 -m1G --count 4000000 --standard-object-size 128",
@@ -72,8 +72,8 @@ CUSTOM_ARGS = {
 
 # Tests whose cases depend on each other, so that they all run in one process.
 NO_PARALLEL_CASES = {
-    "boost/logalloc_test",
-    "boost/logalloc_standard_allocator_segment_pool_backend_test",
+    "core/logalloc_test",
+    "core/logalloc_standard_allocator_segment_pool_backend_test",
 }
 
 # Long tests, which start before the others of their directory.
@@ -90,10 +90,10 @@ RUN_FIRST = {
 
 # The tests that do not get --x-log2-compaction-groups.
 NO_COMPACTION_GROUPS = UNIT_TESTS | {
-    "boost/exceptions_test",
+    "core/exceptions_test",
     "cql/rate_limiter_test",
-    "boost/top_k_test",
-    "boost/reusable_buffer_test",
+    "core/top_k_test",
+    "core/reusable_buffer_test",
     "auth/ldap_connection_test",
     "auth/ldap_role_manager_test",
     "auth/saslauthd_authenticator_test",
@@ -117,7 +117,7 @@ NO_COMPACTION_GROUPS = UNIT_TESTS | {
 # Modes in which a test is not collected, as its executable may not even be built in them.
 SKIP_MODES = {
     # Runs only in the debug modes and sanitize.
-    "boost/logalloc_standard_allocator_segment_pool_backend_test": ALL_MODES.keys() - DEBUG_AND_SANITIZE_MODES,
+    "core/logalloc_standard_allocator_segment_pool_backend_test": ALL_MODES.keys() - DEBUG_AND_SANITIZE_MODES,
     # Uses many iterations for statistical accuracy and is prohibitively slow in these modes.
     "tablets/hwlb_test": DEBUG_AND_SANITIZE_MODES,
     # Slow in the debug modes. Sanitize runs the other tests that the debug modes
@@ -126,8 +126,8 @@ SKIP_MODES = {
     # memory: without a limit they evict nothing and keep allocating instead.
     # lsa_sync_eviction_test also leaks its objects on purpose, which
     # LeakSanitizer reports.
-    "unit/lsa_async_eviction_test": DEBUG_AND_SANITIZE_MODES,
-    "unit/lsa_sync_eviction_test": DEBUG_AND_SANITIZE_MODES,
+    "core/lsa_async_eviction_test": DEBUG_AND_SANITIZE_MODES,
+    "core/lsa_sync_eviction_test": DEBUG_AND_SANITIZE_MODES,
     "storage/row_cache_alloc_stress_test": DEBUG_AND_SANITIZE_MODES,
     "storage/row_cache_stress_test": DEBUG_AND_SANITIZE_MODES,
 }

@@ -73,7 +73,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_candidate_score_ranks_by_effici
 }
 
 // Checks that top_compaction_candidates keeps the best candidates by score, and returns them worst
-// first. test/boost/largest_k_test.cc tests the ranking itself.
+// first. test/core/largest_k_test.cc tests the ranking itself.
 SEASTAR_THREAD_TEST_CASE(test_logstor_top_compaction_candidates) {
     struct candidate {
         int id;

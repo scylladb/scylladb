@@ -128,11 +128,9 @@ upgrade:
 # No product feature: utilities, allocators, configuration, RPC, the test
 # framework's examples.
 core:
-  - boost/*
   - cluster/dtest/error_example_test.py
   - cluster/dtest/set_smp_test.py
   - core/*
   - lib/*
   - manual/*
   - perf/*
-  - unit/*

@@ -517,7 +517,7 @@ def get_configured_tests() -> frozenset[str]:
     """
 
     # [1/1] List configured unit tests
-    # test/boost/UUID_test
+    # test/core/UUID_test
     # ...
     # The cmake build quotes the whole list, so strip the quotes as well.
     return frozenset(
