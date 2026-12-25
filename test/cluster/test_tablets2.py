@@ -885,17 +885,19 @@ async def test_correctness_of_tablet_split_finalization_after_restart(manager: S
         await manager.api.disable_injection(servers[0].ip_addr, "tablet_load_stats_refresh_before_rebalancing")
         await manager.server_update_config(servers[0].server_id, 'tablet_load_stats_refresh_interval_in_seconds', 60)
         time.sleep(1)
-        await manager.disable_tablet_balancing()
 
+        # Balancing stays enabled: disabling it would revoke the split which has to survive the restart.
         await manager.server_stop_gracefully(servers[1].server_id)
         await manager.server_start(servers[1].server_id)
         await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
         await manager.servers_see_each_other(servers)
 
         await manager.api.disable_injection(servers[0].ip_addr, "tablet_split_finalization_postpone")
+        # Already enabled; the write wakes up the coordinator, which then finalizes using the stats from before the restart.
         await manager.enable_tablet_balancing()
 
         await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+        assert not await s1_log.grep('Revoking resize decision', from_mark=s1_mark), "the split finalized isn't the one from before the restart"
 
         tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
         assert tablet_count > 2
