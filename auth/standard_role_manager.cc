@@ -372,9 +372,10 @@ future<> standard_role_manager::collect_roles(
     return require_record(grantee_name).then([this, &roles, recurse](standard_role_manager::record r) {
         return do_with(std::move(r.member_of), [this, &roles, recurse](const role_set& memberships) {
             return do_for_each(memberships.begin(), memberships.end(), [this, &roles, recurse](const sstring& role_name) {
-                roles.insert(role_name);
+                const bool is_new = roles.insert(role_name).second;
 
-                if (recurse) {
+                // Visit a shared ancestor once: the number of paths to it can be exponential.
+                if (recurse && is_new) {
                     return collect_roles(role_name, true, roles);
                 }
 
