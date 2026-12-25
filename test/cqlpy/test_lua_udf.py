@@ -407,6 +407,20 @@ def test_lua_vector_return(cql, test_keyspace, scylla_only):
         with pytest.raises(InvalidRequest, match="key 2 missing in sequence of size 3"):
             call_lua(cql, test_keyspace, table, sig, "return {[1] = 1, [3] = 3}")
 
+# A table with fewer elements than the vector's dimension must be rejected.
+# Reproduces SCYLLADB-7443.
+@pytest.mark.parametrize('typ,value,missing', [
+    ('vector<int, 3>', '{}', 1),
+    ('vector<int, 3>', '{1}', 2),
+    ('vector<int, 3>', '{1, 2}', 3),
+    ('vector<text, 3>', '{}', 1),
+    ('vector<vector<int, 3>, 1>', '{{}}', 1)])
+def test_lua_vector_return_too_short(cql, test_keyspace, scylla_only, typ, value, missing):
+    with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val int") as table:
+        cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 3)")
+        with pytest.raises(InvalidRequest, match=f"key {missing} missing in sequence of size 3"):
+            call_lua(cql, test_keyspace, table, f"(val int) CALLED ON NULL INPUT RETURNS {typ}", f"return {value}")
+
 def test_lua_list_return(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val int") as table:
         cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 3)")
