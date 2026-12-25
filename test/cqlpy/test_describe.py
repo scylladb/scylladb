@@ -3573,3 +3573,28 @@ def test_desc_function_name_with_argument_types(cql, test_keyspace, has_java_udf
         assert result.name == f"{fn}(int, ascii)"
         results = [r for r in cql.execute("DESCRIBE FUNCTIONS") if r.keyspace_name == test_keyspace]
         assert [r.name for r in results] == [f"{fn}(int, ascii)"]
+
+def test_desc_function_during_function_changes(cql, test_keyspace, scylla_only):
+    """DESC FUNCTION yields between the overloads, and creating or dropping a function meanwhile must not disturb it.
+       Reproduces SCYLLADB-7428."""
+    types = ["int", "text", "bigint", "boolean"]
+    name = unique_name()
+    other = f"{test_keyspace}.{unique_name()}"
+    body = "RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 1'"
+    overloads = list(itertools.product(types, repeat=2))
+    try:
+        for a, b in overloads:
+            cql.execute(f"CREATE FUNCTION {test_keyspace}.{name}(a {a}, b {b}) {body}")
+        for _ in range(5):
+            for change in [f"CREATE FUNCTION {other}(a int) {body}", f"DROP FUNCTION {other}"]:
+                changed, done = cql.execute_async(change), []
+                changed.add_callbacks(done.append, done.append)
+                # Describe until the change is done, so that it happens during a description.
+                while not done:
+                    for d in [cql.execute_async(f"DESC {what} {test_keyspace}.{name}") for what in ["FUNCTION", ""] * 5]:
+                        assert len(list(d.result())) == len(overloads)
+                changed.result()
+    finally:
+        for a, b in overloads:
+            cql.execute(f"DROP FUNCTION IF EXISTS {test_keyspace}.{name}({a}, {b})")
+        cql.execute(f"DROP FUNCTION IF EXISTS {other}")
