@@ -73,6 +73,7 @@
 #include "mutation/timestamp.hh"
 #include "utils/assert.hh"
 #include "utils/small_vector.hh"
+#include "validation.hh"
 #include "view_builder.hh"
 #include "view_info.hh"
 #include "view_update_checks.hh"
@@ -653,7 +654,7 @@ private:
 
 
 std::vector<view_updates::view_row_entry>
-view_updates::get_view_rows(const partition_key& base_key, const clustering_or_static_row& update, const std::optional<clustering_or_static_row>& existing, row_tombstone row_delete_tomb) {
+view_updates::get_view_rows(const partition_key& base_key, const clustering_or_static_row& update, const std::optional<clustering_or_static_row>& existing, row_tombstone row_delete_tomb, skip_too_long_keys skip_too_long) {
     value_getter getter(*_base, base_key, update, existing);
     auto get_value = std::views::transform(std::ref(getter));
 
@@ -673,6 +674,13 @@ view_updates::get_view_rows(const partition_key& base_key, const clustering_or_s
     std::vector<view_updates::view_row_entry> ret;
     auto compute_row = [&]<typename Range>(Range&& pk, Range&& ck) {
         partition_key pkey = partition_key::from_range(std::views::transform(pk, view_managed_key_view_and_action::get_key_view));
+        // The base table's key was validated, but the view's key may be longer.
+        if (auto err = validation::is_key_length_invalid(*_view, pkey)) {
+            if (skip_too_long) {
+                return;
+            }
+            throw exceptions::invalid_request_exception(std::move(*err));
+        }
         clustering_key ckey = clustering_key::from_range(std::views::transform(ck, view_managed_key_view_and_action::get_key_view));
         auto action = (action_column < pk.size() ? pk[action_column] : ck[action_column - pk.size()])._action;
         mutation_partition& partition = partition_for(std::move(pkey));
@@ -930,7 +938,8 @@ void view_updates::delete_old_entry(data_dictionary::database db, const partitio
 }
 
 void view_updates::do_delete_old_entry(const partition_key& base_key, const clustering_or_static_row& existing, const clustering_or_static_row& update, gc_clock::time_point now, api::timestamp_type deletion_ts) {
-    auto view_rows = get_view_rows(base_key, existing, std::nullopt, update.tomb());
+    // The view can't have a row with a too long key. Let the user correct such a base row.
+    auto view_rows = get_view_rows(base_key, existing, std::nullopt, update.tomb(), skip_too_long_keys::yes);
     const auto kind = existing.column_kind();
     for (const auto& [r, action] : view_rows) {
         const auto& col_ids = existing.is_clustering_row()

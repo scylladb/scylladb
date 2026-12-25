@@ -53,7 +53,7 @@ CQL Limits
      
        Hundreds of kilobytes (good latency) or megabytes (mediocre latency)
    * - Key length
-     - 65533
+     - 65533 bytes. For a compound partition key, the limit applies to all of its columns together, and is 65535 bytes minus 3 bytes for each column.
    * - Keyspace / Table / View / Index name length
      - 192 characters
    * - Query parameters in a query
