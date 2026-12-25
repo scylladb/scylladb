@@ -246,7 +246,6 @@ tools:
 
 rest_api:
   - boost/api_test.cc
-  - cluster/test_rest_api_on_startup.py
   - rest_api/*
 
 # Cluster features and upgrades.
