@@ -920,6 +920,7 @@ static void do_dump_reader_permit_diagnostics(std::ostream& os, const reader_con
             "reads_queued_because_need_cpu_permits: {}\n"
             "reads_queued_because_memory_resources: {}\n"
             "reads_queued_because_count_resources: {}\n"
+            "reads_queued_behind_waiters: {}\n"
             "reads_queued_with_eviction: {}\n"
             "total_permits: {}\n"
             "current_permits: {}\n"
@@ -943,6 +944,7 @@ static void do_dump_reader_permit_diagnostics(std::ostream& os, const reader_con
             stats.reads_queued_because_need_cpu_permits,
             stats.reads_queued_because_memory_resources,
             stats.reads_queued_because_count_resources,
+            stats.reads_queued_behind_waiters,
             stats.reads_queued_with_eviction,
             stats.total_permits,
             stats.current_permits,
@@ -1596,7 +1598,7 @@ void reader_concurrency_semaphore::evict_readers_in_background() noexcept {
 }
 
 reader_concurrency_semaphore::admit_result
-reader_concurrency_semaphore::can_admit_read(const reader_permit::impl& permit) const noexcept {
+reader_concurrency_semaphore::can_admit_read(const reader_permit::impl& permit, require_empty_wait_list require_empty) const noexcept {
     if (_resources.memory < 0) [[unlikely]] {
         const auto consumed_memory = oom_protection_consumed_memory();
         if (std::cmp_greater_equal(consumed_memory, get_kill_limit())) {
@@ -1637,6 +1639,11 @@ reader_concurrency_semaphore::can_admit_read(const reader_permit::impl& permit) 
         }
     }
 
+    // Reads are admitted in order. Checked last, so that more specific reasons take precedence.
+    if (require_empty && !_wait_list.empty()) {
+        return {can_admit::no, reason::waiters};
+    }
+
     return {can_admit::yes, reason::all_ok};
 }
 
@@ -1647,7 +1654,7 @@ bool reader_concurrency_semaphore::should_evict_inactive_read() const noexcept {
     if (_wait_list.empty()) {
         return false;
     }
-    const auto r = can_admit_read(_wait_list.front()).why;
+    const auto r = can_admit_read(_wait_list.front(), require_empty_wait_list::no).why;
     return r == reason::memory_resources || r == reason::count_resources;
 }
 
@@ -1661,7 +1668,8 @@ future<> reader_concurrency_semaphore::do_wait_admission(reader_permit::impl& pe
         &stats::reads_queued_because_ready_list,
         &stats::reads_queued_because_need_cpu_permits,
         &stats::reads_queued_because_memory_resources,
-        &stats::reads_queued_because_count_resources
+        &stats::reads_queued_because_count_resources,
+        &stats::reads_queued_behind_waiters
     };
 
     static const char* result_as_string[] = {
@@ -1669,15 +1677,16 @@ future<> reader_concurrency_semaphore::do_wait_admission(reader_permit::impl& pe
         "queued because of non-empty ready list",
         "queued because of need_cpu permits",
         "queued because of memory resources",
-        "queued because of count resources"
+        "queued because of count resources",
+        "queued behind waiters"
     };
 
-    const auto [admit, why] = can_admit_read(permit);
+    const auto [admit, why] = can_admit_read(permit, require_empty_wait_list::yes);
     ++(_stats.*stats_table[static_cast<int>(why)]);
     tracing::trace(permit.trace_state(), "[reader concurrency semaphore {}] {}", _name, result_as_string[static_cast<int>(why)]);
-    if (admit != can_admit::yes || !_wait_list.empty()) {
+    if (admit != can_admit::yes) {
         auto fut = enqueue_waiter(permit, wait_on::admission);
-        if (admit == can_admit::yes && !_wait_list.empty()) {
+        if (why == reason::waiters) {
             // Enters the case where the semaphore can admit waiters yet it has waiters.
             // Hence, wake the execution loop to process the waiters. Since readers are
             // no longer admitted as soon as they can, the resource release could be delayed
@@ -1702,7 +1711,7 @@ future<> reader_concurrency_semaphore::do_wait_admission(reader_permit::impl& pe
 void reader_concurrency_semaphore::maybe_admit_waiters() noexcept {
     const auto borrowed_before = _stats.reads_memory_borrowed_from_shared_pool;
     auto admit = can_admit::no;
-    while (!_wait_list.empty() && (admit = can_admit_read(_wait_list.front()).decision) == can_admit::yes) {
+    while (!_wait_list.empty() && (admit = can_admit_read(_wait_list.front(), require_empty_wait_list::no).decision) == can_admit::yes) {
         auto& permit = _wait_list.front();
         dequeue_permit(permit);
         try {

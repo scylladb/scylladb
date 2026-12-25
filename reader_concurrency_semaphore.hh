@@ -216,6 +216,8 @@ public:
         uint64_t reads_queued_because_memory_resources = 0;
         // Total number of reads enqueued because there weren't enough count resources
         uint64_t reads_queued_because_count_resources = 0;
+        // Total number of reads which could be admitted, but were enqueued because other reads were already waiting
+        uint64_t reads_queued_behind_waiters = 0;
         // Total number of reads enqueued to be maybe admitted after evicting some inactive reads
         uint64_t reads_queued_with_eviction = 0;
         // Total number of permits created so far.
@@ -335,7 +337,7 @@ private:
     void schedule_eviction(reader_permit::impl&) noexcept;
     [[nodiscard]] mutation_reader detach_scheduled_inactive_reader(reader_permit::impl&) noexcept;
 
-    enum class reason { all_ok = 0, ready_list, need_cpu_permits, memory_resources, count_resources };
+    enum class reason { all_ok = 0, ready_list, need_cpu_permits, memory_resources, count_resources, waiters };
     reason has_available_units(const resources& r) const;
 
     bool cpu_concurrency_limit_reached() const;
@@ -350,13 +352,14 @@ private:
     future<> do_wait_admission(reader_permit::impl& permit);
 
     // Check whether permit can be admitted or not.
-    // The wait list is not taken into consideration, this is the caller's
-    // responsibility.
+    // The wait list is only taken into consideration with require_empty_wait_list::yes,
+    // which must not be used for permits that are already in it.
     // A return value of can_admit::maybe means admission might be possible if
     // some of the inactive readers are evicted.
     enum class can_admit { no, maybe, yes };
     struct admit_result { can_admit decision; reason why; };
-    admit_result can_admit_read(const reader_permit::impl& permit) const noexcept;
+    using require_empty_wait_list = bool_class<class require_empty_wait_list_tag>;
+    admit_result can_admit_read(const reader_permit::impl& permit, require_empty_wait_list) const noexcept;
 
     bool should_evict_inactive_read() const noexcept;
 
