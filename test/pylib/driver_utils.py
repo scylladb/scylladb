@@ -7,6 +7,7 @@
 """Utilities for working with the scylla-driver (cassandra-driver)."""
 
 import logging
+import math
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -94,3 +95,51 @@ def normalize_cipher(cipher_name: str) -> str:
     # Remove hyphen between letters and digits: e.g. convert "AES-256" to "AES256"
     cipher_name = re.sub(r'([A-Z]+)-(\d+)', r'\1\2', cipher_name)
     return cipher_name
+
+
+def cql_literal(value: object) -> str:
+    """Render a scalar as a CQL literal: a bool as true/false, a finite number as is,
+       a str quoted. Anything else raises TypeError."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            raise TypeError(f"not a CQL literal: {value!r}")
+        return str(value)
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    raise TypeError(f"not a CQL literal: {value!r}")
+
+
+_CQL_TOKEN = re.compile(r"'(?:[^']|'')*'|--[^\n]*|\s+|[;=]|(?:[^\s';=-]|-(?!-))+")
+
+
+def parse_initial_cluster_config(text: str) -> dict[str, str]:
+    """Parse an initial cluster config file into a map of option name to CQL literal.
+
+    Only ALTER CLUSTER WITH name = literal statements are understood; anything else,
+    including ALTER DATACENTER and ALTER RACK, raises ValueError.
+    """
+    options: dict[str, str] = {}
+    statements: list[list[str]] = [[]]
+    for token in _CQL_TOKEN.findall(text):
+        if token.isspace() or token.startswith("--"):
+            continue
+        if token == ";":
+            statements.append([])
+        else:
+            statements[-1].append(token)
+    for tokens in filter(None, statements):
+        if len(tokens) != 6 or [t.upper() for t in tokens[:3]] != ["ALTER", "CLUSTER", "WITH"] or tokens[4] != "=":
+            raise ValueError(f"unsupported initial cluster config statement: {' '.join(tokens)}")
+        options[tokens[3]] = tokens[5]
+    return options
+
+
+def merge_initial_cluster_config(base: str, *overrides: dict[str, object]) -> str:
+    """Return the initial cluster config file `base` (its text) with each map of `overrides`
+       applied in order, one ALTER CLUSTER statement per option. A None value drops the option."""
+    options: dict[str, str | None] = dict(parse_initial_cluster_config(base))
+    for override in overrides:
+        options |= {name: None if value is None else cql_literal(value) for name, value in override.items()}
+    return "".join(f"ALTER CLUSTER WITH {name} = {value};\n" for name, value in options.items() if value is not None)

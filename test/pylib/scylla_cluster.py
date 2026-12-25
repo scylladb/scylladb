@@ -45,7 +45,8 @@ from cassandra.policies import (
 )
 from cassandra.pool import Host as CassandraHost
 
-from test.pylib.driver_utils import control_connection_query_fallback_options, safe_driver_shutdown
+from test import TOP_SRC_DIR
+from test.pylib.driver_utils import control_connection_query_fallback_options, merge_initial_cluster_config, safe_driver_shutdown
 from test.pylib.host_registry import Host, HostRegistry
 from test.pylib.internal_types import ServerNum, IPAddress, HostID, ServerInfo, ServerUpState, SeastarIOMetricName
 from test.pylib.log_browsing import ScyllaLogFile
@@ -57,6 +58,7 @@ from test.pylib.scylla_server import (
     get_current_version_description,
     make_scylla_conf,
     merge_cmdline_options,
+    supports_initial_cluster_config,
 )
 from test.pylib.util import (
     gather_safely,
@@ -223,7 +225,8 @@ class ScyllaCluster:
                  cmdline_options_override: list[str],
                  config_options: dict[str, Any],
                  append_env: dict[str, str],
-                 scylla_exe: str) -> None:
+                 scylla_exe: str,
+                 initial_cluster_config: dict[str, Any] | None = None) -> None:
         self.test_name = test_name
         self.logger = logger
         self.vardir = vardir
@@ -231,6 +234,9 @@ class ScyllaCluster:
         self.cmdline_options = [cmdline_options] if isinstance(cmdline_options, str) else cmdline_options
         self.cmdline_options_override = cmdline_options_override
         self.config_options = config_options
+        # The suite's initial_cluster_config; see the initial_cluster_config property.
+        self.suite_initial_cluster_config = dict(initial_cluster_config or {})
+        self._initial_cluster_config: dict[str, Any] = {}
         self.append_env = append_env
         self.scylla_exe = scylla_exe
         self.host_registry = HostRegistry()
@@ -388,6 +394,40 @@ class ScyllaCluster:
             return [self.initial_seed] if self.initial_seed else []
         return [server.ip_addr for server in self.running.values()]
 
+    @property
+    def initial_cluster_config(self) -> dict[str, Any]:
+        """Cluster config options the cluster is created with.
+
+        Each server's initial cluster config file is conf/initial-cluster-config.cql with the
+        suite's initial_cluster_config and then these options applied; a None value drops an
+        option. Only the server that creates the cluster applies the file. Set it before the
+        first server is added: each server's file is written when the server is added.
+        With an option set here, a server that gets no file cannot be added or started.
+        """
+        return dict(self._initial_cluster_config)
+
+    @initial_cluster_config.setter
+    def initial_cluster_config(self, options: dict[str, Any]) -> None:
+        if self.initial_seed or self.servers or self.starting:
+            raise RuntimeError("initial_cluster_config must be set before the first server is added")
+        self._initial_cluster_config = dict(options)
+
+    def _gets_initial_cluster_config(self, exe: str | pathlib.Path) -> bool:
+        """Whether a server running the executable gets a generated initial cluster config file.
+
+        Another version (an upgrade test) may not know the options in the file.
+        """
+        return (pathlib.Path(exe).resolve() == pathlib.Path(self.scylla_exe).resolve()
+                and supports_initial_cluster_config(self.scylla_exe))
+
+    def _check_initial_cluster_config(self, exe: str | pathlib.Path) -> None:
+        """Raise if the test set initial_cluster_config and the executable gets no file.
+
+        This holds for joining servers too, so it does not depend on which server creates the cluster.
+        """
+        if any(value is not None for value in self._initial_cluster_config.values()) and not self._gets_initial_cluster_config(exe):
+            raise RuntimeError(f"initial_cluster_config is not supported with {exe}")
+
     @cluster_op(timeout=None)
     async def add_server(self,
                          replace_cfg: ReplaceConfig | None = None,
@@ -405,6 +445,7 @@ class ScyllaCluster:
 
         assert start or not expected_error, \
             "add_server: cannot add a stopped server and expect an error"
+        self._check_initial_cluster_config(version.path if version else self.scylla_exe)
 
         # Deep copy: the test keeps the dict (and servers_add() shares it between
         # servers), while ScyllaServer.__init__ writes to it and the server keeps
@@ -490,6 +531,18 @@ class ScyllaCluster:
             if property_file and "endpoint_snitch" not in config_options:
                 config_options["endpoint_snitch"] = "GossipingPropertyFileSnitch"
 
+            if "initial_cluster_config_file" in config_options:
+                # The test's own file is used as is.
+                assert not self._initial_cluster_config, \
+                    "add_server: initial_cluster_config_file in config conflicts with initial_cluster_config"
+                initial_cluster_config = ""
+            elif not self._gets_initial_cluster_config(version.path):
+                initial_cluster_config = ""
+            else:
+                initial_cluster_config = merge_initial_cluster_config(
+                    (TOP_SRC_DIR / "conf/initial-cluster-config.cql").read_text(),
+                    self.suite_initial_cluster_config, self._initial_cluster_config)
+
             server = ScyllaServer(
                 logger=self.logger,
                 vardir=self.vardir,
@@ -499,6 +552,7 @@ class ScyllaCluster:
                 property_file=property_file,
                 append_env=self.append_env,
                 launcher=launcher,
+                initial_cluster_config=initial_cluster_config,
             )
             server._per_server_cmdline_options = list(cmdline or [])
             self.starting[server.server_id] = server
@@ -733,7 +787,9 @@ class ScyllaCluster:
         if server_id in self.running:
             return
         assert server_id in self.stopped, f"Server {server_id} unknown"
-        server = self.stopped.pop(server_id)
+        server = self.stopped[server_id]
+        # server_switch_executable() may have changed the executable since add_server().
+        self._check_initial_cluster_config(server.exe)
         self.logger.info("Cluster %s starting server %s ip %s", self,
                          server_id, server.ip_addr)
         if not seeds:
@@ -743,6 +799,7 @@ class ScyllaCluster:
         server.change_seeds(seeds)
         # Put the server in `running` before starting it.
         # Starting may fail and if we didn't add it now it might leak.
+        self.stopped.pop(server_id)
         self.running[server_id] = server
 
         def instance_auth_provider(desc: dict):

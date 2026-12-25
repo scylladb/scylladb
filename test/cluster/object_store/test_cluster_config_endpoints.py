@@ -12,6 +12,7 @@ import pytest
 from cassandra import InvalidRequest
 from cassandra.protocol import ConfigurationException
 
+from test.cluster.util import without_conf_initial_cluster_config
 from test.pylib.object_storage import format_tuples
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
@@ -42,6 +43,7 @@ def create_keyspace_statement(ks, object_storage, endpoint):
 async def test_keyspace_on_endpoint_from_cluster_config(manager: ScyllaClusterManager, object_storage):
     '''A keyspace is created on an endpoint that only cluster config defines, and its sstables
     are readable after a restart, when the node has to know the endpoint before it loads them.'''
+    manager.initial_cluster_config = without_conf_initial_cluster_config()
     server = await manager.server_add(config={'enable_user_defined_functions': False})
     cql = manager.get_cql()
     await wait_for_endpoints(manager, {server: {}})

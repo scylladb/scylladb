@@ -210,6 +210,13 @@ def _prebuilt_scylla_version(path: str) -> tuple[int, int] | None:
     return (int(m[1]), int(m[2])) if m else None
 
 
+def supports_initial_cluster_config(path: str) -> bool:
+    """Whether the executable knows initial_cluster_config_file. A prebuilt release before
+    2027.1 (--exe-url, --exe-path) only logs it as an unknown option."""
+    version = _prebuilt_scylla_version(path)
+    return version is None or version >= (2027, 1)
+
+
 # Returns the description of the current version.
 # (I.e. the one we just built and are now testing).
 #
@@ -395,7 +402,8 @@ class ScyllaServer:
                  config_options: Dict[str, Any],
                  property_file: Dict[str, Any],
                  append_env: Dict[str, str],
-                 launcher: Optional[List[str]] = None) -> None:
+                 launcher: Optional[List[str]] = None,
+                 initial_cluster_config: str = "") -> None:
         self.server_id = ServerNum(ScyllaServer.newid())
         xdist_worker_id = get_xdist_worker_id()
         # this variable needed to make a cleanup after server is not needed anymore
@@ -466,6 +474,13 @@ class ScyllaServer:
             'maintenance_socket': self.maintenance_socket_path,
             'api_doc_dir': f"{TOP_SRC_DIR / 'api/api-doc'}/",
         } | config_options
+        # Statements for the initial cluster config file, which Scylla applies when this server
+        # creates the cluster. An initial_cluster_config_file in config_options wins.
+        self.initial_cluster_config = ""
+        self.initial_cluster_config_filename = self.workdir / "conf/initial-cluster-config.cql"
+        if initial_cluster_config and "initial_cluster_config_file" not in self.config:
+            self.initial_cluster_config = initial_cluster_config
+            self.config["initial_cluster_config_file"] = str(self.initial_cluster_config_filename.resolve())
         self.property_file = property_file
         self.append_env = append_env
 
@@ -589,6 +604,8 @@ class ScyllaServer:
             self.workdir.mkdir(parents=True, exist_ok=True)
             self.config_filename.parent.mkdir(parents=True, exist_ok=True)
             self._write_config_file()
+            if self.initial_cluster_config:
+                self.initial_cluster_config_filename.write_text(self.initial_cluster_config)
 
             self.log_file = self.log_filename.open("wb")
         except:
