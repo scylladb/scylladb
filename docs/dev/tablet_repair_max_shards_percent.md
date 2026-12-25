@@ -124,14 +124,14 @@ counters from the transitions in progress.
 
 ## Testing
 
-- test/boost/tablets_test.cc, test_tablet_repair_max_shards_percent: the scheduler respects the
+- test/tablets/tablets_test.cc, test_tablet_repair_max_shards_percent: the scheduler respects the
   cluster and node values, counting both the repairs in the plan and those in progress, and
   allows one repair when the percentage is below one shard.
-- test/boost/tablets_test.cc, test_tablet_repair_max_shards_percent_scales_with_shard_count:
+- test/tablets/tablets_test.cc, test_tablet_repair_max_shards_percent_scales_with_shard_count:
   the same value allows more repairs on nodes with more shards.
-- test/boost/tablets_test.cc, test_tablet_repair_max_shards_percent_reserves_hosts: a tablet
+- test/tablets/tablets_test.cc, test_tablet_repair_max_shards_percent_reserves_hosts: a tablet
   rejected by the limit reserves its replica hosts against tablets repaired more recently.
-- test/boost/tablets_test.cc, test_tablet_repair_max_shards_percent_reserves_one_slot: with a limit
+- test/tablets/tablets_test.cc, test_tablet_repair_max_shards_percent_reserves_one_slot: with a limit
   above 1 the reservation takes one slot per host and the other slots stay usable.
 - test/repair/test_tablet_repair_max_shards_percent.py: on a live cluster, the per-node limit
   bounds the number of tablets in the repair stage at once.

@@ -444,7 +444,7 @@ async def test_mixed_version_schema_agreement_before_feature_enablement(
     the gossiped/compared schema version is a persisted group0 state-id, not a locally
     computed digest, and empty/tombstone-only config tables are digest-neutral regardless.
     The authoritative, isolating proof of the digest gating and the drop-keyspace fix lives
-    in the C++ unit tests (test/boost/schema_change_test.cc:
+    in the C++ unit tests (test/schema/schema_change_test.cc:
     test_cluster_config_tables_gated_by_schema_feature,
     test_cluster_config_tables_digest_neutral_when_empty,
     test_drop_keyspace_does_not_mutate_config_tables).

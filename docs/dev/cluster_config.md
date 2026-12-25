@@ -458,7 +458,7 @@ Primary areas common to all categories:
 Main files:
 
 - `test/boost/cluster_config_manager_test.cc` — registry, resolution, and manager behavior
-- `test/boost/schema_change_test.cc` — schema-version/digest effects of config writes
+- `test/schema/schema_change_test.cc` — schema-version/digest effects of config writes
 - `test/boost/cql_query_test.cc` — `ALTER ... WITH ...` CQL surface, including the node-oriented path via a test-only injected option
 
 ### Cluster Tests
@@ -611,7 +611,7 @@ The shared test areas and main test files are listed in [Tests](#tests) above. C
 - options without callbacks are persisted and resolved but cause no behavioral side effect
 - registry validation and scope rejection for newly added native keys
 
-The proposed v1 implementation should cover `auto_repair_enabled` in these areas: the table-oriented CQL surface and persistence in `test/boost/cql_query_test.cc`, and the schema-version/digest and prepared-statement behavior in `test/boost/schema_change_test.cc`.
+The proposed v1 implementation should cover `auto_repair_enabled` in these areas: the table-oriented CQL surface and persistence in `test/boost/cql_query_test.cc`, and the schema-version/digest and prepared-statement behavior in `test/schema/schema_change_test.cc`.
 
 ## Options Migrated From `db::config.cc`
 

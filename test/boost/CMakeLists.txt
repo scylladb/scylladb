@@ -124,9 +124,6 @@ add_scylla_test(hash_test
   KIND SEASTAR)
 add_scylla_test(hashers_test
   KIND SEASTAR)
-add_scylla_test(hwlb_test
-  KIND BOOST
-  LIBRARIES db)
 add_scylla_test(hyperloglog_test
   KIND BOOST)
 add_scylla_test(idl_test
@@ -159,8 +156,6 @@ add_scylla_test(limiting_data_source_test
 add_scylla_test(linearizing_input_stream_test
   KIND BOOST)
 add_scylla_test(lister_test
-  KIND SEASTAR)
-add_scylla_test(lock_tables_metadata_test
   KIND SEASTAR)
 add_scylla_test(log_heap_test
   KIND BOOST)
@@ -225,11 +220,6 @@ add_scylla_test(rolling_max_tracker_test
 add_scylla_test(rust_test
   KIND BOOST
   LIBRARIES inc)
-add_scylla_test(schema_changes_test
-  KIND SEASTAR)
-add_scylla_test(schema_loader_test
-  KIND SEASTAR
-  LIBRARIES tools)
 add_scylla_test(serialization_test
   KIND BOOST)
 add_scylla_test(serialized_action_test
@@ -273,8 +263,6 @@ add_scylla_test(string_format_test
   KIND BOOST)
 add_scylla_test(summary_test
   KIND BOOST)
-add_scylla_test(file_stream_test
-  KIND SEASTAR)
 add_scylla_test(tagged_integer_test
   KIND SEASTAR)
 add_scylla_test(top_k_test
@@ -338,7 +326,7 @@ add_scylla_test(combined_tests
     castas_fcts_test.cc
     ../cdc/cdc_test.cc
     cluster_config_manager_test.cc
-    column_mapping_test.cc
+    ../schema/column_mapping_test.cc
     commitlog_cleanup_test.cc
     commitlog_raft_replay_test.cc
     commitlog_test.cc
@@ -347,7 +335,7 @@ add_scylla_test(combined_tests
     cql_query_group_test.cc
     cql_query_large_test.cc
     cql_query_test.cc
-    cql_ddl_test.cc
+    ../schema/cql_ddl_test.cc
     database_test.cc
     data_listeners_test.cc
     disk_space_monitor_test.cc
@@ -355,7 +343,7 @@ add_scylla_test(combined_tests
     error_injection_test.cc
     ../index/external_index_test.cc
     ../vector_search/external_search_test.cc
-    extensions_test.cc
+    ../schema/extensions_test.cc
     filtering_test.cc
     ../raft/group0_cmd_merge_test.cc
     ../raft/group0_test.cc
@@ -389,9 +377,9 @@ add_scylla_test(combined_tests
     role_manager_test.cc
     restrictions_test.cc
     row_cache_test.cc
-    schema_change_test.cc
-    schema_change_cross_shard_test.cc
-    schema_registry_test.cc
+    ../schema/schema_change_test.cc
+    ../schema/schema_change_cross_shard_test.cc
+    ../schema/schema_registry_test.cc
     scrub_test.cc
     ../index/secondary_index_test.cc
     ../topology/sessions_test.cc
@@ -403,17 +391,17 @@ add_scylla_test(combined_tests
     sstable_directory_test.cc
     sstables_manager_subscription_test.cc
     sstable_set_test.cc
-    sstable_tablet_streaming_test.cc
+    ../tablets/sstable_tablet_streaming_test.cc
     statement_restrictions_test.cc
     storage_proxy_test.cc
-    tablets_test.cc
+    ../tablets/tablets_test.cc
     tracing_test.cc
     user_function_test.cc
     user_types_test.cc
     ../mv/view_build_test.cc
     virtual_reader_test.cc
     virtual_table_test.cc
-    vnodes_to_tablets_migration_test.cc
+    ../tablets/vnodes_to_tablets_migration_test.cc
   LIBRARIES
     cql3
     idl

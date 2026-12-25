@@ -9,7 +9,7 @@ request built on a node which has already committed it may reach a node - and a 
 node - which has not. It has to wait for the commit there instead of failing with
 no_such_column_family.
 
-test/boost/schema_change_cross_shard_test.cc covers the single-node case. Here the request
+test/schema/schema_change_cross_shard_test.cc covers the single-node case. Here the request
 crosses nodes as well. A verb handler on a shard of the paused node which has not committed the
 change does not have the schema synced, so it takes a group 0 read barrier, which waits for the
 change to be applied; one on shard 0, which has committed it, forwards the request to the

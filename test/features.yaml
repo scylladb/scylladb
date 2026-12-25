@@ -16,11 +16,6 @@
 # A new feature needs a marker in test/pytest.ini as well.
 
 tablets:
-  - boost/file_stream_test.cc
-  - boost/hwlb_test.cc
-  - boost/sstable_tablet_streaming_test.cc
-  - boost/tablets_test.cc
-  - boost/vnodes_to_tablets_migration_test.cc
   - tablets/*
 
 topology:
@@ -191,11 +186,6 @@ gossip:
   - gossip/*
 
 schema:
-  - boost/column_mapping_test.cc
-  - boost/cql_ddl_test.cc
-  - boost/extensions_test.cc
-  - boost/lock_tables_metadata_test.cc
-  - boost/schema_*
   - cluster/dtest/schema_management_test.py
   - cql/cassandra_tests/schema/*
   - schema/*

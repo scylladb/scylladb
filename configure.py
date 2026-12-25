@@ -605,7 +605,7 @@ scylla_tests = set([
     'test/boost/exception_container_test',
     'test/boost/exceptions_test',
     'test/boost/expr_test',
-    'test/boost/file_stream_test',
+    'test/tablets/file_stream_test',
     'test/boost/flush_queue_test',
     'test/boost/fragmented_temporary_buffer_test',
     'test/boost/frozen_mutation_test',
@@ -615,7 +615,7 @@ scylla_tests = set([
     'test/boost/hashers_test',
     'test/repair/hint_storage_test',
     'test/repair/hint_test',
-    'test/boost/hwlb_test',
+    'test/tablets/hwlb_test',
     'test/boost/hyperloglog_test',
     'test/boost/idl_test',
     'test/boost/incremental_compaction_test',
@@ -631,7 +631,7 @@ scylla_tests = set([
     'test/boost/linearizing_input_stream_test',
     'test/boost/lister_test',
     'test/topology/locator_topology_test',
-    'test/boost/lock_tables_metadata_test',
+    'test/schema/lock_tables_metadata_test',
     'test/boost/log_heap_test',
     'test/boost/logalloc_standard_allocator_segment_pool_backend_test',
     'test/boost/logalloc_test',
@@ -668,8 +668,8 @@ scylla_tests = set([
     'test/backup/gcp_object_storage_test',
     'test/backup/aws_errors_test',
     'test/backup/aws_error_injection_test',
-    'test/boost/schema_changes_test',
-    'test/boost/schema_loader_test',
+    'test/schema/schema_changes_test',
+    'test/schema/schema_loader_test',
     'test/boost/serialization_test',
     'test/boost/serialized_action_test',
     'test/boost/service_level_controller_test',
@@ -1808,7 +1808,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/cache_algorithm_test.cc',
     'test/boost/castas_fcts_test.cc',
     'test/cdc/cdc_test.cc',
-    'test/boost/column_mapping_test.cc',
+    'test/schema/column_mapping_test.cc',
     'test/boost/commitlog_cleanup_test.cc',
     'test/boost/commitlog_raft_replay_test.cc',
     'test/boost/commitlog_test.cc',
@@ -1818,7 +1818,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/cql_query_group_test.cc',
     'test/boost/cql_query_large_test.cc',
     'test/boost/cql_query_test.cc',
-    'test/boost/cql_ddl_test.cc',
+    'test/schema/cql_ddl_test.cc',
     'test/boost/database_test.cc',
     'test/boost/data_listeners_test.cc',
     'test/boost/disk_space_monitor_test.cc',
@@ -1826,7 +1826,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/error_injection_test.cc',
     'test/index/external_index_test.cc',
     'test/vector_search/external_search_test.cc',
-    'test/boost/extensions_test.cc',
+    'test/schema/extensions_test.cc',
     'test/boost/filtering_test.cc',
     'test/raft/group0_cmd_merge_test.cc',
     'test/raft/group0_test.cc',
@@ -1860,9 +1860,9 @@ deps['test/boost/combined_tests'] += [
     'test/boost/restrictions_test.cc',
     'test/boost/role_manager_test.cc',
     'test/boost/row_cache_test.cc',
-    'test/boost/schema_change_test.cc',
-    'test/boost/schema_change_cross_shard_test.cc',
-    'test/boost/schema_registry_test.cc',
+    'test/schema/schema_change_test.cc',
+    'test/schema/schema_change_cross_shard_test.cc',
+    'test/schema/schema_registry_test.cc',
     'test/boost/scrub_test.cc',
     'test/index/secondary_index_test.cc',
     'test/topology/sessions_test.cc',
@@ -1874,17 +1874,17 @@ deps['test/boost/combined_tests'] += [
     'test/boost/sstable_directory_test.cc',
     'test/boost/sstables_manager_subscription_test.cc',
     'test/boost/sstable_set_test.cc',
-    'test/boost/sstable_tablet_streaming_test.cc',
+    'test/tablets/sstable_tablet_streaming_test.cc',
     'test/boost/statement_restrictions_test.cc',
     'test/boost/storage_proxy_test.cc',
-    'test/boost/tablets_test.cc',
+    'test/tablets/tablets_test.cc',
     'test/boost/tracing_test.cc',
     'test/boost/user_function_test.cc',
     'test/boost/user_types_test.cc',
     'test/mv/view_build_test.cc',
     'test/boost/virtual_reader_test.cc',
     'test/boost/virtual_table_test.cc',
-    'test/boost/vnodes_to_tablets_migration_test.cc',
+    'test/tablets/vnodes_to_tablets_migration_test.cc',
     'tools/schema_loader.cc',
     'tools/read_mutation.cc',
     'test/lib/expr_test_utils.cc',
@@ -1905,7 +1905,7 @@ deps['test/boost/interval_index_test'] = ['test/boost/interval_index_test.cc']
 deps['test/boost/hyperloglog_test'] = ['test/boost/hyperloglog_test.cc']
 deps['test/boost/UUID_test'] = ['clocks-impl.cc', 'utils/UUID_gen.cc', 'test/boost/UUID_test.cc', 'utils/uuid.cc', 'utils/dynamic_bitset.cc', 'utils/hashers.cc', 'utils/on_internal_error.cc']
 deps['test/boost/url_parse_test'] = ['utils/http.cc', 'test/boost/url_parse_test.cc', ]
-deps['test/boost/hwlb_test'] = ['db/heat_load_balance.cc', 'test/boost/hwlb_test.cc']
+deps['test/tablets/hwlb_test'] = ['db/heat_load_balance.cc', 'test/tablets/hwlb_test.cc']
 deps['test/boost/murmur_hash_test'] = ['bytes.cc', 'utils/murmur_hash.cc', 'test/boost/murmur_hash_test.cc']
 deps['test/boost/allocation_strategy_test'] = ['test/boost/allocation_strategy_test.cc', 'utils/logalloc.cc', 'utils/dynamic_bitset.cc', 'utils/labels.cc']
 deps['test/boost/log_heap_test'] = ['test/boost/log_heap_test.cc']
@@ -1941,7 +1941,7 @@ deps['test/boost/rate_limiter_test'] = ['test/boost/rate_limiter_test.cc', 'db/r
 deps['test/boost/exceptions_test'] = ['test/boost/exceptions_test.cc', 'utils/exceptions.cc']
 
 deps['test/boost/duration_test'] += ['test/lib/exception_utils.cc']
-deps['test/boost/schema_loader_test'] += ['tools/schema_loader.cc', 'tools/read_mutation.cc']
+deps['test/schema/schema_loader_test'] += ['tools/schema_loader.cc', 'tools/read_mutation.cc']
 deps['test/boost/rust_test'] += ['rust/inc/src/lib.rs']
 
 deps['test/raft/replication_test'] = ['test/raft/replication_test.cc', 'test/raft/replication.cc', 'test/raft/helpers.cc', 'test/lib/eventually.cc'] + scylla_raft_dependencies

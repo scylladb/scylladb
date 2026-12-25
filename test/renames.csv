@@ -708,3 +708,17 @@ test/boost/object_storage_upload_test.cc,test/backup/object_storage_upload_test.
 test/boost/repair_test.cc,test/repair/repair_test.cc
 test/boost/s3_test.cc,test/backup/s3_test.cc
 test/boost/tablet_aware_restore_test.cc,test/backup/tablet_aware_restore_test.cc
+test/boost/column_mapping_test.cc,test/schema/column_mapping_test.cc
+test/boost/cql_ddl_test.cc,test/schema/cql_ddl_test.cc
+test/boost/extensions_test.cc,test/schema/extensions_test.cc
+test/boost/file_stream_test.cc,test/tablets/file_stream_test.cc
+test/boost/hwlb_test.cc,test/tablets/hwlb_test.cc
+test/boost/lock_tables_metadata_test.cc,test/schema/lock_tables_metadata_test.cc
+test/boost/schema_change_cross_shard_test.cc,test/schema/schema_change_cross_shard_test.cc
+test/boost/schema_change_test.cc,test/schema/schema_change_test.cc
+test/boost/schema_changes_test.cc,test/schema/schema_changes_test.cc
+test/boost/schema_loader_test.cc,test/schema/schema_loader_test.cc
+test/boost/schema_registry_test.cc,test/schema/schema_registry_test.cc
+test/boost/sstable_tablet_streaming_test.cc,test/tablets/sstable_tablet_streaming_test.cc
+test/boost/tablets_test.cc,test/tablets/tablets_test.cc
+test/boost/vnodes_to_tablets_migration_test.cc,test/tablets/vnodes_to_tablets_migration_test.cc

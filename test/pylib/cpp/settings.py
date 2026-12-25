@@ -54,7 +54,7 @@ CUSTOM_ARGS = {
     # Purely CPU-bound, single-threaded, and it allocates nothing but its own buffers.
     "boost/stream_compressor_test": ["-c1 -m512M"],
     # Required for test_table_size_estimate_singlenode_many_shards.
-    "boost/vnodes_to_tablets_migration_test": ["-c2 -m2G"],
+    "tablets/vnodes_to_tablets_migration_test": ["-c2 -m2G"],
     "boost/table_streaming_reader_test": ["-c1 -m2G"],
     "vector_search/client_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
     "vector_search/filter_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
@@ -79,7 +79,7 @@ NO_PARALLEL_CASES = {
 # Long tests, which start before the others of their directory.
 RUN_FIRST = {
     "index/index_with_paging_test",
-    "boost/schema_changes_test",
+    "schema/schema_changes_test",
     "boost/sstable_conforms_to_mutation_source_test",
     "index/secondary_index_test",
     "boost/mutation_reader_test",
@@ -119,7 +119,7 @@ SKIP_MODES = {
     # Runs only in the debug modes and sanitize.
     "boost/logalloc_standard_allocator_segment_pool_backend_test": ALL_MODES.keys() - DEBUG_AND_SANITIZE_MODES,
     # Uses many iterations for statistical accuracy and is prohibitively slow in these modes.
-    "boost/hwlb_test": DEBUG_AND_SANITIZE_MODES,
+    "tablets/hwlb_test": DEBUG_AND_SANITIZE_MODES,
     # Slow in the debug modes. Sanitize runs the other tests that the debug modes
     # skip for being slow, but not these. Like debug, it uses the standard
     # allocator, which ignores -m, and these tests are built around running out of
