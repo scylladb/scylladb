@@ -72,6 +72,18 @@ Consider at least:
 - Protocol extensions should be documented in docs/dev/protocol-extensions.md.
 - Any user-facing feature needs to be documented in user-visible documentation in docs/.
 
+### Release notes
+- Ask for a release notes entry (see `docs/release-notes/README.md`) unless the change is
+  trivial or internal: refactoring, tests, CI, build, developer documentation, or a fix to a
+  bug that never reached a release. Anything a user or operator can observe needs one: new
+  features, changed behavior or defaults, user-visible bug fixes, performance improvements,
+  configuration, metrics, REST API and nodetool changes, deprecations. When in doubt, ask.
+- The entry is part of the commit that makes the change, not a separate commit, so that it
+  travels with the change when it is backported.
+- Check the section (a change that needs operator action before or after upgrading also
+  belongs in `10-upgrade-notes`), and that the text is written for users: the symptom or
+  benefit they see, not the code that changed, with the issue referenced.
+
 ### Correctness
 - Logic errors, off-by-one, missing error paths.
 - Exception safety across `co_await` suspension points; futures not discarded. Every asynchronous
