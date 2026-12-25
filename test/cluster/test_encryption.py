@@ -19,7 +19,7 @@ import uuid
 from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
-from test.pylib.util import wait_for_cql_and_get_hosts
+from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.skip_types import skip_env
 from test.pylib.sstable_files import glob_live_sstable_files
@@ -28,6 +28,7 @@ from test.pylib import nodetool
 
 from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KMSKeyProviderFactory, LocalFileSystemKeyProviderFactory
 from test.cluster.util import new_test_keyspace, new_test_table, FeatureConfig
+from test.cluster.test_alternator import alternator_config, get_alternator
 from test.cluster.dtest.tools.assertions import assert_one
 from test.cqlpy.test_tools import _generate_key_for_shard
 
@@ -653,3 +654,108 @@ async def test_keycache_does_not_expire_when_active(manager, tmpdir, suite_log_d
                         await do_prepare_write_workload(cql, table_name, keys0)
                     finally:
                         error_state.enter_error_state(False)
+
+
+async def files_with_marker(manager: ScyllaClusterManager, server: ServerInfo, ks: str, table: str, marker: bytes) -> list[str]:
+    """The names of the table's sstable files which contain the marker in plain text"""
+    files = get_sstables(await manager.server_get_workdir(server.server_id), ks, table)
+    assert files, f"{ks}.{table} has no sstables"
+    found = []
+    for name in files:
+        with open(name, "rb") as f:
+            if marker in f.read():
+                found.append(os.path.basename(name))
+    return found
+
+
+@pytest.mark.parametrize("derived, statement", [
+    ("t_scylla_cdc_log", "ALTER TABLE {ks}.t WITH cdc = {{'enabled': true}}"),
+    ("mv", "CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.t WHERE pk IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, pk)"),
+    ("idx_index", "CREATE INDEX idx ON {ks}.t (v)"),
+], ids=["cdc_log", "materialized_view", "secondary_index"])
+async def test_derived_table_of_encrypted_table_is_encrypted(manager: ScyllaClusterManager, tmpdir, derived, statement):
+    """The tables which Scylla fills with an encrypted table's values must not store them in plain text. Reproduces SCYLLADB-7776."""
+    marker = "uQ7-plain_text-Zx9"
+    encryption = {"key_provider": "LocalFileSystemKeyProviderFactory", "secret_key_file": os.path.join(tmpdir, "table_key")}
+    server = await manager.server_add(cmdline=["--smp=1"])
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.plain (pk int PRIMARY KEY, v text)")
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, v text) WITH scylla_encryption_options = {encryption}")
+        await cql.run_async(statement.format(ks=ks))
+        for table in ["plain", "t"]:
+            await cql.run_async(f"INSERT INTO {ks}.{table} (pk, v) VALUES (1, '{marker}')")
+
+        async def derived_row_written():
+            return bool(await cql.run_async(f"SELECT * FROM {ks}.{derived}")) or None
+        await wait_for(derived_row_written, time.time() + 60)
+        await manager.api.keyspace_flush(server.ip_addr, ks)
+
+        assert await files_with_marker(manager, server, ks, "plain", marker.encode())
+        assert not await files_with_marker(manager, server, ks, "t", marker.encode())
+        assert not await files_with_marker(manager, server, ks, derived, marker.encode())
+
+
+async def test_derived_tables_follow_encryption_options(manager: ScyllaClusterManager, tmpdir):
+    """Derived tables follow a change of the base table's scylla_encryption_options, but keep options of their own. Reproduces SCYLLADB-7776."""
+    def options(key):
+        return {"key_provider": "LocalFileSystemKeyProviderFactory", "secret_key_file": os.path.join(tmpdir, key)}
+
+    await manager.server_add(cmdline=["--smp=1"])
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        async def key_of(table):
+            rows = await cql.run_async(f"DESC {ks}.{table}")
+            statement = next(r.create_statement for r in rows if r.name == table)
+            return next((key for key in ["key1", "key2", "own"] if os.path.join(tmpdir, key) in statement), None)
+
+        async def check(inherited, own):
+            assert {t: await key_of(t) for t in ["t", "mv", "idx_index", "t_scylla_cdc_log", "mv_own"]} == \
+                {"t": inherited, "mv": inherited, "idx_index": inherited, "t_scylla_cdc_log": inherited, "mv_own": own}
+
+        view = f"AS SELECT * FROM {ks}.t WHERE pk IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, pk)"
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, v text) WITH cdc = {{'enabled': true}}")
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv {view}")
+        await cql.run_async(f"CREATE INDEX idx ON {ks}.t (v)")
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv_own {view} WITH scylla_encryption_options = {options('own')}")
+        await check(None, "own")
+        for key in ["key1", "key2"]:
+            await cql.run_async(f"ALTER TABLE {ks}.t WITH scylla_encryption_options = {options(key)}")
+            await check(key, "own")
+        await cql.run_async(f"ALTER TABLE {ks}.t WITH comment = 'x'")
+        await check("key2", "own")
+        # The log table which stays when CDC is disabled follows too.
+        await cql.run_async(f"ALTER TABLE {ks}.t WITH cdc = {{'enabled': false}}")
+        await cql.run_async(f"ALTER TABLE {ks}.t WITH scylla_encryption_options = {options('key1')}")
+        await check("key1", "own")
+        await cql.run_async(f"ALTER TABLE {ks}.t WITH cdc = {{'enabled': true}}")
+        await check("key1", "own")
+        await cql.run_async(f"ALTER TABLE {ks}.t WITH scylla_encryption_options = {{'key_provider': 'none'}}")
+        await check(None, "own")
+
+
+@pytest.mark.parametrize("derived", ["tab_scylla_cdc_log", "tab:gsi"], ids=["stream", "gsi"])
+async def test_derived_table_of_encrypted_alternator_table_is_encrypted(manager: ScyllaClusterManager, tmpdir, derived):
+    """Like the CQL test above, for the stream and the GSI of an Alternator table which was encrypted through CQL. Reproduces SCYLLADB-7776."""
+    marker = "uQ7-plain_text-Zx9"
+    encryption = {"key_provider": "LocalFileSystemKeyProviderFactory", "secret_key_file": os.path.join(tmpdir, "table_key")}
+    server = await manager.server_add(config=alternator_config, cmdline=["--smp=1"])
+    cql = manager.get_cql()
+    table = get_alternator(server.ip_addr).create_table(
+        TableName="tab", BillingMode="PAY_PER_REQUEST",
+        KeySchema=[{"AttributeName": "p", "KeyType": "HASH"}],
+        AttributeDefinitions=[{"AttributeName": "p", "AttributeType": "S"}, {"AttributeName": "g", "AttributeType": "S"}],
+        GlobalSecondaryIndexes=[{"IndexName": "gsi", "KeySchema": [{"AttributeName": "g", "KeyType": "HASH"}],
+                                 "Projection": {"ProjectionType": "ALL"}}],
+        StreamSpecification={"StreamEnabled": True, "StreamViewType": "NEW_IMAGE"})
+    ks = "alternator_tab"
+    await cql.run_async(f"ALTER TABLE {ks}.tab WITH scylla_encryption_options = {encryption}")
+    table.put_item(Item={"p": "key", "g": marker})
+
+    async def derived_row_written():
+        return bool(await cql.run_async(f'SELECT * FROM {ks}."{derived}"')) or None
+    await wait_for(derived_row_written, time.time() + 60)
+    await manager.api.keyspace_flush(server.ip_addr, ks)
+
+    assert not await files_with_marker(manager, server, ks, "tab", marker.encode())
+    assert not await files_with_marker(manager, server, ks, derived, marker.encode())

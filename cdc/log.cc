@@ -30,6 +30,7 @@
 #include "gms/feature_service.hh"
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
+#include "db/extensions.hh"
 #include "service/migration_listener.hh"
 #include "service/storage_proxy.hh"
 #include "tombstone_gc_extension.hh"
@@ -80,7 +81,7 @@ constexpr auto column_drop_leeway = std::chrono::seconds(5);
 
 namespace cdc {
 static schema_ptr create_log_schema(const schema&, const replica::database&, const keyspace_metadata&, api::timestamp_type,
-        std::optional<table_id> = {}, schema_ptr = nullptr);
+        std::optional<table_id> = {}, schema_ptr = nullptr, const schema* old_base = nullptr);
 }
 
 static constexpr auto cdc_group_name = "cdc";
@@ -256,7 +257,7 @@ public:
             }
 
             std::optional<table_id> maybe_id = log_schema ? std::make_optional(log_schema->id()) : std::nullopt;
-            auto new_log_schema = create_log_schema(new_schema, db, *keyspace.metadata(), timestamp, std::move(maybe_id), log_schema);
+            auto new_log_schema = create_log_schema(new_schema, db, *keyspace.metadata(), timestamp, std::move(maybe_id), log_schema, &old_schema);
 
             auto log_mut = log_schema 
                 ? db::schema_tables::make_update_table_mutations(_ctxt._proxy, keyspace.metadata(), log_schema, new_log_schema, timestamp)
@@ -267,6 +268,15 @@ public:
 
             if (!log_schema) {
                 db.get_notifier().before_create_column_family_in_notification(*keyspace.metadata(), *new_log_schema, mutations, timestamp);
+            }
+        } else if (auto& db = _ctxt._proxy.get_db().local(); db.has_schema(old_schema.ks_name(), log_name(old_schema.cf_name()))) {
+            // The log stays when CDC is disabled, with values which need the same encryption as the base table's.
+            auto log_schema = db.find_schema(old_schema.ks_name(), log_name(old_schema.cf_name()));
+            schema_builder b(log_schema);
+            if (is_log_schema(*log_schema) && db::inherit_encryption_options(b, new_schema, &old_schema)) {
+                auto log_mut = db::schema_tables::make_update_table_mutations(
+                        _ctxt._proxy, db.find_keyspace(old_schema.ks_name()).metadata(), log_schema, b.build(), timestamp);
+                mutations.insert(mutations.end(), std::make_move_iterator(log_mut.begin()), std::make_move_iterator(log_mut.end()));
             }
         }
     }
@@ -736,7 +746,7 @@ static void add_columns_to_cdc_log(schema_builder& b, const schema& s,
 }
 
 static schema_ptr create_log_schema(const schema& s, const replica::database& db,
-        const keyspace_metadata& ksm, api::timestamp_type timestamp, std::optional<table_id> uuid, schema_ptr old)
+        const keyspace_metadata& ksm, api::timestamp_type timestamp, std::optional<table_id> uuid, schema_ptr old, const schema* old_base)
 {
     schema_builder b(this_smp_shard_count(), s.ks_name(), log_name(s.cf_name()));
 
@@ -748,6 +758,7 @@ static schema_ptr create_log_schema(const schema& s, const replica::database& db
     } else {
         set_default_properties_log_table(b, s, db, ksm);
     }
+    db::inherit_encryption_options(b, s, old_base);
 
     add_columns_to_cdc_log(b, s, timestamp, old);
 

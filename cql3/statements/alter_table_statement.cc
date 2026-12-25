@@ -508,6 +508,14 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
             }
 
             _properties->apply_to_builder(cfm, std::move(schema_extensions), db, keyspace(), !is_cdc_log_table);
+
+            const auto new_base_schema = cfm.build();
+            for (auto&& view : cf.views()) {
+                schema_builder builder(view);
+                if (db::inherit_encryption_options(builder, *new_base_schema, s.get())) {
+                    view_updates.push_back(view_ptr(builder.build()));
+                }
+            }
         }
         break;
 
