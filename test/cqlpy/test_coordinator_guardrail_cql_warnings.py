@@ -85,7 +85,8 @@ def test_cell_soft_limit_returns_cql_warning(cql, test_keyspace):
             warnings = get_warnings(result)
             assert len(warnings) > 0, "Expected a CQL warning for cell soft limit violation"
             assert any(WARNING_RE.search(w) for w in warnings)
-            assert any("cell" in w.lower() for w in warnings)
+            # Exact text: cell must be the only category flagged.
+            assert "Large data guardrail: Soft limit violation for cell" in warnings
 
 
 def test_cell_soft_limit_no_warning_when_below_threshold(cql, test_keyspace):
@@ -119,7 +120,8 @@ def test_collection_soft_limit_returns_cql_warning(cql, test_keyspace):
             warnings = get_warnings(result)
             assert len(warnings) > 0, "Expected a CQL warning for collection soft limit violation"
             assert any(WARNING_RE.search(w) for w in warnings)
-            assert any("collection" in w.lower() for w in warnings)
+            # Exact text: collection must be the only category flagged.
+            assert "Large data guardrail: Soft limit violation for collection" in warnings
 
 
 def test_collection_soft_limit_no_warning_when_below_threshold(cql, test_keyspace):
@@ -177,6 +179,19 @@ def test_no_cql_warning_when_flag_disabled(cql, test_keyspace):
             warnings = get_warnings(result)
             assert not any(WARNING_RE.search(w) for w in warnings), \
                 f"CQL warning should not appear when feature is disabled: {warnings}"
+
+
+def test_no_cql_warning_for_cell_when_flag_disabled(cql, test_keyspace):
+    """No CQL warning for a cell soft-limit violation when large_data_cql_warnings is disabled."""
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v blob",
+                        " WITH large_data_guardrails_enabled = true") as table:
+        insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+        with ExitStack() as cfg:
+            cfg.enter_context(config_value_context(cql, "large_data_cql_warnings", "false"))
+            cfg.enter_context(config_value_context(cql, "compaction_large_cell_warning_threshold_mb", "1"))
+            cfg.enter_context(config_value_context(cql, "large_cell_fail_threshold_mb", "0"))
+            warnings = get_warnings(cql.execute(insert, [1, make_blob(1048576 + 1)]))
+            assert not any(WARNING_RE.search(w) for w in warnings), warnings
 
 
 def test_no_cql_warning_when_guardrails_disabled_on_table(cql, test_keyspace):
@@ -260,5 +275,18 @@ def test_hard_limit_still_rejects_with_cql_warnings_enabled(cql, test_keyspace):
         with ExitStack() as cfg:
             cfg.enter_context(config_value_context(cql, "large_data_cql_warnings", "true"))
             cfg.enter_context(config_value_context(cql, "large_row_fail_threshold_mb", "1"))
+            with pytest.raises(InvalidRequest, match="(?i)large data guardrail"):
+                cql.execute(insert, [1, make_blob(1048576 + 1)])
+
+
+def test_cell_hard_limit_rejects_with_cql_warnings_enabled(cql, test_keyspace):
+    """Cell hard limit still rejects when CQL warnings are enabled."""
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v blob",
+                        " WITH large_data_guardrails_enabled = true") as table:
+        insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+        with ExitStack() as cfg:
+            cfg.enter_context(config_value_context(cql, "large_data_cql_warnings", "true"))
+            cfg.enter_context(config_value_context(cql, "large_cell_fail_threshold_mb", "1"))
+            cfg.enter_context(config_value_context(cql, "large_row_fail_threshold_mb", "0"))
             with pytest.raises(InvalidRequest, match="(?i)large data guardrail"):
                 cql.execute(insert, [1, make_blob(1048576 + 1)])
