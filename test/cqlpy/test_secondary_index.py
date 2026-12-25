@@ -1490,9 +1490,9 @@ def test_static_column_index_unaffected_by_clustering_row_ops(cql, test_keyspace
         cql.execute(f'INSERT INTO {table} (pk, c, v) VALUES (0, 3, 30)')
         cql.execute(f'INSERT INTO {table} (pk, c, v) VALUES (0, 4, 40)')
 
-        # We are not using SELECT DISTINCT because it is not implemented yet
-        # for queries that restrict a non-pk column. Therefore, `pk` appears
-        # multiple times in the result.
+        # We don't use SELECT DISTINCT, so `pk` appears once for each row of
+        # the partition, which lets us check how many rows each deletion
+        # leaves.
 
         assert [(0,)]*5 == sorted(cql.execute(f'SELECT pk FROM {table} WHERE s = 42'))
 
