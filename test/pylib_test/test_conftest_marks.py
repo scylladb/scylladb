@@ -91,9 +91,11 @@ def test_marks_are_there_when_tests_are_generated(tree: pytest.Pytester) -> None
     assert (skipped, failed) == ([], [])
 
 
-def test_marks_of_the_rootdir_conftest_reach_every_test(tree: pytest.Pytester) -> None:
+def test_marks_of_the_rootdir_conftest_reach_every_test(tree: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     """The pytestmark of the rootdir's conftest.py marks the tests of every directory under it and its own, unless a closer mark wins."""
 
+    # pytest loads this conftest.py before it takes the markers from the tree's ini file, so it would check them against test/pytest.ini.
+    monkeypatch.setattr(pytest.mark, "_config", None)
     tree.makeconftest("import pytest\n\npytestmark = pytest.mark.shape('root')\n")
     tree.makepyfile(test_top="def test_top(): pass\n")
     result = tree.inline_run("-p", "test.pylib.conftest_marks")
