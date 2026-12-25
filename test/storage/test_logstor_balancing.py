@@ -17,11 +17,14 @@ from collections import defaultdict
 
 from cassandra.murmur3 import murmur3
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_all_tablet_replicas, get_tablet_count
 from test.pylib.util import wait_for
 from test.cluster.util import get_topology_coordinator, new_test_keyspace
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

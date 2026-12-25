@@ -8,6 +8,7 @@ import asyncio
 import random
 import time
 from pathlib import Path
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import new_test_keyspace
 from cassandra import ConsistencyLevel, WriteFailure, WriteTimeout
@@ -19,6 +20,8 @@ from test.pylib.tablets import get_tablet_count, get_tablet_replica
 from test.pylib.util import wait_for
 from test.pylib.rest_client import ScyllaMetricsLine
 from test.cluster.test_hints import await_sync_point, create_sync_point, get_hint_metrics
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -17,6 +17,7 @@ import json
 import uuid
 
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.pylib.util import wait_for_cql_and_get_hosts
@@ -39,6 +40,8 @@ from cassandra.protocol import ConfigurationException
 from cassandra.auth import PlainTextAuthProvider
 
 import pytest
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -9,8 +9,11 @@
 
 import pytest
 from test.cqlpy import nodetool
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, new_materialized_view, is_scylla
 from cassandra.protocol import ConfigurationException, SyntaxException
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # In older Cassandra and Scylla, the name of the compression algorithm was
 # given as a "sstable_compression" attribute, but newer Cassandra switched

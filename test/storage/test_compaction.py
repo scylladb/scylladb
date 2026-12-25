@@ -11,11 +11,14 @@ from contextlib import ExitStack
 
 import pytest
 import requests
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_materialized_view, new_test_keyspace, new_test_table, unique_name, sleep_till_whole_second
 from test.cqlpy import nodetool, rest_api
 from test.cqlpy.rest_api import scylla_inject_error, wait_for_injection_parameter, message_injection
 from test.mv.test_materialized_view import wait_for_view_built
 from test.backup.test_snapshot_cql import table_dir
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 def test_tombstone_gc_with_conflict_in_memtable(scylla_only, cql, test_keyspace):
     """

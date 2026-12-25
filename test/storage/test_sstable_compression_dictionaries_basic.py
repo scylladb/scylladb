@@ -9,10 +9,13 @@ import pytest
 import itertools
 import time
 import typing
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.pylib.rest_client import read_barrier, ScyllaMetrics
 from cassandra.cluster import ConsistencyLevel, Session as CassandraSession
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -3032,7 +3032,7 @@ SEASTAR_FIXTURE_TEST_CASE(size_tiered_beyond_max_threshold_gcs_test, gcs_fixture
 // reported back as-is, but the table is compacted by ICS, and it takes the ICS
 // options rather than the STCS ones. For the CQL side of this - a warning on
 // CREATE TABLE and a rejection on ALTER TABLE - see
-// test/cqlpy/test_compaction_strategy_validation.py.
+// test/storage/test_compaction_strategy_validation.py.
 SEASTAR_THREAD_TEST_CASE(size_tiered_is_alias_of_incremental) {
     auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::size_tiered, {});
     BOOST_REQUIRE(cs.type() == compaction::compaction_strategy_type::incremental);

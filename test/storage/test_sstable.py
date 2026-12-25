@@ -11,12 +11,15 @@
 # the disk.
 #############################################################################
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, config_value_context
 from test.cqlpy import nodetool
 import math
 import random
 
 import pytest
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Reproduces issue #8138, where the sstable reader in a TWCS sstable set
 # had a bug and resulted in no results for queries.

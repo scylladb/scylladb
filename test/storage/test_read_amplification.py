@@ -12,7 +12,10 @@ import requests
 from cassandra.query import SimpleStatement
 
 from test.cqlpy import nodetool
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import ScyllaMetrics, new_test_table
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Return the number of bytes which reads of user requests (in the default
 # service level) read from the disk. Background work, like compactions of

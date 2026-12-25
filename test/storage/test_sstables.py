@@ -12,7 +12,10 @@ import pytest
 import requests
 
 from test.cqlpy import nodetool, rest_api
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Test that flushing - of all tables, of a keyspace, or of one table - writes
 # the table's memtable into a new sstable.

@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import new_test_keyspace
 
@@ -17,6 +18,8 @@ from functools import partial
 from datetime import datetime, timezone
 from test.cluster.util import new_test_keyspace
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

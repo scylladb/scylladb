@@ -4,7 +4,7 @@
 
 #############################################################################
 # Tests for the logstor storage engine. See additional tests, perhaps
-# involving multiple nodes, reboots, etc., in test/cluster/test_logstor.py.
+# involving multiple nodes, reboots, etc., in test/storage/test_logstor.py.
 #############################################################################
 
 import json
@@ -12,8 +12,11 @@ import json
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import SimpleStatement
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import new_test_table, new_materialized_view, new_secondary_index
 from test.cqlpy import nodetool
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # All tests in this file are Scylla-only (logstor is not available on Cassandra).
 @pytest.fixture(scope="module", autouse=True)

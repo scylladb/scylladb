@@ -14,6 +14,8 @@ from test.pylib.rest_client import inject_error_one_shot
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace, reconnect_driver
 
+pytestmark = use_cluster(EmptyCluster)
+
 logger = logging.getLogger(__name__)
 
 async def disable_autocompaction_across_keyspaces(manager: ScyllaClusterManager, server_ip_addr: str, *keyspace_list):

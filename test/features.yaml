@@ -226,29 +226,13 @@ storage:
   - cluster/dtest/cfid_test.py
   - cluster/dtest/commitlog_test.py
   - cluster/dtest/scrub_test.py
-  - cluster/storage/*
-  - cluster/test_bti_index.py
-  - cluster/test_commitlog*
-  - cluster/test_compaction_*
-  - cluster/test_data_resurrection_after_cleanup.py
-  - cluster/test_data_resurrection_in_memtable.py
-  - cluster/test_encryption.py
-  - cluster/test_logstor*
-  - cluster/test_major_compaction.py
-  - cluster/test_reader_concurrency_semaphore_shared_pool.py
-  - cluster/test_sstable_*
-  - cluster/test_stop_before_starting_compaction_manager.py
   - cqlpy/cassandra_tests/*_with_indexed_sstable_test.py
   - cqlpy/cassandra_tests/db/row_cache_cql_test.py
-  - cqlpy/test_bloom_filter.py
-  - cqlpy/test_compaction*
-  - cqlpy/test_logstor.py
-  - cqlpy/test_read_amplification.py
-  - cqlpy/test_sstable*
   - manual/bti_*
   - manual/enormous_table_scan_test.cc
   - manual/partition_data_test.cc
   - manual/sstable_*
+  - storage/*
   - unit/row_cache_*
 
 # Snapshots, backup and restore, and the object storage they use.

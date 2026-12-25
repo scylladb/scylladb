@@ -8,11 +8,14 @@ import logging
 import pytest
 import itertools
 import typing
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.pylib.rest_client import read_barrier
 from cassandra.cluster import ConsistencyLevel
 from test.pylib.rest_client import ScyllaMetrics
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

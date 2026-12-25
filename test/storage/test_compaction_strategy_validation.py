@@ -7,8 +7,11 @@
 #############################################################################
 
 import pytest
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.cqlpy.util import config_value_context, new_test_table, new_materialized_view, unique_name, is_scylla
 from cassandra.protocol import ConfigurationException, SyntaxException
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):

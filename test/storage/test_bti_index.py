@@ -10,11 +10,14 @@ import os
 import logging
 import time
 from typing import Any, Optional
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import ScyllaMetrics
 from test.pylib.util import wait_for_feature
 from test.pylib.sstable_files import glob_live_sstable_files
+
+pytestmark = use_cluster(EmptyCluster)
 
 # main logger
 logger = logging.getLogger(__name__)

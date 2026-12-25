@@ -8,11 +8,14 @@ import asyncio
 import pytest
 import logging
 import time
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.random_tables import RandomTables
 from test.pylib.util import wait_for_cql_and_get_hosts
 from test.cluster.util import reconnect_driver
 from test.pylib.random_tables import Column, TextType
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

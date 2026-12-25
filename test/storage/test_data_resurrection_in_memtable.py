@@ -19,6 +19,8 @@ from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts, execute_with_tracing
 
+pytestmark = use_cluster(EmptyCluster)
+
 
 logger = logging.getLogger(__name__)
 

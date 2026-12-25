@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.rest_client import inject_error_one_shot, inject_error
@@ -12,6 +13,8 @@ from test.cluster.util import new_test_keyspace, new_test_table
 import pytest
 import asyncio
 import logging
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 
