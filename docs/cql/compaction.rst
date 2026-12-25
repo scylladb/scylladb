@@ -168,8 +168,8 @@ The following options only apply to IncrementalCompactionStrategy:
 
 =====
 
-``min_sstable_size`` (default: 50)
-   All SSTables smaller than this number of megabytes are eligible to be put into the same bucket, provided they are at least ``min_sstable_age`` old.
+``min_sstable_size`` (default: 52428800, i.e., 50 MiB)
+   All SSTables smaller than this number of **bytes** are eligible to be put into the same bucket, provided they are at least ``min_sstable_age`` old.
 
    Unlike Apache Cassandra, scylla uses **uncompressed** size when bucketing similar-sized tiers together.
    Since compaction works on uncompressed data, SSTables containing similar amounts of data should be compacted together, even when they have different compression ratios.
