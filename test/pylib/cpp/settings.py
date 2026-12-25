@@ -42,7 +42,7 @@ CUSTOM_ARGS = {
         " --logger-log-level gcp_storage=trace --logger-log-level http=trace --logger-log-level default_http_retry_strategy=trace",
     ],
     "boost/sstable_3_x_test": ["-c1 -m2G"],
-    "boost/cql_query_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
+    "cql/cql_query_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
     "boost/reader_concurrency_semaphore_test": ["-c1 -m256M --logger-log-level testlog=trace:reader_concurrency_semaphore=trace"],
     "boost/multishard_query_test": ["-c2 -m3G"],
     "boost/cache_algorithm_test": ["-c1 -m256M"],
@@ -91,7 +91,7 @@ RUN_FIRST = {
 # The tests that do not get --x-log2-compaction-groups.
 NO_COMPACTION_GROUPS = UNIT_TESTS | {
     "boost/exceptions_test",
-    "boost/rate_limiter_test",
+    "cql/rate_limiter_test",
     "boost/top_k_test",
     "boost/reusable_buffer_test",
     "auth/ldap_connection_test",

@@ -127,7 +127,7 @@ If you want to run a specific test file:
 
 If you want to run a specific test case within a file:
 
-    $ ./test.py test/boost/aggregate_fcts_test.cc::test_aggregate_avg
+    $ ./test.py test/cql/aggregate_fcts_test.cc::test_aggregate_avg
 
 You can also use `-k` for expression-based filtering by test name:
 
@@ -283,7 +283,7 @@ Unit tests are run by the executable they are built into, which has to be
 built beforehand. `--build` builds it as part of the run, so that a change
 can be tested with a single command:
 
-    $ ./tools/toolchain/dbuild uv run --project test --locked -- pytest test/boost/aggregate_fcts_test.cc --mode=dev --build
+    $ ./tools/toolchain/dbuild uv run --project test --locked -- pytest test/cql/aggregate_fcts_test.cc --mode=dev --build
 
 A run of a directory, such as `./test.py --mode=dev test/tablets`, skips
 the C++ test files that are not built, because the Python tests there need
@@ -305,7 +305,7 @@ the run. The log of a test which passed is deleted, unless
 
 A single test case can be run under gdb with `--gdb`:
 
-    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/boost/aggregate_fcts_test.cc::test_aggregate_avg --mode=dev --gdb
+    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/cql/aggregate_fcts_test.cc::test_aggregate_avg --mode=dev --gdb
 
 Note the `-i`: `dbuild` gives the container a terminal, but it does not pass
 input on to it unless asked to, and gdb sits at a prompt nothing can be typed
@@ -321,7 +321,7 @@ Note that the `dev` mode is compiled without debug info in both build systems,
 so a test can only be usefully debugged in another mode, `debug` and `release`
 among them:
 
-    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/boost/aggregate_fcts_test.cc::test_aggregate_avg --mode=debug --build --gdb
+    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/cql/aggregate_fcts_test.cc::test_aggregate_avg --mode=debug --build --gdb
 
 The other half of the problem is that the tests are linked stripped by
 default, their debug info being huge and there being hundreds of them. The

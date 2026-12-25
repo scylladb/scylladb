@@ -76,32 +76,6 @@ alternator:
 
 # The CQL language, its types and functions, and the CQL protocol.
 cql:
-  - boost/aggregate_fcts_test.cc
-  - boost/castas_fcts_test.cc
-  - boost/counter_test.cc
-  - boost/cql_*
-  - boost/duration_test.cc
-  - boost/expr_test.cc
-  - boost/filtering_test.cc
-  - boost/generic_server_test.cc
-  - boost/json_cql_query_test.cc
-  - boost/large_paging_state_test.cc
-  - boost/like_matcher_test.cc
-  - boost/per_partition_rate_limit_test.cc
-  - boost/query_processor_test.cc
-  - boost/rate_limiter_test.cc
-  - boost/restrictions_test.cc
-  - boost/speculative_retry_config_test.cc
-  - boost/statement_restrictions_test.cc
-  - boost/storage_proxy_test.cc
-  - boost/table_helper_test.cc
-  - boost/tracing_test.cc
-  - boost/transport_test.cc
-  - boost/types_test.cc
-  - boost/user_function_test.cc
-  - boost/user_types_test.cc
-  - boost/virtual_*
-  - boost/wasm_*
   - cluster/dtest/batch_test.py
   - cluster/dtest/counter_test.py
   - cluster/dtest/limits_test.py

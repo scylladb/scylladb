@@ -6,7 +6,7 @@
 #############################################################################
 # Tests for user-defined functions (UDF) written in Lua. Lua is a
 # Scylla-only UDF language, so all tests here are Scylla-only.
-# Ported from test/boost/user_function_test.cc.
+# Ported from test/cql/user_function_test.cc.
 #############################################################################
 
 import math

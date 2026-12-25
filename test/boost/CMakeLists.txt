@@ -59,8 +59,6 @@ add_scylla_test(config_test
   KIND SEASTAR)
 add_scylla_test(continuous_data_consumer_test
   KIND SEASTAR)
-add_scylla_test(counter_test
-  KIND SEASTAR)
 add_scylla_test(crc_test
   KIND BOOST)
 add_scylla_test(decompressing_cursor_test
@@ -71,8 +69,6 @@ add_scylla_test(dirty_memory_manager_test
   KIND SEASTAR)
 add_scylla_test(double_decker_test
   KIND SEASTAR)
-add_scylla_test(duration_test
-  KIND BOOST)
 add_scylla_test(dynamic_bitset_test
   KIND BOOST
   LIBRARIES utils)
@@ -98,16 +94,11 @@ add_scylla_test(exception_container_test
   KIND SEASTAR)
 add_scylla_test(exceptions_test
   KIND SEASTAR)
-add_scylla_test(expr_test
-  KIND BOOST
-  LIBRARIES cql3)
 add_scylla_test(flush_queue_test
   KIND SEASTAR)
 add_scylla_test(fragmented_temporary_buffer_test
   KIND SEASTAR)
 add_scylla_test(frozen_mutation_test
-  KIND SEASTAR)
-add_scylla_test(generic_server_test
   KIND SEASTAR)
 add_scylla_test(hash_test
   KIND SEASTAR)
@@ -137,9 +128,6 @@ add_scylla_test(json_test
 add_scylla_test(keys_test
   KIND BOOST
   LIBRARIES idl schema)
-add_scylla_test(like_matcher_test
-  KIND BOOST
-  LIBRARIES utils)
 add_scylla_test(limiting_data_source_test
   KIND SEASTAR)
 add_scylla_test(linearizing_input_stream_test
@@ -192,8 +180,6 @@ add_scylla_test(pretty_printers_test
   KIND BOOST)
 add_scylla_test(range_tombstone_list_test
   KIND BOOST)
-add_scylla_test(rate_limiter_test
-  KIND SEASTAR)
 add_scylla_test(recent_entries_map_test
   KIND SEASTAR)
 add_scylla_test(result_utils_test
@@ -254,8 +240,6 @@ add_scylla_test(tagged_integer_test
   KIND SEASTAR)
 add_scylla_test(top_k_test
   KIND BOOST)
-add_scylla_test(transport_test
-  KIND SEASTAR)
 add_scylla_test(bti_index_test
   KIND SEASTAR)
 add_scylla_test(bti_node_sink_test
@@ -268,8 +252,6 @@ add_scylla_test(trie_traversal_test
   KIND SEASTAR)
 add_scylla_test(trie_writer_test
   KIND BOOST)
-add_scylla_test(types_test
-  KIND SEASTAR)
 add_scylla_test(unique_view_test
   KIND BOOST)
 add_scylla_test(scoped_item_list_test
@@ -284,12 +266,6 @@ add_scylla_test(vint_serialization_test
      utils)
 add_scylla_test(vle_test
   KIND BOOST)
-add_scylla_test(virtual_table_mutation_source_test
-  KIND SEASTAR)
-add_scylla_test(wasm_alloc_test
-  KIND SEASTAR)
-add_scylla_test(wasm_test
-  KIND SEASTAR)
 add_scylla_test(wrapping_interval_test
   KIND BOOST)
 add_scylla_test(symmetric_key_test
@@ -301,16 +277,16 @@ add_scylla_test(combined_tests
   KIND SEASTAR
   SOURCES
     combined_tests.cc
-    aggregate_fcts_test.cc
+    ../cql/aggregate_fcts_test.cc
     ../auth/audit_test.cc
     ../auth/auth_cache_test.cc
     ../auth/auth_test.cc
     ../auth/client_state_test.cc
     ../repair/batchlog_manager_test.cc
-    table_helper_test.cc
+    ../cql/table_helper_test.cc
     table_streaming_reader_test.cc
     cache_algorithm_test.cc
-    castas_fcts_test.cc
+    ../cql/castas_fcts_test.cc
     ../cdc/cdc_test.cc
     cluster_config_manager_test.cc
     ../schema/column_mapping_test.cc
@@ -318,10 +294,10 @@ add_scylla_test(combined_tests
     commitlog_raft_replay_test.cc
     commitlog_test.cc
     ../auth/cql_auth_query_test.cc
-    cql_functions_test.cc
-    cql_query_group_test.cc
-    cql_query_large_test.cc
-    cql_query_test.cc
+    ../cql/cql_functions_test.cc
+    ../cql/cql_query_group_test.cc
+    ../cql/cql_query_large_test.cc
+    ../cql/cql_query_test.cc
     ../schema/cql_ddl_test.cc
     database_test.cc
     data_listeners_test.cc
@@ -331,16 +307,16 @@ add_scylla_test(combined_tests
     ../index/external_index_test.cc
     ../vector_search/external_search_test.cc
     ../schema/extensions_test.cc
-    filtering_test.cc
+    ../cql/filtering_test.cc
     ../raft/group0_cmd_merge_test.cc
     ../raft/group0_test.cc
     ../raft/group0_voter_calculator_test.cc
     ../repair/hints_batchlog_flusher_test.cc
     ../index/index_with_paging_test.cc
     initial_cluster_config_test.cc
-    json_cql_query_test.cc
+    ../cql/json_cql_query_test.cc
     large_data_guardrail_test.cc
-    large_paging_state_test.cc
+    ../cql/large_paging_state_test.cc
     largest_k_test.cc
     loading_cache_test.cc
     logstor_compaction_driver_test.cc
@@ -354,15 +330,15 @@ add_scylla_test(combined_tests
     mutation_writer_test.cc
     ../topology/network_topology_strategy_test.cc
     ../lwt/paxos_state_test.cc
-    per_partition_rate_limit_test.cc
+    ../cql/per_partition_rate_limit_test.cc
     pluggable_test.cc
     querier_cache_test.cc
-    query_processor_test.cc
+    ../cql/query_processor_test.cc
     reader_concurrency_semaphore_test.cc
     ../repair/repair_test.cc
     replicator_test.cc
     ../auth/role_manager_test.cc
-    restrictions_test.cc
+    ../cql/restrictions_test.cc
     row_cache_test.cc
     ../schema/schema_change_test.cc
     ../schema/schema_change_cross_shard_test.cc
@@ -371,7 +347,7 @@ add_scylla_test(combined_tests
     ../index/secondary_index_test.cc
     ../topology/sessions_test.cc
     simple_value_with_expiry_test.cc
-    speculative_retry_config_test.cc
+    ../cql/speculative_retry_config_test.cc
     sstable_compaction_test.cc
     sstable_compressor_factory_test.cc
     sstable_compression_config_test.cc
@@ -379,15 +355,15 @@ add_scylla_test(combined_tests
     sstables_manager_subscription_test.cc
     sstable_set_test.cc
     ../tablets/sstable_tablet_streaming_test.cc
-    statement_restrictions_test.cc
-    storage_proxy_test.cc
+    ../cql/statement_restrictions_test.cc
+    ../cql/storage_proxy_test.cc
     ../tablets/tablets_test.cc
-    tracing_test.cc
-    user_function_test.cc
-    user_types_test.cc
+    ../cql/tracing_test.cc
+    ../cql/user_function_test.cc
+    ../cql/user_types_test.cc
     ../mv/view_build_test.cc
-    virtual_reader_test.cc
-    virtual_table_test.cc
+    ../cql/virtual_reader_test.cc
+    ../cql/virtual_table_test.cc
     ../tablets/vnodes_to_tablets_migration_test.cc
   LIBRARIES
     cql3

@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 #############################################################################
-# Tests for various CQL statements, converted from test/boost/cql_query_test.cc.
+# Tests for various CQL statements, converted from test/cql/cql_query_test.cc.
 #############################################################################
 
 from contextlib import contextmanager
