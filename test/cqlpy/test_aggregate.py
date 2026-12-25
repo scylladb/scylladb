@@ -8,8 +8,11 @@
 
 import pytest
 import math
+import time
 from decimal import Decimal
 from .util import new_test_table, unique_key_int, project, new_type
+from cassandra import ConsistencyLevel
+from cassandra.query import SimpleStatement
 from cassandra.util import Date
 from cassandra.protocol import InvalidRequest, SyntaxException
 from .cassandra_tests.porting import assert_invalid_message
@@ -376,3 +379,23 @@ def test_aggregates_and_column_together(cql, test_keyspace):
         first = list(cql.execute(f'SELECT a FROM {table} WHERE b > 2 ALLOW FILTERING'))[0].a
         assert list(cql.execute(f'SELECT sum(c), avg(b), min(c), a FROM {table} WHERE b > 2 ALLOW FILTERING')) == [(25, 6, 6, first)]
         assert list(cql.execute(f'SELECT count(c), max(b) FROM {table} WHERE a = 3')) == [(2, 8)]
+
+# The trace of a parallelized aggregation includes its result on each shard and
+# node, which is null for min() and max() of no rows. Reproduces SCYLLADB-7362.
+def test_trace_null_aggregate(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v int, t text') as table:
+        result = cql.execute(f'SELECT min(v), max(t), count(*) FROM {table}', trace=True)
+        assert list(result) == [(None, None, 0)]
+        trace_id = result.get_query_trace(max_wait_sec=60).trace_id
+        # The events may be written after the trace session is marked complete.
+        prefix = 'On shard execution result is '
+        deadline = time.time() + 30
+        while True:
+            events = cql.execute(SimpleStatement(f'SELECT activity FROM system_traces.events WHERE session_id = {trace_id}',
+                                                 consistency_level=ConsistencyLevel.ONE))
+            shard_results = {event.activity for event in events if event.activity.startswith(prefix)}
+            if shard_results:
+                break
+            assert time.time() < deadline, 'Timed out waiting for trace events'
+            time.sleep(0.1)
+        assert shard_results == {prefix + '[null, null, 0]'}

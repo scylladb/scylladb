@@ -424,7 +424,9 @@ std::ostream& operator<<(std::ostream& out, const query::mapreduce_result::print
     out << "[";
     for (size_t i = 0; i < p.functions.size(); i++) {
         auto& return_type = p.functions[i]->return_type();
-        out << return_type->to_string(bytes_view(*p.res.query_results[i]));
+        const auto& result = p.res.query_results[i];
+        // For example, min() and max() of no rows are null.
+        out << (result ? return_type->to_string(*result) : sstring("null"));
 
         if (i + 1 < p.functions.size()) {
             out << ", ";
