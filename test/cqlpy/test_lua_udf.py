@@ -464,6 +464,20 @@ def test_lua_map_return(cql, test_keyspace, scylla_only):
         assert call_lua(cql, test_keyspace, table, "(val int) CALLED ON NULL INPUT RETURNS map<text, int>",
                         "return {foo = 1, bar = 2}") == [{"bar": 2, "foo": 1}]
 
+# A value which isn't a table must be rejected, at any depth, when the return
+# type is a map, a set or a user-defined type.
+# Reproduces SCYLLADB-7408.
+@pytest.mark.parametrize('value', ['42', '1.5', '"foo"', 'true', 'function() end'])
+@pytest.mark.parametrize('typ', ['map<int, int>', 'set<int>', '{udt}'])
+def test_lua_return_not_a_table(cql, test_keyspace, scylla_only, typ, value):
+    with new_type(cql, test_keyspace, "(a int)") as udt:
+        with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val int") as table:
+            cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 3)")
+            typ = typ.format(udt=udt)
+            for ret, body in [(typ, f"return {value}"), (f"list<frozen<{typ}>>", f"return {{{value}}}")]:
+                with pytest.raises(InvalidRequest, match="value is not a table"):
+                    call_lua(cql, test_keyspace, table, f"(val int) CALLED ON NULL INPUT RETURNS {ret}", body)
+
 def test_lua_udt_return(cql, test_keyspace, scylla_only):
     with new_type(cql, test_keyspace, "(my_int int, my_double double)") as udt:
         with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val int") as table:
