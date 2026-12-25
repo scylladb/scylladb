@@ -23,6 +23,7 @@
 #include "bytes.hh"
 #include "bytes_ostream.hh"
 #include "serializer.hh"
+#include "utils/chunked_vector.hh"
 
 // The deleted uint32_t overload must reject already-narrowed sizes.
 // Templated so the deleted call is a substitution failure, not a hard error.
@@ -491,4 +492,27 @@ BOOST_AUTO_TEST_CASE(test_const_template_arg)
     auto in = ser::as_input_stream(buf);
     auto deser_obj = ser::deserialize(in, std::type_identity<const_template_arg_test_object>());
     BOOST_REQUIRE(obj == deser_obj);
+}
+
+// A chunked_vector of integers has the encoding of a std::vector, also when it spans chunks.
+BOOST_AUTO_TEST_CASE(test_chunked_vector_of_integers)
+{
+    for (uint32_t size : {0, 1, 100000}) {
+        utils::chunked_vector<uint32_t> chunked;
+        std::vector<uint32_t> vec;
+        for (uint32_t i = 0; i < size; i++) {
+            chunked.push_back(i * 7);
+            vec.push_back(i * 7);
+        }
+
+        bytes_ostream buf;
+        ser::serialize(buf, chunked);
+        bytes_ostream vec_buf;
+        ser::serialize(vec_buf, vec);
+        BOOST_REQUIRE(buf.linearize() == vec_buf.linearize());
+
+        auto in = ser::as_input_stream(buf);
+        auto read = ser::deserialize(in, std::type_identity<utils::chunked_vector<uint32_t>>());
+        BOOST_REQUIRE(read == chunked);
+    }
 }
