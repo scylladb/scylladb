@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import ssl
 import threading
 import time
 
@@ -231,7 +232,7 @@ class VectorStoreMock:
         else:
             send_response(Response(status=404, body="index not found"))
 
-    def start(self, host: str):
+    def start(self, host: str, ssl_context: ssl.SSLContext | None = None):
         mock = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -280,6 +281,8 @@ class VectorStoreMock:
         # One thread per request, so that a delayed answer does not hold back the requests sent
         # beside it.
         self._server = PortZeroHTTPServer((host, 0), Handler)
+        if ssl_context:
+            self._server.socket = ssl_context.wrap_socket(self._server.socket, server_side=True)
         self._thread = threading.Thread(target=self._server.serve_forever)
         self._thread.daemon = True
         self._thread.start()

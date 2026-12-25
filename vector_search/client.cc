@@ -21,7 +21,10 @@
 #include <seastar/core/with_timeout.hh>
 #include <seastar/core/abort_on_expiry.hh>
 #include <seastar/coroutine/try_future.hh>
+#include <algorithm>
 #include <chrono>
+#include <variant>
+#include <vector>
 #include <fmt/format.h>
 #include <netinet/tcp.h>
 #include <seastar/net/inet_address.hh>
@@ -32,8 +35,30 @@ using namespace std::chrono_literals;
 namespace vector_search {
 namespace {
 
-bool is_ip_address(const sstring& host) {
-    return net::inet_address::parse_numerical(host).has_value();
+bool is_server_unavailable(std::exception_ptr& err) {
+    return try_catch<std::system_error>(err) != nullptr;
+}
+
+bool is_server_problem(std::exception_ptr& err) {
+    return is_server_unavailable(err) || try_catch<tls::verification_error>(err) != nullptr || try_catch<timed_out_error>(err) != nullptr;
+}
+
+bool has_ip_address(const std::vector<tls::subject_alt_name>& names, const net::inet_address& ip) {
+    return std::ranges::any_of(names, [&ip](const tls::subject_alt_name& name) {
+        const auto* addr = std::get_if<net::inet_address>(&name.value);
+        return addr && *addr == ip;
+    });
+}
+
+template <typename T>
+future<T> fail_if_aborted(future<T> f, abort_source& as) {
+    return f.then_wrapped([&as](future<T> f) {
+        if (as.abort_requested()) {
+            f.ignore_ready_future();
+            return make_exception_future<T>(abort_requested_exception());
+        }
+        return f;
+    });
 }
 
 future<connected_socket> connect_with_as(socket_address addr, shared_ptr<tls::certificate_credentials> creds, sstring host, abort_source& as) {
@@ -42,19 +67,29 @@ future<connected_socket> connect_with_as(socket_address addr, shared_ptr<tls::ce
     auto sub = as.subscribe([&sock]() noexcept {
         sock.shutdown();
     });
-    auto f = co_await coroutine::as_future(sock.connect(addr));
-    if (as.abort_requested()) {
-        f.ignore_ready_future();
-        throw abort_requested_exception();
-    }
-
-    auto cs = co_await coroutine::try_future(std::move(f));
+    auto cs = co_await coroutine::try_future(fail_if_aborted(sock.connect(addr), as));
     if (creds) {
         tls::tls_options opts;
-        if (!is_ip_address(host)) {
+        const auto ip = net::inet_address::parse_numerical(host);
+        if (!ip) {
             opts.server_name = host;
         }
         auto tls_cs = co_await tls::wrap_client(creds, std::move(cs), std::move(opts));
+        if (ip) {
+            // SNI doesn't allow an IP address, and without server_name only the certificate's issuer is verified.
+            auto f = co_await coroutine::as_future(fail_if_aborted(tls::get_alt_name_information(tls_cs, {tls::subject_alt_name_type::ipaddress}), as));
+            if (f.failed()) {
+                auto err = f.get_exception();
+                // A malformed address in the certificate is a plain runtime_error.
+                if (try_catch<std::runtime_error>(err) && !is_server_problem(err)) {
+                    err = std::make_exception_ptr(tls::verification_error(fmt::format("Can't read the IP addresses in the server's certificate: {}", err)));
+                }
+                co_await coroutine::return_exception_ptr(std::move(err));
+            }
+            if (!has_ip_address(f.get(), *ip)) {
+                throw tls::verification_error(fmt::format("The server's certificate is not valid for IP address {}", host));
+            }
+        }
         co_return tls_cs;
     }
     co_return cs;
@@ -111,14 +146,6 @@ private:
 
     utils::updateable_value<uint32_t> _unreachable_node_detection_time_in_ms;
 };
-
-bool is_server_unavailable(std::exception_ptr& err) {
-    return try_catch<std::system_error>(err) != nullptr;
-}
-
-bool is_server_problem(std::exception_ptr& err) {
-    return is_server_unavailable(err) || try_catch<tls::verification_error>(err) != nullptr || try_catch<timed_out_error>(err) != nullptr;
-}
 
 bool is_service_unavailable(http::reply::status_type status) {
     return status == http::reply::status_type::service_unavailable;
