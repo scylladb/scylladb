@@ -75,3 +75,12 @@ def test_lwt_currenttimeuuid_fn_pk_insert(cql, test_keyspace):
                          indirect=True)
 def test_lwt_now_fn_pk_insert(cql, test_keyspace):
     lwt_nondeterm_fn_repeated_execute(cql, test_keyspace, "timeuuid", "now")
+
+# now() gives each row a distinct timeuuid.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_now_distinct_per_row(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p text, c int, tu timeuuid, PRIMARY KEY (p, c)") as table:
+        for c in [1, 2, 3]:
+            cql.execute(f"insert into {table} (p, c, tu) values ('key1', {c}, now())")
+        tus = [r.tu for r in cql.execute(f"select tu from {table} where p in ('key1')")]
+        assert len(tus) == 3 and len(set(tus)) == 3
