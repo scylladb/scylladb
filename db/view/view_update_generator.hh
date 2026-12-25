@@ -109,6 +109,8 @@ private:
             service::allow_hints allow_hints,
             wait_for_all_updates wait_for_all);
 
+    void release_unneeded_sstables(replica::table& t, std::vector<sstables::shared_sstable>& sstables);
+    void release_unneeded_sstables();
     std::pair<stop_iteration, uint64_t> generate_updates_from_staging_sstables(
             lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable>& sstables, abort_source& as);
 public:

@@ -3433,11 +3433,17 @@ void view_updating_consumer::maybe_flush_buffer_mid_partition() {
     }
 }
 
-view_updating_consumer::view_updating_consumer(view_update_generator& gen, schema_ptr schema, reader_permit permit, replica::table& table, std::vector<sstables::shared_sstable> excluded_sstables, seastar::abort_source& as,
+view_updating_consumer::view_updating_consumer(view_update_generator& gen, schema_ptr schema, reader_permit permit, replica::table& table,
+        std::vector<sstables::shared_sstable> excluded_sstables, db_clock::time_point truncated_at, seastar::abort_source& as,
         evictable_reader_handle& staging_reader_handle)
     : view_updating_consumer(std::move(schema), std::move(permit), as, staging_reader_handle,
-            [table = table.shared_from_this(), excluded_sstables = std::move(excluded_sstables), gen = gen.shared_from_this(), &as] (mutation m) mutable -> future<row_locker::lock_holder> {
+            [table = table.shared_from_this(), excluded_sstables = std::move(excluded_sstables), gen = gen.shared_from_this(),
+                    truncated_at, &as] (mutation m) mutable -> future<row_locker::lock_holder> {
         while (true) {
+            // The mutation may be from before the truncate. The generator starts over without the truncated sstables.
+            if (table->get_truncation_time() != truncated_at) {
+                throw std::runtime_error("the table was truncated");
+            }
             try {
                 co_return co_await table->stream_view_replica_updates(gen, m.schema(), mutation(m), db::no_timeout, excluded_sstables);
             } catch (const exceptions::invalid_request_exception&) {
