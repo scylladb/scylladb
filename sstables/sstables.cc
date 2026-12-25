@@ -1105,6 +1105,21 @@ future<> sstable::read_toc(sstable_open_config cfg) noexcept {
             if (!_recognized_components.size()) {
                 throw_malformed_sstable_exception("Empty TOC", toc_filename());
             }
+            // Only listed components are linked, moved and deleted, so an unlisted one would be left behind.
+            auto require = [this] (component_type c) {
+                if (!has_component(c)) {
+                    throw_malformed_sstable_exception(format("The required component {} is not listed", c), toc_filename());
+                }
+            };
+            require(component_type::Data);
+            require(component_type::Statistics);
+            if (has_summary_and_index(_version)) {
+                require(component_type::Index);
+            } else {
+                require(component_type::Partitions);
+                require(component_type::Rows);
+            }
+            require(component_type::TOC);
         });
     } catch (std::system_error& e) {
         if (e.code() == std::error_code(ENOENT, std::system_category())) {

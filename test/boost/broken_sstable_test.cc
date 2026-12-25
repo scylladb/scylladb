@@ -12,7 +12,10 @@
 
 #include "test/boost/sstable_test.hh"
 #include "test/lib/exception_utils.hh"
+#include "test/lib/log.hh"
 #include "sstables/exceptions.hh"
+
+#include <fstream>
 
 using namespace sstables;
 
@@ -224,7 +227,7 @@ SEASTAR_TEST_CASE(alien_toc) {
 
 SEASTAR_TEST_CASE(truncated_toc) {
     return broken_sst("test/resource/sstables/badtoc", 3,
-               "test/resource/sstables/badtoc/la-3-big-Statistics.db: file not found");
+               "The required component Statistics is not listed in sstable test/resource/sstables/badtoc/la-3-big-TOC.txt");
 }
 
 SEASTAR_TEST_CASE(wrong_format_toc) {
@@ -240,4 +243,53 @@ SEASTAR_TEST_CASE(compression_truncated) {
 SEASTAR_TEST_CASE(compression_bytes_flipped) {
     return broken_sst("test/resource/sstables/badcompression", 2,
                "test/resource/sstables/badcompression/la-2-big-Statistics.db: file not found");
+}
+
+// Reproduces SCYLLADB-7641 and SCYLLADB-7644: an sstable whose TOC doesn't list
+// a component which every version writes must not be loaded. The other
+// components are optional, and an sstable without them must still be loaded.
+SEASTAR_TEST_CASE(test_toc_without_required_component) {
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_no_abort_on_malformed_sstable_error no_abort;
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("pk", utf8_type, column_kind::partition_key)
+                .with_column("v", utf8_type)
+                .set_compressor_params(compression_parameters::no_compression())
+                .build();
+        mutation m(s, partition_key::from_exploded(*s, {to_bytes("a")}));
+        m.set_clustered_cell(clustering_key::make_empty(), to_bytes("v"), data_value("v"), api::new_timestamp());
+
+        for (auto version : writable_sstable_versions) {
+            auto sst = make_sstable_containing(env.make_sstable(s, version), {m}).get();
+            const auto toc_path = test(sst).filename(component_type::TOC);
+            const auto components = sst->all_components();
+            auto load_without = [&] (component_type missing) {
+                std::ofstream toc(toc_path);
+                for (const auto& [type, name] : components) {
+                    // The Scylla component has a digest of the TOC.
+                    if (type != missing && type != component_type::Scylla) {
+                        toc << std::string_view(name) << "\n";
+                    }
+                }
+                toc.close();
+                return env.reusable_sst(s, toc_path.parent_path().native(), sst->generation(), version);
+            };
+            for (const auto& [type, name] : components) {
+                testlog.info("version={} missing={}", version, name);
+                switch (type) {
+                case component_type::TOC:
+                case component_type::Data:
+                case component_type::Statistics:
+                case component_type::Index:
+                case component_type::Partitions:
+                case component_type::Rows:
+                    BOOST_REQUIRE_EXCEPTION(load_without(type).get(), malformed_sstable_exception,
+                            exception_predicate::message_contains(seastar::format("The required component {} is not listed", type)));
+                    break;
+                default:
+                    load_without(type).get();
+                }
+            }
+        }
+    });
 }
