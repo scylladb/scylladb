@@ -826,7 +826,7 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
     // `tag` names the catalog rows, "{tag}/{attempt}" for a cluster snapshot.
     // The snapshot directory and the uploaded references use the user tag for local tables.
     const sstring user_tag(db::snapshot_user_tag(tag));
-    // The coordinator may run an older version, which accepts "..".
+    // The coordinator may run an older version, which accepts more tags.
     if (!db::is_valid_user_snapshot_tag(user_tag)) {
         throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}'", user_tag));
     }

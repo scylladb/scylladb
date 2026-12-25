@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <climits>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -111,9 +112,9 @@ inline bool is_valid_snapshot_tag_to_clear(std::string_view tag) {
     return !tag.empty() && tag.find(snapshot_attempt_separator) == std::string_view::npos;
 }
 
-// The tag also names the snapshot's directory, so it must not resolve to another one.
+// The tag also names the snapshot's directory, so it must fit in a file name, and not resolve to another directory.
 inline bool is_valid_user_snapshot_tag(std::string_view tag) {
-    return is_valid_snapshot_tag_to_clear(tag) && tag != "." && tag != ".." && tag.find('\0') == std::string_view::npos;
+    return is_valid_snapshot_tag_to_clear(tag) && tag.size() <= NAME_MAX && tag != "." && tag != ".." && tag.find('\0') == std::string_view::npos;
 }
 
 inline sstring make_snapshot_attempt_name(std::string_view tag, utils::UUID attempt) {

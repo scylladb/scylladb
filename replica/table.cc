@@ -4958,7 +4958,7 @@ future<> database::snapshot_table_on_all_shards(sharded<database>& sharded_db, c
     // The snapshot directory and the per-node manifest keep the user tag,
     // the catalog rows written through `ssc` keep the attempt name.
     const sstring dir_name(db::snapshot_user_tag(name));
-    // The coordinator may run an older version, which accepts "..".
+    // The coordinator may run an older version, which accepts more tags.
     if (!db::is_valid_user_snapshot_tag(dir_name)) {
         throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}'", dir_name));
     }
