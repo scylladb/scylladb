@@ -1713,13 +1713,14 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_st
         }
         auto role_name = auth_fut.get();
         if (role_name) {
-            client_state.set_login(auth::authenticated_user(*role_name));
-            auto login_fut = co_await coroutine::as_future(client_state.check_user_can_login());
+            auth::authenticated_user user(*role_name);
+            auto login_fut = co_await coroutine::as_future(client_state.check_user_can_login(user));
             if (login_fut.failed()) {
                 auto login_ex = login_fut.get_exception();
                 co_await audit::inspect_login(*role_name, client_state.get_client_address().addr(), true);
                 co_return coroutine::exception(std::move(login_ex));
             }
+            client_state.set_login(std::move(user));
             co_await audit::inspect_login(*role_name, client_state.get_client_address().addr(), false);
             client_state.maybe_update_per_service_level_params();
             update_scheduling_group();
@@ -1787,9 +1788,11 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_au
     // run before the audit record can state the outcome of the login.
     std::exception_ptr ex;
     try {
-        client_state.set_login(co_await sasl_challenge->get_authenticated_user());
+        auto user = co_await sasl_challenge->get_authenticated_user();
+        // Check first: a connection which is already logged in keeps serving requests meanwhile.
+        co_await client_state.check_user_can_login(user);
+        client_state.set_login(std::move(user));
         update_scheduling_group();
-        co_await client_state.check_user_can_login();
     } catch (...) {
         ex = std::current_exception();
     }

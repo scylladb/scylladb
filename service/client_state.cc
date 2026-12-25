@@ -30,23 +30,22 @@ void service::client_state::set_login(auth::authenticated_user user) {
     _user = std::move(user);
 }
 
-future<> service::client_state::check_user_can_login() {
-    if (auth::is_anonymous(*_user)) {
+future<> service::client_state::check_user_can_login(const auth::authenticated_user& user) const {
+    if (auth::is_anonymous(user)) {
         co_return;
     }
 
     auto& role_manager = _auth_service->underlying_role_manager();
 
-    const bool exists = co_await role_manager.exists(*_user->name);
+    const bool exists = co_await role_manager.exists(*user.name);
 
     if (!exists) {
-        throw exceptions::authentication_exception(
-                format("User {} doesn't exist - create it with CREATE USER query first", *_user->name));
+        throw exceptions::authentication_exception(format("User {} doesn't exist - create it with CREATE USER query first", *user.name));
     }
 
-    bool can_login = co_await role_manager.can_login(*_user->name);
+    bool can_login = co_await role_manager.can_login(*user.name);
     if (!can_login) {
-        throw exceptions::authentication_exception(format("{} is not permitted to log in", *_user->name));
+        throw exceptions::authentication_exception(format("{} is not permitted to log in", *user.name));
     }
 }
 

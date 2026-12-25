@@ -72,16 +72,12 @@ authenticate(cql_test_env& env, std::string_view username, std::string_view pass
     auto& c = env.local_client_state();
     auto& a = env.local_auth_service().underlying_authenticator();
 
-    return do_with(
-            auth::authenticator::credentials_map{
-                    {auth::authenticator::USERNAME_KEY, sstring(username)},
-                    {auth::authenticator::PASSWORD_KEY, sstring(password)}},
-            [&a, &c](const auto& credentials) {
-        return a.authenticate(credentials).then([&c](auth::authenticated_user u) {
-            c.set_login(std::move(u));
-            return c.check_user_can_login().then([&c] { return *c.user(); });
-        });
-    });
+    const auth::authenticator::credentials_map credentials{
+            {auth::authenticator::USERNAME_KEY, sstring(username)}, {auth::authenticator::PASSWORD_KEY, sstring(password)}};
+    auto user = co_await a.authenticate(credentials);
+    co_await c.check_user_can_login(user);
+    c.set_login(user);
+    co_return user;
 }
 
 SEASTAR_TEST_CASE(test_password_authenticator_operations) {

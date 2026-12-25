@@ -9,6 +9,7 @@
 import pytest
 import re
 import time
+from . import cql_frames
 from . import rest_api
 from cassandra.protocol import SyntaxException, InvalidRequest, Unauthorized, ConfigurationException
 from cassandra.query import BatchStatement, BatchType
@@ -1672,6 +1673,44 @@ def test_drop_non_existent_role_then_create_it(cql, test_keyspace):
             cql.execute(f'GRANT ALL ON {table} TO {mike}')
             with new_session(cql, mike) as mike_session:
                 mike_session.execute(f'SELECT * FROM {table}')
+
+# A connection which is already logged in may authenticate again. If the new role
+# is refused because it has LOGIN = false, the connection must keep the role it
+# had. The driver never does this, so use raw frames. Reproduces SCYLLADB-7413.
+def test_refused_reauthentication_keeps_role(cql, test_keyspace, request, host, scylla_only):
+    if request.config.getoption("--ssl"):
+        skip_env("skipping non-SSL test on SSL-enabled run")
+    schema = 'p int PRIMARY KEY'
+    with new_user(cql) as user, new_user(cql) as nologin, \
+         new_test_table(cql, test_keyspace, schema) as user_table, \
+         new_test_table(cql, test_keyspace, schema) as nologin_table, \
+         cql_frames.connection(host, request.config.getoption("--port")) as sock:
+        cql.execute(f'ALTER ROLE {nologin} WITH LOGIN = false')
+        grant(cql, 'SELECT', user_table, user)
+        grant(cql, 'SELECT', nologin_table, nologin)
+        ensure_updated_permissions(cql)
+
+        def authenticate(role):
+            return cql_frames.request(sock, cql_frames.AUTH_RESPONSE, cql_frames.encode_bytes(f'\0{role}\0{role}'.encode()))
+
+        def select(table):
+            body = cql_frames.encode_long_string(f'SELECT p FROM {table}')
+            body += cql_frames.encode_short(cql_frames.ONE) + cql_frames.encode_byte(0)
+            return cql_frames.request(sock, cql_frames.QUERY, body)
+
+        def check_logged_in_as_user():
+            assert select(user_table).opcode == cql_frames.RESULT
+            response = select(nologin_table)
+            assert response.opcode == cql_frames.ERROR
+            assert response.body.read_int() == 0x2100  # Unauthorized
+
+        assert authenticate(user).opcode == cql_frames.AUTH_SUCCESS
+        check_logged_in_as_user()
+        response = authenticate(nologin)
+        assert response.opcode == cql_frames.ERROR
+        assert response.body.read_int() == 0x0100  # Bad credentials
+        assert 'not permitted to log in' in response.body.read_string()
+        check_logged_in_as_user()
 
 # Test that a role granted another role which has LOGIN doesn't inherit the
 # LOGIN: LIST ROLES OF the role lists both roles, each with its own LOGIN
