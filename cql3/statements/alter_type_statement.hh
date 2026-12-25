@@ -56,6 +56,7 @@ public:
     virtual user_type make_updated_type(data_dictionary::database db, user_type to_update) const override;
     virtual std::unique_ptr<prepared_statement> prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) override;
 private:
+    void validate_field_type(const user_type_impl& to_update, const abstract_type& field_type) const;
     user_type do_add(data_dictionary::database db, user_type to_update) const;
     user_type do_alter(data_dictionary::database db, user_type to_update) const;
 };
