@@ -21,7 +21,7 @@
 
 #include "ent/ldap/ldap_connection.hh"
 #include "test/lib/exception_utils.hh"
-#include "ldap_common.hh"
+#include "test/ldap/ldap_common.hh"
 #include "seastarx.hh"
 
 extern "C" {

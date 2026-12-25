@@ -537,9 +537,9 @@ modes = {
 }
 
 ldap_tests = set([
-    'test/ldap/ldap_connection_test',
-    'test/ldap/role_manager_test',
-    'test/ldap/saslauthd_authenticator_test'
+    'test/auth/ldap_connection_test',
+    'test/auth/ldap_role_manager_test',
+    'test/auth/saslauthd_authenticator_test'
 ])
 
 # Tests with a main() of their own, instead of Boost.Test's.
@@ -561,9 +561,9 @@ scylla_tests = set([
     'test/alternator/alternator_export_test',
     'test/boost/anchorless_list_test',
     'test/boost/atomic_cell_or_collection_block_test',
-    'test/boost/auth_passwords_test',
-    'test/boost/audit_rule_test',
-    'test/boost/auth_resource_test',
+    'test/auth/auth_passwords_test',
+    'test/auth/audit_rule_test',
+    'test/auth/auth_resource_test',
     'test/boost/big_decimal_test',
     'test/boost/bloom_filter_test',
     'test/boost/bptree_test',
@@ -587,7 +587,7 @@ scylla_tests = set([
     'test/boost/config_test',
     'test/boost/continuous_data_consumer_test',
     'test/boost/counter_test',
-    'test/boost/cql_auth_syntax_test',
+    'test/auth/cql_auth_syntax_test',
     'test/boost/crc_test',
     'test/boost/decompressing_cursor_test',
     'test/boost/dict_trainer_test',
@@ -672,7 +672,7 @@ scylla_tests = set([
     'test/schema/schema_loader_test',
     'test/boost/serialization_test',
     'test/boost/serialized_action_test',
-    'test/boost/service_level_controller_test',
+    'test/auth/service_level_controller_test',
     'test/boost/small_vector_test',
     'test/rest_api/api_test',
     'test/topology/snitch_reset_test',
@@ -1697,14 +1697,14 @@ deps = {
 
 pure_boost_tests = set([
     'test/boost/anchorless_list_test',
-    'test/boost/auth_resource_test',
+    'test/auth/auth_resource_test',
     'test/boost/big_decimal_test',
     'test/boost/caching_options_test',
     'test/boost/cartesian_product_test',
     'test/boost/checksum_utils_test',
     'test/boost/chunked_vector_test',
     'test/boost/compress_test',
-    'test/boost/cql_auth_syntax_test',
+    'test/auth/cql_auth_syntax_test',
     'test/boost/crc_test',
     'test/boost/duration_test',
     'test/boost/dynamic_bitset_test',
@@ -1798,10 +1798,10 @@ for t in sorted(perf_tests):
 
 deps['test/boost/combined_tests'] += [
     'test/boost/aggregate_fcts_test.cc',
-    'test/boost/audit_test.cc',
-    'test/boost/auth_cache_test.cc',
-    'test/boost/auth_test.cc',
-    'test/boost/client_state_test.cc',
+    'test/auth/audit_test.cc',
+    'test/auth/auth_cache_test.cc',
+    'test/auth/auth_test.cc',
+    'test/auth/client_state_test.cc',
     'test/repair/batchlog_manager_test.cc',
     'test/boost/table_helper_test.cc',
     'test/boost/table_streaming_reader_test.cc',
@@ -1813,7 +1813,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/commitlog_raft_replay_test.cc',
     'test/boost/commitlog_test.cc',
     'test/boost/cluster_config_manager_test.cc',
-    'test/boost/cql_auth_query_test.cc',
+    'test/auth/cql_auth_query_test.cc',
     'test/boost/cql_functions_test.cc',
     'test/boost/cql_query_group_test.cc',
     'test/boost/cql_query_large_test.cc',
@@ -1858,7 +1858,7 @@ deps['test/boost/combined_tests'] += [
     'test/repair/repair_test.cc',
     'test/boost/replicator_test.cc',
     'test/boost/restrictions_test.cc',
-    'test/boost/role_manager_test.cc',
+    'test/auth/role_manager_test.cc',
     'test/boost/row_cache_test.cc',
     'test/schema/schema_change_test.cc',
     'test/schema/schema_change_cross_shard_test.cc',

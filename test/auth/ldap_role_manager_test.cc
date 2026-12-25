@@ -23,7 +23,7 @@
 #include "test/lib/test_utils.hh"
 #include <set>
 
-#include "ldap_common.hh"
+#include "test/ldap/ldap_common.hh"
 #include "service/migration_manager.hh"
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message.hh"

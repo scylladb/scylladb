@@ -64,18 +64,11 @@ cdc:
 # Authentication, authorization, audit and service levels.
 auth:
   - auth/*
-  - boost/audit_*
-  - boost/auth_*
-  - boost/client_state_test.cc
-  - boost/cql_auth_*
-  - boost/role_manager_test.cc
-  - boost/service_level_controller_test.cc
   - cluster/dtest/auth_*
   - cql/cassandra_tests/auth/*
   - cql/cassandra_tests/statements/list_super_users_statement_test.py
   - cql/cassandra_tests/validation/entities/uf_auth_test.py
   - cql/cassandra_tests/validation/miscellaneous/role_syntax_test.py
-  - ldap/*
 
 alternator:
   - alternator/*

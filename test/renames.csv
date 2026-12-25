@@ -722,3 +722,17 @@ test/boost/schema_registry_test.cc,test/schema/schema_registry_test.cc
 test/boost/sstable_tablet_streaming_test.cc,test/tablets/sstable_tablet_streaming_test.cc
 test/boost/tablets_test.cc,test/tablets/tablets_test.cc
 test/boost/vnodes_to_tablets_migration_test.cc,test/tablets/vnodes_to_tablets_migration_test.cc
+test/boost/audit_rule_test.cc,test/auth/audit_rule_test.cc
+test/boost/audit_test.cc,test/auth/audit_test.cc
+test/boost/auth_cache_test.cc,test/auth/auth_cache_test.cc
+test/boost/auth_passwords_test.cc,test/auth/auth_passwords_test.cc
+test/boost/auth_resource_test.cc,test/auth/auth_resource_test.cc
+test/boost/auth_test.cc,test/auth/auth_test.cc
+test/boost/client_state_test.cc,test/auth/client_state_test.cc
+test/boost/cql_auth_query_test.cc,test/auth/cql_auth_query_test.cc
+test/boost/cql_auth_syntax_test.cc,test/auth/cql_auth_syntax_test.cc
+test/boost/role_manager_test.cc,test/auth/role_manager_test.cc
+test/boost/service_level_controller_test.cc,test/auth/service_level_controller_test.cc
+test/ldap/ldap_connection_test.cc,test/auth/ldap_connection_test.cc
+test/ldap/role_manager_test.cc,test/auth/ldap_role_manager_test.cc
+test/ldap/saslauthd_authenticator_test.cc,test/auth/saslauthd_authenticator_test.cc

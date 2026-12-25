@@ -10,15 +10,7 @@ add_scylla_test(anchorless_list_test
   KIND BOOST)
 add_scylla_test(atomic_cell_or_collection_block_test
   KIND SEASTAR)
-add_scylla_test(audit_rule_test
-  KIND SEASTAR
-  LIBRARIES audit)
 
-add_scylla_test(auth_passwords_test
-  KIND SEASTAR
-  LIBRARIES auth)
-add_scylla_test(auth_resource_test
-  KIND BOOST)
 add_scylla_test(big_decimal_test
   KIND BOOST
   LIBRARIES utils)
@@ -69,9 +61,6 @@ add_scylla_test(continuous_data_consumer_test
   KIND SEASTAR)
 add_scylla_test(counter_test
   KIND SEASTAR)
-add_scylla_test(cql_auth_syntax_test
-  KIND BOOST
-  LIBRARIES cql3)
 add_scylla_test(crc_test
   KIND BOOST)
 add_scylla_test(decompressing_cursor_test
@@ -224,8 +213,6 @@ add_scylla_test(serialization_test
   KIND BOOST)
 add_scylla_test(serialized_action_test
   KIND SEASTAR)
-add_scylla_test(service_level_controller_test
-  KIND SEASTAR)
 add_scylla_test(small_vector_test
   KIND SEASTAR)
 add_scylla_test(sorting_test
@@ -315,10 +302,10 @@ add_scylla_test(combined_tests
   SOURCES
     combined_tests.cc
     aggregate_fcts_test.cc
-    audit_test.cc
-    auth_cache_test.cc
-    auth_test.cc
-    client_state_test.cc
+    ../auth/audit_test.cc
+    ../auth/auth_cache_test.cc
+    ../auth/auth_test.cc
+    ../auth/client_state_test.cc
     ../repair/batchlog_manager_test.cc
     table_helper_test.cc
     table_streaming_reader_test.cc
@@ -330,7 +317,7 @@ add_scylla_test(combined_tests
     commitlog_cleanup_test.cc
     commitlog_raft_replay_test.cc
     commitlog_test.cc
-    cql_auth_query_test.cc
+    ../auth/cql_auth_query_test.cc
     cql_functions_test.cc
     cql_query_group_test.cc
     cql_query_large_test.cc
@@ -374,7 +361,7 @@ add_scylla_test(combined_tests
     reader_concurrency_semaphore_test.cc
     ../repair/repair_test.cc
     replicator_test.cc
-    role_manager_test.cc
+    ../auth/role_manager_test.cc
     restrictions_test.cc
     row_cache_test.cc
     ../schema/schema_change_test.cc
