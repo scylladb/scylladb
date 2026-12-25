@@ -375,9 +375,6 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
         auto last_token = tablets.get_last_token(tid);
         auto ck = clustering_key::from_single_value(*s, data_value(dht::token::to_int64(last_token)).serialize_nonnull());
         m.set_clustered_cell(ck, "replicas", make_list_value(replica_set_type, replicas_to_data_value(tablet.replicas)), ts);
-        if (features.tablet_migration_virtual_task && tablet.migration_task_info) {
-            m.set_clustered_cell(ck, "migration_task_info", tablet_task_info_to_data_value(*tablet.migration_task_info), ts);
-        }
         if (features.tablet_repair_scheduler) {
             if (tablet.repair_task_info) {
                 m.set_clustered_cell(ck, "repair_task_info", tablet_task_info_to_data_value(*tablet.repair_task_info), ts);
@@ -406,6 +403,9 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
             }
             if (features.tablet_transition_cancel && tr_info->cancelled) {
                 m.set_clustered_cell(ck, "cancel", data_value(true), ts);
+            }
+            if (features.tablet_migration_virtual_task && tr_info->migration_task_info) {
+                m.set_clustered_cell(ck, "migration_task_info", tablet_task_info_to_data_value(*tr_info->migration_task_info), ts);
             }
         }
 
@@ -492,6 +492,10 @@ tablet_mutation_builder::del_transition(dht::token last_token, const gms::featur
     if (features.tablet_transition_cancel) {
         auto cancel_col = _s->get_column_definition("cancel");
         _m.set_clustered_cell(ck, *cancel_col, atomic_cell::make_dead(_ts, gc_clock::now()));
+    }
+    if (features.tablet_migration_virtual_task) {
+        auto migration_task_info_col = _s->get_column_definition("migration_task_info");
+        _m.set_clustered_cell(ck, *migration_task_info_col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
     return *this;
 }
@@ -617,15 +621,6 @@ tablet_mutation_builder&
 tablet_mutation_builder::set_migration_task_info(dht::token last_token, locator::tablet_task_info migration_task_info, const gms::feature_service& features) {
     if (features.tablet_migration_virtual_task) {
         _m.set_clustered_cell(get_ck(last_token), "migration_task_info", tablet_task_info_to_data_value(migration_task_info), _ts);
-    }
-    return *this;
-}
-
-tablet_mutation_builder&
-tablet_mutation_builder::del_migration_task_info(dht::token last_token, const gms::feature_service& features) {
-    if (features.tablet_migration_virtual_task) {
-        auto col = _s->get_column_definition("migration_task_info");
-        _m.set_clustered_cell(get_ck(last_token), *col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
     return *this;
 }
@@ -920,11 +915,6 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
         snapshot_name = row.get_as<sstring>("snapshot_name");
     }
 
-    locator::tablet_task_info migration_task_info;
-    if (row.has("migration_task_info")) {
-        migration_task_info = deserialize_tablet_task_info(row.get_view("migration_task_info"));
-    }
-
     if (row.has("stage")) {
         auto stage = tablet_transition_stage_from_string(row.get_as<sstring>("stage"));
         auto transition = tablet_transition_kind_from_string(row.get_as<sstring>("transition"));
@@ -943,9 +933,16 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
             session_id = service::session_id(row.get_as<utils::UUID>("session"));
         }
         bool cancelled = row.has("cancel") && row.get_as<bool>("cancel");
+        utils::indirect_optional<locator::tablet_task_info> migration_task_info;
+        if (row.has("migration_task_info")) {
+            auto task_info = deserialize_tablet_task_info(row.get_view("migration_task_info"));
+            if (task_info.is_valid()) {
+                migration_task_info = utils::indirect_optional(std::move(task_info));
+            }
+        }
         map.set_tablet_transition_info(tid, tablet_transition_info{stage, transition,
                 std::move(new_tablet_replicas), pending_replica, session_id, std::move(snapshot_name),
-                cancelled});
+                cancelled, std::move(migration_task_info)});
     }
 
     tablet_logger.debug("Set sstables_repaired_at={} table={} tablet={}", sstables_repaired_at, table, tid);
@@ -953,7 +950,6 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
     auto last_token = dht::token::from_int64(row.get_as<int64_t>("last_token"));
     auto info = tablet_info{std::move(tablet_replicas), repair_time,
             repair_task_info.is_valid() ? std::make_unique<locator::tablet_task_info>(std::move(repair_task_info)) : nullptr,
-            migration_task_info.is_valid() ? std::make_unique<locator::tablet_task_info>(std::move(migration_task_info)) : nullptr,
             sstables_repaired_at};
     info.pending_repair_request = std::move(pending_repair_request);
     if (is_updating) {

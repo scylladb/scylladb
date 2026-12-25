@@ -45,6 +45,7 @@
 #include "replica/tablet_mutation_builder.hh"
 #include "locator/tablets.hh"
 #include "cql3/query_options.hh"
+#include "cql3/untyped_result_set.hh"
 #include "service/tablet_allocator.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/tablet_sharder.hh"
@@ -401,7 +402,6 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence) {
                     },
                     db_clock::now(),
                     std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_auto_repair_request({}, {"dc1", "dc2"})),
-                    std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_intranode_migration_request()),
                     0
                 });
                 tm.set_tablet_map(table1, std::move(tmap));
@@ -419,7 +419,6 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence) {
                     },
                     {},
                     {},
-                    std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_migration_request()),
                     0
                 });
                 tb = *tmap.next_tablet(tb);
@@ -435,7 +434,6 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence) {
                     },
                     {},
                     {},
-                    std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_migration_request()),
                     0
                 });
                 tb = *tmap.next_tablet(tb);
@@ -461,7 +459,11 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence) {
                         tablet_replica {h3, 3},
                         tablet_replica {h1, 7},
                     },
-                    tablet_replica {h1, 7}
+                    tablet_replica {h1, 7},
+                    {},
+                    {},
+                    false,
+                    utils::indirect_optional(locator::tablet_task_info::make_migration_request())
                 });
 
                 tb = *tmap.next_tablet(tb);
@@ -473,7 +475,10 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence) {
                         tablet_replica {h2, 2},
                     },
                     tablet_replica {h1, 4},
-                    session_id(utils::UUID_gen::get_time_UUID())
+                    session_id(utils::UUID_gen::get_time_UUID()),
+                    {},
+                    false,
+                    utils::indirect_optional(locator::tablet_task_info::make_migration_request())
                 });
                 return make_ready_future();
             }).get();
@@ -951,7 +956,6 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence_with_colocated_tables) {
                     },
                     db_clock::now(),
                     std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_auto_repair_request({}, {"dc1", "dc2"})),
-                    std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_intranode_migration_request()),
                     0
                 });
                 tm.set_tablet_map(table1, std::move(tmap));
@@ -1220,11 +1224,17 @@ SEASTAR_TEST_CASE(test_tablet_metadata_update) {
                 );
                 builder.set_stage(token, tablet_transition_stage::streaming);
                 builder.set_transition(token, tablet_transition_kind::rebuild);
+                builder.set_migration_task_info(token, tablet_task_info::make_migration_request(), db.features());
 
                 muts.emplace_back(builder.build());
             }
 
             verify_tablet_metadata_update(e, tm, std::move(muts));
+
+            BOOST_REQUIRE_EQUAL(tm.get_tablet_map(table2).transitions().size(), tm.get_tablet_map(table2).tablet_count());
+            for (auto&& [tid, trinfo] : tm.get_tablet_map(table2).transitions()) {
+                BOOST_REQUIRE(trinfo.migration_task_info);
+            }
         }
 
         // Remove transitions from tablets of table2
@@ -1250,6 +1260,14 @@ SEASTAR_TEST_CASE(test_tablet_metadata_update) {
             }
 
             verify_tablet_metadata_update(e, tm, std::move(muts));
+
+            BOOST_REQUIRE(tm.get_tablet_map(table2).transitions().empty());
+            auto rows = e.local_qp().execute_internal("select migration_task_info from system.tablets where table_id = ?",
+                    db::consistency_level::ONE, {data_value(table2.uuid())}, cql3::query_processor::cache_internal::no).get();
+            BOOST_REQUIRE(!rows->empty());
+            for (const auto& row : *rows) {
+                BOOST_REQUIRE(!row.has("migration_task_info"));
+            }
         }
 
         // Drop table2
@@ -11026,8 +11044,8 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_does_not_advance_tombstone_gc) {
     const auto t_new = db_clock::now() - std::chrono::hours(1);
 
     auto merged_repair_time = [&] (db_clock::time_point left, db_clock::time_point right) {
-        auto merged = merge_tablet_info(tablet_info(replicas, left, nullptr, nullptr, 0),
-                                        tablet_info(replicas, right, nullptr, nullptr, 0));
+        auto merged = merge_tablet_info(tablet_info(replicas, left, nullptr, 0),
+                                        tablet_info(replicas, right, nullptr, 0));
         BOOST_REQUIRE(merged);
         return merged->repair_time;
     };

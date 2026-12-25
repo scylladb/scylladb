@@ -3314,8 +3314,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     if (do_barrier()) {
                         _tablets.erase(gid);
                         get_mutation_builder()
-                                .del_transition(last_token, _feature_service)
-                                .del_migration_task_info(last_token, _feature_service);
+                                .del_transition(last_token, _feature_service);
                         auto leaving_replica = get_leaving_replica(tmap.get_tablet_info(gid.tablet), trinfo);
                         if (leaving_replica) {
                             _vb_coordinator->rollback_aborted_tasks(updates, guard, gid.table, *leaving_replica, last_token);
@@ -3333,8 +3332,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         _tablets.erase(gid);
                         get_mutation_builder()
                                 .del_transition(last_token, _feature_service)
-                                .set_replicas(last_token, trinfo.next)
-                                .del_migration_task_info(last_token, _feature_service);
+                                .set_replicas(last_token, trinfo.next);
                         _vb_coordinator->generate_tablet_migration_updates(updates, guard, tmap, gid, trinfo);
                     }
                 }

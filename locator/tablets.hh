@@ -19,6 +19,7 @@
 #include "schema/schema_fwd.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/hash.hh"
+#include "utils/indirect_optional.hh"
 #include "utils/UUID.hh"
 #include "raft/raft_fwd.hh"
 
@@ -195,7 +196,6 @@ struct tablet_info {
     tablet_replica_set replicas;
     db_clock::time_point repair_time;
     std::unique_ptr<tablet_task_info> repair_task_info;
-    std::unique_ptr<tablet_task_info> migration_task_info;
     int64_t sstables_repaired_at;
     // A user repair request waiting to be scheduled. The repair request API
     // stores it here whatever the tablet is doing, and the topology
@@ -204,7 +204,7 @@ struct tablet_info {
     std::unique_ptr<tablet_task_info> pending_repair_request;
 
     tablet_info() = default;
-    tablet_info(tablet_replica_set, db_clock::time_point, std::unique_ptr<tablet_task_info> repair_task_info, std::unique_ptr<tablet_task_info> migration_task_info, int64_t sstables_repaired_at);
+    tablet_info(tablet_replica_set, db_clock::time_point, std::unique_ptr<tablet_task_info> repair_task_info, int64_t sstables_repaired_at);
     tablet_info(tablet_replica_set);
 
     tablet_info(const tablet_info&);
@@ -337,6 +337,8 @@ struct tablet_transition_info {
     sstring snapshot_name;
     // Set by tablet_mutation_builder::cancel_transition(); the coordinator rolls the transition back.
     bool cancelled = false;
+    // The task the transition runs as; set when the load balancer or a move request starts it.
+    utils::indirect_optional<tablet_task_info> migration_task_info;
     write_replica_set_selector writes;
     read_replica_set_selector reads;
 
@@ -346,7 +348,8 @@ struct tablet_transition_info {
                            std::optional<tablet_replica> pending_replica,
                            service::session_id session_id = {},
                            sstring snapshot_name = {},
-                           bool cancelled = false);
+                           bool cancelled = false,
+                           utils::indirect_optional<tablet_task_info> migration_task_info = {});
 
     bool operator==(const tablet_transition_info&) const = default;
 };
