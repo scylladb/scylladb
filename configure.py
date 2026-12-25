@@ -542,6 +542,15 @@ ldap_tests = set([
     'test/ldap/saslauthd_authenticator_test'
 ])
 
+# Tests with a main() of their own, instead of Boost.Test's.
+unit_tests = set([
+    'test/unit/lsa_async_eviction_test',
+    'test/unit/lsa_sync_eviction_test',
+    'test/unit/row_cache_alloc_stress_test',
+    'test/unit/row_cache_stress_test',
+    'test/unit/cross_shard_barrier_test',
+])
+
 scylla_tests = set([
     'test/boost/combined_tests',
     'test/boost/UUID_test',
@@ -729,14 +738,9 @@ scylla_tests = set([
     'test/perf/perf_row_cache_reads',
     'test/perf/logalloc',
     'test/perf/perf_s3_client',
-    'test/unit/lsa_async_eviction_test',
-    'test/unit/lsa_sync_eviction_test',
-    'test/unit/row_cache_alloc_stress_test',
-    'test/unit/row_cache_stress_test',
-    'test/unit/cross_shard_barrier_test',
     'test/boost/address_map_test',
     'test/boost/endpoint_state_merge_test',
-]) | ldap_tests
+]) | ldap_tests | unit_tests
 
 perf_tests = set([
     'test/perf/perf_mutation_readers',
@@ -1963,17 +1967,14 @@ deps['test/vector_search/load_balancer_test'] = ['test/vector_search/load_balanc
 deps['test/vector_search/client_test'] = ['test/vector_search/client_test.cc'] + scylla_tests_dependencies
 deps['test/vector_search/filter_test'] = ['test/vector_search/filter_test.cc'] + scylla_tests_dependencies
 
-boost_tests_prefixes = ["test/boost/", "test/vector_search/", "test/raft/", "test/manual/", "test/ldap/"]
-
 # We need to link these files to all Boost tests to make sure that
 # we can execute `--list_json_content` on them. That will produce
 # a similar result as calling `--list_content={HRF,DOT}`.
 # Unfortunately, to be able to do that, we're forced to link the
 # relevant code by hand.
-for key in deps.keys():
-    for prefix in boost_tests_prefixes:
-        if key.startswith(prefix):
-            deps[key] += ["test/lib/boost_tree_lister_injector.cc", "test/lib/boost_test_tree_lister.cc"]
+for t in tests - unit_tests:
+    if not t.startswith('test/perf/'):
+        deps[t] += ["test/lib/boost_tree_lister_injector.cc", "test/lib/boost_test_tree_lister.cc"]
 
 wasm_deps = {}
 
