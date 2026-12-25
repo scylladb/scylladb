@@ -21,6 +21,7 @@ from typing import Callable, Awaitable
 from dataclasses import dataclass
 from functools import partial
 from test import DEBUG_MODES
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.cluster.util import wait_for_cql_and_get_hosts, get_replication, new_test_keyspace, new_test_table, reconnect_driver, get_topology_coordinator
@@ -40,6 +41,8 @@ from test.pylib.repair import load_tablet_repair_task_infos, load_tablet_sstable
 from test.cluster.test_incremental_repair import get_incremental_repair_sst_read_bytes
 from test.cqlpy import nodetool
 import statistics
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

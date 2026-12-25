@@ -17,6 +17,7 @@ from uuid import UUID
 import pytest
 
 from test import TOP_SRC_DIR
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import get_topology_coordinator
 from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster import ReplaceConfig
@@ -31,6 +32,8 @@ if SCRIPTS_DIR not in sys.path:
 
 from tablets.snapshot import take_snapshot
 from tablets import topology
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

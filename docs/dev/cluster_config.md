@@ -703,7 +703,7 @@ The shared test areas are listed in [Tests](#tests) above. Category-specific are
 
 Cluster tests: an override is reported by `system.config` on every node with source `cluster_config` while a node-local `UPDATE system.config` is refused, removing it returns each node to its own yaml value and source, a restarted node re-applies the override, and a node that joins after the override was set applies it.
 
-The first migrated option, `tablets_per_shard_goal`, is covered in `test/boost/cluster_config_manager_test.cc` and `test/core/test_cluster_config.py`. `object_storage_endpoints` is covered in the same boost file and in `test/cluster/object_store/test_cluster_config_endpoints.py`. The node-oriented chain itself is covered by the test-only node-oriented option in the same boost file.
+The first migrated option, `tablets_per_shard_goal`, is covered in `test/boost/cluster_config_manager_test.cc` and `test/core/test_cluster_config.py`. `object_storage_endpoints` is covered in the same boost file and in `test/backup/test_cluster_config_endpoints.py`. The node-oriented chain itself is covered by the test-only node-oriented option in the same boost file.
 
 ### Extending the Feature: Migrating a `db::config` Option
 

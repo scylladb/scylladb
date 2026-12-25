@@ -34,7 +34,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected
 from test.tasks.task_manager_client import TaskManagerClient
-from test.cluster.object_store.test_backup import topo, create_cluster, take_snapshot, do_backup, \
+from test.backup.test_backup import topo, create_cluster, take_snapshot, do_backup, \
     do_restore_server, run_cluster_backup
 
 logger = logging.getLogger(__name__)
@@ -5194,7 +5194,7 @@ async def test_backup_restore_after_migration(manager: ScyllaClusterManager, obj
     The table is restored in place, so that the restore target is the migrated
     table itself; restoring into a natively-created tablets table is already
     covered by test_restore_tablets and test_restore_with_streaming_scopes in
-    test/cluster/object_store/test_backup.py.
+    test/backup/test_backup.py.
 
     Each restore is checked for contents and replica placement.
     """
@@ -5283,7 +5283,7 @@ async def test_restore_pre_migration_backup_after_migration(manager: ScyllaClust
     The backup is restored into the migrated table itself; restoring a
     vnodes-based backup into a natively-created tablets table is already covered
     by test_restore_into_renamed_target[vnodes_to_tablets] in
-    test/cluster/object_store/test_backup.py.
+    test/backup/test_backup.py.
     """
     servers = await create_backup_cluster(manager, object_storage)
     cql = manager.get_cql()

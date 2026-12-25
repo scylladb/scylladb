@@ -313,9 +313,9 @@ cgroup directory the container cannot see.
 
 ### Cluster tests
 
-`test/cluster/test_tablet_snapshot.py` verifies the topology sources against a real cluster, in
+`test/backup/test_tablet_snapshot.py` verifies the topology sources against a real cluster, in
 particular snapshot collection.
 
 ``` bash
-tools/toolchain/dbuild ./test.py --mode dev test/cluster/test_tablet_snapshot.py --no-gather-metrics
+tools/toolchain/dbuild ./test.py --mode dev test/backup/test_tablet_snapshot.py --no-gather-metrics
 ```

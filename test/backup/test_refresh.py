@@ -20,12 +20,15 @@ from collections import defaultdict
 
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.object_storage import format_tuples
-from test.cluster.object_store.test_backup import topo, take_snapshot, do_test_streaming_scopes
+from test.backup.test_backup import topo, take_snapshot, do_test_streaming_scopes
 from test.cluster.util import new_test_keyspace
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import unique_name, wait_for, wait_for_view
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

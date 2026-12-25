@@ -253,17 +253,12 @@ storage:
 
 # Snapshots, backup and restore, and the object storage they use.
 backup:
+  - backup/*
   - boost/aws_*
   - boost/gcp_object_storage_test.cc
   - boost/object_storage_upload_test.cc
   - boost/s3_test.cc
   - boost/tablet_aware_restore_test.cc
-  - cluster/object_store/*
-  - cluster/test_refresh.py
-  - cluster/test_snapshot*
-  - cluster/test_tablet_snapshot.py
-  - cqlpy/test_refresh.py
-  - cqlpy/test_snapshot.py
   - manual/s3_*
 
 gossip:

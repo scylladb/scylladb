@@ -7,9 +7,12 @@ import logging
 import os
 import json
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
-from test.cluster.object_store.test_backup import do_test_snapshot_on_all_nodes
+from test.backup.test_backup import do_test_snapshot_on_all_nodes
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

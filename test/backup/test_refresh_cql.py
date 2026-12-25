@@ -17,11 +17,14 @@ from contextlib import nullcontext
 import pytest
 import requests
 
+from test.cqlpy.cluster_specs import CqlpyNode, use_cluster
 from test.pylib.skip_types import skip_env
 
 from test.cqlpy import nodetool
-from test.cqlpy.test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
+from test.backup.test_snapshot_cql import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
 from test.cqlpy.util import new_test_table, unique_name
+
+pytestmark = [use_cluster(CqlpyNode), pytest.mark.usefixtures("cql_test_connection"), pytest.mark.cql_api]
 
 # Test that loading sstables from the upload directory fails, with an error
 # message which explains why, when the directory isn't writable, when the

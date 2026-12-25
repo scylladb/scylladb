@@ -10,6 +10,7 @@ import json
 import time
 import uuid
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.s3mock_server import create_conf
 from botocore.exceptions import ClientError
 from cassandra.protocol import ConfigurationException, InvalidRequest
@@ -24,6 +25,8 @@ from test.core.test_config import wait_for_config
 from test.cluster.util import new_test_keyspace, wait_for_token_ring_and_group0_consistency
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.util import wait_for, unique_name
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -184,3 +184,15 @@ test/cqlpy/test_permissions.py,test/auth/test_permissions.py
 test/cqlpy/test_service_level_api.py,test/auth/test_service_level_api.py
 test/cqlpy/test_service_levels.py,test/auth/test_service_levels.py
 test/cqlpy/test_using_service_level.py,test/auth/test_using_service_level.py
+test/cluster/object_store/test_atomic_delete.py,test/backup/test_atomic_delete.py
+test/cluster/object_store/test_auto_snapshot_restore.py,test/backup/test_auto_snapshot_restore.py
+test/cluster/object_store/test_backup.py,test/backup/test_backup.py
+test/cluster/object_store/test_basic.py,test/backup/test_basic.py
+test/cluster/object_store/test_cluster_config_endpoints.py,test/backup/test_cluster_config_endpoints.py
+test/cluster/object_store/test_scaling.py,test/backup/test_scaling.py
+test/cluster/test_refresh.py,test/backup/test_refresh.py
+test/cluster/test_snapshot.py,test/backup/test_snapshot.py
+test/cluster/test_snapshot_with_tablets.py,test/backup/test_snapshot_with_tablets.py
+test/cluster/test_tablet_snapshot.py,test/backup/test_tablet_snapshot.py
+test/cqlpy/test_refresh.py,test/backup/test_refresh_cql.py
+test/cqlpy/test_snapshot.py,test/backup/test_snapshot_cql.py
