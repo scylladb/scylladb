@@ -16,7 +16,7 @@
 #include "utils/error_injection.hh"
 #include "locator/host_id.hh"
 #include "replica/database.hh"
-#include "replica/logstor/segment_manager.hh"
+#include "replica/logstor/record_stream.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
@@ -35,6 +35,7 @@
 #include <seastar/core/metrics.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/all.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <vector>
 #include <cfloat>
 #include <filesystem>
@@ -195,7 +196,7 @@ lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {
     return status;
 }
 
-using foreign_segment_sink = foreign_ptr<std::unique_ptr<replica::logstor::segment_stream_sink>>;
+using record_stream_sink_ptr = foreign_ptr<std::unique_ptr<replica::logstor::record_stream_sink>>;
 using foreign_os = foreign_ptr<std::unique_ptr<output_stream<char>>>;
 
 struct foreign_data_sink : public data_sink_impl {
@@ -233,47 +234,65 @@ struct foreign_data_sink : public data_sink_impl {
     }
 };
 
-class logstor_sink {
+// Passes the bytes of a record stream to its sink. close() does not close the sink, because the
+// stream closes its output also when the stream fails, and the finish function of the stream
+// closes or aborts the sink.
+class record_stream_data_sink final : public data_sink_impl {
+    replica::logstor::record_stream_sink& _sink;
+public:
+    explicit record_stream_data_sink(replica::logstor::record_stream_sink& sink) noexcept : _sink(sink) {}
+
+    future<> put(std::span<temporary_buffer<char>> data) override {
+        return _sink.put(data);
+    }
+
+    future<> close() override {
+        return make_ready_future<>();
+    }
+
+    size_t buffer_size() const noexcept override {
+        return file_stream_buffer_size;
+    }
+};
+
+// The sink of a record stream on the shard of its table, given the bytes from the shard that
+// receives the stream.
+class foreign_record_stream_sink {
     sharded<replica::database>& _db;
-    table_id _tid;
     shard_id _target_shard;
-    foreign_segment_sink _segment_sink;
+    record_stream_sink_ptr _sink;
 
 public:
-    logstor_sink(sharded<replica::database>& db, table_id tid, shard_id target_shard, foreign_segment_sink target_sink)
-        : _db(db), _tid(tid), _target_shard(target_shard), _segment_sink(std::move(target_sink)) {}
+    foreign_record_stream_sink(sharded<replica::database>& db, shard_id target_shard, record_stream_sink_ptr sink)
+        : _db(db), _target_shard(target_shard), _sink(std::move(sink)) {}
 
-    future<output_stream<char>> output(const file_open_options&, const file_output_stream_options&) {
-        auto foreign_out = co_await _db.invoke_on(_target_shard, [this] (replica::database& db) -> future<foreign_os> {
-            auto out = co_await _segment_sink->output();
-            co_return make_foreign(std::make_unique<output_stream<char>>(std::move(out)));
+    future<output_stream<char>> output() {
+        auto foreign_out = co_await _db.invoke_on(_target_shard, [this] (replica::database&) {
+            auto out = output_stream<char>(data_sink(std::make_unique<record_stream_data_sink>(*_sink)));
+            return make_foreign(std::make_unique<output_stream<char>>(std::move(out)));
         });
         auto ds = std::make_unique<foreign_data_sink>(_db, _target_shard, std::move(foreign_out));
-        auto out = output_stream<char>(data_sink(std::move(ds)), file_stream_buffer_size);
-        co_return std::move(out);
+        co_return output_stream<char>(data_sink(std::move(ds)), file_stream_buffer_size);
     }
 
     future<> close() {
-        return _db.invoke_on(_target_shard, [this] (replica::database& db) -> future<> {
-            return _segment_sink->close();
+        return _db.invoke_on(_target_shard, [this] (replica::database&) {
+            return _sink->close();
         });
     }
 
     future<> abort() {
-        return _db.invoke_on(_target_shard, [this] (replica::database& db) -> future<> {
-            return _segment_sink->abort();
+        return _db.invoke_on(_target_shard, [this] (replica::database&) {
+            return _sink->abort();
         });
     }
 };
 
-future<logstor_sink> make_logstor_sink(sharded<replica::database>& db, table_id tid, shard_id target_shard) {
-    auto sink = co_await db.invoke_on(target_shard, [tid] (replica::database& db) -> future<foreign_segment_sink> {
-        auto& table = db.find_column_family(tid);
-        auto table_stream_op = table.stream_in_progress();
-        auto segment_sink = co_await table.create_logstor_segment_sink(db);
-        co_return make_foreign(std::move(segment_sink));
+future<foreign_record_stream_sink> make_foreign_record_stream_sink(sharded<replica::database>& db, table_id tid, shard_id target_shard) {
+    auto sink = co_await db.invoke_on(target_shard, [tid] (replica::database& db) -> future<record_stream_sink_ptr> {
+        co_return make_foreign(co_await db.find_column_family(tid).make_logstor_record_sink());
     });
-    co_return logstor_sink(db, tid, target_shard, std::move(sink));
+    co_return foreign_record_stream_sink(db, target_shard, std::move(sink));
 }
 
 static void may_inject_error(const streaming::stream_blob_meta& meta, bool may_inject, const sstring& error) {
@@ -322,7 +341,7 @@ future<> stream_blob_handler(replica::database& db,
         // Reject any file_ops that is not support by this node
         if (meta.fops != streaming::file_ops::stream_sstables &&
             meta.fops != streaming::file_ops::load_sstables &&
-            meta.fops != streaming::file_ops::stream_logstor_segments) {
+            meta.fops != streaming::file_ops::stream_logstor_records) {
             auto msg = format("fstream[{}] Unsupported file_ops={} peer={} file={}",
                     meta.ops_id, int(meta.fops), from, meta.filename);
             blogger.warn("{}", msg);
@@ -548,14 +567,22 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
                 },
                 std::move(out)
             };
-        } else if (meta.fops == file_ops::stream_logstor_segments) {
-            blogger.debug("stream_logstor_segments[{}] Creating logstor segment stream sink on shard {}", meta.ops_id, meta.dst_shard_id);
-            auto& sharded_db = db.container();
-            auto target_shard = meta.dst_shard_id;
-            auto table_id = meta.table;
-
-            auto sink = co_await make_logstor_sink(sharded_db, table_id, target_shard);
-            auto out = co_await sink.output(foptions, stream_options);
+        } else if (meta.fops == file_ops::stream_logstor_records) {
+            blogger.debug("stream_logstor_records[{}] Creating logstor record stream sink on shard {}", meta.ops_id, meta.dst_shard_id);
+            auto sink = co_await make_foreign_record_stream_sink(db.container(), meta.table, meta.dst_shard_id);
+            auto out_result = co_await coroutine::as_future(sink.output());
+            if (out_result.failed()) {
+                // The finish function aborts the sink of a failed stream, but this function makes
+                // the finish function only after output() succeeds, so the sink is aborted here to
+                // give its write buffers back to the pool.
+                // The error of output() goes to the caller, so an error of abort() is only logged.
+                auto abort_result = co_await coroutine::as_future(sink.abort());
+                if (abort_result.failed()) {
+                    blogger.warn("stream_logstor_records[{}] Failed to abort the logstor record stream sink on shard {}: {}",
+                            meta.ops_id, meta.dst_shard_id, abort_result.get_exception());
+                }
+            }
+            auto out = co_await std::move(out_result);
 
             co_return output_result{
                 [sink = std::move(sink)](store_result res) mutable -> future<> {
@@ -610,8 +637,8 @@ tablet_stream_files(netw::messaging_service& ms, std::list<stream_blob_info> sou
         co_return ops_total_size;
     }
 
-    blogger.debug("fstream[{}] Master started sending n={}, sources={}, targets={}",
-            ops_id, sources.size(), sources, targets);
+    blogger.debug("fstream[{}] Master started sending files_nr={} targets={}",
+            ops_id, sources.size(), targets);
 
     struct sink_and_source {
         locator::host_id node;
@@ -653,8 +680,8 @@ tablet_stream_files(netw::messaging_service& ms, std::list<stream_blob_info> sou
             meta.sstable_meta = info.sstable_meta;
             fstream.emplace(co_await info.source(stream_options));
         } catch (...) {
-            blogger.warn("fstream[{}] Master failed sources={} targets={} error={}",
-                ops_id, sources, targets, std::current_exception());
+            blogger.warn("fstream[{}] Master failed to open file={} targets={} error={}",
+                ops_id, filename, targets, std::current_exception());
             throw;
         }
 
@@ -828,12 +855,12 @@ tablet_stream_files(netw::messaging_service& ms, std::list<stream_blob_info> sou
     }
     co_await utils::get_local_injector().inject("tablet_stream_files_end_wait", utils::wait_for_message(std::chrono::minutes(5)));
     if (error) {
-        blogger.warn("fstream[{}] Master failed sending files_nr={} files={} targets={} send_size={} bw={} error={}",
-                ops_id, sources.size(), sources, targets, ops_total_size, get_bw(ops_total_size, ops_start_time), error);
+        blogger.warn("fstream[{}] Master failed sending files_nr={} targets={} send_size={} bw={} error={}",
+                ops_id, sources.size(), targets, ops_total_size, get_bw(ops_total_size, ops_start_time), error);
         std::rethrow_exception(sender_error ? sender_error : error);
     } else {
-        blogger.debug("fstream[{}] Master finished sending files_nr={} files={} targets={} send_size={} bw={}",
-                ops_id, sources.size(), sources, targets, ops_total_size, get_bw(ops_total_size, ops_start_time));
+        blogger.debug("fstream[{}] Master finished sending files_nr={} targets={} send_size={} bw={}",
+                ops_id, sources.size(), targets, ops_total_size, get_bw(ops_total_size, ops_start_time));
     }
     co_return ops_total_size;
 }
@@ -850,19 +877,21 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
     bool is_logstor_table = table.uses_logstor();
 
     if (is_logstor_table) {
-        auto segments = co_await table.take_logstor_snapshot(req.range);
+        auto sources = co_await table.make_logstor_record_sources(req.range);
         // Tests hold this across topology operations; an expired wait aborts the node.
         co_await utils::get_local_injector().inject("wait_before_tablet_stream_files_after_snapshot", utils::wait_for_message(std::chrono::minutes(5)));
-        for (auto& seg : segments) {
+        for (size_t i = 0; i < sources.size(); ++i) {
             auto& info = files.emplace_back();
-            info.filename = format("logstor_segment_{}", seg.segment_id); // used only for logging
-            info.fops = file_ops::stream_logstor_segments;
-            info.source = [seg = std::move(seg)](const file_input_stream_options& options) {
-                return seg.source(options);
+            info.filename = fmt::format("logstor_records_{}", i); // used only for logging
+            info.fops = file_ops::stream_logstor_records;
+            // The blob owns the source, and so the references to the segments of its group, until
+            // it is sent.
+            info.source = [source = std::move(sources[i])] (const file_input_stream_options&) mutable {
+                return make_ready_future<input_stream<char>>(input_stream<char>(data_source(std::move(source))));
             };
         }
-        blogger.debug("stream_logstor_segments[{}] Started sending segment_nr={} range={}",
-                req.ops_id, segments.size(), req.range);
+        blogger.debug("stream_logstor_records[{}] Started sending group_nr={} range={}",
+                req.ops_id, sources.size(), req.range);
     } else {
         auto sstables = co_await table.take_storage_snapshot(req.range);
         co_await utils::get_local_injector().inject("wait_before_tablet_stream_files_after_snapshot", utils::wait_for_message(std::chrono::minutes(5)));
@@ -951,8 +980,8 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
         // Release the table - we don't need to access it anymore and the files are held by the snapshot.
         table_stream_op = {};
 
-        blogger.debug("stream_sstables[{}] Started sending sstable_nr={} files_nr={} files={} range={}",
-                req.ops_id, sstable_nr, files.size(), files, req.range);
+        blogger.debug("stream_sstables[{}] Started sending sstable_nr={} files_nr={} range={}",
+                req.ops_id, sstable_nr, files.size(), req.range);
     }
     if (files.empty()) {
         if (sstable_nr > 0) {
@@ -967,7 +996,7 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
     resp.stream_bytes = stream_bytes;
     auto duration = std::chrono::steady_clock::now() - ops_start_time;
     blogger.info("stream_{}[{}] Finished sending files_nr={} range={} stream_bytes={} stream_time={} stream_bw={}",
-            is_logstor_table ? "logstor_segments" : "sstables",
+            is_logstor_table ? "logstor_records" : "sstables",
             req.ops_id, files_nr, req.range, stream_bytes, duration, get_bw(stream_bytes, ops_start_time));
 
     co_return resp;

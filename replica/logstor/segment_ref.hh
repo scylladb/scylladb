@@ -92,4 +92,31 @@ public:
     void cancel() noexcept { _ref = segment_ref(); }
 };
 
+// One use of a segment: the segment, and the segment_seq that the segment got when it was taken
+// for that use. Unlike a segment_ref, it does not hold the segment.
+class segment_use {
+    // The segment_seq of the latest use of the segment, which the segment manager keeps in the
+    // descriptor of the segment.
+    const segment_sequence* _latest_seq;
+    log_segment_id _id;
+    segment_sequence _seq;
+public:
+    // The caller must keep `latest_seq` alive while the use exists.
+    segment_use(const segment_sequence& latest_seq, log_segment_id id, segment_sequence seq) noexcept
+        : _latest_seq(&latest_seq), _id(id), _seq(seq)
+    {}
+
+    log_segment_id id() const noexcept { return _id; }
+
+    // Returns false after the segment was taken for a new use.
+    bool current() const noexcept { return *_latest_seq == _seq; }
+};
+
+// A segment in the list of a record stream source: the reference that keeps the segment until the
+// source reads it, and the use that the source compares after the reference goes.
+struct listed_segment {
+    segment_ref ref;
+    segment_use use;
+};
+
 }

@@ -228,6 +228,13 @@ bytes_view chunk_builder::do_seal(segment_sequence segment_seq, std::optional<ta
     return bytes_view(reinterpret_cast<const int8_t*>(_buffer.get()), _finished_body->chunk_size);
 }
 
+size_t chunk_builder::unpadded_size() const {
+    if (!_finished_body) {
+        on_internal_error(logstor_logger, "Cannot get the unpadded size of a chunk that is not finished");
+    }
+    return chunk_header_size() + _finished_body->records_size + _finished_body->schema_table_size;
+}
+
 bool chunk_builder::fits_frame(size_t frame_size, size_t schema_table_growth) const noexcept {
     // A finished chunk takes no more frames, also when the padding of finish() leaves room in the
     // buffer. The frame is followed by the padding to record_alignment, and the last frame is

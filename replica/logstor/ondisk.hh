@@ -268,6 +268,14 @@ constexpr size_t chunk_header_size(segment_kind kind) {
 static_assert(chunk_header_size(segment_kind::mixed) % record_alignment == 0, "Chunk header size must be aligned by record_alignment");
 static_assert(chunk_header_size(segment_kind::full) % record_alignment == 0, "Chunk header size must be aligned by record_alignment");
 
+// Returns the size of the chunk header, the record frames and the schema table of the chunk whose
+// header holds `common`, without the padding to block_alignment that follows the schema table on
+// disk.
+// The caller must check `common` with validate_chunk_header_fields() first.
+constexpr size_t unpadded_chunk_size(const chunk_header_common& common) {
+    return chunk_header_size(common.kind) + common.records_size + common.schema_table_size;
+}
+
 // segment_info describes a segment, and the header of each chunk in the segment holds it. Every
 // chunk of one use of a segment has the same segment_info.
 struct segment_info {
