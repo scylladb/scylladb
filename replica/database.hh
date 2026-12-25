@@ -682,6 +682,7 @@ public:
     // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
     future<> integrate_streamed_sstables(dht::token_range tr);
 
+    static sstables::shared_sstable current_generation_of(const sstable_list& all, const sstables::shared_sstable& sst);
     future<> move_sstables_from_staging(std::vector<sstables::shared_sstable>);
     sstables::shared_sstable make_sstable();
     void set_truncation_time(db_clock::time_point truncated_at) noexcept {

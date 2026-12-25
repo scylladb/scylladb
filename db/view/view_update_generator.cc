@@ -139,6 +139,7 @@ future<> view_update_generator::start() {
             if (_sstables_with_tables.empty()) {
                 _pending_sstables.wait().get();
             }
+            release_unneeded_sstables();
 
             // To ensure we don't race with updates, move the entire content
             // into a local variable.
@@ -151,11 +152,15 @@ future<> view_update_generator::start() {
                 auto& [t, sstables] = *table_it;
                 schema_ptr s = t->schema();
 
-                const auto num_sstables = sstables.size();
                 auto start_time = db_clock::now();
                 uint64_t input_size = 0;
 
                 try {
+                    // The table may have been truncated or dropped while the round processed other tables.
+                    release_unneeded_sstables(*t, sstables);
+                    if (sstables.empty()) {
+                        continue;
+                    }
                     auto result = generate_updates_from_staging_sstables(t, sstables);
                     if (result.first == stop_iteration::yes) {
                         break;
@@ -174,6 +179,7 @@ future<> view_update_generator::start() {
                     continue;
                 }
 
+                const auto num_sstables = sstables.size();
                 try {
                     inject_failure("view_update_generator_collect_consumed_sstables");
                     _progress_tracker->on_sstables_deregistration(sstables);
@@ -211,6 +217,45 @@ future<> view_update_generator::start() {
         }
     });
     return make_ready_future<>();
+}
+
+// Lets go of the queued sstables whose view updates nobody needs. They would keep using disk space,
+// and a dropped table would hold up all topology changes, by pinning its token metadata version.
+void view_update_generator::release_unneeded_sstables(replica::table& t, std::vector<sstables::shared_sstable>& sstables) {
+    lw_shared_ptr<const sstable_list> current;
+    // Unlike std::erase_if(), this leaves no moved-from sstables in the queue if the predicate throws.
+    auto unneeded = std::ranges::partition(sstables, [&](const sstables::shared_sstable& sst) {
+        if (t.is_dropped()) {
+            return false;
+        }
+        // An sstable which left the table because it was rewritten still needs its updates. One which
+        // left it with its tablet doesn't: this shard generates no updates for that tablet anymore.
+        const bool needed_if_gone = sst->max_data_age() > t.get_truncation_time() &&
+                                    (!t.uses_tablets() || should_generate_view_updates_on_this_shard(
+                                                                  t.schema(), t.get_effective_replication_map(), sst->get_first_decorated_key().token()));
+        if (needed_if_gone) {
+            return true;
+        }
+        if (!current) {
+            current = t.get_sstables();
+        }
+        return bool(replica::table::current_generation_of(*current, sst));
+    });
+    _progress_tracker->on_sstables_deregistration(std::vector<sstables::shared_sstable>(unneeded.begin(), unneeded.end()));
+    _registration_sem.signal(unneeded.size());
+    sstables.erase(unneeded.begin(), unneeded.end());
+}
+
+void view_update_generator::release_unneeded_sstables() {
+    for (auto it = _sstables_with_tables.begin(); it != _sstables_with_tables.end();) {
+        try {
+            release_unneeded_sstables(*it->first, it->second);
+        } catch (...) {
+            vug_logger.warn("Failed to release staging sstables of {}.{} which don't need view updates: {:t}. Will retry...",
+                    it->first->schema()->ks_name(), it->first->schema()->cf_name(), std::current_exception());
+        }
+        it = it->second.empty() ? _sstables_with_tables.erase(it) : std::next(it);
+    }
 }
 
 // Must be called in a seastar thread.

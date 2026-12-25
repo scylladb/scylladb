@@ -6223,7 +6223,7 @@ table::make_mutation_reader_excluding_staging(schema_ptr s,
 // repair marking, tablet merge) if that one is, or nullptr if the data is gone from the table
 // (tablet cleanup, already moved out of staging, or rewritten more than once since the caller
 // took its reference).
-static sstables::shared_sstable current_generation_of(const sstable_list& all, const sstables::shared_sstable& sst) {
+sstables::shared_sstable table::current_generation_of(const sstable_list& all, const sstables::shared_sstable& sst) {
     if (all.contains(sst)) {
         return sst;
     }

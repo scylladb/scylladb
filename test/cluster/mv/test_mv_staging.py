@@ -338,3 +338,104 @@ async def test_staging_sstables_survive_drain(manager: ScyllaClusterManager, vie
             await wait_for(view_complete, time.time() + 30)
         except AssertionError:
             pytest.fail(f"{len(await missing_rows())} of {len(base_rows)} rows are missing from the view")
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_dropped_table_with_staging_sstables_does_not_block_topology_changes(manager: ScyllaClusterManager):
+    """
+    Verifies that a table which is dropped while its staging sstables are queued,
+    because processing them fails, does not hold up a tablet migration.
+    Reproduces SCYLLADB-7739.
+    """
+    servers = await manager.servers_add(2, cmdline=["--smp", "1"])
+    cql, _ = await manager.get_ready_cql(servers)
+    node, other = servers
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as ks_tablets, \
+               new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks_tablets}.moved (key int PRIMARY KEY)")
+        await pin_the_only_tablet(manager, ks_tablets, "moved", node)
+
+        await cql.run_async(f"CREATE TABLE {ks}.src (key int PRIMARY KEY, c int)")
+        await cql.run_async(f"CREATE TABLE {ks}.tab (key int PRIMARY KEY, c int)")
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab "
+                            "WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+        await wait_for_view(cql, "mv", len(servers))
+        insert = cql.prepare(f"INSERT INTO {ks}.src (key, c) VALUES (?, ?)")
+        await asyncio.gather(*[cql.run_async(insert, [i, i]) for i in range(100)])
+        await manager.api.keyspace_flush(node.ip_addr, ks, "src")
+        src_dir = await get_table_dir(manager, node, ks, "src")
+        tab_dir = await get_table_dir(manager, node, ks, "tab")
+        for f in os.scandir(src_dir):
+            if f.is_file():
+                shutil.copy(f.path, os.path.join(tab_dir, "upload"))
+
+        log = await manager.server_open_log(node.server_id)
+        await manager.api.enable_injection(node.ip_addr, "view_update_generator_consume_staging_sstable", one_shot=False)
+        await manager.api.load_new_sstables(node.ip_addr, ks, "tab")
+        await log.wait_for(f"Processing {ks} failed for table tab", timeout=60)
+
+        await cql.run_async(f"DROP MATERIALIZED VIEW {ks}.mv")
+        await cql.run_async(f"DROP TABLE {ks}.tab")
+        await asyncio.wait_for(pin_the_only_tablet(manager, ks_tablets, "moved", other), timeout=60)
+
+
+@pytest.mark.parametrize("during_round", [False, True])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_truncate_with_queued_staging_sstables(manager: ScyllaClusterManager, during_round: bool):
+    """
+    Verifies that rows of staging sstables which are truncated before they are
+    processed don't appear in the view, also when their table is truncated while
+    it waits for the generator to process another table in the same round.
+    Reproduces SCYLLADB-7750.
+    """
+    node = await manager.server_add(cmdline=["--smp", "1"])
+    cql, _ = await manager.get_ready_cql([node])
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'enabled': false}") as ks:
+        tables = ["tab1", "tab2"]
+        for table in ["src"] + tables:
+            await cql.run_async(f"CREATE TABLE {ks}.{table} (key int PRIMARY KEY, c int)")
+        insert = cql.prepare(f"INSERT INTO {ks}.src (key, c) VALUES (?, ?)")
+        await asyncio.gather(*[cql.run_async(insert, [i, i]) for i in range(100)])
+        await manager.api.keyspace_flush(node.ip_addr, ks, "src")
+        src_dir = await get_table_dir(manager, node, ks, "src")
+
+        # Sstables which fail to be processed stay in the queue.
+        fail_processing = "view_update_generator_consume_staging_sstable"
+        log = await manager.server_open_log(node.server_id)
+        await manager.api.enable_injection(node.ip_addr, fail_processing, one_shot=False)
+        for table in tables:
+            await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.{table}_mv AS SELECT * FROM {ks}.{table} "
+                                "WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+            await wait_for_view(cql, f"{table}_mv", 1)
+            tab_dir = await get_table_dir(manager, node, ks, table)
+            for f in os.scandir(src_dir):
+                if f.is_file():
+                    shutil.copy(f.path, os.path.join(tab_dir, "upload"))
+            await manager.api.load_new_sstables(node.ip_addr, ks, table)
+        for table in tables:
+            await log.wait_for(f"Processing {ks} failed for table {table}", timeout=60)
+
+        pause = "view_update_generator_pause_before_processing"
+        if during_round:
+            # Pauses the first table of the round, while the other one waits.
+            await manager.api.enable_injection(node.ip_addr, pause, one_shot=True)
+            await manager.api.wait_for_injection_enter(node.ip_addr, pause)
+        for table in tables:
+            await cql.run_async(f"TRUNCATE {ks}.{table}")
+        await manager.api.disable_injection(node.ip_addr, fail_processing)
+        if during_round:
+            await manager.api.message_injection(node.ip_addr, pause)
+
+        async def queue_empty():
+            metrics = await manager.metrics.query(node.ip_addr)
+            return metrics.get("scylla_view_update_generator_sstables_pending_work") == 0 or None
+        await wait_for(queue_empty, time.time() + 60)
+        for table in tables:
+            assert not list(await cql.run_async(f"SELECT key FROM {ks}.{table}"))
+        views_with_rows = [table for table in tables if list(await cql.run_async(f"SELECT key FROM {ks}.{table}_mv"))]
+        # The truncate comes too late for the paused table, whichever it is.
+        assert len(views_with_rows) <= (1 if during_round else 0), f"The views of {views_with_rows} have truncated rows"
