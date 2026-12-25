@@ -146,6 +146,7 @@ private:
     shared_ptr<system_key> _system_key;
     shared_ptr<key_provider> _local_provider;
     std::unordered_map<key_id, std::pair<UUID, key_ptr>, key_id_hash> _keys;
+    semaphore _create_sem{1};
 
     bool _initialized = false;
     bool _use_cache = true;
@@ -321,13 +322,17 @@ future<std::tuple<UUID, key_ptr>> replicated_key_provider::get_key(const key_inf
 
     // otoh, if we don't need a specific key, we can just create a new one (writing a sstable)
     if (res->empty()) {
+        // Wait for a request which is already creating the key, instead of creating another one.
+        auto units = co_await get_units(_create_sem, 1);
+        if (auto i = _keys.find(id); i != _keys.end()) {
+            co_return std::tuple(i->second.first, i->second.second);
+        }
+
         uuid = utils::UUID_gen::get_time_UUID();
 
         log.debug("No key found. Generating {}", uuid);
 
         auto k = make_shared<symmetric_key>(id.info);
-        store_key(id, uuid, k);
-
         auto b = co_await _system_key->encrypt(k->key());
         auto ks = base64_encode(b);
         log.trace("Inserting generated key {}", uuid);
@@ -337,6 +342,8 @@ future<std::tuple<UUID, key_ptr>> replicated_key_provider::get_key(const key_inf
         log.trace("Flushing key table");
         co_await force_blocking_flush();
 
+        // Nothing may be encrypted with a key that could be lost.
+        store_key(id, uuid, k);
         co_return std::tuple(uuid, k);
     }
 
@@ -347,6 +354,10 @@ future<std::tuple<UUID, key_ptr>> replicated_key_provider::get_key(const key_inf
     auto kb = base64_decode(ks);
     auto b = co_await _system_key->decrypt(kb);
     auto k = make_shared<symmetric_key>(id.info, b);
+    if (!id.id) {
+        // The key will encrypt new data, and may still be only in the memtable.
+        co_await force_blocking_flush();
+    }
     store_key(id, uuid, k);
 
     co_return std::tuple(uuid, k);
