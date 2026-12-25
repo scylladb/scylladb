@@ -48,9 +48,9 @@ CUSTOM_ARGS = {
     "boost/cache_algorithm_test": ["-c1 -m256M"],
     "boost/commitlog_cleanup_test": ["-c1 -m2G"],
     "boost/bloom_filter_test": ["-c1"],
-    "boost/s3_test": ["-c2 -m2G --logger-log-level s3=trace --logger-log-level http=trace --logger-log-level default_http_retry_strategy=trace"],
-    "boost/gcp_object_storage_test": ["-c2 -m2G --logger-log-level gcp_storage=debug"],
-    "boost/batchlog_manager_test": ["-c2 -m2G --logger-log-level batchlog_manager=trace:debug_error_injection=trace:testlog=trace"],
+    "backup/s3_test": ["-c2 -m2G --logger-log-level s3=trace --logger-log-level http=trace --logger-log-level default_http_retry_strategy=trace"],
+    "backup/gcp_object_storage_test": ["-c2 -m2G --logger-log-level gcp_storage=debug"],
+    "repair/batchlog_manager_test": ["-c2 -m2G --logger-log-level batchlog_manager=trace:debug_error_injection=trace:testlog=trace"],
     # Purely CPU-bound, single-threaded, and it allocates nothing but its own buffers.
     "boost/stream_compressor_test": ["-c1 -m512M"],
     # Required for test_table_size_estimate_singlenode_many_shards.

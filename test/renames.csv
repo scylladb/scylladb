@@ -697,3 +697,14 @@ test/boost/token_metadata_test.cc,test/topology/token_metadata_test.cc
 test/boost/alternator_export_test.cc,test/alternator/alternator_export_test.cc
 test/boost/alternator_unit_test.cc,test/alternator/alternator_unit_test.cc
 test/boost/api_test.cc,test/rest_api/api_test.cc
+test/boost/aws_error_injection_test.cc,test/backup/aws_error_injection_test.cc
+test/boost/aws_errors_test.cc,test/backup/aws_errors_test.cc
+test/boost/batchlog_manager_test.cc,test/repair/batchlog_manager_test.cc
+test/boost/gcp_object_storage_test.cc,test/backup/gcp_object_storage_test.cc
+test/boost/hint_storage_test.cc,test/repair/hint_storage_test.cc
+test/boost/hint_test.cc,test/repair/hint_test.cc
+test/boost/hints_batchlog_flusher_test.cc,test/repair/hints_batchlog_flusher_test.cc
+test/boost/object_storage_upload_test.cc,test/backup/object_storage_upload_test.cc
+test/boost/repair_test.cc,test/repair/repair_test.cc
+test/boost/s3_test.cc,test/backup/s3_test.cc
+test/boost/tablet_aware_restore_test.cc,test/backup/tablet_aware_restore_test.cc

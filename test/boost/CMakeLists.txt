@@ -124,10 +124,6 @@ add_scylla_test(hash_test
   KIND SEASTAR)
 add_scylla_test(hashers_test
   KIND SEASTAR)
-add_scylla_test(hint_storage_test
-  KIND SEASTAR)
-add_scylla_test(hint_test
-  KIND SEASTAR)
 add_scylla_test(hwlb_test
   KIND BOOST
   LIBRARIES db)
@@ -229,17 +225,6 @@ add_scylla_test(rolling_max_tracker_test
 add_scylla_test(rust_test
   KIND BOOST
   LIBRARIES inc)
-add_scylla_test(s3_test
-  KIND SEASTAR
-  LIBRARIES scylla_encryption utils)
-add_scylla_test(gcp_object_storage_test
-  KIND SEASTAR
-  LIBRARIES scylla_encryption)
-add_scylla_test(aws_errors_test
-  KIND BOOST
-  LIBRARIES utils)
-add_scylla_test(aws_error_injection_test
-  KIND SEASTAR)
 add_scylla_test(schema_changes_test
   KIND SEASTAR)
 add_scylla_test(schema_loader_test
@@ -332,14 +317,10 @@ add_scylla_test(wasm_test
   KIND SEASTAR)
 add_scylla_test(wrapping_interval_test
   KIND BOOST)
-add_scylla_test(object_storage_upload_test
-  KIND SEASTAR)
 add_scylla_test(symmetric_key_test
   KIND SEASTAR
   LIBRARIES
     encryption)
-add_scylla_test(tablet_aware_restore_test
-  KIND SEASTAR)
 
 add_scylla_test(combined_tests
   KIND SEASTAR
@@ -350,7 +331,7 @@ add_scylla_test(combined_tests
     auth_cache_test.cc
     auth_test.cc
     client_state_test.cc
-    batchlog_manager_test.cc
+    ../repair/batchlog_manager_test.cc
     table_helper_test.cc
     table_streaming_reader_test.cc
     cache_algorithm_test.cc
@@ -379,7 +360,7 @@ add_scylla_test(combined_tests
     ../raft/group0_cmd_merge_test.cc
     ../raft/group0_test.cc
     ../raft/group0_voter_calculator_test.cc
-    hints_batchlog_flusher_test.cc
+    ../repair/hints_batchlog_flusher_test.cc
     ../index/index_with_paging_test.cc
     initial_cluster_config_test.cc
     json_cql_query_test.cc
@@ -403,7 +384,7 @@ add_scylla_test(combined_tests
     querier_cache_test.cc
     query_processor_test.cc
     reader_concurrency_semaphore_test.cc
-    repair_test.cc
+    ../repair/repair_test.cc
     replicator_test.cc
     role_manager_test.cc
     restrictions_test.cc
