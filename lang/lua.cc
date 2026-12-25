@@ -361,6 +361,9 @@ static int decimal_gc(lua_State *l) {
     // A script can set the decimal metatable on a table, so this may not be a decimal.
     if (auto* d = get_decimal(l, 1)) {
         std::destroy_at(d);
+        // Scripts can call this, or see the value after it was finalized. Don't let them use or destroy it again.
+        lua_pushnil(l);
+        lua_setmetatable(l, 1);
     }
     return 0;
 }

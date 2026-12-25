@@ -230,6 +230,38 @@ def test_lua_decimal_operand_error_handling(cql, test_keyspace, scylla_only, bod
         cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 4.5)")
         assert call_lua(cql, test_keyspace, table, "(d decimal) CALLED ON NULL INPUT RETURNS text", body) == [expected]
 
+# A script can finalize a decimal or a varint by calling __gc itself, or still
+# hold a value which the garbage collector finalized. Such a value can't be
+# used anymore, and isn't destroyed again.
+# Reproduces SCYLLADB-7393.
+@pytest.mark.parametrize('body,error', [
+    ('v.__gc(v) return v', 'unexpected value'),
+    ('getmetatable(v).__gc(v) return v', 'unexpected value'),
+    ('v.__gc(v) return v + 1', 'attempt to perform arithmetic on a userdata value'),
+    ('v.__gc(v) return w + v', 'unexpected value'),
+    ('v.__gc(v) return v.__gc', 'attempt to index a userdata value')])
+@pytest.mark.parametrize('typ', ['decimal', 'varint'])
+def test_lua_decimal_use_after_finalization(cql, test_keyspace, scylla_only, typ, body, error):
+    # The value is too large for big_decimal to hold it without an allocation
+    with new_test_table(cql, test_keyspace, f"p int PRIMARY KEY, v {typ}, w {typ}") as table:
+        cql.execute(f"INSERT INTO {table} (p, v, w) VALUES (1, {10**80}, {10**80 + 1})")
+        with pytest.raises(InvalidRequest, match=error):
+            call_lua(cql, test_keyspace, table, f"(v {typ}, w {typ}) CALLED ON NULL INPUT RETURNS {typ}", body, args="v, w")
+
+# Finalizing a value more than once must not free its memory again.
+# Reproduces SCYLLADB-7393.
+@pytest.mark.parametrize('body', [
+    'local gc = v.__gc gc(v) gc(v) return w',
+    'local gc = v.__gc local x = v + 1 gc(x) gc(x) local a = v + 7 local b = v + 9 return a - 6',
+    # The garbage collector finalizes t and x together, x first.
+    'local t = setmetatable({}, {__gc = function(t) ok = pcall(function() return t.x + 0 end) end})'
+    ' t.x = v + 1 t = nil collectgarbage() if ok == false then return w end'])
+def test_lua_decimal_finalize_twice(cql, test_keyspace, scylla_only, body):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v varint, w varint") as table:
+        cql.execute(f"INSERT INTO {table} (p, v, w) VALUES (1, {10**80}, {10**80 + 1})")
+        assert call_lua(cql, test_keyspace, table, "(v varint, w varint) CALLED ON NULL INPUT RETURNS varint",
+                        body, args="v, w") == [10**80 + 1]
+
 def test_lua_decimal_return(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val1 varint, val2 decimal") as table:
         cql.execute(f"INSERT INTO {table} (key, val1, val2) VALUES ('foo', 42, 42.2)")
