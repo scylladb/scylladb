@@ -36,6 +36,18 @@ public:
     using role_name_t = sstring;
     using version_tag_t = char;
     using permission_loader_func = std::function<future<permission_set>(const role_or_anonymous&, const resource&)>;
+    using resource_exists_func = std::function<bool(const resource&)>;
+
+    // Clients can name any number of resources which don't exist, so fewer of those are kept.
+    static constexpr size_t max_missing_permissions = 100;
+
+    struct permission_maps {
+        std::unordered_map<resource, permission_set> existing;
+        std::unordered_map<resource, permission_set> missing;
+        size_t size() const noexcept {
+            return existing.size() + missing.size();
+        }
+    };
 
 	struct role_record {
         bool can_login = false;
@@ -47,13 +59,14 @@ public:
     private:
         friend cache;
         // cached permissions include effects of role's inheritance
-        std::unordered_map<resource, permission_set> cached_permissions;
+        permission_maps cached_permissions;
         version_tag_t version; // used for seamless cache reloads
     };
 
     explicit cache(cql3::query_processor& qp, abort_source& as) noexcept;
     lw_shared_ptr<const role_record> get(std::string_view role) const noexcept;
-    void set_permission_loader(permission_loader_func loader);
+    // At most max_missing_permissions are cached per role for resources for which `exists` returns false.
+    void set_permission_loader(permission_loader_func loader, resource_exists_func exists);
     future<permission_set> get_permissions(const role_or_anonymous& role, const resource& r);
     future<> prune(const resource& r);
     future<> reload_all_permissions() noexcept;
@@ -73,12 +86,13 @@ private:
     roles_map _roles;
     // anonymous permissions map exists mainly due to compatibility with
     // higher layers which use role_or_anonymous to get permissions.
-    std::unordered_map<resource, permission_set> _anonymous_permissions;
+    permission_maps _anonymous_permissions;
     version_tag_t _current_version;
     cql3::query_processor& _qp;
     semaphore _loading_sem; // protects iteration of _roles map
     abort_source& _as;
     permission_loader_func _permission_loader;
+    resource_exists_func _resource_exists;
     semaphore _permission_loader_sem; // protects against reload storms on a single role change
     metrics::metric_groups _metrics;
     size_t _cached_permissions_count = 0;
@@ -92,10 +106,10 @@ private:
     void remove_role(const role_name_t& name);
     void remove_role(roles_map::iterator it);
     void clear_role_permissions(const role_name_t& name);
-    void add_permissions(std::unordered_map<resource, permission_set>& cache, const resource& r, permission_set perms);
-    void remove_permissions(std::unordered_map<resource, permission_set>& cache, const resource& r);
+    void add_permissions(permission_maps& cache, const resource& r, permission_set perms);
+    void remove_permissions(permission_maps& cache, const resource& r);
 
-    future<permission_set> load_permissions(const role_or_anonymous& role, const resource& r, std::unordered_map<resource, permission_set>* perms_cache);
+    future<permission_set> load_permissions(const role_or_anonymous& role, const resource& r, permission_maps* perms_cache);
 };
 
 } // namespace auth

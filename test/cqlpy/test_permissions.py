@@ -8,6 +8,7 @@
 
 import pytest
 import re
+import requests
 import time
 from . import rest_api
 from cassandra.protocol import SyntaxException, InvalidRequest, Unauthorized, ConfigurationException
@@ -1976,3 +1977,60 @@ def test_search_indexing_permissions_are_isolated(cql, test_keyspace, skip_witho
         eventually_unauthorized(lambda: bob_session.execute(f'SELECT * FROM {t2}'))
         with pytest.raises(Unauthorized, match=none_of(bob, listed2)):
             bob_session.execute(f'SELECT * FROM {t2}')
+
+# The permission sets in the permissions cache: one number per shard.
+def cached_permissions_per_shard(host):
+    metrics = requests.get(f'http://{host}:9180/metrics').text
+    return [float(n) for n in re.findall(r'^scylla_auth_cache_permissions\{.*\} (\S+)$', metrics, re.MULTILINE)]
+
+def cached_permissions(host):
+    return sum(cached_permissions_per_shard(host))
+
+# The limit on cached permissions of missing resources, per role and shard.
+MAX_MISSING = 100
+
+# Missing resources' permissions are cached, but a bounded number: clients can name
+# any number of them. Reproduces SCYLLADB-7460.
+def check_missing_resources_bounded(cql, host, user_session, statement, errors):
+    shards = len(cached_permissions_per_shard(host))
+    def run(n):
+        for _ in range(n):
+            with pytest.raises(errors):
+                user_session.execute(statement())
+    before = cached_permissions(host)
+    run(10)
+    assert cached_permissions(host) - before >= 10
+    # More than the limit even if the requests are spread evenly over the shards.
+    run(2 * MAX_MISSING * shards)
+    # The 2 are the parents of the resources, like ALL KEYSPACES, which exist.
+    assert cached_permissions(host) - before <= (MAX_MISSING + 2) * shards
+
+@pytest.mark.parametrize("statement", [
+    pytest.param("DROP KEYSPACE {name}", id="keyspace"),
+    pytest.param("DROP TABLE {keyspace}.{name}", id="table"),
+    pytest.param("DROP TABLE {name}.t", id="table_and_keyspace"),
+    pytest.param("CREATE FUNCTION {name}.f(i int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE lua AS 'return i'", id="functions"),
+    pytest.param("DROP ROLE {name}", id="role"),
+])
+def test_missing_resource_permissions_bounded(cql, test_keyspace, scylla_only, host, statement):
+    with new_user(cql) as user, new_session(cql, user) as user_session:
+        check_missing_resources_bounded(cql, host, user_session,
+            lambda: statement.format(keyspace=test_keyspace, name=unique_name()), Unauthorized)
+
+# Like the previous test, for the functions that CREATE AGGREGATE names: it checks
+# them only if the user may create functions in the keyspace.
+def test_missing_function_permissions_bounded(cql, test_keyspace, scylla_only, host):
+    with new_user(cql) as user, new_session(cql, user) as user_session:
+        cql.execute(f'GRANT CREATE ON ALL FUNCTIONS IN KEYSPACE {test_keyspace} TO {user}')
+        check_missing_resources_bounded(cql, host, user_session,
+            lambda: f'CREATE AGGREGATE {test_keyspace}.a(int) SFUNC {unique_name()} STYPE int', Unauthorized)
+
+# Permissions of resources which do exist must still be cached.
+def test_existing_resource_permissions_cached(cql, test_keyspace, scylla_only, host):
+    with new_user(cql) as user, new_session(cql, user) as user_session, \
+         new_test_table(cql, test_keyspace, 'p int PRIMARY KEY') as table:
+        before = cached_permissions(host)
+        with pytest.raises(Unauthorized):
+            user_session.execute(f'SELECT * FROM {table}')
+        # The table, its keyspace and ALL KEYSPACES.
+        assert cached_permissions(host) - before == 3

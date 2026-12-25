@@ -209,6 +209,8 @@ private:
     future<> create_legacy_keyspace_if_missing(::service::migration_manager& mm) const;
     future<bool> has_superuser(std::string_view role_name, const role_set& roles) const;
 
+    bool resource_exists(const resource& r) const;
+
     future<std::vector<cql3::description>> describe_roles(bool with_hashed_passwords);
     future<std::vector<cql3::description>> describe_permissions() const;
 };

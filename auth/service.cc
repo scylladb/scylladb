@@ -168,9 +168,8 @@ future<> service::start(::service::migration_manager& mm, db::system_keyspace& s
         // Maintenance socket mode can't cache permissions because it has
         // different authorizer. We can't mix cached permissions, they could be
         // different in normal mode.
-        _cache.set_permission_loader(std::bind(
-                &service::get_uncached_permissions,
-                this, std::placeholders::_1, std::placeholders::_2));
+        _cache.set_permission_loader(std::bind(&service::get_uncached_permissions, this, std::placeholders::_1, std::placeholders::_2),
+                std::bind(&service::resource_exists, this, std::placeholders::_1));
     }
     co_await _role_manager->start();
     if (this_shard_id() == 0) {
@@ -191,7 +190,7 @@ future<> service::stop() {
     // Reverse of start() order.
     co_await _authenticator->stop();
     co_await _role_manager->stop();
-    _cache.set_permission_loader(nullptr);
+    _cache.set_permission_loader(nullptr, nullptr);
     co_await _authorizer->stop();
 }
 
@@ -223,6 +222,41 @@ service::get_uncached_permissions(const role_or_anonymous& maybe_role, const res
         all_perms = permission_set::from_mask(all_perms.mask() | perms.mask());
     });
     co_return std::move(all_perms);
+}
+
+bool service::resource_exists(const resource& r) const {
+    const auto db = _qp.db();
+    switch (r.kind()) {
+    case resource_kind::data: {
+        const data_resource_view v(r);
+        const auto keyspace = v.keyspace();
+        const auto table = v.table();
+        if (table) {
+            return db.has_schema(*keyspace, *table);
+        }
+        return !keyspace || db.has_keyspace(*keyspace);
+    }
+    case resource_kind::role: {
+        // Not exists(): with LDAP, it searches the directory and may create the role.
+        const auto role = role_resource_view(r).role();
+        return !role || _cache.get(*role);
+    }
+    case resource_kind::functions: {
+        const functions_resource_view v(r);
+        const auto keyspace = v.keyspace();
+        const auto signature = v.function_signature();
+        if (signature) {
+            // CREATE AGGREGATE checks the functions it names before it looks them up.
+            const auto [name, args] = auth::decode_signature(*signature);
+            return bool(cql3::functions::instance().find(db::functions::function_name{sstring(*keyspace), name}, args));
+        }
+        return !keyspace || db.has_keyspace(*keyspace);
+    }
+    case resource_kind::service_level:
+    case resource_kind::object_storage:
+        return true;
+    }
+    return false;
 }
 
 future<permission_set> service::get_permissions(const role_or_anonymous& maybe_role, const resource& r) const {
@@ -305,57 +339,12 @@ future<role_set> service::get_roles(std::string_view role_name) const {
 }
 
 future<bool> service::exists(const resource& r) const {
-    switch (r.kind()) {
-        case resource_kind::data: {
-            const auto& db = _qp.db();
-
-            data_resource_view v(r);
-            const auto keyspace = v.keyspace();
-            const auto table = v.table();
-
-            if (table) {
-                return make_ready_future<bool>(db.has_schema(sstring(*keyspace), sstring(*table)));
-            }
-
-            if (keyspace) {
-                return make_ready_future<bool>(db.has_keyspace(sstring(*keyspace)));
-            }
-
-            return make_ready_future<bool>(true);
-        }
-
-        case resource_kind::role: {
-            role_resource_view v(r);
-            const auto role = v.role();
-
-            if (role) {
-                return _role_manager->exists(*role);
-            }
-
-            return make_ready_future<bool>(true);
-        }
-        case resource_kind::service_level:
-        case resource_kind::object_storage:
-            return make_ready_future<bool>(true);
-
-        case resource_kind::functions: {
-            const auto& db = _qp.db();
-
-            functions_resource_view v(r);
-            const auto keyspace = v.keyspace();
-            if (!keyspace) {
-                return make_ready_future<bool>(true);
-            }
-            const auto function_signature = v.function_signature();
-            if (!function_signature) {
-                return make_ready_future<bool>(db.has_keyspace(sstring(*keyspace)));
-            }
-            auto [name, function_args] = auth::decode_signature(*function_signature);
-            return make_ready_future<bool>(cql3::functions::instance().find(db::functions::function_name{sstring(*keyspace), name}, function_args));
+    if (r.kind() == resource_kind::role) {
+        if (const auto role = role_resource_view(r).role()) {
+            return _role_manager->exists(*role);
         }
     }
-
-    return make_ready_future<bool>(false);
+    return make_ready_future<bool>(resource_exists(r));
 }
 
 future<> service::revoke_all(const resource& r, ::service::group0_batch& mc) const {

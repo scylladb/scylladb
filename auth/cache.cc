@@ -32,6 +32,7 @@ cache::cache(cql3::query_processor& qp, abort_source& as) noexcept
     , _loading_sem(1)
     , _as(as)
     , _permission_loader(nullptr)
+    , _resource_exists(nullptr)
     , _permission_loader_sem(8) {
     namespace sm = seastar::metrics;
     _metrics.add_group("auth_cache", {
@@ -43,8 +44,9 @@ cache::cache(cql3::query_processor& qp, abort_source& as) noexcept
     });
 }
 
-void cache::set_permission_loader(permission_loader_func loader) {
+void cache::set_permission_loader(permission_loader_func loader, resource_exists_func exists) {
     _permission_loader = std::move(loader);
+    _resource_exists = std::move(exists);
 }
 
 lw_shared_ptr<const cache::role_record> cache::get(std::string_view role) const noexcept {
@@ -65,8 +67,17 @@ size_t cache::roles_count() const noexcept {
     return _roles.size();
 }
 
+static const permission_set* find_permissions(const cache::permission_maps& cache, const resource& r) {
+    for (const auto* perms_map : {&cache.existing, &cache.missing}) {
+        if (auto it = perms_map->find(r); it != perms_map->end()) {
+            return &it->second;
+        }
+    }
+    return nullptr;
+}
+
 future<permission_set> cache::get_permissions(const role_or_anonymous& role, const resource& r) {
-    std::unordered_map<resource, permission_set>* perms_cache;
+    permission_maps* perms_cache;
     lw_shared_ptr<role_record> role_ptr;
 
     if (is_anonymous(role)) {
@@ -83,8 +94,8 @@ future<permission_set> cache::get_permissions(const role_or_anonymous& role, con
         perms_cache = &role_ptr->cached_permissions;
     }
 
-    if (auto it = perms_cache->find(r); it != perms_cache->end()) {
-        return make_ready_future<permission_set>(it->second);
+    if (auto perms = find_permissions(*perms_cache, r)) {
+        return make_ready_future<permission_set>(*perms);
     }
     // keep alive role_ptr as it holds perms_cache (except anonymous)
     return do_with(std::move(role_ptr), [this, &role, &r, perms_cache] (auto& role_ptr) {
@@ -92,23 +103,36 @@ future<permission_set> cache::get_permissions(const role_or_anonymous& role, con
     });
 }
 
-future<permission_set> cache::load_permissions(const role_or_anonymous& role, const resource& r, std::unordered_map<resource, permission_set>* perms_cache) {
+future<permission_set> cache::load_permissions(const role_or_anonymous& role, const resource& r, permission_maps* perms_cache) {
     SCYLLA_ASSERT(_permission_loader);
     auto units = co_await get_units(_permission_loader_sem, 1, _as);
 
     // Check again, perhaps we were blocked and other call loaded
     // the permissions already. This is a protection against misses storm.
-    if (auto it = perms_cache->find(r); it != perms_cache->end()) {
-        co_return it->second;
+    if (auto perms = find_permissions(*perms_cache, r)) {
+        co_return *perms;
     }
     auto perms = co_await _permission_loader(role, r);
-    add_permissions(*perms_cache, r, perms);
+    // The role can be reloaded or removed meanwhile. Its old record still serves the loads
+    // waiting on it, but is no longer counted.
+    bool current = is_anonymous(role);
+    if (!current) {
+        auto it = _roles.find(*role.name);
+        current = it != _roles.end() && &it->second->cached_permissions == perms_cache;
+    }
+    if (_resource_exists) {
+        const size_t size = perms_cache->size();
+        add_permissions(*perms_cache, r, perms);
+        if (!current) {
+            _cached_permissions_count -= perms_cache->size() - size;
+        }
+    }
     co_return perms;
 }
 
 future<> cache::prune(const resource& r) {
     auto units = co_await get_units(_loading_sem, 1, _as);
-    _anonymous_permissions.erase(r);
+    remove_permissions(_anonymous_permissions, r);
     for (auto& it : _roles) {
         // Prunning can run concurrently with other functions but it
         // can only cause cached_permissions extra reload via get_permissions.
@@ -129,11 +153,15 @@ future<> cache::reload_all_permissions() noexcept {
         return keys;
     };
     const role_or_anonymous anon;
-    for (const auto& res : copy_keys(_anonymous_permissions)) {
-        _anonymous_permissions[res] = co_await _permission_loader(anon, res);
+    // The permissions of missing resources are dropped, to be loaded again if asked for.
+    _cached_permissions_count -= std::exchange(_anonymous_permissions.missing, {}).size();
+    for (const auto& res : copy_keys(_anonymous_permissions.existing)) {
+        _anonymous_permissions.existing[res] = co_await _permission_loader(anon, res);
     }
     for (auto& [role, entry] : _roles) {
-        auto& perms_cache = entry->cached_permissions;
+        co_await coroutine::maybe_yield();
+        _cached_permissions_count -= std::exchange(entry->cached_permissions.missing, {}).size();
+        auto& perms_cache = entry->cached_permissions.existing;
         auto r = role_or_anonymous(role);
         for (const auto& res : copy_keys(perms_cache)) {
             perms_cache[res] = co_await _permission_loader(r, res);
@@ -330,18 +358,23 @@ void cache::remove_role(roles_map::iterator it) {
 void cache::clear_role_permissions(const role_name_t& name) {
     if (auto it = _roles.find(name); it != _roles.end()) {
         _cached_permissions_count -= it->second->cached_permissions.size();
-        it->second->cached_permissions.clear();
+        it->second->cached_permissions = {};
     }
 }
 
-void cache::add_permissions(std::unordered_map<resource, permission_set>& cache, const resource& r, permission_set perms) {
-    if (cache.emplace(r, perms).second) {
+void cache::add_permissions(permission_maps& cache, const resource& r, permission_set perms) {
+    const bool exists = _resource_exists(r);
+    auto& perms_map = exists ? cache.existing : cache.missing;
+    if (!exists && perms_map.size() >= max_missing_permissions && !perms_map.contains(r)) {
+        _cached_permissions_count -= std::exchange(perms_map, {}).size();
+    }
+    if (perms_map.emplace(r, perms).second) {
         ++_cached_permissions_count;
     }
 }
 
-void cache::remove_permissions(std::unordered_map<resource, permission_set>& cache, const resource& r) {
-    _cached_permissions_count -= cache.erase(r);
+void cache::remove_permissions(permission_maps& cache, const resource& r) {
+    _cached_permissions_count -= cache.existing.erase(r) + cache.missing.erase(r);
 }
 
 } // namespace auth
