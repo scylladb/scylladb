@@ -1,10 +1,13 @@
 from enum import Enum
+import functools
 
 import pytest
 import requests
+import threading
 import time
 
 from ..cqlpy.util import new_test_table, new_test_keyspace
+from test.rest_api.conftest import RestApiSession
 from test.rest_api.rest_util import new_test_module, new_test_task, set_tmp_task_ttl, ThreadWrapper, scylla_inject_error, set_tmp_user_task_ttl
 from test.rest_api.task_manager_utils import check_field_correctness, check_status_correctness, assert_task_does_not_exist, list_modules, get_task_status, list_tasks, get_task_status_recursively, wait_for_task, wait_for_task_allow_unregistered, wait_for_task_unregistration, drain_module_tasks, abort_task
 
@@ -443,3 +446,36 @@ def test_abort_on_unregistered_task(cql, this_dc, rest_api):
                             resp = rest_api.send("POST", f"v2/error_injection/injection/{abort_injection}/message")
                             resp.raise_for_status()
     drain_module_tasks(rest_api, module_name)
+
+# Test that the status of a task tree can be read while tasks are added to the
+# tree. The REST API is served by all shards, and the children of the root used
+# to be read on the shard serving the request, without synchronization with the
+# shard which owns the root and adds children to it.
+# Reproduces SCYLLADB-7457.
+@pytest.mark.skip_mode(mode='release', reason='task_manager components is not available in release')
+def test_task_manager_recursive_status_while_adding_children(rest_api, monkeypatch):
+    # The requests got stuck, so don't wait for them forever
+    monkeypatch.setattr(requests.Session, "send", functools.partialmethod(requests.Session.send, timeout=60))
+    children = 200
+    with new_test_module(rest_api):
+        args = { "shard": 0, "keyspace": "keyspace0" }
+        with new_test_task(rest_api, args) as parent:
+            done = threading.Event()
+            def read_statuses():
+                # A session isn't thread-safe, so each thread has its own
+                session = RestApiSession(rest_api.host, rest_api.port)
+                while not done.is_set():
+                    ids = [s["id"] for s in get_task_status_recursively(session, parent)]
+                    assert ids[0] == parent
+                    assert len(ids) == len(set(ids))
+            readers = [ThreadWrapper(target=read_statuses) for _ in range(4)]
+            for reader in readers:
+                reader.start()
+            try:
+                for _ in range(children):
+                    rest_api.send("POST", "task_manager_test/test_task", { **args, "parent_id": parent }).raise_for_status()
+            finally:
+                done.set()
+                for reader in readers:
+                    reader.join()
+            assert len(get_task_status_recursively(rest_api, parent)) == children + 1
