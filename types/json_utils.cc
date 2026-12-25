@@ -543,7 +543,7 @@ static sstring to_json_string_aux(const vector_type_impl& t, bytes_view bv) {
             out << ", ";
         }
 
-        out << to_json_string(*t.get_elements_type(), read_vector_element(fv, *t.get_elements_type()->value_length_if_fixed()).current_fragment());
+        out << to_json_string(*t.get_elements_type(), read_vector_element(fv, t.get_elements_type()->value_length_if_fixed()).current_fragment());
     }
 
     out << ']';

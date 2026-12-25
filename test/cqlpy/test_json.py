@@ -941,3 +941,21 @@ def test_select_json_quoted_column_name(cql, test_keyspace, cassandra_bug):
         cql.execute(cql.prepare(f"INSERT INTO {table} JSON ?"), [json.dumps({**json.loads(j), 'p': p2})])
         [(j2,)] = cql.execute(f"SELECT JSON * FROM {table} WHERE p = {p2}")
         assert json.loads(j2) == {**json.loads(j), 'p': p2}
+
+# The elements of a vector may have a variable length, like text, and then each
+# one is stored with its length, unlike the elements of a vector of ints.
+# Reproduces SCYLLADB-7411.
+@pytest.mark.parametrize("element_type,value", [
+    ("text", ["hello", "a \"quoted\" world"]),
+    ("varint", [1, 2**60]),
+    ("frozen<list<int>>", [[1, 2, 3], []]),
+    ("frozen<vector<text, 2>>", [["a", "bc"], ["def", "g"]]),
+    ("int", [1, 2]),
+])
+def test_json_vector_of_variable_length_elements(cql, test_keyspace, element_type, value):
+    with new_test_table(cql, test_keyspace, f"p int primary key, v vector<{element_type}, 2>") as table:
+        cql.execute(cql.prepare(f"INSERT INTO {table} JSON ?"), [json.dumps({"p": 1, "v": value})])
+        [(j,)] = cql.execute(f"SELECT JSON v FROM {table}")
+        assert json.loads(j) == {"v": value}
+        [(j,)] = cql.execute(f"SELECT toJson(v) FROM {table}")
+        assert json.loads(j) == value
