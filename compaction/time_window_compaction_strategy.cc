@@ -377,16 +377,16 @@ time_window_compaction_strategy::get_sstables_for_compaction(compaction_group_vi
 
     co_await utils::get_local_injector().inject("twcs_get_sstables_for_compaction", utils::wait_for_message(30s));
 
-    auto compaction_candidates = get_next_non_expired_sstables(table_s, control, std::move(candidates), compaction_time, *state);
-    clogger.debug("[{}] Going to compact {} non-expired sstables", fmt::ptr(this), compaction_candidates.size());
-    co_return with_fragment_size(compaction_descriptor(std::move(compaction_candidates)));
+    auto desc = get_next_non_expired_sstables(table_s, control, std::move(candidates), compaction_time, *state);
+    clogger.debug("[{}] Going to {} {} non-expired sstables", fmt::ptr(this), desc.splice ? "splice" : "compact", desc.sstables.size());
+    co_return with_fragment_size(std::move(desc));
 }
 
-bool time_window_compaction_strategy::is_single_window(const std::vector<sstables::shared_sstable>& sstables) const {
-    if (sstables.empty()) {
+bool time_window_compaction_strategy::is_single_window(std::ranges::forward_range auto&& sstables) const {
+    if (std::ranges::empty(sstables)) {
         return false;
     }
-    auto window = get_window_for(_options, sstables.front()->get_stats_metadata().max_timestamp);
+    auto window = get_window_for(_options, (*std::ranges::begin(sstables))->get_stats_metadata().max_timestamp);
     return std::ranges::all_of(sstables, [&] (const sstables::shared_sstable& sst) {
         auto& stats = sst->get_stats_metadata();
         return get_window_for(_options, stats.min_timestamp) == window && get_window_for(_options, stats.max_timestamp) == window;
@@ -401,6 +401,28 @@ compaction_descriptor time_window_compaction_strategy::with_fragment_size(compac
     // so a tombstone could be purged while the data it shadows, in another window, is kept.
     desc.max_sstable_bytes = is_single_window(desc.sstables) ? _fragment_size : compaction_descriptor::default_max_sstable_bytes;
     return desc;
+}
+
+compaction_descriptor time_window_compaction_strategy::make_window_job(std::vector<sstables::frozen_sstable_run> runs) const {
+    // By default, a window left with a single run isn't compacted again, so splicing small runs
+    // would keep their many small sstables.
+    const auto min_size = _ics_options.get_min_sstable_size();
+    bool small = std::ranges::any_of(runs, [min_size] (const sstables::frozen_sstable_run& run) {
+        return run->data_size() < min_size;
+    });
+    // Data spanning windows has to be compacted, which segregates it by window.
+    auto all = runs | std::views::transform([] (const sstables::frozen_sstable_run& run) -> auto& {
+        return run->all();
+    }) | std::views::join;
+    if (!small && is_single_window(all)) {
+        auto sstable_count = size_t(std::ranges::distance(all));
+        auto desc = incremental_compaction_strategy(_ics_options, _fragment_size).make_same_tier_job(runs);
+        // A partial splice could leave the other runs below the threshold, so they'd stay uncompacted.
+        if (!desc.splice || desc.sstables.size() == sstable_count) {
+            return desc;
+        }
+    }
+    return compaction_descriptor(incremental_compaction_strategy::runs_to_sstables(std::move(runs)));
 }
 
 size_t time_window_compaction_strategy::window_min_threshold(const compaction_group_view& cg,
@@ -431,12 +453,12 @@ time_window_compaction_strategy::compaction_mode(const time_window_compaction_st
     return bucket_compaction_mode::none;
 }
 
-std::vector<sstables::shared_sstable>
+compaction_descriptor
 time_window_compaction_strategy::get_next_non_expired_sstables(compaction_group_view& table_s, strategy_control& control,
         std::vector<sstables::frozen_sstable_run> non_expiring_runs, gc_clock::time_point compaction_time, time_window_compaction_strategy_state& state) {
     auto most_interesting = get_compaction_candidates(table_s, control, non_expiring_runs, state);
 
-    if (!most_interesting.empty()) {
+    if (!most_interesting.sstables.empty()) {
         return most_interesting;
     }
 
@@ -458,10 +480,10 @@ time_window_compaction_strategy::get_next_non_expired_sstables(compaction_group_
         }));
     };
     auto it = std::ranges::min_element(non_expiring_runs, std::ranges::less(), min_timestamp);
-    return incremental_compaction_strategy::runs_to_sstables({*it});
+    return compaction_descriptor(incremental_compaction_strategy::runs_to_sstables({*it}));
 }
 
-std::vector<sstables::shared_sstable>
+compaction_descriptor
 time_window_compaction_strategy::get_compaction_candidates(compaction_group_view& table_s, strategy_control& control,
     std::vector<sstables::frozen_sstable_run> candidate_runs, time_window_compaction_strategy_state& state) {
     auto [buckets, max_timestamp] = get_buckets(std::move(candidate_runs), _options);
@@ -530,7 +552,7 @@ struct fmt::formatter<compaction::time_window_compaction_strategy::buckets_t> {
 
 namespace compaction {
 
-std::vector<sstables::shared_sstable>
+compaction_descriptor
 time_window_compaction_strategy::newest_bucket(compaction_group_view& table_s, strategy_control& control, buckets_t buckets,
         int min_threshold, int max_threshold, timestamp_type now, time_window_compaction_strategy_state& state) {
     clogger.debug("time_window_compaction_strategy::newest_bucket:\n  now {}\n{}", now, buckets);
@@ -549,7 +571,7 @@ time_window_compaction_strategy::newest_bucket(compaction_group_view& table_s, s
             // If the runs in the current bucket aren't eligible for size-tiered compaction, we'll skip it and look for other buckets
             if (!interesting_runs.empty()) {
                 clogger.debug("bucket size {} >= 2, key {}, performing size-tiered compaction on what's here", runs.size(), key);
-                return incremental_compaction_strategy::runs_to_sstables(std::move(interesting_runs));
+                return make_window_job(std::move(interesting_runs));
             }
             break;
         }
@@ -559,7 +581,7 @@ time_window_compaction_strategy::newest_bucket(compaction_group_view& table_s, s
                 break;
             }
             clogger.debug("bucket size {} >= 2 and not in current bucket, key {}, compacting what's here", runs.size(), key);
-            return incremental_compaction_strategy::runs_to_sstables(trim_to_threshold(std::move(runs), max_threshold));
+            return compaction_descriptor(incremental_compaction_strategy::runs_to_sstables(trim_to_threshold(std::move(runs), max_threshold)));
         default:
             // windows needing major will remain with major state until they're compacted into one file.
             // after that, they will fall into default mode where we'll stop considering them as a recent window

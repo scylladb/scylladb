@@ -906,3 +906,60 @@ async def test_ics_splices_runs_after_merge(manager: ScyllaClusterManager, stora
         assert await get_data_sizes(manager, server, ks) == data_sizes
         assert await get_sstable_generations(manager, server, ks) == generations
         assert (await cql.run_async(f"SELECT COUNT(*) FROM {ks}.test"))[0].count == 1000
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_twcs_splices_runs_after_merge(manager: ScyllaClusterManager):
+    """
+    Each of two sibling tablets holds one TWCS run per time window, so after they're merged,
+    each window of the merged tablet holds two disjoint runs of similar size. A past window
+    needs only two of them to be compacted, which would just rewrite their data. Instead, TWCS
+    splices them, as ICS does, and nothing is read or written.
+    """
+    cfg = {'enable_tablets': True, 'tablet_load_stats_refresh_interval_in_seconds': 1}
+    cmdline = ['--smp', '1', '--logger-log-level', 'compaction=debug:compaction_manager=debug']
+    server = await manager.server_add(cmdline=cmdline, config=cfg)
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        cql = manager.get_cql()
+        # min_sstable_size=0 lets runs this small be spliced.
+        await cql.run_async(f"""CREATE TABLE {ks}.test (pk int, ck int, c text, PRIMARY KEY (pk, ck))
+                               WITH compaction = {{'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'HOURS',
+                                                   'compaction_window_size': 1, 'min_sstable_size': 0}}
+                               AND tablets = {{'min_tablet_count': 2}}""")
+        await manager.api.disable_autocompaction(server.ip_addr, ks, 'test')
+        # Three past windows. The flush splits each tablet's memtable into one sstable per window.
+        windows = 3
+        now = int(time.time()) * 1000000
+        value = 'x' * 1024
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, ck, c) VALUES (?, ?, '{value}') USING TIMESTAMP ?")
+        await asyncio.gather(*[cql.run_async(insert, [pk, w, now - (w + 2) * 3600 * 1000000])
+                               for w in range(windows) for pk in range(300)])
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        data_sizes = await get_data_sizes(manager, server, ks)
+        generations = await get_sstable_generations(manager, server, ks)
+        assert len(generations) == 2 * windows
+
+        log = await manager.server_open_log(server.server_id)
+        mark = await log.mark()
+        await merge_tablets(manager, server, ks)
+        # The two older windows hold two runs each, and are past windows, so TWCS has jobs for them.
+        assert await get_pending_compactions(manager, server, ks) > 0
+
+        await manager.api.enable_autocompaction(server.ip_addr, ks, 'test')
+        # Waits for a splice of each past window, or for any compaction, which fails the test below.
+        async def done():
+            spliced = await log.grep(f'Spliced 2 runs of {ks}.test', from_mark=mark)
+            compacted = await log.grep(f'\\[Compact {ks}.test', from_mark=mark)
+            return True if len(spliced) == windows - 1 or compacted else None
+        await wait_for(done, time.time() + 60)
+        async def no_pending():
+            return True if await get_pending_compactions(manager, server, ks) == 0 else None
+        await wait_for(no_pending, time.time() + 60)
+        # The runs were spliced, not compacted, so the sstables are as they were.
+        assert len(await log.grep(f'Spliced 2 runs of {ks}.test', from_mark=mark)) == windows - 1
+        assert await log.grep(f'\\[Compact {ks}.test', from_mark=mark) == []
+        assert await get_data_sizes(manager, server, ks) == data_sizes
+        assert await get_sstable_generations(manager, server, ks) == generations
+        assert (await cql.run_async(f"SELECT COUNT(*) FROM {ks}.test"))[0].count == windows * 300

@@ -79,6 +79,7 @@ Time-window Compaction Strategy (TWCS)
 ======================================
 
 Time-Window Compaction Strategy compacts SSTables within each time window using incremental compaction.
+Like ICS, when none of the runs picked for size-tiered compaction of a time window overlap each other, such as those of merged tablets, it splices them instead of compacting them, unless some are smaller than ``min_sstable_size``. The final compaction of a time window that is no longer active always compacts.
 SSTables from different time windows are never compacted together. You set the :ref:`TimeWindowCompactionStrategy <time-window-compactionstrategy-twcs>` parameters when you create a table using a CQL command.
 
 .. include:: /rst_include/warning-ttl-twcs.rst
