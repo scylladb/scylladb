@@ -285,6 +285,11 @@ can be tested with a single command:
 
     $ ./tools/toolchain/dbuild uv run --project test --locked -- pytest test/boost/aggregate_fcts_test.cc --mode=dev --build
 
+A run of a directory, such as `./test.py --mode=dev test/tablets`, skips
+the C++ test files that are not built, because the Python tests there need
+only the `scylla` binary. In a run of all the tests, and for a file that is
+named itself, it is an error.
+
 Note that tests which have no executable of their own are built into
 `test/boost/combined_tests`, so `--build` can build a lot more than the test
 selected.

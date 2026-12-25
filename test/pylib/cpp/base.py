@@ -90,6 +90,12 @@ class CppFile(pytest.File, ABC):
             return self.built_path(self.configured_exe_name)
         return self.built_path(self.exe_names[0])
 
+    def is_built(self) -> bool:
+        try:
+            return self.exe_path.is_file()
+        except FileNotFoundError:
+            return False
+
     @cached_property
     def debug_exe_path(self) -> pathlib.Path:
         """The executable to run under gdb: the unstripped re-link of exe_path, if there is one.
@@ -196,6 +202,9 @@ class CppFile(pytest.File, ABC):
     def collect(self) -> Iterator[CppTestCase]:
         if self.config.getoption("--build"):
             self.build()
+        elif not any(map(self.session.isinitpath, (self.path, TEST_DIR))) and not self.is_built():
+            # The Python tests of a directory need nothing but the scylla binary.
+            pytest.skip(f"{self.path.name} is not built. Pass --build to pytest or build it to run its tests.")
 
         custom_args = settings.CUSTOM_ARGS.get(self.settings_key, DEFAULT_CUSTOM_ARGS)
 

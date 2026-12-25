@@ -14,6 +14,7 @@ import argparse
 import importlib.util
 import pathlib
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -57,6 +58,31 @@ def test_settings_name_existing_files() -> None:
 def test_collector_of_a_file(file: str, collector: type[CppFile] | None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(CppFile, "from_parent", classmethod(lambda cls, parent, path: cls))
     assert pytest_collect_file((TEST_DIR / file).resolve(), parent=None) is collector
+
+
+@pytest.mark.parametrize(("argument", "skipped"), [
+    ("tablets", True),
+    ("tablets/a_test.cc", False),
+    (".", False),
+])
+def test_file_that_is_not_built(argument: str, skipped: bool) -> None:
+    """It is skipped in a run of its directory only: a run of all the tests must not lose it unnoticed."""
+
+    class NotBuilt(SimpleNamespace):
+        is_built = CppFile.is_built
+
+        @property
+        def exe_path(self) -> pathlib.Path:
+            raise FileNotFoundError
+
+        def list_test_cases(self) -> list[str]:
+            return [self.exe_path.name]
+
+    file = NotBuilt(path=TEST_DIR / "tablets/a_test.cc", settings_key="tablets/a_test",
+                    config=SimpleNamespace(getoption=lambda name: False),
+                    session=SimpleNamespace(isinitpath=lambda path: path == TEST_DIR / argument))
+    with pytest.raises(pytest.skip.Exception if skipped else FileNotFoundError):
+        list(CppFile.collect(file))
 
 
 @pytest.mark.parametrize(("file", "modes", "dropped"), [
