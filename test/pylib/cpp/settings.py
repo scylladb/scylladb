@@ -21,8 +21,8 @@ UNIT_TESTS = {
     "unit/cross_shard_barrier_test",
     "unit/lsa_async_eviction_test",
     "unit/lsa_sync_eviction_test",
-    "unit/row_cache_alloc_stress_test",
-    "unit/row_cache_stress_test",
+    "storage/row_cache_alloc_stress_test",
+    "storage/row_cache_stress_test",
 }
 
 # Scylla's command-line options for all the tests that use the Boost test framework.
@@ -30,24 +30,24 @@ BOOST_SCYLLA_OPTIONS = ["--reactor-backend=linux-aio"]
 
 # Command-line arguments of a test, instead of base.py's DEFAULT_CUSTOM_ARGS.  The test runs once for each item of its list.
 CUSTOM_ARGS = {
-    "boost/mutation_reader_test": ["-c3 -m2G"],
-    "boost/scrub_test": [
+    "storage/mutation_reader_test": ["-c3 -m2G"],
+    "storage/scrub_test": [
         "-c1 -m2G --logger-log-level compaction=debug --logger-log-level compaction_manager=debug --logger-log-level s3=trace"
         " --logger-log-level gcp_storage=trace --logger-log-level http=trace --logger-log-level default_http_retry_strategy=trace",
     ],
-    "boost/sstable_test": ["-c1 -m2G"],
-    "boost/sstable_datafile_test": ["-c1 -m2G"],
-    "boost/sstable_compaction_test": [
+    "storage/sstable_test": ["-c1 -m2G"],
+    "storage/sstable_datafile_test": ["-c1 -m2G"],
+    "storage/sstable_compaction_test": [
         "-c1 -m2G --logger-log-level compaction=debug --logger-log-level compaction_manager=debug --logger-log-level s3=trace"
         " --logger-log-level gcp_storage=trace --logger-log-level http=trace --logger-log-level default_http_retry_strategy=trace",
     ],
-    "boost/sstable_3_x_test": ["-c1 -m2G"],
+    "storage/sstable_3_x_test": ["-c1 -m2G"],
     "cql/cql_query_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
-    "boost/reader_concurrency_semaphore_test": ["-c1 -m256M --logger-log-level testlog=trace:reader_concurrency_semaphore=trace"],
-    "boost/multishard_query_test": ["-c2 -m3G"],
-    "boost/cache_algorithm_test": ["-c1 -m256M"],
-    "boost/commitlog_cleanup_test": ["-c1 -m2G"],
-    "boost/bloom_filter_test": ["-c1"],
+    "storage/reader_concurrency_semaphore_test": ["-c1 -m256M --logger-log-level testlog=trace:reader_concurrency_semaphore=trace"],
+    "storage/multishard_query_test": ["-c2 -m3G"],
+    "storage/cache_algorithm_test": ["-c1 -m256M"],
+    "storage/commitlog_cleanup_test": ["-c1 -m2G"],
+    "storage/bloom_filter_test": ["-c1"],
     "backup/s3_test": ["-c2 -m2G --logger-log-level s3=trace --logger-log-level http=trace --logger-log-level default_http_retry_strategy=trace"],
     "backup/gcp_object_storage_test": ["-c2 -m2G --logger-log-level gcp_storage=debug"],
     "repair/batchlog_manager_test": ["-c2 -m2G --logger-log-level batchlog_manager=trace:debug_error_injection=trace:testlog=trace"],
@@ -55,7 +55,7 @@ CUSTOM_ARGS = {
     "boost/stream_compressor_test": ["-c1 -m512M"],
     # Required for test_table_size_estimate_singlenode_many_shards.
     "tablets/vnodes_to_tablets_migration_test": ["-c2 -m2G"],
-    "boost/table_streaming_reader_test": ["-c1 -m2G"],
+    "storage/table_streaming_reader_test": ["-c1 -m2G"],
     "vector_search/client_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
     "vector_search/filter_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
     "vector_search/load_balancer_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
@@ -66,8 +66,8 @@ CUSTOM_ARGS = {
         "-c1 -m100M --count 24000 --standard-object-size 2048",
         "-c1 -m1G --count 4000000 --standard-object-size 128",
     ],
-    "unit/row_cache_alloc_stress_test": ["-c1 -m2G"],
-    "unit/row_cache_stress_test": ["-c1 -m1G --seconds 10"],
+    "storage/row_cache_alloc_stress_test": ["-c1 -m2G"],
+    "storage/row_cache_stress_test": ["-c1 -m1G --seconds 10"],
 }
 
 # Tests whose cases depend on each other, so that they all run in one process.
@@ -80,12 +80,12 @@ NO_PARALLEL_CASES = {
 RUN_FIRST = {
     "index/index_with_paging_test",
     "schema/schema_changes_test",
-    "boost/sstable_conforms_to_mutation_source_test",
+    "storage/sstable_conforms_to_mutation_source_test",
     "index/secondary_index_test",
-    "boost/mutation_reader_test",
-    "boost/multishard_combining_reader_as_mutation_source_test",
-    "boost/database_test",
-    "boost/memtable_test",
+    "storage/mutation_reader_test",
+    "storage/multishard_combining_reader_as_mutation_source_test",
+    "storage/database_test",
+    "storage/memtable_test",
 }
 
 # The tests that do not get --x-log2-compaction-groups.
@@ -128,8 +128,8 @@ SKIP_MODES = {
     # LeakSanitizer reports.
     "unit/lsa_async_eviction_test": DEBUG_AND_SANITIZE_MODES,
     "unit/lsa_sync_eviction_test": DEBUG_AND_SANITIZE_MODES,
-    "unit/row_cache_alloc_stress_test": DEBUG_AND_SANITIZE_MODES,
-    "unit/row_cache_stress_test": DEBUG_AND_SANITIZE_MODES,
+    "storage/row_cache_alloc_stress_test": DEBUG_AND_SANITIZE_MODES,
+    "storage/row_cache_stress_test": DEBUG_AND_SANITIZE_MODES,
 }
 
 

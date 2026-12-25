@@ -176,7 +176,7 @@ class TimeUuid:
 
 def test_dencode_base36() -> None:
     # a minimal pytest, run it with 'pytest base36-uuid.py'
-    # the dataset comes from test/boost/sstable_generation_test.cc
+    # the dataset comes from test/storage/sstable_generation_test.cc
     encoded_uuid = "3fw2_0tj4_46w3k2cpidnirvjy7k"
     expected_msb = 0x6636ac00da8411ec
     expected_lsb = 0x9abaf56e1443def0

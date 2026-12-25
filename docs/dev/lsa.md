@@ -1477,12 +1477,12 @@ tests.
   reserves, `lsa_buffer`, `hold_reserve`, ...).
 * `test/boost/logalloc_standard_allocator_segment_pool_backend_test.cc`,
   `test/boost/managed_bytes_test.cc`, `test/boost/managed_vector_test.cc`,
-  `test/boost/chunked_managed_vector_test.cc`, `test/boost/cached_file_test.cc`.
+  `test/boost/chunked_managed_vector_test.cc`, `test/storage/cached_file_test.cc`.
 * `test/perf/logalloc.cc` (microbenchmark) and
   `test/perf/memory_footprint_test.cc` (memory used per mutation in cache and
   memtables).
-* Row cache and MVCC tests (`test/boost/row_cache_test.cc`,
-  `test/boost/mvcc_test.cc`) exercise LSA under allocation failures and
+* Row cache and MVCC tests (`test/storage/row_cache_test.cc`,
+  `test/storage/mvcc_test.cc`) exercise LSA under allocation failures and
   memory pressure.
 
 ## Further reading

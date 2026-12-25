@@ -30,7 +30,7 @@ a `.cql` file with textual CQL commands.
 Because these are C++ tests, they need to be compiled before running.
 To compile a single test executable `row_cache_test`, use a command like
 ```
-ninja build/dev/test/boost/row_cache_test
+ninja build/dev/test/storage/row_cache_test
 ```
 You can also use `ninja dev-test` to build _all_ C++ tests, or use
 `ninja deb-build` to build the C++ tests and also the full Scylla executable
@@ -44,13 +44,13 @@ bugs) or the "release" build mode (optimized for run speed).
 To run an entire test file `row_cache_test`, including all its test
 functions, use a command like:
 ```
-build/dev/test/boost/row_cache_test -- -c1 -m1G 
+build/dev/test/storage/row_cache_test -- -c1 -m1G 
 ```
 
 to run a single test function `test_reproduce_18045()` from the longer test
 file, use a command like:
 ```
-build/dev/test/boost/row_cache_test -t test_reproduce_18045 -- -c1 -m1G 
+build/dev/test/storage/row_cache_test -t test_reproduce_18045 -- -c1 -m1G 
 ```
 
 In these command lines, the parameters before the `--` are passed to

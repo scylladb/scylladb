@@ -28,7 +28,7 @@ Prefix any build command with `./tools/toolchain/dbuild`.
   tree you are building, not a sibling checkout's: another branch has another toolchain.
 - Run everything built in the container under `dbuild` too: the `scylla` binary, `test.py`
   (which launches the test binaries, e.g. `./tools/toolchain/dbuild ./test.py --mode=dev
-  test/boost/memtable_test.cc`), and the perf microbenchmarks such as
+  test/storage/memtable_test.cc`), and the perf microbenchmarks such as
   `./tools/toolchain/dbuild ./build/release/scylla perf-simple-query` or the binaries under
   `build/<mode>/test/perf/`. The host usually lacks the toolchain's library versions, and a
   benchmark that happens to run on the host measures the wrong libraries.
@@ -46,12 +46,12 @@ Prefix any build command with `./tools/toolchain/dbuild`.
 ./test.py --mode=<mode> test/<suite>/<test_name>.cc::<test_case_name>
 
 # Examples
-./test.py --mode=dev test/boost/memtable_test.cc
+./test.py --mode=dev test/storage/memtable_test.cc
 ./test.py --mode=dev test/raft/raft_server_test.cc::test_check_abort_on_client_api
 ```
 
 **Important:** 
-- Use full path with `.cc` extension (e.g., `test/boost/memtable_test.cc`)
+- Use full path with `.cc` extension (e.g., `test/storage/memtable_test.cc`)
 - To run a single test case, append `::<test_case_name>` to the file path
 - If you encounter permission issues with cgroup metrics, add `--no-gather-metrics` to the `./test.py` command
 

@@ -150,7 +150,7 @@ BOOST_AUTO_TEST_CASE(unevaluated_equality_leaves_the_rest_to_execution) {
 namespace {
 
 // The join and the provider are read off a real query::result, built the way
-// test/boost/mutation_query_test.cc builds one.
+// test/storage/mutation_query_test.cc builds one.
 
 schema_ptr make_schema(bool with_clustering_key) {
     auto builder = schema_builder(this_smp_shard_count(), "ks", "cf")

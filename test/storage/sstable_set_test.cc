@@ -21,7 +21,7 @@
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
-#include "sstable_test.hh"
+#include "test/boost/sstable_test.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_utils.hh"

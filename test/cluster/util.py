@@ -868,7 +868,7 @@ def corrupt_commitlog_segment(path: str, sector: int = 1) -> None:
     Sector 0 holds the segment header and the first entries. Tests that need
     the reader to hand out some entries before it fails should leave it alone.
 
-    Inspired by corrupt_segment() from test/boost/commitlog_test.cc.
+    Inspired by corrupt_segment() from test/storage/commitlog_test.cc.
     """
     assert sector >= 0
     alignment = get_commitlog_segment_alignment(path)

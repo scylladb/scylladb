@@ -84,53 +84,6 @@ cql:
 # SSTables, compaction, the commitlog, memtables, the row cache, logstor and
 # encryption at rest.
 storage:
-  - boost/atomic_cell_or_collection_block_test.cc
-  - boost/bloom_filter_test.cc
-  - boost/broken_sstable_test.cc
-  - boost/bti_*
-  - boost/cache_*
-  - boost/cached_file_test.cc
-  - boost/caching_options_test.cc
-  - boost/canonical_mutation_test.cc
-  - boost/cell_locker_test.cc
-  - boost/checksum_utils_test.cc
-  - boost/clustering_ranges_walker_test.cc
-  - boost/commitlog_*
-  - boost/compaction_group_test.cc
-  - boost/comparable_bytes_test.cc
-  - boost/compound_test.cc
-  - boost/compress_test.cc
-  - boost/continuous_data_consumer_test.cc
-  - boost/data_listeners_test.cc
-  - boost/database_test.cc
-  - boost/decompressing_cursor_test.cc
-  - boost/digest_checked_data_source_test.cc
-  - boost/dirty_memory_manager_test.cc
-  - boost/disk_space_monitor_test.cc
-  - boost/encrypted_file_test.cc
-  - boost/encryption_at_rest_test.cc
-  - boost/frozen_mutation_test.cc
-  - boost/incremental_compaction_test.cc
-  - boost/index_position_resolver_test.cc
-  - boost/index_reader_test.cc
-  - boost/keys_test.cc
-  - boost/large_data_guardrail_test.cc
-  - boost/logstor_*
-  - boost/memtable_test.cc
-  - boost/multishard_*
-  - boost/mutation_*
-  - boost/mvcc_test.cc
-  - boost/position_range_utils_test.cc
-  - boost/querier_cache_test.cc
-  - boost/range_tombstone_list_test.cc
-  - boost/reader_concurrency_semaphore_test.cc
-  - boost/row_cache_test.cc
-  - boost/scrub_test.cc
-  - boost/sstable*
-  - boost/summary_test.cc
-  - boost/symmetric_key_test.cc
-  - boost/table_streaming_reader_test.cc
-  - boost/trie_*
   - cluster/dtest/bypass_cache_test.py
   - cluster/dtest/cfid_test.py
   - cluster/dtest/commitlog_test.py
@@ -142,7 +95,6 @@ storage:
   - manual/partition_data_test.cc
   - manual/sstable_*
   - storage/*
-  - unit/row_cache_*
 
 # Snapshots, backup and restore, and the object storage they use.
 backup:

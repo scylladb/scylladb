@@ -23,7 +23,7 @@
 #include "schema/schema.hh"
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
-#include "sstable_test.hh"
+#include "test/boost/sstable_test.hh"
 #include "sstables/metadata_collector.hh"
 #include "test/lib/tmpdir.hh"
 #include "replica/cell_locking.hh"
