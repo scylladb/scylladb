@@ -2,15 +2,20 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
+from contextlib import nullcontext
+from types import SimpleNamespace
 import re
 import uuid
+from cassandra import ReadTimeout
 from cassandra.cluster import ConsistencyLevel
+from cassandra.policies import FallthroughRetryPolicy
 from cassandra.query import SimpleStatement
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
 from .util import new_test_table, unique_name, keyspace_has_tablets
-from .nodetool import flush
+from .nodetool import flush, rest_api_url
 import pytest
+import requests
 import time
 
 # Waits until at least one CDC generation is published to system_distributed.cdc_generation_timestamps
@@ -647,3 +652,76 @@ def test_cdc_tracing(scylla_only, cql, test_keyspace, name, operation, value_typ
                 break
             time.sleep(0.01)
         check_cdc_trace_messages(messages, written_tokens, preimage, postimage, splitting)
+
+# The CDC preimage read is a part of the write, so it must end by the write's
+# timeout rather than CDC's own 10-second limit. The failed preimage read is
+# propagated as ReadTimeout, even though the outer statement is a write.
+# Reproduces #34470.
+def test_cdc_preimage_read_uses_write_timeout(scylla_only, cql, test_keyspace):
+    schema = 'p int PRIMARY KEY, v int'
+    with new_test_table(cql, test_keyspace, schema, "with cdc = {'enabled': true, 'preimage': true}") as table:
+        cql.execute(f'INSERT INTO {table} (p, v) VALUES (1, 1)')
+        injection = f'{rest_api_url(cql)}/v2/error_injection/injection/replica_query_wait'
+        try:
+            requests.post(injection, json={'table': table.split('.')[1]}, timeout=10).raise_for_status()
+            enabled = requests.get(f'{rest_api_url(cql)}/v2/error_injection/injection', timeout=10)
+            enabled.raise_for_status()
+            if 'replica_query_wait' not in enabled.json():
+                pytest.skip('Error injection is not enabled in this build mode')
+            start = time.monotonic()
+            with pytest.raises(ReadTimeout):
+                cql.execute(SimpleStatement(f'INSERT INTO {table} (p, v) VALUES (1, 2) USING TIMEOUT 100ms',
+                                            retry_policy=FallthroughRetryPolicy()))
+            assert time.monotonic() - start < 5
+        finally:
+            try:
+                requests.post(f'{injection}/message', timeout=10).raise_for_status()
+            finally:
+                requests.delete(injection, timeout=10).raise_for_status()
+
+
+# An enable can take effect before its response is lost. Exercise the actual
+# regression's cleanup boundary, including a failed release before DELETE.
+@pytest.mark.parametrize('failure', [None, 'enable', 'verify', 'release'],
+                         ids=['normal', 'enable-timeout', 'verify-timeout', 'release-timeout'])
+def test_cdc_preimage_read_cleanup(monkeypatch, failure):
+    enabled = set()
+    calls = []
+    hold = 'replica_query_wait'
+    response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: sorted(enabled))
+
+    def post(url, **kwargs):
+        action = 'release' if url.endswith('/message') else 'enable'
+        calls.append((action, kwargs.get('timeout')))
+        if action == 'enable':
+            assert kwargs['json'] == {'table': 'table'}
+            enabled.add(hold)
+        if failure == action:
+            raise requests.Timeout(f'{action} reply lost')
+        return response
+
+    def get(url, **kwargs):
+        calls.append(('verify', kwargs.get('timeout')))
+        if failure == 'verify':
+            raise requests.Timeout('verification timed out')
+        return response
+
+    def delete(url, **kwargs):
+        calls.append(('disable', kwargs.get('timeout')))
+        enabled.discard(hold)
+        return response
+
+    def execute(query):
+        if isinstance(query, SimpleStatement):
+            raise ReadTimeout('expected preimage timeout')
+
+    monkeypatch.setattr(requests, 'post', post)
+    monkeypatch.setattr(requests, 'get', get)
+    monkeypatch.setattr(requests, 'delete', delete)
+    monkeypatch.setitem(globals(), 'rest_api_url', lambda cql: 'http://unused')
+    monkeypatch.setitem(globals(), 'new_test_table', lambda *args: nullcontext('keyspace.table'))
+    with pytest.raises(requests.Timeout) if failure else nullcontext():
+        test_cdc_preimage_read_uses_write_timeout(None, SimpleNamespace(execute=execute), 'keyspace')
+    assert not enabled
+    assert calls[-2:] == [('release', 10), ('disable', 10)]
+    assert all(timeout == 10 for _, timeout in calls)

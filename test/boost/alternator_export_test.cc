@@ -12,14 +12,18 @@
 
 #include "alternator/export.hh"
 #include "alternator/executor.hh"
+#include "alternator/executor_util.hh"
+#include "alternator/serialization.hh"
 #include "sstables/dictionary_service.hh"
 #include "utils/alien_worker.hh"
 #include "alternator/error.hh"
 #include "alternator/rmw_operation.hh"
 #include "cdc/metadata.hh"
+#include "dht/i_partitioner.hh"
 #include "exceptions/exceptions.hh"
 #include "service/storage_proxy.hh"
 #include "service/client_state.hh"
+#include "service/cas_shard.hh"
 #include "service_permit.hh"
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/test_utils.hh"
@@ -1002,11 +1006,11 @@ class alternator_test_executor {
     sharded<alternator::executor> _exec;
     alternator::rmw_operation::write_isolation _saved_write_isolation;
 public:
-    void start(cql_test_env& e) {
+    void start(cql_test_env& e, smp_service_group ssg = default_smp_service_group(), const char* isolation = "forbid_rmw") {
         // The default LWT_ALWAYS needs need_remote_proxy in the test env. FORBID_RMW is
         // enough for unconditional writes and fails loudly on an accidental RMW.
         _saved_write_isolation = alternator::rmw_operation::default_write_isolation;
-        alternator::rmw_operation::set_default_write_isolation("forbid_rmw");
+        alternator::rmw_operation::set_default_write_isolation(isolation);
         // Pass sharded<> services, so each shard gets its local instances.
         _cdc_md.start().get();
         _as.start().get();
@@ -1020,9 +1024,11 @@ public:
             std::ref(e.get_system_keyspace()),
             std::ref(_cdc_md),
             std::ref(e.vector_store_client()),
-            default_smp_service_group(),
+            ssg,
             utils::updateable_value<uint32_t>(10000)).get();
     }
+
+    sharded<alternator::executor>& executors() { return _exec; }
 
     void stop() {
         _exec.stop().get();
@@ -1033,7 +1039,7 @@ public:
     }
 
     void create_table(rjson::value request) {
-        service::client_state cs(service::client_state::internal_tag{});
+        alternator::client_state cs(service::client_state::internal_tag{});
         tracing::trace_state_ptr ts;
         std::unique_ptr<audit::audit_info_alternator> ai;
         auto result = _exec.local().create_table(cs, ts, empty_service_permit(),
@@ -1049,7 +1055,7 @@ public:
 
     // Non-blocking variants, for use in export_scan_table() callbacks (not a seastar thread).
     future<> put_item_async(rjson::value request) {
-        service::client_state cs(service::client_state::internal_tag{});
+        alternator::client_state cs(service::client_state::internal_tag{});
         tracing::trace_state_ptr ts;
         std::unique_ptr<audit::audit_info_alternator> ai;
         auto result = co_await _exec.local().put_item(cs, ts, empty_service_permit(),
@@ -1060,7 +1066,7 @@ public:
     }
 
     future<> delete_item_async(rjson::value request) {
-        service::client_state cs(service::client_state::internal_tag{});
+        alternator::client_state cs(service::client_state::internal_tag{});
         tracing::trace_state_ptr ts;
         std::unique_ptr<audit::audit_info_alternator> ai;
         auto result = co_await _exec.local().delete_item(cs, ts, empty_service_permit(),
@@ -1210,6 +1216,180 @@ rjson::value make_string_attr(std::string_view value) {
 }
 
 } // anonymous namespace
+
+// Regresses the LWT shard-admission reporting gap in #31652.
+// Exhaust the actual source-to-target admission semaphore. The target must
+// never execute rejected requests, and all four LWT hops must report the same
+// pre-execution timeout while retaining API accounting on the source shard.
+SEASTAR_TEST_CASE(test_lwt_shard_admission_timeout) {
+    cql_test_config cfg;
+    cfg.need_remote_proxy = true;
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        BOOST_REQUIRE_GE(this_smp_shard_count(), 2u);
+        auto ssg = create_smp_service_group(smp_service_group_config{.max_nonlocal_requests = 1}).get();
+        auto destroy_ssg = defer([&] noexcept { destroy_smp_service_group(ssg).get(); });
+        alternator_test_executor exec;
+        exec.start(e, ssg, "always_use_lwt");
+        auto stop_exec = defer([&] noexcept { try { exec.stop(); } catch (...) { std::terminate(); } });
+        exec.create_table(rjson::parse(R"({
+            "TableName": "shard_queue_timeout", "BillingMode": "PAY_PER_REQUEST",
+            "AttributeDefinitions": [{"AttributeName": "p", "AttributeType": "S"}],
+            "KeySchema": [{"AttributeName": "p", "KeyType": "HASH"}],
+            "Tags": [{"Key": "system:initial_tablets", "Value": "none"}]
+        })"));
+        auto schema = e.local_db().find_schema("alternator_shard_queue_timeout", "shard_queue_timeout");
+        auto key = rjson::empty_object();
+        shard_id target = this_shard_id();
+        for (unsigned i = 0; target == this_shard_id() && i < 1000; ++i) {
+            key = rjson::empty_object();
+            rjson::add(key, "p", make_string_attr(std::to_string(i)));
+            auto pk = alternator::pk_from_json(key, schema);
+            target = service::cas_shard(*schema, dht::get_token(*schema, pk)).shard();
+        }
+        BOOST_REQUIRE_NE(target, this_shard_id());
+        auto other_key = rjson::empty_object();
+        for (unsigned i = 1000; i < 2000; ++i) {
+            rjson::add(other_key, "p", make_string_attr(std::to_string(i)));
+            auto pk = alternator::pk_from_json(other_key, schema);
+            if (service::cas_shard(*schema, dht::get_token(*schema, pk)).shard() == target) {
+                break;
+            }
+            other_key = rjson::empty_object();
+        }
+        BOOST_REQUIRE(!other_key.ObjectEmpty());
+        using counters = decltype(alternator::stats::api_operations);
+        using method = future<alternator::executor::request_return_type> (alternator::executor::*)(
+                alternator::client_state&, tracing::trace_state_ptr, service_permit,
+                rjson::value, std::unique_ptr<audit::audit_info_alternator>&);
+        struct operation {
+            const char* name;
+            method call;
+            uint64_t counters::* count;
+        };
+        const operation operations[] = {
+            {"PutItem", &alternator::executor::put_item, &counters::put_item},
+            {"DeleteItem", &alternator::executor::delete_item, &counters::delete_item},
+            {"UpdateItem", &alternator::executor::update_item, &counters::update_item},
+            {"BatchWriteItem", &alternator::executor::batch_write_item, &counters::batch_write_item},
+        };
+        auto& local = exec.executors().local();
+        auto table_stats = alternator::get_stats_from_schema(e.get_storage_proxy().local(), *schema);
+        auto& admission = get_smp_service_groups_semaphore(seastar::internal::smp_service_group_id(ssg), target);
+        bool timed_retry = false;
+        for (const auto& op : operations) {
+            BOOST_TEST_CONTEXT(op.name) {
+                auto request = rjson::empty_object();
+                if (op.call == &alternator::executor::batch_write_item) {
+                    auto writes = rjson::empty_array();
+                    for (const auto* item : {&key, &other_key}) {
+                        auto put = rjson::empty_object();
+                        rjson::add(put, "Item", rjson::copy(*item));
+                        auto write = rjson::empty_object();
+                        rjson::add(write, "PutRequest", std::move(put));
+                        rjson::push_back(writes, std::move(write));
+                    }
+                    auto tables = rjson::empty_object();
+                    rjson::add(tables, "shard_queue_timeout", std::move(writes));
+                    rjson::add(request, "RequestItems", std::move(tables));
+                } else {
+                    rjson::add(request, "TableName", "shard_queue_timeout");
+                    auto field = op.call == &alternator::executor::put_item
+                            ? rjson::string_ref_type("Item") : rjson::string_ref_type("Key");
+                    rjson::add(request, field, rjson::copy(key));
+                    if (op.call == &alternator::executor::update_item) {
+                        rjson::add(request, "UpdateExpression", "SET n = :n");
+                        rjson::add(request, "ExpressionAttributeValues", rjson::parse(R"({":n": {"N": "1"}})"));
+                    }
+                }
+                auto held = get_units(admission, 1).get();
+                auto retry = rjson::copy(request);
+                const auto before = local._stats.api_operations.*op.count;
+                const auto table_before = table_stats->api_operations.*op.count;
+                const auto timeouts = local._stats.requests_timed_out_before_execution;
+                auto target_count = [&] {
+                    return exec.executors().invoke_on(target, [count = op.count] (alternator::executor& e) {
+                        return e._stats.api_operations.*count;
+                    }).get();
+                };
+                auto target_cas_count = [&] {
+                    return e.get_storage_proxy().invoke_on(target, [] (service::storage_proxy& proxy) {
+                        return proxy.get_stats().cas_total_operations;
+                    }).get();
+                };
+                const auto target_before = target_count();
+                const auto target_cas_before = target_cas_count();
+                alternator::client_state cs(service::client_state::internal_tag{});
+                cs.set_request_deadline(db::timeout_clock::now() + std::chrono::seconds(1));
+                std::unique_ptr<audit::audit_info_alternator> audit;
+                // Release the test-held permit independently of the deadline
+                // under test, so broken propagation fails instead of hanging.
+                bool watchdog_expired = false;
+                timer<> watchdog([&] {
+                    watchdog_expired = true;
+                    held.return_all();
+                });
+                watchdog.arm(std::chrono::seconds(5));
+                const auto exceptions_before = engine().cxx_exceptions();
+                auto result = (local.*op.call)(cs, {}, empty_service_permit(), std::move(request), audit);
+                while (!result.available() && !admission.waiters()) {
+                    yield().get();
+                }
+                const bool observed_queue = admission.waiters() > 0;
+                result.wait();
+                watchdog.cancel();
+                BOOST_CHECK(!watchdog_expired);
+                BOOST_CHECK_EQUAL(engine().cxx_exceptions(), exceptions_before);
+                auto response = [&] () -> alternator::executor::request_return_type {
+                    try {
+                        return result.get();
+                    } catch (const alternator::api_error& e) {
+                        return e;
+                    }
+                }();
+                BOOST_CHECK(observed_queue);
+                auto* err = std::get_if<alternator::api_error>(&response);
+                BOOST_REQUIRE(err);
+                BOOST_CHECK_EQUAL(err->_type, "InternalServerError");
+                BOOST_CHECK_EQUAL(err->_msg, "Alternator request timed out before execution");
+                BOOST_CHECK_EQUAL(local._stats.requests_timed_out_before_execution, timeouts + 1);
+                BOOST_CHECK_EQUAL(local._stats.api_operations.*op.count, before + 1);
+                BOOST_CHECK_EQUAL(table_stats->api_operations.*op.count, table_before + 1);
+                BOOST_CHECK_EQUAL(target_count(), target_before);
+                BOOST_CHECK_EQUAL(target_cas_count(), target_cas_before);
+
+                // A fresh request must still wait successfully, both without
+                // a header and with enough time. Observe queuing before
+                // releasing the admission permit, rather than adding a sleep.
+                alternator::client_state retry_cs(service::client_state::internal_tag{});
+                if (timed_retry) {
+                    retry_cs.set_request_deadline(db::timeout_clock::now() + std::chrono::minutes(1));
+                }
+                watchdog.arm(std::chrono::seconds(5));
+                auto retried = (local.*op.call)(retry_cs, {}, empty_service_permit(), std::move(retry), audit);
+                while (!retried.available() && !admission.waiters()) {
+                    yield().get();
+                }
+                const bool retry_queued = admission.waiters() > 0;
+                held.return_all();
+                auto success = retried.get();
+                watchdog.cancel();
+                BOOST_CHECK(!watchdog_expired);
+                BOOST_CHECK(retry_queued);
+                BOOST_CHECK(!std::holds_alternative<alternator::api_error>(success));
+                // BatchWriteItem keeps API accounting on the source and
+                // invokes only cas_write on the target. The other operations
+                // invoke their API again on the target and count it there.
+                const bool batch = op.call == &alternator::executor::batch_write_item;
+                BOOST_CHECK_EQUAL(target_count(), target_before + !batch);
+                BOOST_CHECK_EQUAL(local._stats.api_operations.*op.count, before + 1 + batch);
+                BOOST_CHECK_EQUAL(table_stats->api_operations.*op.count, table_before + 1 + batch);
+                BOOST_CHECK_EQUAL(target_cas_count(), target_cas_before + 1 + batch);
+                BOOST_CHECK_EQUAL(local._stats.requests_timed_out_before_execution, timeouts + 1);
+                timed_retry = !timed_retry;
+            }
+        }
+    }, cfg);
+}
 
 // Happy path: an empty table scans to nothing, then every written item is visited once and
 // unchanged. Covers hash-only and hash+sort keys, and all DynamoDB attribute types.
