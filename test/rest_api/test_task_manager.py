@@ -2,6 +2,7 @@ from enum import Enum
 
 import pytest
 import requests
+import socket
 import time
 
 from ..cqlpy.util import new_test_table, new_test_keyspace
@@ -443,3 +444,23 @@ def test_abort_on_unregistered_task(cql, this_dc, rest_api):
                             resp = rest_api.send("POST", f"v2/error_injection/injection/{abort_injection}/message")
                             resp.raise_for_status()
     drain_module_tasks(rest_api, module_name)
+
+# A client which disconnects during a large task_status_recursive response must not crash Scylla.
+# The requests are pipelined to exceed the connection's buffers. Reproduces SCYLLADB-7458.
+@pytest.mark.skip_mode(mode='release', reason='task_manager components is not available in release')
+def test_task_manager_recursive_status_client_disconnect(rest_api):
+    with new_test_module(rest_api):
+        # The status of a task includes the keyspace, so a long one makes a large response
+        args = { "shard": 0, "keyspace": "k" * 16000 }
+        with new_test_task(rest_api, args) as parent:
+            for _ in range(10):
+                rest_api.send("POST", "task_manager_test/test_task", { **args, "parent_id": parent }).raise_for_status()
+            assert len(get_task_status_recursively(rest_api, parent)) == 11
+
+            request = f"GET /task_manager/task_status_recursive/{parent} HTTP/1.1\r\nHost: {rest_api.host}\r\n\r\n"
+            for _ in range(5):
+                with socket.create_connection((rest_api.host, rest_api.port), timeout=60) as sock:
+                    sock.sendall(request.encode() * 100)
+                    assert sock.recv(1)
+
+            assert len(get_task_status_recursively(rest_api, parent)) == 11
