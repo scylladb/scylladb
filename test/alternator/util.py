@@ -17,6 +17,7 @@ from cassandra import InvalidRequest
 from contextlib import contextmanager
 from botocore import UNSIGNED
 from botocore.hooks import HierarchicalEmitter
+from botocore.exceptions import ClientError
 import boto3
 
 from test.pylib.skip_types import skip_env
@@ -249,6 +250,22 @@ def is_aws(dynamodb):
 def get_table_arn(table):
     desc = table.meta.client.describe_table(TableName=table.name)
     return desc['Table']['TableArn']
+
+# For a short while after a change to a table's tags - even after
+# ListTagsOfResource already shows the change - DynamoDB refuses another tag
+# change (with LimitExceededException) and DeleteTable (with
+# ResourceInUseException), with a message "Table tags are being updated".
+# retry_while_tags_updated() calls f(**kwargs), and retries it while it fails
+# this way.
+def retry_while_tags_updated(f, timeout=30, **kwargs):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return f(**kwargs)
+        except ClientError as e:
+            if 'Table tags are being updated' not in e.response['Error']['Message'] or time.monotonic() > deadline:
+                raise
+            time.sleep(1)
 
 # Return the AWS region name, or the Scylla data center name.
 def get_region(dynamodb):

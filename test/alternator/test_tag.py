@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError
 from test.pylib.skip_types import skip_env
 from packaging.version import Version
 
-from test.alternator.util import multiset, create_test_table, get_table_arn, unique_table_name, random_string
+from test.alternator.util import multiset, create_test_table, get_table_arn, unique_table_name, random_string, retry_while_tags_updated, manual_request, ManualRequestError
 
 # Until August 2024, TagResource was a synchronous operation in DynamoDB -
 # when it returned, the new tags were readable by ListTagsOfResource.
@@ -51,13 +51,13 @@ def wait_for_tags_dict(table, arn, expected, timeout=30):
 def tag_resource(table, arn, tags):
     expected = tags_array_to_dict(table.meta.client.list_tags_of_resource(ResourceArn=arn)['Tags'])
     expected.update(tags_array_to_dict(tags))
-    table.meta.client.tag_resource(ResourceArn=arn, Tags=tags)
+    retry_while_tags_updated(table.meta.client.tag_resource, ResourceArn=arn, Tags=tags)
     wait_for_tags_dict(table, arn, expected)
 
 def untag_resource(table, arn, tagkeys):
     expected = tags_array_to_dict(table.meta.client.list_tags_of_resource(ResourceArn=arn)['Tags'])
     expected = {k: v for k, v in expected.items() if k not in tagkeys}
-    table.meta.client.untag_resource(ResourceArn=arn, TagKeys=tagkeys)
+    retry_while_tags_updated(table.meta.client.untag_resource, ResourceArn=arn, TagKeys=tagkeys)
     wait_for_tags_dict(table, arn, expected)
 
 def delete_tags(table, arn):
@@ -130,7 +130,9 @@ def test_tag_resource_overwrite(test_table):
     assert 'Tags' in got
     assert multiset(got['Tags']) == multiset(tags)
 
-PREDEFINED_TAGS = [{'Key': 'str1', 'Value': 'str2'}, {'Key': 'kkk', 'Value': 'vv'}, {'Key': 'keykey', 'Value': 'valvalvalval'}]
+PREDEFINED_TAGS = [{'Key': 'str1', 'Value': 'str2'}, {'Key': 'kkk', 'Value': 'vv'}, {'Key': 'keykey', 'Value': 'valvalvalval'},
+    # CreateTable also allows Unicode letters, numbers and separators (#16908)
+    {'Key': 'א中\U0001d400 @', 'Value': '٣Ⅻ½\u00a0'}]
 @pytest.fixture(scope="module")
 def test_table_tags(dynamodb):
     # The feature of creating a table already with tags was only added to
@@ -169,7 +171,7 @@ def test_tag_resource_incorrect(test_table):
     tag_resource(test_table, arn, [{'Key': str(i), 'Value': str(i)} for i in range(30)])
     tag_resource(test_table, arn, [{'Key': str(i), 'Value': str(i)} for i in range(20, 40)])
     with pytest.raises(ClientError, match='ValidationException'):
-        test_table.meta.client.tag_resource(ResourceArn=arn, Tags=[{'Key': str(i), 'Value': str(i)} for i in range(40, 60)])
+        retry_while_tags_updated(test_table.meta.client.tag_resource, ResourceArn=arn, Tags=[{'Key': str(i), 'Value': str(i)} for i in range(40, 60)])
     for incorrect_arn in ['arn:not/a/good/format', 'x'*125, 'arn:'+'scylla/'*15, ':/'*30, ' ', 'незаконные буквы']:
         with pytest.raises(ClientError, match='.*Exception'):
             test_table.meta.client.tag_resource(ResourceArn=incorrect_arn, Tags=[{'Key':'x', 'Value':'y'}])
@@ -257,7 +259,7 @@ def test_forbidden_tags_from_creation(scylla_only, dynamodb):
         dynamodb.meta.client.describe_table(TableName=name)
 
 # Test checking that unicode tags are allowed
-@pytest.mark.xfail(reason="unicode tags not yet supported")
+# Reproduces #16908
 def test_tag_resource_unicode(test_table):
     arn = get_table_arn(test_table)
     tags = [
@@ -326,7 +328,7 @@ def table_lsi_gsi(dynamodb):
             }
         ])
     yield table
-    table.delete()
+    retry_while_tags_updated(table.delete)
 
 # Although GSIs and LSIs have their own ARN (listed by DescribeTable), it
 # turns out that they cannot be used to retrieve or set tags on the GSI or
@@ -443,9 +445,7 @@ def test_missing_tag_value(dynamodb, test_table):
 # is 128 characters. Actually, it's 128 *unicode* characters which are
 # allowed, not 128 bytes.
 # Reproduces #16908
-@pytest.mark.parametrize("is_ascii", [
-        True,
-        pytest.param(False, marks=pytest.mark.xfail(reason="#16908"))])
+@pytest.mark.parametrize("is_ascii", [True, False])
 def test_tag_key_length_128_allowed(dynamodb, test_table, is_ascii):
     client = dynamodb.meta.client
     arn = get_table_arn(test_table)
@@ -466,9 +466,7 @@ def test_tag_key_length_129_forbidden(dynamodb, test_table):
 # allowed is 256 characters. Actually, it's 256 *unicode* characters which
 # are allowed, not 256 bytes.
 # Reproduces #16908
-@pytest.mark.parametrize("is_ascii", [
-        True,
-        pytest.param(False, marks=pytest.mark.xfail(reason="#16908"))])
+@pytest.mark.parametrize("is_ascii", [True, False])
 def test_tag_value_length_256_allowed(dynamodb, test_table, is_ascii):
     client = dynamodb.meta.client
     arn = get_table_arn(test_table)
@@ -498,6 +496,71 @@ def test_tag_forbidden_chars(dynamodb, test_table):
             client.tag_resource(ResourceArn=arn, Tags=[{'Key': x, 'Value': 'dog'}])
         with pytest.raises(ClientError, match='ValidationException'):
             client.tag_resource(ResourceArn=arn, Tags=[{'Key': 'dog', 'Value': x}])
+
+# The documentation's "letters, whitespace, and numbers" are actually any
+# Unicode letters, numbers and separators (the Unicode general categories L, N
+# and Z), not just ASCII ones. DynamoDB also allows "@": DynamoDB's
+# documentation doesn't list it, but AWS's general documentation on tags does.
+# Reproduces #16908.
+def test_tag_allowed_unicode_chars(test_table):
+    arn = get_table_arn(test_table)
+    # A table can have at most 50 tags, so remove the tags of earlier tests.
+    delete_tags(test_table, arn)
+    # Set all the tags in one request, because each tag change is slow on
+    # DynamoDB. tag_resource() checks that all the tags can be read back.
+    tags = [{'Key': 'k' + c + 'k', 'Value': 'v' + c + 'v'} for c in [
+            # Letters: uppercase, lowercase, titlecase, modifier, other, and a
+            # letter outside Unicode's Basic Multilingual Plane
+            'Ж', '\u00e9', 'ǅ', 'ʰ', 'א', '中', '\U0001d400',
+            # Numbers: a non-ASCII digit, a Roman numeral, a fraction
+            '٣', 'Ⅻ', '½',
+            # Separators: space, no-break space, em space, line separator,
+            # paragraph separator
+            ' ', '\u00a0', '\u2003', '\u2028', '\u2029',
+            '@']]
+    tag_resource(test_table, arn, tags)
+    untag_resource(test_table, arn, [tag['Key'] for tag in tags])
+
+# Other Unicode characters are not allowed in tag keys or values: combining
+# marks, punctuation and symbols (other than the ASCII characters +-=._:/@),
+# control characters - including tab and newline, although they are white
+# space - format characters and private-use characters. Reproduces #16908.
+def test_tag_forbidden_unicode_chars(test_table):
+    client = test_table.meta.client
+    arn = get_table_arn(test_table)
+    for c in ['e\u0301', '¡', '\u2014', '€', '©', '\U0001f600',
+              '\t', '\n', '\u200b', '\ue000']:
+        with pytest.raises(ClientError, match='ValidationException'):
+            client.tag_resource(ResourceArn=arn, Tags=[{'Key': 'k' + c, 'Value': 'v'}])
+        with pytest.raises(ClientError, match='ValidationException'):
+            client.tag_resource(ResourceArn=arn, Tags=[{'Key': 'k', 'Value': 'v' + c}])
+
+# The length limits of 128 characters for a tag key and 256 for a tag value
+# are counted in UTF-16 code units, so a character outside Unicode's Basic
+# Multilingual Plane counts as two. Reproduces #16908.
+def test_tag_length_non_bmp(test_table):
+    client = test_table.meta.client
+    arn = get_table_arn(test_table)
+    c = '\U0001d400'
+    with pytest.raises(ClientError, match='ValidationException'):
+        client.tag_resource(ResourceArn=arn, Tags=[{'Key': c * 65, 'Value': 'v'}])
+    with pytest.raises(ClientError, match='ValidationException'):
+        client.tag_resource(ResourceArn=arn, Tags=[{'Key': 'k', 'Value': c * 129}])
+    tag_resource(test_table, arn, [{'Key': c * 64, 'Value': c * 128}])
+    untag_resource(test_table, arn, [c * 64])
+
+# A tag key or value which isn't valid UTF-8 is refused. boto3 can't send
+# such bytes, so we build the request ourselves. DynamoDB refuses most of them
+# already when it parses the request (SerializationException), and Alternator
+# when it checks the tag (ValidationException).
+def test_tag_invalid_utf8(dynamodb, test_table):
+    arn = get_table_arn(test_table).encode()
+    # An invalid byte, an encoded surrogate, an overlong NUL, and a truncated
+    # character
+    for key, value in [(b'k\xff', b'v'), (b'k', b'v\xed\xa0\x80'), (b'k', b'v\xc0\x80'), (b'k', b'v\xe4\xb8')]:
+        payload = b'{"ResourceArn": "' + arn + b'", "Tags": [{"Key": "' + key + b'", "Value": "' + value + b'"}]}'
+        with pytest.raises(ManualRequestError, match='ValidationException|SerializationException'):
+            manual_request(dynamodb, 'TagResource', payload)
 
 # Check that's it's allowed to reassign a new value to an existing tag.
 def test_tag_reassign(dynamodb, test_table):
