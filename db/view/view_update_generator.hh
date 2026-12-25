@@ -107,6 +107,7 @@ private:
 
     void release_unneeded_sstables(replica::table& t, std::vector<sstables::shared_sstable>& sstables);
     void release_unneeded_sstables();
+    void wait_while_disk_is_critical();
     std::pair<stop_iteration, uint64_t> generate_updates_from_staging_sstables(lw_shared_ptr<replica::table> table, std::vector<sstables::shared_sstable>& sstables);
 public:
     ssize_t available_register_units() const { return _registration_sem.available_units(); }
