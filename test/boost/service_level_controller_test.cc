@@ -18,6 +18,8 @@
 #include "seastarx.hh"
 
 #include "service/qos/qos_common.hh"
+#include "cql3/description.hh"
+#include "test/lib/cql_test_env.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 #include <seastar/testing/thread_test_case.hh>
@@ -311,4 +313,29 @@ SEASTAR_THREAD_TEST_CASE(verify_unset_shares_in_cache_when_service_level_created
 
     as.invoke_on_all([] (auto& as) { as.request_abort(); }).get();
     sl_controller.stop().get();
+}
+
+// Reproduces SCYLLADB-7328. Without the fix it fails only in debug mode, where every maybe_yield() yields.
+SEASTAR_THREAD_TEST_CASE(describe_while_service_level_is_removed) {
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& controller = env.service_level_controller_service().local();
+        for (auto name : {"a", "b"}) {
+            controller.add_service_level(name, service_level_options{}).get();
+        }
+        for (int i = 0; i < 20; ++i) {
+            // The last in the order of names, so a describe which yields before it can miss it.
+            controller.add_service_level("z", service_level_options{}).get();
+            auto removed = controller.remove_service_level("z", false);
+            std::vector<future<std::vector<cql3::description>>> descriptions;
+            while (controller.has_service_level("z")) {
+                descriptions.push_back(controller.describe_service_levels());
+                yield().get();
+            }
+            removed.get();
+            // Each describe started when "z" existed, so it must list it.
+            for (const auto& description : when_all_succeed(std::move(descriptions)).get()) {
+                BOOST_REQUIRE(std::ranges::contains(description, sstring("z"), &cql3::description::name));
+            }
+        }
+    }).get();
 }

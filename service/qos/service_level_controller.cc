@@ -1049,6 +1049,7 @@ future<std::vector<cql3::description>> service_level_controller::describe_create
     // good enough if someone does attempt to make a backup in that state.
 
     std::optional<service_level_options> driver_service_level_slo;
+    // Don't yield here: service levels can be removed meanwhile, and there are only a few of them.
     for (const auto& [sl_name, sl] : _service_levels_db) {
         if (sl.is_static) {
             continue;
@@ -1067,8 +1068,6 @@ future<std::vector<cql3::description>> service_level_controller::describe_create
             .name = sl_name,
             .create_statement = managed_string(create_statement)
         });
-
-        co_await coroutine::maybe_yield();
     }
 
     std::ranges::sort(result, std::less<>{}, std::mem_fn(&cql3::description::name));
