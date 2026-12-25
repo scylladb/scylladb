@@ -199,9 +199,9 @@ when Jenkins collects them into a single directory.
 
 Test discovery, collection and execution are handled entirely by pytest
 and its collectors (defined in `test/pylib/`). They locate the test files
-by name: files ending with `_test.cc` for C++ tests, in the directories
-whose `conftest.py` has the collector for them, files ending with
-`_test.cql` for CQL tests, and `*_test.py` / `test_*.py` for Python tests.
+by name: files ending with `_test.cc` for C++ tests, except in `test/lib`,
+`test/manual` and `test/perf`, files ending with `_test.cql` for CQL
+tests, and `*_test.py` / `test_*.py` for Python tests.
 
 A directory needs no configuration file. What its tests need is next to
 them: the servers in the `ClusterSpec` that they ask for (see "Sharing
@@ -272,7 +272,8 @@ The same unit test can be run in different seastar configurations, i.e. with
 different command line arguments. The custom arguments can be set in
 `CUSTOM_ARGS` of `test/pylib/cpp/settings.py`. The other settings of
 C++ tests are there too: which modes a test is skipped in, which tests
-start first, and Scylla's options for the tests of a directory.
+start first, and which tests have a `main()` of their own instead of
+using Boost.Test (`UNIT_TESTS`).
 
 Tests from boost suite are divided into test-cases. These are top-level
 functions wrapped by `BOOST_AUTO_TEST_CASE`, `SEASTAR_TEST_CASE` or alike.

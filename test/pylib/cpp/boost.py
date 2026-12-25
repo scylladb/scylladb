@@ -115,8 +115,6 @@ class BoostTestFile(CppFile):
         return None, stdout_file_path
 
 
-pytest_collect_file = BoostTestFile.pytest_collect_file
-
 # Listing the tests is not a test run, so an instrumented executable must not
 # leave its coverage profile (default.profraw) in the current directory.
 LISTING_ENV = os.environ | {"LLVM_PROFILE_FILE": os.devnull}

@@ -13,13 +13,20 @@ import pathlib
 
 from test import ALL_MODES, DEBUG_AND_SANITIZE_MODES, TEST_DIR
 
-# Scylla's command-line options for all the tests of a directory.
-SCYLLA_OPTIONS = {
-    "boost": ["--reactor-backend=linux-aio"],
-    "ldap": ["--reactor-backend=linux-aio"],
-    "raft": ["--reactor-backend=linux-aio"],
-    "vector_search": ["--reactor-backend=linux-aio", "--fail-on-abandoned-failed-futures=true"],
+# The directories whose *_test.cc files are not for test.py to run.
+NOT_COLLECTED = {"lib", "manual", "perf"}
+
+# The tests with a main() of their own.  All the others use the Boost test framework.
+UNIT_TESTS = {
+    "unit/cross_shard_barrier_test",
+    "unit/lsa_async_eviction_test",
+    "unit/lsa_sync_eviction_test",
+    "unit/row_cache_alloc_stress_test",
+    "unit/row_cache_stress_test",
 }
+
+# Scylla's command-line options for all the tests that use the Boost test framework.
+BOOST_SCYLLA_OPTIONS = ["--reactor-backend=linux-aio"]
 
 # Command-line arguments of a test, instead of base.py's DEFAULT_CUSTOM_ARGS.  The test runs once for each item of its list.
 CUSTOM_ARGS = {
@@ -49,6 +56,10 @@ CUSTOM_ARGS = {
     # Required for test_table_size_estimate_singlenode_many_shards.
     "boost/vnodes_to_tablets_migration_test": ["-c2 -m2G"],
     "boost/table_streaming_reader_test": ["-c1 -m2G"],
+    "vector_search/client_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
+    "vector_search/filter_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
+    "vector_search/load_balancer_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
+    "vector_search/vector_store_client_test": ["-c2 -m2G --fail-on-abandoned-failed-futures=true"],
     "unit/lsa_async_eviction_test": ["-c1 -m200M --size 1024 --batch 3000 --count 2000000"],
     "unit/lsa_sync_eviction_test": [
         "-c1 -m100M --count 10 --standard-object-size 3000000",
@@ -77,12 +88,30 @@ RUN_FIRST = {
     "boost/memtable_test",
 }
 
-# --x-log2-compaction-groups is for the tests of test/boost, except these.
-NO_COMPACTION_GROUPS = {
+# The tests that do not get --x-log2-compaction-groups.
+NO_COMPACTION_GROUPS = UNIT_TESTS | {
     "boost/exceptions_test",
     "boost/rate_limiter_test",
     "boost/top_k_test",
     "boost/reusable_buffer_test",
+    "ldap/ldap_connection_test",
+    "ldap/role_manager_test",
+    "ldap/saslauthd_authenticator_test",
+    "raft/bounded_clock_adjtimex_test",
+    "raft/discovery_test",
+    "raft/etcd_test",
+    "raft/failure_detector_test",
+    "raft/fsm_test",
+    "raft/log_indexed_container_test",
+    "raft/many_test",
+    "raft/raft_server_test",
+    "raft/raft_sys_table_storage_test",
+    "raft/randomized_nemesis_test",
+    "raft/replication_test",
+    "vector_search/client_test",
+    "vector_search/filter_test",
+    "vector_search/load_balancer_test",
+    "vector_search/vector_store_client_test",
 }
 
 # Modes in which a test is not collected, as its executable may not even be built in them.

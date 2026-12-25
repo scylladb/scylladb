@@ -19,6 +19,10 @@ import pytest
 
 from test import TEST_DIR, TOP_SRC_DIR
 from test.pylib.cpp import settings
+from test.pylib.cpp.base import CppFile
+from test.pylib.cpp.boost import BoostTestFile
+from test.pylib.cpp.collect import pytest_collect_file
+from test.pylib.cpp.unit import UnitTestFile
 from test.pylib.runner import drop_disabled_tests
 
 
@@ -37,9 +41,22 @@ def tree(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 def test_settings_name_existing_files() -> None:
     """A setting of a test that was renamed or removed would be ignored in silence."""
 
-    keys = [*settings.CUSTOM_ARGS, *settings.NO_PARALLEL_CASES, *settings.RUN_FIRST, *settings.NO_COMPACTION_GROUPS, *settings.SKIP_MODES]
+    keys = [*settings.CUSTOM_ARGS, *settings.NO_PARALLEL_CASES, *settings.RUN_FIRST, *settings.NO_COMPACTION_GROUPS, *settings.SKIP_MODES, *settings.UNIT_TESTS]
     assert [key for key in keys if not (TEST_DIR / f"{key}.cc").is_file()] == []
-    assert [directory for directory in settings.SCYLLA_OPTIONS if not (TEST_DIR / directory).is_dir()] == []
+    assert [directory for directory in settings.NOT_COLLECTED if not (TEST_DIR / directory).is_dir()] == []
+
+
+@pytest.mark.parametrize(("file", "collector"), [
+    ("tablets/a_test.cc", BoostTestFile),
+    (f"{min(settings.UNIT_TESTS)}.cc", UnitTestFile),
+    ("tablets/a.cc", None),
+    ("tablets/a_test.py", None),
+    ("manual/a_test.cc", None),
+    ("../a_test.cc", None),
+])
+def test_collector_of_a_file(file: str, collector: type[CppFile] | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(CppFile, "from_parent", classmethod(lambda cls, parent, path: cls))
+    assert pytest_collect_file((TEST_DIR / file).resolve(), parent=None) is collector
 
 
 @pytest.mark.parametrize(("file", "modes", "dropped"), [

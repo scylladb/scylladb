@@ -42,6 +42,3 @@ class UnitTestFile(CppFile):
             )], stdout_file_path
 
         return None, stdout_file_path
-
-
-pytest_collect_file = UnitTestFile.pytest_collect_file

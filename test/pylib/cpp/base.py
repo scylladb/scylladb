@@ -186,11 +186,11 @@ class CppFile(pytest.File, ABC):
     @cached_property
     def test_args(self) -> list[str]:
         args = merge_cmdline_options(DEFAULT_SCYLLA_ARGS, merge_cmdline_options(
-            settings.SCYLLA_OPTIONS.get(self.directory, []),
+            [] if self.settings_key in settings.UNIT_TESTS else settings.BOOST_SCYLLA_OPTIONS,
             self.config.getoption("--extra-scylla-cmdline-options").split(),
         ))
         if x_log2_compaction_groups := self.config.getoption("--x-log2-compaction-groups"):
-            if self.directory == "boost" and self.settings_key not in settings.NO_COMPACTION_GROUPS:
+            if self.settings_key not in settings.NO_COMPACTION_GROUPS:
                 args.append(f"--x-log2-compaction-groups={x_log2_compaction_groups}")
         return args
 
@@ -217,12 +217,6 @@ class CppFile(pytest.File, ABC):
                     test_custom_args=shlex.split(args),
                     own_markers=test_labels,
                 )
-
-    @classmethod
-    def pytest_collect_file(cls, file_path: pathlib.Path, parent: pytest.Collector) -> pytest.Collector | None:
-        if file_path.name.endswith("_test.cc"):
-            return cls.from_parent(parent=parent, path=file_path)
-        return None
 
 
 class CppTestCase(pytest.Item):
