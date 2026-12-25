@@ -231,6 +231,49 @@ async def test_read_with_failing_key_provider(manager: ScyllaClusterManager, s3_
             assert len(await read()) == 12
 
 
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_flush_with_failing_key_provider(manager: ScyllaClusterManager, s3_storage, tmpdir):
+    """A flush of an encrypted table which loses its key halfway is retried until it succeeds.
+
+    Reproduces SCYLLADB-7349: the node crashed closing an upload sink it had already given away.
+    """
+    async with GcpKeyProviderFactory(tmpdir) as key_provider:
+        cfg = key_provider.configuration_parameters() | {'object_storage_endpoints': s3_storage.create_endpoint_conf()}
+        # The key must leave the cache during the flush, for its last components to ask the provider for it.
+        cfg['gcp_hosts'][key_provider.gcp_host] |= {'key_cache_expiry': '1000ms', 'key_cache_refresh': '200ms'}
+        server = await manager.server_add(config=cfg, cmdline=['--smp', '1'])
+        cql = manager.get_cql()
+        log = await manager.server_open_log(server.server_id)
+
+        async with new_test_keyspace(manager, keyspace_options(s3_storage) + " AND tablets = {'initial': 1}") as ks:
+            await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY)"
+                                f" WITH scylla_encryption_options = {key_provider.additional_cf_options()}")
+            await cql.run_async(f"INSERT INTO {ks}.test (pk) VALUES (1)")
+
+            injection = 'write_components_writer_created'
+            await manager.api.enable_injection(server.ip_addr, injection, one_shot=False, parameters={'ks_name': ks, 'cf_name': 'test'})
+            mark = await log.mark()
+            flush = asyncio.create_task(manager.api.flush_keyspace(server.ip_addr, ks))
+            await log.wait_for(f"{injection}: waiting", from_mark=mark, timeout=60)
+
+            vault = key_provider.gcp_server.vault
+            keys = vault.keys
+            # A missing key fails the lookup at once, unlike an error of the service, which is retried
+            vault.keys = {}
+            try:
+                # Let the key expire from the cache, which takes 1 s without use
+                await asyncio.sleep(3)
+                await manager.api.message_injection(server.ip_addr, injection)
+                await manager.api.disable_injection(server.ip_addr, injection)
+                await log.wait_for("Memtable flush failed due to: .* Will retry", from_mark=mark, timeout=60)
+            finally:
+                vault.keys = keys
+            await flush
+
+            rows = await cql.run_async(f"SELECT pk FROM {ks}.test BYPASS CACHE")
+            assert [r.pk for r in rows] == [1]
+
+
 async def test_garbage_collect(manager: ScyllaClusterManager, object_storage):
     '''verify ownership table is garbage-collected on boot'''
 

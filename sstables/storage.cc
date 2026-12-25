@@ -1181,16 +1181,8 @@ future<file> object_storage_base::open_component(const sstable& sst, component_t
 static future<data_sink> maybe_wrap_sink(const sstable& sst, component_type type, data_sink sink) {
     if (type != component_type::TOC && type != component_type::TemporaryTOC) {
         for (auto* ext : sst.manager().file_io_extensions()) {
-            std::exception_ptr p;
-            try {
-                sink = co_await ext->wrap_sink(sst, type, std::move(sink));
-            } catch (...) {
-                p = std::current_exception();
-            }
-            if (p) {
-                co_await sink.close();
-                std::rethrow_exception(std::move(p));
-            }
+            // On failure the extension closes the sink, which it owns by then.
+            sink = co_await ext->wrap_sink(sst, type, std::move(sink));
         }
     }
     co_return sink;

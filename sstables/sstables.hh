@@ -1470,6 +1470,7 @@ public:
 
     // same intent as wrap_file, but a data_sink, i.e. write-only, simplified
     // output device. Default impl will call wrap_file and generate a wrapper object.
+    // The caller gives the sink away, so an implementation which fails must close it.
     virtual future<data_sink> wrap_sink(const sstable&, component_type, data_sink);
 
     virtual future<data_source>
