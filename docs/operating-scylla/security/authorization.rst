@@ -401,8 +401,10 @@ The full set of available permissions is:
 .. Not all permissions are applicable to every type of resource. For instance, ``EXECUTE`` is only relevant in the context
 .. of functions or mbeans; granting ``EXECUTE`` on a resource representing a table is nonsensical.
 
-Attempting to ``GRANT`` permission on a resource to which it cannot be applied results in an error response. The following illustrates which
-permissions can be granted on which types of resources, and which statements are enabled by that permission.
+Attempting to ``GRANT`` permission on a resource to which it cannot be applied results in an error response. When several
+permissions are listed (see :ref:`below <grant-permission-statement>`), this happens only if none of them can be applied
+to the resource. The following illustrates which permissions can be granted on which types of resources, and which
+statements are enabled by that permission.
 
 .. list-table::
    :widths: 33 33 33
@@ -506,7 +508,7 @@ Granting permission uses the ``GRANT PERMISSION`` statement:
 .. code-block::
    
    grant_permission_statement: GRANT `permissions` ON `resource` TO `user_name`
-   permissions: ALL [ PERMISSIONS ] | `permission` [ PERMISSION ]
+   permissions: ALL [ PERMISSIONS ] | `permission` [ PERMISSION ] ( ',' `permission` [ PERMISSION ] )*
    permission: CREATE | ALTER | DROP | SELECT | MODIFY | AUTHORIZE | DESCRIBE | VECTOR_SEARCH_INDEXING | TEXT_SEARCH_INDEXING | PATTERN_SEARCH_INDEXING
    resource: ALL KEYSPACES
            :| KEYSPACE `keyspace_name`
@@ -530,6 +532,18 @@ and ``TRUNCATE`` queries on all tables in the ``keyspace1`` keyspace::
     GRANT DROP ON keyspace1.table1 TO schema_owner;
 
 This gives any user with the ``schema_owner`` role, permissions to ``DROP`` ``keyspace1.table1``
+
+Several permissions can be granted in one statement, separated by commas (this also works for ``REVOKE`` and
+``LIST PERMISSIONS``)::
+
+    GRANT SELECT, MODIFY ON KEYSPACE keyspace1 TO data_editor;
+
+This gives any user with the ``data_editor`` role both the ``SELECT`` and ``MODIFY`` permissions on all tables in the
+``keyspace1`` keyspace.
+
+Listed permissions that cannot be applied to the resource are silently ignored, and the others are granted. For example,
+``GRANT MODIFY, VECTOR_SEARCH_INDEXING ON KEYSPACE keyspace1 TO data_editor`` grants only ``MODIFY``. The statement
+fails only if none of the listed permissions can be applied to the resource.
 
 .. GRANT EXECUTE ON FUNCTION keyspace1.user_function( int ) TO report_writer;
 .. This grants any user with the ``report_writer`` permission to execute ``SELECT``, ``INSERT`` and ``UPDATE`` queries
