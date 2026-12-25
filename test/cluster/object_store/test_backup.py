@@ -3763,7 +3763,9 @@ async def test_restore_tablets_dropping_destination_keeps_backup(build_mode: str
     # Two nodes, because system_distributed uses SimpleStrategy with rf 3, and one
     # node cannot satisfy the QUORUM the backup and restore bookkeeping uses.
     topology = topo(rf = 1, nodes = 2, racks = 1, dcs = 1)
-    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    # Resize finalization in this flow waits for the periodic tablet load stats refresh.
+    servers, _ = await create_cluster(topology, manager, logger, object_storage,
+                                      extra_config={'tablet_load_stats_refresh_interval_in_seconds': 1})
     cql = manager.get_cql()
 
     num_keys = 10
