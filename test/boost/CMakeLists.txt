@@ -6,12 +6,6 @@ add_scylla_test(advanced_rpc_compressor_test
   KIND SEASTAR)
 add_scylla_test(allocation_strategy_test
   KIND BOOST)
-add_scylla_test(alternator_export_test
-  KIND SEASTAR
-  LIBRARIES alternator)
-add_scylla_test(alternator_unit_test
-  KIND SEASTAR
-  LIBRARIES alternator)
 add_scylla_test(anchorless_list_test
   KIND BOOST)
 add_scylla_test(atomic_cell_or_collection_block_test
@@ -259,9 +253,6 @@ add_scylla_test(service_level_controller_test
   KIND SEASTAR)
 add_scylla_test(small_vector_test
   KIND SEASTAR)
-add_scylla_test(api_test
-  KIND SEASTAR
-  LIBRARIES api)
 add_scylla_test(sorting_test
   KIND SEASTAR)
 add_scylla_test(sstable_3_x_test

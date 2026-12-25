@@ -694,3 +694,6 @@ test/boost/partitioner_test.cc,test/topology/partitioner_test.cc
 test/boost/sessions_test.cc,test/topology/sessions_test.cc
 test/boost/snitch_reset_test.cc,test/topology/snitch_reset_test.cc
 test/boost/token_metadata_test.cc,test/topology/token_metadata_test.cc
+test/boost/alternator_export_test.cc,test/alternator/alternator_export_test.cc
+test/boost/alternator_unit_test.cc,test/alternator/alternator_unit_test.cc
+test/boost/api_test.cc,test/rest_api/api_test.cc

@@ -557,8 +557,8 @@ scylla_tests = set([
     'test/boost/url_parse_test',
     'test/boost/advanced_rpc_compressor_test',
     'test/boost/allocation_strategy_test',
-    'test/boost/alternator_unit_test',
-    'test/boost/alternator_export_test',
+    'test/alternator/alternator_unit_test',
+    'test/alternator/alternator_export_test',
     'test/boost/anchorless_list_test',
     'test/boost/atomic_cell_or_collection_block_test',
     'test/boost/auth_passwords_test',
@@ -674,7 +674,7 @@ scylla_tests = set([
     'test/boost/serialized_action_test',
     'test/boost/service_level_controller_test',
     'test/boost/small_vector_test',
-    'test/boost/api_test',
+    'test/rest_api/api_test',
     'test/topology/snitch_reset_test',
     'test/boost/sorting_test',
     'test/boost/sstable_3_x_test',
@@ -1935,7 +1935,7 @@ deps['test/boost/linearizing_input_stream_test'] = [
     "test/boost/linearizing_input_stream_test.cc",
     "test/lib/log.cc",
 ]
-deps['test/boost/api_test'] += api
+deps['test/rest_api/api_test'] += api
 deps['test/boost/expr_test'] = ['test/boost/expr_test.cc', 'test/lib/expr_test_utils.cc'] + scylla_core + alternator
 deps['test/boost/rate_limiter_test'] = ['test/boost/rate_limiter_test.cc', 'db/rate_limiter.cc', 'utils/rate_limiter.cc']
 deps['test/boost/exceptions_test'] = ['test/boost/exceptions_test.cc', 'utils/exceptions.cc']
