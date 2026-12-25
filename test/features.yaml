@@ -1,17 +1,17 @@
 # The feature that each test file is about: `feature: [patterns]`.
 #
-# A Python or CQL test file is in the directory of its feature, test/<feature>,
-# so a new one needs no change here.  The patterns are for that directory, for
-# the C++ tests, and for the directories with tests of several features:
-# cluster/dtest and cql/cassandra_tests.
+# A test file is in the directory of its feature, test/<feature>, so a new one
+# needs no change here.  The patterns are for that directory, for the
+# directories with tests of several features, cluster/dtest and
+# cql/cassandra_tests, and for the C++ programs that test.py does not run.
 #
 # test/pylib/feature_marks.py marks every test with its file's feature, so that
 # `./test.py --markers tablets` selects the tests of tablets in every directory.
 #
 # A pattern is matched against the file's path relative to test/, and its `*`
 # matches `/` too.  When several patterns match, the one with the most
-# characters other than `*` wins.  So `boost/tablets_test.cc` wins over
-# `boost/*`, which catches the files of test/boost that nothing else does.
+# characters other than `*` wins.  So `cql/cassandra_tests/view_*` wins over
+# `cql/*`, which catches the files of test/cql that nothing else does.
 #
 # A new feature needs a marker in test/pytest.ini as well.
 

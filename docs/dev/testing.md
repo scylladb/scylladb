@@ -146,32 +146,30 @@ Multiple paths and options can be combined freely.
 
 ### Selecting tests by feature
 
-A Python or CQL test file is in the directory of the feature that it is
-about, whatever servers it needs:
+A test file, be it in Python, CQL or C++, is in the directory of the
+feature that it is about, whatever servers it needs:
 
     $ ./test.py --mode=dev test/tablets
 
-The C++ tests are not, nor are the tests in `test/cluster/dtest` and
-`test/cql/cassandra_tests`, which were ported from elsewhere and kept
-together. But every test has the marker of one feature: `tablets`, `mv`,
-`auth` and so on. Use `--markers` to run a feature's tests from every
-directory:
+The tests in `test/cluster/dtest` and `test/cql/cassandra_tests` are not,
+as they were ported from elsewhere and kept together. But every test has
+the marker of one feature: `tablets`, `mv`, `auth` and so on. Use
+`--markers` to run a feature's tests from every directory:
 
     $ ./test.py --mode=dev --markers tablets
 
 It takes an expression, and can be combined with a path:
 
-    $ ./test.py --mode=dev --markers 'tablets or mv' test/boost
+    $ ./test.py --mode=dev --markers cpp test/storage
+
+`cpp` is the marker of the C++ tests.
 
 `test/features.yaml` lists the features, and for each one the patterns of
 its test files. `test/pylib/feature_marks.py` marks the tests by it, so
-don't put a feature marker in a test file. A new Python test file needs
-no change there: put it in the directory of its feature. The most
-specific pattern that matches a file wins, so a new C++ test file gets
-the feature of its directory's catch-all pattern, such as `boost/*`,
-unless you add its path to the patterns of another feature. A new feature
-also needs a marker in `test/pytest.ini`. `test/pylib_test/test_feature_marks.py` checks
-that each test file has one feature:
+don't put a feature marker in a test file. A new test file needs no change
+there: put it in the directory of its feature. A new feature also needs a
+marker in `test/pytest.ini`. `test/pylib_test/test_feature_marks.py`
+checks that each test file has one feature:
 
     $ ./test.py --mode=dev test/pylib_test/test_feature_marks.py
 
@@ -290,15 +288,16 @@ the C++ test files that are not built, because the Python tests there need
 only the `scylla` binary. In a run of all the tests, and for a file that is
 named itself, it is an error.
 
-Note that tests which have no executable of their own are built into
-`test/boost/combined_tests`, so `--build` can build a lot more than the test
-selected.
+The executable of a test file is `build/<mode>/test/<feature>/<name>`.
+Note that tests which have no executable of their own, whatever their
+directory, are built into `build/<mode>/test/boost/combined_tests`, so
+`--build` can build a lot more than the test selected.
 
 ### Debugging unit tests
 
 If a test fails, its log can be found in
 `testlog/{mode}/{suitename}.{testname}.{casename}_stdout.{run_id}.log`
-(e.g. `testlog/dev/boost.aggregate_fcts_test.test_aggregate_avg_stdout.1.log`).
+(e.g. `testlog/dev/cql.aggregate_fcts_test.test_aggregate_avg_stdout.1.log`).
 When a single test case is run, the path of its log is printed at the end of
 the run. The log of a test which passed is deleted, unless
 `--save-log-on-success` (`-s` for `test.py`) is passed.
@@ -330,7 +329,7 @@ configure.py build emits an unstripped re-link of every test binary under a
 above needs nothing else. `--gdb` debugs the `_g` variant whenever it is
 present, so it can equally well be linked by hand beforehand:
 
-    $ ./tools/toolchain/dbuild ninja build/debug/test/boost/aggregate_fcts_test_g
+    $ ./tools/toolchain/dbuild ninja build/debug/test/boost/combined_tests_g
 
 The cmake build has no `_g` target, so there the tests have to be linked
 unstripped to begin with, by configuring with `-DScylla_WITH_DEBUG_INFO=ON`.

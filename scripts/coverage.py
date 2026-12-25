@@ -78,7 +78,7 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
       expected at PATH/<suite>.<test_name>.*.profraw, any other raw profile is
       taken to be Scylla's.
     * BUILD_PATH - path to the directory containing the test executables, one
-      subdirectory per suite (e.g. 'boost', 'raft', 'ldap', 'unit'). Used only
+      subdirectory per suite (e.g. 'boost', 'raft', 'storage'). Used only
       by the automatic search (see INPUT_FILES below) to map a raw profile
       back to the executable that produced it.
       The BUILD_PATH is typically 'build/coverage/test' when the script is

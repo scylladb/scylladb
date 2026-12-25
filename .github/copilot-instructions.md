@@ -18,7 +18,7 @@ ninja <mode>-build  # modes: dev, debug, release, sanitize
 ninja build/<mode>/scylla
 
 # Build specific test
-ninja build/<mode>/test/boost/<test_name>
+ninja build/<mode>/test/<feature>/<test_name>
 ```
 
 ### Using frozen toolchain (Docker)
@@ -40,10 +40,10 @@ Prefix any build command with `./tools/toolchain/dbuild`.
 ### C++ Unit Tests
 ```bash
 # Run all tests in a file
-./test.py --mode=<mode> test/<suite>/<test_name>.cc
+./test.py --mode=<mode> test/<feature>/<test_name>.cc
 
 # Run a single test case from a file
-./test.py --mode=<mode> test/<suite>/<test_name>.cc::<test_case_name>
+./test.py --mode=<mode> test/<feature>/<test_name>.cc::<test_case_name>
 
 # Examples
 ./test.py --mode=dev test/storage/memtable_test.cc
@@ -57,15 +57,15 @@ Prefix any build command with `./tools/toolchain/dbuild`.
 
 **Rebuilding Tests:**
 - test.py does NOT automatically rebuild when test source files are modified
-- Many tests are part of composite binaries (e.g., `combined_tests` in test/boost contains multiple test files)
-- To find which binary contains a test, check `configure.py` in the repository root (primary source) or `test/<suite>/CMakeLists.txt`
-- To rebuild a specific test binary: `ninja build/<mode>/test/<suite>/<binary_name>`
+- Many tests are part of one composite binary, `build/<mode>/test/boost/combined_tests`, whatever directory their source is in
+- To find which binary contains a test, check `configure.py` in the repository root (primary source) or `test/<feature>/CMakeLists.txt` and `test/boost/CMakeLists.txt`
+- To rebuild a specific test binary: `ninja build/<mode>/test/<feature>/<binary_name>`
 - Build the stripped binary (e.g. `combined_tests`); that is what test.py runs. The `_g` variant
   (e.g. `combined_tests_g`) is unstripped and only for debugging with gdb or `seastar-addr2line`
 - Unless told otherwise, build and test in `dev` mode. When fixing a CI failure, note the failing
   build mode (often `debug`) and verify the fix in that mode as well as in `dev`
 - Examples: 
-  - `ninja build/dev/test/boost/combined_tests` (contains group0_voter_calculator_test.cc and others)
+  - `ninja build/dev/test/boost/combined_tests` (contains test/raft/group0_voter_calculator_test.cc and others)
   - `ninja build/dev/test/raft/replication_test` (standalone Raft test)
 
 ### Python Integration Tests

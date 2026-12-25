@@ -1337,7 +1337,7 @@ When writing or reviewing code that touches LSA, check that:
    region, and nothing in LSA is accessed from another shard.
 10. **Tests exercise allocation failures**: run the code under Seastar's
     allocation failure injection (`seastar::memory::with_allocation_failures()`,
-    used by many tests in `test/boost/`) to make sure the retry paths work.
+    used by many C++ tests) to make sure the retry paths work.
 
 # Part 5: Debugging and observability
 
