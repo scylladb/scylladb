@@ -991,7 +991,8 @@ async def test_zero_grace_period_disables_cancelling_migrations(manager: ScyllaC
 async def test_migration_past_the_point_of_no_return_rolls_forward(manager: ScyllaClusterManager, scale_timeout):
     """A transition past the streaming stage is not cancelled; disabling balancing waits for it to
     roll forward."""
-    cluster = cancel_test_cluster(manager)
+    # The parked coordinator notices that the injection was disabled only when something wakes it up.
+    cluster = cancel_test_cluster(manager, extra_config={'tablet_load_stats_refresh_interval_in_seconds': 1})
     await cluster.start_cluster()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', "
                                  "'replication_factor': 3} AND tablets = {'initial': 1}") as ks:
