@@ -37,6 +37,47 @@ def test_lua_out_of_memory(cql, test_keyspace, scylla_only):
             call_lua(cql, test_keyspace, table, "(val int) CALLED ON NULL INPUT RETURNS int",
                      'a = "foo" while true do a = a .. a end')
 
+# The allocation limits (by default, 1 MB for one allocation and 1 MB in total)
+# also apply when the arguments are converted to Lua values.
+# Reproduces SCYLLADB-7441.
+@pytest.mark.parametrize('typ,values', [
+    ('blob', [b'x' * 1100000]),
+    ('text', ['x' * 1100000]),
+    ('blob', [b'x' * 400000] * 3),
+    ('list<blob>', [[b'x' * 400000] * 3]),
+    ('map<int, blob>', [{i: b'x' * 400000 for i in range(3)}])])
+def test_lua_argument_out_of_memory(cql, test_keyspace, scylla_only, typ, values):
+    names = [f"v{i}" for i in range(len(values))]
+    columns = ", ".join(f"{name} {typ}" for name in names)
+    with new_test_table(cql, test_keyspace, f"p int PRIMARY KEY, {columns}") as table:
+        insert = cql.prepare(f"INSERT INTO {table} (p, {', '.join(names)}) VALUES (1, {', '.join('?' * len(names))})")
+        cql.execute(insert, values)
+        with pytest.raises(InvalidRequest, match="lua execution failed: not enough memory"):
+            call_lua(cql, test_keyspace, table, f"({columns}) CALLED ON NULL INPUT RETURNS int", "return 1", args=", ".join(names))
+
+# An error value which is a number is converted to a string after the script
+# ended. Check that running out of memory in this conversion isn't fatal.
+# Reproduces SCYLLADB-7441.
+def test_lua_error_message_out_of_memory(cql, test_keyspace, scylla_only):
+    # Use up the memory with small tables, and then with shorter and shorter
+    # strings, until even the string "5.25" can't be allocated. The garbage
+    # collector is stopped so it doesn't free memory in between.
+    body = """
+        collectgarbage("stop")
+        local rep, pcall, error = string.rep, pcall, error
+        local strings, chain = {}, nil
+        for i = 1, 60 do strings[i] = false end
+        local function fill() while true do chain = {chain} end end
+        local function add(n) strings[n] = rep("x", n) end
+        pcall(add, 60) -- grow the stack in advance
+        pcall(fill)
+        for n = 60, 1, -1 do pcall(add, n) end
+        error(5.25)"""
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY") as table:
+        cql.execute(f"INSERT INTO {table} (p) VALUES (1)")
+        with pytest.raises(InvalidRequest, match="lua execution failed: not enough memory"):
+            call_lua(cql, test_keyspace, table, "(val int) CALLED ON NULL INPUT RETURNS int", body, args="p")
+
 def test_lua_use_null(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val int") as table:
         cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', null)")

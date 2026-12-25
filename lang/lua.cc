@@ -134,6 +134,13 @@ static void debug_hook(lua_State* l, lua_Debug* ar) {
     }
 }
 
+// Lua calls abort() if this returns. A C++ exception, unlike lua_pcall(), also
+// destroys the temporaries of the C++ callers.
+static int throw_unprotected_error(lua_State* l) {
+    const char* msg = lua_tostring(l, -1);
+    throw exceptions::invalid_request_exception(std::string("lua execution failed: ") + (msg ? msg : "unknown error"));
+}
+
 static lua_slice_state new_lua(const lua::runtime_config& cfg) {
     auto a_state = std::make_unique<alloc_state>(cfg.max_bytes, cfg.max_contiguous);
 #if LUA_VERSION_NUM >= 505
@@ -144,6 +151,7 @@ static lua_slice_state new_lua(const lua::runtime_config& cfg) {
     if (!l) {
         throw std::runtime_error("could not create lua state");
     }
+    lua_atpanic(l.get(), throw_unprotected_error);
     return lua_slice_state{std::move(a_state), std::move(l)};
 }
 
