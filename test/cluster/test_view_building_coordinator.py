@@ -7,6 +7,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 import os
 import asyncio
+from contextlib import asynccontextmanager
 import pytest
 import time
 import logging
@@ -1591,3 +1592,104 @@ async def test_process_staging_task_has_no_view_id(manager: ScyllaClusterManager
         tasks = await wait_for(staging_tasks, time.time() + 60)
         await unpause_view_building_tasks(manager)
         assert all(t.view_id is None for t in tasks), tasks
+
+@asynccontextmanager
+async def paused_decommission(manager: ScyllaClusterManager, server: ServerInfo, others: list[ServerInfo], expected_error: str | None = None):
+    """Start decommissioning `server`, keep it in the decommissioning state for the body, then let it finish."""
+    injection = "topology_coordinator_pause_after_start_decommission"
+    coordinator_id = await get_topology_coordinator(manager)
+    [coordinator] = [s for s in others if await manager.get_host_id(s.server_id) == coordinator_id]
+    await gather_safely(*(manager.api.enable_injection(s.ip_addr, injection, one_shot=True) for s in others))
+    decommission = asyncio.create_task(manager.decommission_node(server.server_id, expected_error=expected_error))
+    try:
+        await manager.api.wait_for_injection_enter(coordinator.ip_addr, injection)
+        yield coordinator
+    finally:
+        await gather_safely(*(manager.api.message_injection(s.ip_addr, injection) for s in others))
+        await decommission
+
+async def wait_for_view_built_on(cql: Session, ks: str, view: str, host_ids: list[HostID], timeout: int = 30, exact: bool = False):
+    """Wait until the view is reported as built on all given hosts, and with `exact` on no other host."""
+    async def built():
+        rows = await cql.run_async(f"SELECT host_id, status FROM system.view_build_status_v2 WHERE keyspace_name = '{ks}' AND view_name = '{view}'")
+        statuses = {str(r.host_id): r.status for r in rows}
+        if all(statuses.get(str(h)) == 'SUCCESS' for h in host_ids) and (not exact or len(statuses) == len(host_ids)):
+            return True
+        logger.info(f"View {ks}.{view} build statuses: {statuses}")
+    await wait_for(built, time.time() + timeout, label=f"{view} built on {host_ids}")
+
+async def three_nodes_with_leaving_one(manager: ScyllaClusterManager) -> tuple[ServerInfo, list[ServerInfo]]:
+    """Start 3 nodes, return one which is not the topology coordinator and the other two."""
+    servers = await manager.servers_add(3, cmdline=cmdline_loggers, auto_rack_dc="dc1")
+    coordinator_id = await get_topology_coordinator(manager)
+    leaving = [s for s in servers if await manager.get_host_id(s.server_id) != coordinator_id][-1]
+    return leaving, [s for s in servers if s != leaving]
+
+# Reproducer for SCYLLADB-4990: a view which got built while a node was decommissioning
+# was marked as built over and over, so other views of the same table were never built.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_view_built_during_decommission_does_not_block_other_views(manager: ScyllaClusterManager):
+    leaving, others = await three_nodes_with_leaving_one(manager)
+    other_ids = [await manager.get_host_id(s.server_id) for s in others]
+    cql, _ = await manager.get_ready_cql(others + [leaving])
+
+    # The replicas must not be in the rack of the leaving node, or its decommission is rejected.
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['{others[0].rack}']}} AND tablets = {{'initial': 4}}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tab (key int PRIMARY KEY, c int, v int)")
+        await gather_safely(*(cql.run_async(f"INSERT INTO {ks}.tab (key, c, v) VALUES ({i}, {i}, {i})") for i in range(100)))
+
+        marks = await mark_all_servers(manager)
+        await pause_view_building_tasks(manager)
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv1 AS SELECT * FROM {ks}.tab WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+        await wait_for_some_view_build_tasks_to_get_stuck(manager, marks)
+
+        async with paused_decommission(manager, leaving, others) as coordinator:
+            await unpause_view_building_tasks(manager)
+            await wait_for_view_built_on(cql, ks, "mv1", other_ids)
+
+            log = await manager.server_open_log(coordinator.server_id)
+            mark = await log.mark()
+            await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv2 AS SELECT * FROM {ks}.tab WHERE key IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, key)")
+            try:
+                await wait_for_view_built_on(cql, ks, "mv2", other_ids)
+            finally:
+                again = await log.grep(f"Marking view build status SUCCESS for view .*{ks}.mv1", from_mark=mark)
+                logger.info(f"mv1 was marked as built {len(again)} more times")
+            assert not again
+
+        # The rows of the decommissioned node are gone.
+        await wait_for_view_built_on(cql, ks, "mv1", other_ids, exact=True)
+        await wait_for_view_built_on(cql, ks, "mv2", other_ids, exact=True)
+        assert len(await cql.run_async(f"SELECT * FROM {ks}.mv1")) == 100
+        assert len(await cql.run_async(f"SELECT * FROM {ks}.mv2")) == 100
+
+# A node whose decommission was rolled back must be reported as built for the views which
+# got built in the meantime. Reproduces SCYLLADB-4990
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_view_built_during_rolled_back_decommission(manager: ScyllaClusterManager):
+    leaving, others = await three_nodes_with_leaving_one(manager)
+    other_ids = [await manager.get_host_id(s.server_id) for s in others]
+    all_ids = other_ids + [await manager.get_host_id(leaving.server_id)]
+    cql, _ = await manager.get_ready_cql(others + [leaving])
+
+    # The replicas must not be in the rack of the leaving node, or its decommission is rejected.
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['{others[0].rack}']}} AND tablets = {{'initial': 4}}") as ks:
+        for tab in ("tab1", "tab2"):
+            await cql.run_async(f"CREATE TABLE {ks}.{tab} (key int PRIMARY KEY, c int)")
+            await cql.run_async(f"INSERT INTO {ks}.{tab} (key, c) VALUES (1, 1)")
+
+        # mv1 is started before the decommission, mv2 during it.
+        marks = await mark_all_servers(manager)
+        await pause_view_building_tasks(manager)
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv1 AS SELECT * FROM {ks}.tab1 WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+        await wait_for_some_view_build_tasks_to_get_stuck(manager, marks)
+
+        await manager.api.enable_injection(leaving.ip_addr, "stream_ranges_fail", one_shot=True)
+        async with paused_decommission(manager, leaving, others, expected_error="Decommission failed. See earlier errors"):
+            await unpause_view_building_tasks(manager)
+            await wait_for_view_built_on(cql, ks, "mv1", other_ids)
+            await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv2 AS SELECT * FROM {ks}.tab2 WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+            await wait_for_view_built_on(cql, ks, "mv2", other_ids)
+
+        results = await asyncio.gather(*(wait_for_view_built_on(cql, ks, view, all_ids) for view in ("mv1", "mv2")), return_exceptions=True)
+        assert results == [None, None]

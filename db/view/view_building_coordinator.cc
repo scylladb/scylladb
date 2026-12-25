@@ -352,21 +352,28 @@ static std::pair<sstring, sstring> table_id_to_name(replica::database& db, table
     return {schema->ks_name(), schema->cf_name()};
 }
 
-future<> view_building_coordinator::mark_view_build_status_started(const service::group0_guard& guard, table_id view_id, utils::chunked_vector<mutation>& out) {
-    std::vector<locator::host_id> hosts_to_add;
-
-    if (_vb_sm.views_state.status_map.contains(view_id)) {
-        for (auto& [id, _]: _topo_sm._topology.normal_nodes) {
-            locator::host_id host_id{id.uuid()};
-            if (!_vb_sm.views_state.status_map.at(view_id).contains(host_id)) {
-                hosts_to_add.push_back(host_id);
-            }
+std::vector<locator::host_id> view_building_coordinator::get_hosts_with_build_status() const {
+    std::vector<locator::host_id> hosts;
+    for (auto& [id, _] : _topo_sm._topology.normal_nodes) {
+        hosts.emplace_back(id.uuid());
+    }
+    // A leaving node may return to normal on rollback, and its rows are removed when it leaves.
+    // A joining node gets its rows when it becomes normal.
+    for (auto& [id, rs] : _topo_sm._topology.transition_nodes) {
+        if (rs.state != service::node_state::bootstrapping && rs.state != service::node_state::replacing) {
+            hosts.emplace_back(id.uuid());
         }
-    } else {
-        // The view is not present in status map, so mark it started on all hosts.
-        hosts_to_add = _topo_sm._topology.normal_nodes | std::views::keys | std::views::transform([] (const raft::server_id& id) {
-            return locator::host_id{id.uuid()};
-        }) | std::ranges::to<std::vector>();
+    }
+    return hosts;
+}
+
+future<> view_building_coordinator::mark_view_build_status_started(const service::group0_guard& guard, table_id view_id, utils::chunked_vector<mutation>& out) {
+    // If the view is not present in status map, mark it started on all hosts.
+    auto hosts_to_add = get_hosts_with_build_status();
+    if (_vb_sm.views_state.status_map.contains(view_id)) {
+        std::erase_if(hosts_to_add, [&](const locator::host_id& host_id) {
+            return _vb_sm.views_state.status_map.at(view_id).contains(host_id);
+        });
     }
 
     auto view_name = table_id_to_name(_db, view_id);
@@ -411,10 +418,14 @@ future<> view_building_coordinator::update_views_statuses(const service::group0_
     };
 
 
+    const auto hosts = get_hosts_with_build_status();
     for (auto view_id: _vb_sm.views_state.views_per_base.at(base_id)) {
-        if (_vb_sm.views_state.status_map.contains(view_id) && std::ranges::all_of(_vb_sm.views_state.status_map.at(view_id), [&] (const auto& e) {
-            return e.second == db::view::build_status::SUCCESS;
-        })) {
+        // Check exactly the rows written below, otherwise they could be written again and again.
+        if (_vb_sm.views_state.status_map.contains(view_id) && std::ranges::all_of(hosts, [&](const locator::host_id& host_id) {
+                auto& statuses = _vb_sm.views_state.status_map.at(view_id);
+                auto it = statuses.find(host_id);
+                return it != statuses.end() && it->second == db::view::build_status::SUCCESS;
+            })) {
             // If the view is already marked as built, skip it.
             continue;
         }
@@ -426,8 +437,7 @@ future<> view_building_coordinator::update_views_statuses(const service::group0_
             // `system.view_build_status_v2` is partitioned by (ks_name, view_name, host_id),
             // so we can just insert entries with SUCCESS state for all hosts, 
             // instead of updating exiting ones.
-            for (auto& [id, _]: _topo_sm._topology.normal_nodes) {
-                locator::host_id host_id{id.uuid()};
+            for (auto& host_id : hosts) {
                 auto status_mut = co_await _sys_ks.make_view_build_status_mutation(guard.write_timestamp(), view_name, host_id, db::view::build_status::SUCCESS);
                 out.push_back(std::move(status_mut));
                 vbc_logger.debug("Marking view build status SUCCESS for view {}({}.{}) on host {}", view_id, view_name.first, view_name.second, host_id);

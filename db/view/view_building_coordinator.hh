@@ -97,6 +97,7 @@ private:
     future<std::optional<service::group0_guard>> update_state(service::group0_guard guard);
     future<> work_on_view_building(service::group0_guard guard);
 
+    std::vector<locator::host_id> get_hosts_with_build_status() const;
     future<> mark_view_build_status_started(const service::group0_guard& guard, table_id view_id, utils::chunked_vector<mutation>& out);
     future<> mark_all_remaining_view_build_statuses_started(const service::group0_guard& guard, table_id base_id, utils::chunked_vector<mutation>& out);
     future<> update_views_statuses(const service::group0_guard& guard, table_id base_id, utils::chunked_vector<mutation>& out);
