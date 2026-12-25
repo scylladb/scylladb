@@ -24,11 +24,10 @@ topology:
   - boost/sessions_test.cc
   - boost/snitch_reset_test.cc
   - boost/token_metadata_test.cc
-  - cluster/*
   - cluster/dtest/rebuild_test.py
-  - cluster/random_failures/*
   - manual/ec2_snitch_test.cc
   - manual/gce_snitch_test.cc
+  - topology/*
 
 raft:
   - boost/address_map_test.cc

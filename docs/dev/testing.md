@@ -154,7 +154,7 @@ C++ and CQL ones alike:
 
 It takes an expression, and can be combined with a path:
 
-    $ ./test.py --mode=dev --markers 'tablets or mv' test/cluster
+    $ ./test.py --mode=dev --markers 'tablets or mv' test/boost
 
 `test/features.yaml` lists the features, and for each one the patterns of
 its test files. `test/pylib/feature_marks.py` marks the tests by it, so
