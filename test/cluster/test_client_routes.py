@@ -8,8 +8,9 @@ import logging
 import time
 import uuid
 
+from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.rest_client import HTTPError
+from test.pylib.rest_client import HTTPError, inject_error
 from test.pylib.util import wait_for
 from test.cluster.util import trigger_snapshot
 
@@ -297,3 +298,17 @@ async def test_huge_event(request, manager: ScyllaClusterManager, monkeypatch):
     await wait_for_expected_event_num(1, received_events)
     assert set(received_events[0]["connection_ids"]) == set([generate_connection_id(i) for i in range(1000)])
     assert set(received_events[0]["host_ids"]) == set([generate_host_id(i) for i in range(1000)])
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_client_routes_update_times_out(manager: ScyllaClusterManager, build_mode):
+    """An update must fail with a timeout if group0 can't finish it after taking the guard. Reproduces SCYLLADB-7600."""
+    timeout_ms = 10000 if build_mode in DEBUG_MODES else 2000
+    server = await manager.server_add()
+    # Not in the config, as the timeout applies to the startup too.
+    await manager.get_cql().run_async(f"UPDATE system.config SET value = '{timeout_ms}' WHERE name = 'group0_raft_op_timeout_in_ms'")
+    routes = [generate_client_routes_entry(0)]
+    for update in (manager.api.client.post, manager.api.client.delete):
+        # The update has already taken the group0 guard when its entry gets stuck here.
+        async with inject_error(manager.api, server.ip_addr, "block_raft_io_fiber_commit_past_start"):
+            with pytest.raises(HTTPError, match=r"raft operation \[add_entry\] timed out"):
+                await update("/v2/client-routes", host=server.ip_addr, json=routes, timeout=30)
