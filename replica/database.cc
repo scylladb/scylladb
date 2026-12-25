@@ -3720,11 +3720,22 @@ future<std::unordered_map<sstring, database::snapshot_details>> database::get_sn
     co_return details;
 }
 
+// Whether dir / name stays below dir. A NUL would cut the path that the syscalls see.
+static bool stays_in_directory(std::string_view name) {
+    return !name.empty() && name.find('\0') == std::string_view::npos && std::ranges::none_of(fs::path(name), [] (const fs::path& component) {
+        return component == "." || component == ".." || component.has_root_directory();
+    });
+}
+
 future<std::optional<std::filesystem::path>> database::find_snapshot_dir(sstring ks_name, sstring table_name, sstring tag) {
     // The table may have been dropped (and possibly recreated) after the
     // snapshot was taken. Its data directory '<keyspace>/<table>-<uuid>' is kept
     // on disk as long as it holds snapshots, so scan for a '<table>-<uuid>'
     // directory that contains 'snapshots/<tag>' and return the first match.
+    // The names come from the request, and a backup can delete the files in the directory.
+    if (!stays_in_directory(ks_name) || !stays_in_directory(tag)) {
+        co_return std::nullopt;
+    }
     auto table_dir_prefix = get_snapshot_table_dir_prefix(table_name);
     for (const auto& datadir : _cfg.data_file_directories()) {
         auto ks_dir = fs::path(datadir) / ks_name;
