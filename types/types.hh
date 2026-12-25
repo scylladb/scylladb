@@ -536,6 +536,13 @@ public:
     /// integers and floating point of all sizes, decimal and varint.
     bool is_arithmetic() const;
     bool is_string() const;
+    /// Most types allow an "empty" (zero-length) value, which is not the same
+    /// as null. For some types, like text and blob, the empty value is an
+    /// ordinary value of the type - an empty string. For the others, like int,
+    /// the empty value is meaningless: it isn't a value of the type, and
+    /// consumers which can't represent it, like user-defined functions, treat
+    /// it as null. Cassandra has the same notion, isEmptyValueMeaningless().
+    bool is_empty_value_meaningless() const;
     bool is_collection() const;
     bool is_map() const { return _kind == kind::map; }
     bool is_set() const { return _kind == kind::set; }
