@@ -7,6 +7,9 @@
 # When a CLI tool is not installed, use relocatable CLI tool provided by Scylla
 export PATH=$PATH:/opt/scylladb/bin
 
+# The report and the archive contain the node's configuration, which may have credentials.
+umask 077
+
 ##Variables##
 REPORT="./`hostname`-health-check-report.txt"
 OUTPUT_PATH="./output_files"
@@ -26,6 +29,22 @@ PRINT_cfstats=NO
 SCYLLA_SERVICE="0"
 JMX_SERVICE="0"
 LISTEN_ADDR=$(grep -e '^listen_address' /etc/scylla/scylla.yaml|awk -F':' '{ print $NF }')
+
+# Drops comments, and everything after the name of a credential, including the more indented lines which follow it.
+hide_credentials() {
+    awk '
+        /^[ \t]*#/ { next }
+        { match($0, /^[ \t]*/); indent = RLENGTH }
+        hidden && (indent > hidden_indent || indent == length($0)) { next }
+        { hidden = 0 }
+        match(tolower($0), /(password|passwd|secret|secret_access_key|session_token)["\047]?[ \t]*[:=]/) {
+            hidden = 1
+            hidden_indent = indent
+            $0 = substr($0, 1, RSTART + RLENGTH - 1) " <hidden>"
+        }
+        { print }
+    ' "$1"
+}
 
 while getopts ":hdncap:q:" opt; do
     case $opt in
@@ -273,6 +292,8 @@ echo "Print Data Model: $PRINT_DM"
 echo "Print Network Info: $PRINT_NET"
 echo "--------------------------------------------------"
 
+# A report left by a previous run would keep its permissions.
+rm -f $REPORT output_files.tgz
 echo "" > $REPORT
 date "+DATE: %m/%d/%y" >> $REPORT
 echo "" >> $REPORT
@@ -356,7 +377,7 @@ echo "" >> $REPORT
 echo "Configuration files" >> $REPORT
 echo "-------------------" >> $REPORT
 echo "## /etc/scylla/scylla.yaml ##" >> $REPORT
-cat $OUTPUT_PATH2/scylla.yaml | grep -v "#" | grep -v "^[[:space:]]*$" >> $REPORT
+hide_credentials $OUTPUT_PATH2/scylla.yaml | grep -v "#" | grep -v "^[[:space:]]*$" >> $REPORT
 echo "" >> $REPORT
 echo "" >> $REPORT
 
