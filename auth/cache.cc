@@ -16,6 +16,8 @@
 #include "db/system_keyspace.hh"
 #include "schema/schema.hh"
 #include <iterator>
+#include <optional>
+#include <utility>
 #include <seastar/core/abort_source.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/format.hh>
@@ -289,14 +291,20 @@ future<> cache::load_roles(std::unordered_set<role_name_t> roles) {
 }
 
 future<> cache::distribute_role(const role_name_t& name, lw_shared_ptr<role_record> role) {
-    auto role_ptr = role.get();
-    co_await container().invoke_on_others([&name, role_ptr](cache& c) -> future<> {
+    // This shard already uses *role and may cache permissions in it at any time,
+    // so the other shards must copy from a snapshot.
+    std::optional<role_record> snapshot;
+    if (role) {
+        snapshot = *role;
+        snapshot->cached_permissions = {};
+    }
+    co_await container().invoke_on_others([&name, &snapshot = std::as_const(snapshot)](cache& c) -> future<> {
         auto units = co_await get_units(c._loading_sem, 1, c._as);
-        if (!role_ptr) {
+        if (!snapshot) {
             c.remove_role(name);
             co_return;
         }
-        auto role_copy = make_lw_shared<role_record>(*role_ptr);
+        auto role_copy = make_lw_shared<role_record>(*snapshot);
         c.add_role(name, std::move(role_copy));
     });
 }

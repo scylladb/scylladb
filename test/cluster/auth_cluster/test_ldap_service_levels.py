@@ -10,8 +10,10 @@ import os
 import time
 
 from cassandra.auth import PlainTextAuthProvider
+from cassandra.cluster import ShardAwareOptions
 
 from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
+from test.cluster.util import new_test_keyspace, new_test_table
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.skip_types import skip_env
@@ -175,3 +177,81 @@ async def test_ldap_granted_role_service_level(manager: ScyllaClusterManager):
                                              time.time() + 60)
     finally:
         safe_driver_shutdown(cluster)
+
+
+def connect_to_shard(manager: ScyllaClusterManager, server, shard, username, password):
+    """Opens a session whose only connection is served by the given shard."""
+    rejected = []
+    try:
+        for _ in range(20):
+            cluster = manager.con_gen([server.ip_addr], manager.port, manager.use_ssl,
+                                      PlainTextAuthProvider(username=username, password=password))
+            cluster.shard_aware_options = ShardAwareOptions(disable=True)
+            session = cluster.connect()
+            [pool] = session.get_pools()
+            [connection] = pool._connections.values()
+            if connection.features.shard_id == shard:
+                return cluster, session
+            # The server picks the shard with the fewest connections. With only the control
+            # connection left open, the next session gets the other shard.
+            session.shutdown()
+            rejected.append(cluster)
+    finally:
+        for cluster in rejected:
+            safe_driver_shutdown(cluster)
+    raise RuntimeError(f"no connection to shard {shard}")
+
+
+async def test_role_change_copies_no_cached_permissions(manager: ScyllaClusterManager):
+    """Shard 0 passes a changed role to the other shards while it already uses
+    the role to authorize requests. The other shards must not read the
+    permissions that shard 0 caches in the meantime.
+    Reproduces SCYLLADB-7462."""
+    server = await manager.server_add(cmdline=["--smp=2"], config=ldap_config() | {
+        # The periodic reload of the cached permissions holds up role changes on shard 1.
+        "permissions_update_interval_in_ms": 10,
+    })
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks, \
+            new_test_table(manager, ks, "id int PRIMARY KEY") as table:
+        await cql.run_async("CREATE ROLE jdoe WITH password='jdoepass' AND login=true")
+        await cql.run_async(f"GRANT SELECT ON {table} TO jdoe")
+
+        async def cached_permissions(shard):
+            metrics = await manager.metrics.query(server.ip_addr)
+            return metrics.get("scylla_auth_cache_permissions", {"shard": str(shard)})
+
+        clusters = []
+        try:
+            cluster, admin = await asyncio.to_thread(connect_to_shard, manager, server, 1, "cassandra", "cassandra")
+            clusters.append(cluster)
+            cluster, user = await asyncio.to_thread(connect_to_shard, manager, server, 0, "jdoe", "jdoepass")
+            clusters.append(cluster)
+
+            # Give shard 1 many permissions to reload.
+            tables = await admin.run_async("SELECT table_name FROM system_schema.tables WHERE keyspace_name = 'system'")
+            for row in tables:
+                await admin.run_async(f'SELECT * FROM system."{row.table_name}" LIMIT 1')
+            await admin.run_async("ALTER ROLE jdoe WITH login = true")
+            before = await cached_permissions(1)
+            assert before
+
+            stop = asyncio.Event()
+
+            async def query_on_shard_0():
+                while not stop.is_set():
+                    await user.run_async(f"SELECT * FROM {table}")
+
+            queries = asyncio.create_task(query_on_shard_0())
+            try:
+                for _ in range(20):
+                    await admin.run_async("ALTER ROLE jdoe WITH login = true")
+                    # jdoe queries the table only on shard 0, so nothing of his can be cached on shard 1.
+                    assert await cached_permissions(1) == before
+            finally:
+                stop.set()
+                await queries
+        finally:
+            for cluster in clusters:
+                safe_driver_shutdown(cluster)
