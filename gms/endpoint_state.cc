@@ -52,7 +52,7 @@ bool endpoint_state::is_cql_ready() const noexcept {
     }
 }
 
-locator::host_id endpoint_state::get_host_id() const noexcept {
+locator::host_id endpoint_state::get_host_id() const {
     locator::host_id host_id;
     if (auto app_state = get_application_state_ptr(application_state::HOST_ID)) {
         host_id = locator::host_id(utils::UUID(app_state->value().linearize()));
