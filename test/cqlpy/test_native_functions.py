@@ -225,6 +225,18 @@ def test_set_intersection_fn(cql, tbl_set, scylla_only):
     with pytest.raises(InvalidRequest, match='both arguments are of the same set type'):
         cql.execute(f"SELECT set_intersection(s1, s3) FROM {tbl_set} WHERE p={p1}")
 
+# set_intersection() returns a frozen set. Check that its result can be
+# written into a non-frozen set column, not just into a frozen one: a
+# frozen and a non-frozen set of the same type have the same serialized
+# value. Not supported in Cassandra, which doesn't have set_intersection().
+# Reproduces #13855.
+def test_set_intersection_into_nonfrozen_column(cql, tbl_set, scylla_only):
+    p = unique_key_int()
+    cql.execute(f'INSERT INTO {tbl_set} (p, s1, s4) VALUES ({p}, set_intersection((set<int>){{1, 2}}, (set<int>){{2, 3}}), set_intersection((set<int>){{1, 2}}, (set<int>){{2, 3}}))')
+    assert list(cql.execute(f'SELECT s1, s4 FROM {tbl_set} WHERE p = {p}')) == [({2}, {2})]
+    cql.execute(f'UPDATE {tbl_set} SET s1 = set_intersection((set<int>){{1, 2, 3}}, (set<int>){{1, 3}}) WHERE p = {p}')
+    assert list(cql.execute(f'SELECT s1 FROM {tbl_set} WHERE p = {p}')) == [({1, 3},)]
+
 # An unqualified native function (e.g. intAsBlob) called against a `system`
 # keyspace table used to be added as a candidate twice. It was registered once
 # under the native "system" name, and once under the current keyspace, which is
