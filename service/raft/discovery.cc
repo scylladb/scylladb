@@ -7,8 +7,11 @@
  */
 #include "utils/assert.hh"
 #include "service/raft/discovery.hh"
+#include "utils/log.hh"
 
 namespace service {
+
+static logging::logger dlogger("raft_discovery");
 
 void check_peer(const discovery_peer& peer) {
     if (peer.ip_addr == gms::inet_address{}) {
@@ -29,10 +32,32 @@ discovery::discovery(discovery_peer self, const peer_list& seeds)
     step(seeds);
 }
 
+void discovery::check_peer_ids(const peer_list& peers) const {
+    peer_set seen;
+    for (const auto& peer : peers) {
+        // Servers might not know the IDs of the seeds at first.
+        if (peer.ip_addr == _self.ip_addr || !peer.id) {
+            continue;
+        }
+        const auto it = _peers.find(peer);
+        const auto known_id = it != _peers.end() && it->id ? it->id : seen.insert(peer).first->id;
+        if (known_id != peer.id) {
+            // Discovery retries until the conflict is resolved, so don't flood the log.
+            static thread_local logging::logger::rate_limit rate_limit{std::chrono::minutes{1}};
+            const auto msg = fmt::format("Conflicting Raft IDs {} and {} for peer {}", known_id, peer.id, peer.ip_addr.addr());
+            dlogger.log(logging::log_level::warn, rate_limit, "{}. The nodes can't form a cluster until this is resolved: stop all nodes "
+                    "which are bootstrapping a new cluster, clear their data, and start them again", msg);
+            throw std::runtime_error(msg);
+        }
+    }
+}
+
 void discovery::step(const peer_list& peers) {
     if (_is_leader) {
         return;
     }
+
+    check_peer_ids(peers);
 
     peer_set new_peers;
     // Set to true if we learned about a new peer or
@@ -58,11 +83,6 @@ void discovery::step(const peer_list& peers) {
                 _peers.erase(it);
                 _peers.emplace(addr);
             }
-        } else {
-            // If we have this peer, its ID must be the
-            // same as we know (with the exceptions of seeds,
-            // for which servers might not know ids at first).
-            SCYLLA_ASSERT(it == _peers.end() || it->id == addr.id || addr.id == raft::server_id{});
         }
     }
     if (refresh_peer_list) {
@@ -116,6 +136,11 @@ std::optional<discovery::peer_list> discovery::request(const peer_list& peers) {
 
 void discovery::response(discovery_peer from, const peer_list& peers) {
     SCYLLA_ASSERT(_peers.contains(from));
+    if (_is_leader) {
+        return;
+    }
+    // Don't count a peer whose list is rejected as having responded.
+    check_peer_ids(peers);
     _responded.emplace(from);
     step(peers);
 }

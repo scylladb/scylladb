@@ -66,6 +66,9 @@ private:
     // Update this state machine with new peer data and
     // create outbound messages if necessary.
     void step(const peer_list& peers);
+    // Throws if `peers` gives an address a Raft ID other than the one we know,
+    // or two different ones.
+    void check_peer_ids(const peer_list& peers) const;
     // Check if we can run election and then elect itself
     // a leader.
     void maybe_become_leader();
@@ -108,6 +111,9 @@ public:
     // while the discovery protocol is in progress.
     // Until the node becomes a leader, returns the list of known peers.
     // When (if) the node becomes a leader, returns std::nullopt.
+    //
+    // Throws std::runtime_error, leaving the state unchanged, if `peers`
+    // conflicts with the Raft IDs we know. So does response().
     std::optional<peer_list> request(const peer_list& peers);
 
     // Submit a reply from one of the peers to this discovery
