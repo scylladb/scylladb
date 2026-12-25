@@ -1948,9 +1948,10 @@ future<> storage_service::on_change(gms::inet_address endpoint, locator::host_id
     // In essence, the code under the 'if' should fire if the given IP belongs
     // to a cluster member.
     if (node && node->is_member() && (co_await _sys_ks.local().get_ip_from_peers_table(host_id)) == endpoint) {
+        const auto info = get_peer_info_for_update(host_id, states);
         if (!is_me(endpoint)) {
             slogger.debug("endpoint={}/{} on_change:     updating system.peers table", endpoint, host_id);
-            if (auto info = get_peer_info_for_update(host_id, states)) {
+            if (info) {
                 co_await _sys_ks.local().update_peer_info(endpoint, host_id, *info);
             }
         }
@@ -1958,8 +1959,8 @@ future<> storage_service::on_change(gms::inet_address endpoint, locator::host_id
             slogger.debug("Got application_state::RPC_READY for node {}, is_cql_ready={}", endpoint, ep_state->is_cql_ready());
             co_await notify_cql_change(endpoint, host_id, ep_state->is_cql_ready());
         }
-        if (auto it = states.find(application_state::INTERNAL_IP); it != states.end()) {
-            co_await maybe_reconnect_to_preferred_ip(endpoint, inet_address(it->second.value().linearize()), host_id);
+        if (info && info->preferred_ip) {
+            co_await maybe_reconnect_to_preferred_ip(endpoint, inet_address(*info->preferred_ip), host_id);
         }
     }
 }
@@ -2024,8 +2025,8 @@ std::optional<db::system_keyspace::peer_info> storage_service::get_peer_info_for
         try {
             field = T(value.value().linearize());
         } catch (...) {
-            on_internal_error(slogger, fmt::format("failed to parse {} {} for {}: {}", name, value.value().linearize(),
-                endpoint, std::current_exception()));
+            // The value comes from the peer, and an exception from a gossip listener aborts the node.
+            slogger.warn("Ignoring invalid {} {} of {}: {}", name, value.value(), endpoint, std::current_exception());
         }
     };
 

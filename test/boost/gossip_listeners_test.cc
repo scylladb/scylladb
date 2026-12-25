@@ -11,15 +11,26 @@
 #include <seastar/util/defer.hh>
 
 #include "test/lib/cql_test_env.hh"
+#include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "gms/versioned_value.hh"
 #include "replica/database.hh"
 #include "service/load_broadcaster.hh"
+#include "service/storage_service.hh"
+#include "utils/UUID_gen.hh"
 
 // An exception from a gossip listener aborts the node, so the listeners must
 // ignore invalid values from other nodes. Reproduces SCYLLADB-7339.
 
 using gms::application_state;
+
+namespace service {
+struct peer_info_test_access {
+    static auto get(storage_service& ss, locator::host_id id, const gms::application_state_map& states) {
+        return ss.get_peer_info_for_update(id, states);
+    }
+};
+} // namespace service
 
 static gms::versioned_value val(sstring value) {
     return gms::versioned_value(utils::chunked_string(value));
@@ -56,6 +67,33 @@ SEASTAR_TEST_CASE(test_load_broadcaster_ignores_invalid_load) {
             lb->on_join(ip, id, gms::make_endpoint_state_ptr(std::move(es)), gms::null_permit_id).get();
             BOOST_REQUIRE_EQUAL(lb->get_load_info().at(id), 12.5);
         }
+    });
+}
+
+SEASTAR_TEST_CASE(test_peer_info_ignores_invalid_values) {
+    return do_with_cql_env_thread([](cql_test_env& env) {
+        const auto id = locator::host_id::create_random_id();
+        const auto schema_version = utils::UUID_gen::get_time_UUID();
+
+        auto info = service::peer_info_test_access::get(env.get_storage_service().local(), id,
+                {
+                        {application_state::SCHEMA, val(fmt::to_string(schema_version))},
+                        {application_state::RPC_ADDRESS, val("invalid address")},
+                        {application_state::INTERNAL_IP, val("invalid address")},
+                });
+        BOOST_REQUIRE(info);
+        BOOST_REQUIRE(info->schema_version == schema_version);
+        BOOST_REQUIRE(!info->rpc_address);
+        BOOST_REQUIRE(!info->preferred_ip);
+
+        info = service::peer_info_test_access::get(env.get_storage_service().local(), id,
+                {
+                        {application_state::SCHEMA, val("invalid")},
+                        {application_state::RPC_ADDRESS, val("127.0.0.2")},
+                });
+        BOOST_REQUIRE(info);
+        BOOST_REQUIRE(!info->schema_version);
+        BOOST_REQUIRE(info->rpc_address == net::inet_address("127.0.0.2"));
     });
 }
 
