@@ -38,7 +38,7 @@ from test.pylib.rest_client import HTTPError
 from test.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import wait_for_token_ring_and_group0_consistency
 from test.pylib.repair import load_tablet_repair_task_infos, load_tablet_sstables_repaired_at
-from test.cluster.test_incremental_repair import get_incremental_repair_sst_read_bytes
+from test.repair.test_incremental_repair import get_incremental_repair_sst_read_bytes
 from test.cqlpy import nodetool
 import statistics
 

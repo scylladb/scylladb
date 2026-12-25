@@ -61,20 +61,8 @@ repair:
   - boost/hint_test.cc
   - boost/hints_batchlog_flusher_test.cc
   - boost/repair_test.cc
-  - cluster/test_batchlog_manager.py
-  - cluster/test_conflicting_keys_read_repair.py
-  - cluster/test_hints.py
-  - cluster/test_incremental_repair.py
-  - cluster/test_logstor_repair.py
-  - cluster/test_read_repair.py
-  - cluster/test_repair*
-  - cluster/test_session_abort_repair_meta.py
-  - cluster/test_shutdown_hang.py
-  - cluster/test_sstable_layout_repair_gc.py
-  - cluster/test_tablet_rebuild_repair_filter.py
-  - cluster/test_tablet_repair_*
-  - cluster/test_tombstone_gc.py
   - manual/hint_test.cc
+  - repair/*
 
 mv:
   - boost/view_build_test.cc

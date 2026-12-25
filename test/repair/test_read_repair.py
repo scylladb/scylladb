@@ -25,6 +25,8 @@ from test.pylib.scylla_cluster import ScyllaCluster
 from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.util import new_test_keyspace
 
+pytestmark = use_cluster(EmptyCluster)
+
 
 logger = logging.getLogger(__name__)
 

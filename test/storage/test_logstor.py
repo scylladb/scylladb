@@ -19,7 +19,7 @@ import logging
 from test.pylib.tablets import get_tablet_count, get_tablet_replica
 from test.pylib.util import wait_for
 from test.pylib.rest_client import ScyllaMetricsLine
-from test.cluster.test_hints import await_sync_point, create_sync_point, get_hint_metrics
+from test.repair.test_hints import await_sync_point, create_sync_point, get_hint_metrics
 
 pytestmark = use_cluster(EmptyCluster)
 

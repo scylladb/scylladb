@@ -17,6 +17,7 @@ from cassandra.cluster import NoHostAvailable  # type: ignore
 from cassandra.query import SimpleStatement, ConsistencyLevel
 from cassandra.protocol import OverloadedErrorMessage
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import IPAddress, ServerInfo
 from test.pylib.log_browsing import ScyllaLogFile
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -30,6 +31,8 @@ from test.cluster.util import (check_token_ring_and_group0_consistency,
                                commitlog_sector_has_data, corrupt_commitlog_segment,
                                create_new_test_keyspace, get_commitlog_segment_id,
                                get_topology_coordinator, keyspace_has_tablets)
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

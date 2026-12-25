@@ -17,12 +17,15 @@ from typing import Awaitable, Callable
 import pytest
 from cassandra.query import ConsistencyLevel, SimpleStatement
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.internal_types import ServerInfo
 from test.pylib.repair import load_tablet_repair_time
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.cluster.util import set_cluster_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

@@ -18,9 +18,9 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.tablets import get_all_tablet_replicas
 from test.cluster.cluster_specs import EmptyCluster, RepairNodes, use_cluster
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, get_topology_coordinator
-from test.cluster.test_incremental_repair import trigger_tablet_merge
+from test.repair.test_incremental_repair import trigger_tablet_merge
 from test.cluster.test_tablets2 import inject_error_on
-from test.cluster.test_tablet_repair_scheduler import AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS, config_auto_repair
+from test.repair.test_tablet_repair_scheduler import AUTO_REPAIR_ENABLED_DEFAULT, AUTO_REPAIR_THRESHOLD_DEFAULT_IN_SECONDS, config_auto_repair
 from test.tasks.task_manager_client import TaskManagerClient
 from test.tasks.task_manager_types import TaskStatus, TaskStats
 from test.tasks import extra_scylla_cmdline_options

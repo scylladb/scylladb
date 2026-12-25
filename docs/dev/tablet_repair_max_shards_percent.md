@@ -133,5 +133,5 @@ counters from the transitions in progress.
   rejected by the limit reserves its replica hosts against tablets repaired more recently.
 - test/boost/tablets_test.cc, test_tablet_repair_max_shards_percent_reserves_one_slot: with a limit
   above 1 the reservation takes one slot per host and the other slots stay usable.
-- test/cluster/test_tablet_repair_max_shards_percent.py: on a live cluster, the per-node limit
+- test/repair/test_tablet_repair_max_shards_percent.py: on a live cluster, the per-node limit
   bounds the number of tablets in the repair stage at once.

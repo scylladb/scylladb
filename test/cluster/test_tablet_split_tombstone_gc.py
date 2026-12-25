@@ -12,7 +12,7 @@ import time
 import pytest
 from cassandra.query import ConsistencyLevel, SimpleStatement  # type: ignore
 
-from test.cluster.test_hints import pause_servers, unpause_servers, settle_and_flush_hints
+from test.repair.test_hints import pause_servers, unpause_servers, settle_and_flush_hints
 from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts

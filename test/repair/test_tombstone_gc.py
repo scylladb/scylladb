@@ -21,6 +21,8 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.cluster.util import delete_discovery_state_and_group0_id, delete_raft_group_data, disable_schema_agreement_wait, find_recovery_leader_after_apply_committed, new_test_keyspace, new_test_table, reconnect_driver
 
+pytestmark = use_cluster(EmptyCluster)
+
 logger = logging.getLogger(__name__)
 
 

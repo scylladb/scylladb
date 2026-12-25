@@ -8,7 +8,7 @@ from collections import defaultdict
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import load_tablet_sstables_repaired_at, load_tablet_repair_time, create_table_for_repair, create_table_insert_data_for_repair
 from test.pylib.tablets import get_all_tablet_replicas
-from test.cluster.cluster_specs import RepairNodes, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, RepairNodes, use_cluster
 from test.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import reconnect_driver, get_topology_coordinator, ensure_group0_leader_on, new_test_keyspace, new_test_table, trigger_stepdown, create_new_test_keyspace
 from test.pylib.util import wait_for_cql_and_get_hosts
@@ -31,6 +31,8 @@ import socket
 import random
 import requests
 import re
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

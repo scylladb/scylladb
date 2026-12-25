@@ -11,12 +11,15 @@ import time
 import pytest
 from cassandra.query import SimpleStatement, ConsistencyLevel
 
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.cluster.test_tablets2 import safe_rolling_restart
 from test.cluster.util import new_test_keyspace, wait_for_cql_and_get_hosts
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.util import wait_for
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

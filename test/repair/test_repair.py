@@ -22,8 +22,10 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.util import wait_for_cql_and_get_hosts
-from test.cluster.cluster_specs import SharedTwoRacks, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, SharedTwoRacks, use_cluster
 from test.cluster.util import new_test_keyspace, reconnect_driver, FeatureConfig, set_cluster_config
+
+pytestmark = use_cluster(EmptyCluster)
 
 
 logger = logging.getLogger(__name__)

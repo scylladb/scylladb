@@ -12,13 +12,15 @@
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import load_tablet_repair_time, create_table_for_repair, create_table_insert_data_for_repair
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for
-from test.cluster.cluster_specs import RepairNodes, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, RepairNodes, use_cluster
 from test.cluster.util import new_test_keyspace, new_test_table
 
 import pytest
 import asyncio
 import logging
 import time
+
+pytestmark = use_cluster(EmptyCluster)
 
 logger = logging.getLogger(__name__)
 

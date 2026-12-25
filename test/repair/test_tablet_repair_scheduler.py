@@ -25,6 +25,8 @@ import requests
 import time
 import datetime
 
+pytestmark = use_cluster(EmptyCluster)
+
 logger = logging.getLogger(__name__)
 
 # Large enough that the time-based trigger cannot fire: a tablet that was never repaired
