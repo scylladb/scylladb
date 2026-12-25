@@ -32,7 +32,7 @@ def add_cql_connection_options(parser: Parser) -> None:
 
 
 def add_s3_options(parser: Parser) -> None:
-    """Options for tests which use S3 server (e.g., test/backup and test/cqlpy/test_tools.py)"""
+    """Options for tests which use S3 server (e.g., test/backup and test/tools/test_tools.py)"""
 
     s3_options = parser.getgroup("S3 server settings")
     s3_options.addoption('--s3-server-address', default=None)

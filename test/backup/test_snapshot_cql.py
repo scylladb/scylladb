@@ -259,7 +259,7 @@ def restore_with_refresh(cql, data_dir, saved, table):
 # test_basic_mulitple_tables_snapshot_using_table (a snapshot of a list of
 # tables, given to "nodetool snapshot" with its -cf, --column-family and
 # --table options). The translation of these nodetool options to the REST
-# API is checked by test/nodetool's test_snapshot_keyspace_with_table, and
+# API is checked by test/tools/nodetool's test_snapshot_keyspace_with_table, and
 # snapshots of a list of tables by test/rest_api's
 # test_storage_service_snapshot. The test also checks that loading again
 # (another "nodetool refresh") doesn't change the data, as scylla-dtest's
@@ -581,7 +581,7 @@ def test_snapshot_all_keyspaces(cql, test_keyspace, scylla_data_dir, scylla_only
 # test_snapshot_of_specified_keyspaces_only and
 # test_snapshot_of_specified_keyspaces_only_with_kc_list_option. The latter
 # gave the keyspaces to "nodetool snapshot" with its -kc option, whose
-# translation to the REST API is checked by test/nodetool's test_snapshot_ktlist.
+# translation to the REST API is checked by test/tools/nodetool's test_snapshot_ktlist.
 def test_snapshot_some_keyspaces(cql, scylla_only):
     with keyspaces_with_tables(cql, 3, 1) as tables:
         ks1, ks2, _ = tables

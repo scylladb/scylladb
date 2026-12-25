@@ -234,14 +234,9 @@ tasks:
   - tasks/*
 
 tools:
-  - cluster/test_nodetool.py
-  - cluster/test_tools_perf.py
-  - cqlpy/test_tools.py
   - dist_test/*
-  - nodetool/*
   - pylib_test/*
   - scylla_gdb/*
-  - scylla_types/*
   - tools/*
 
 rest_api:

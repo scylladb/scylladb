@@ -30,7 +30,7 @@ from test.pylib import nodetool
 from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KMSKeyProviderFactory, LocalFileSystemKeyProviderFactory
 from test.cluster.util import new_test_keyspace, new_test_table, FeatureConfig
 from test.cluster.dtest.tools.assertions import assert_one
-from test.cqlpy.test_tools import _generate_key_for_shard
+from test.tools.test_tools import _generate_key_for_shard
 
 from typing import Callable, Coroutine
 
