@@ -87,7 +87,7 @@ static sstables::sstable_state sstable_state(const streaming::stream_blob_meta& 
     return meta.sstable_state.value_or(sstables::sstable_state::normal);
 }
 
-static void check_dst_shard(seastar::shard_id shard) {
+void check_dst_shard(seastar::shard_id shard) {
     if (shard >= this_smp_shard_count()) {
         throw std::runtime_error(fmt::format("Invalid destination shard {}, shard count is {}", shard, this_smp_shard_count()));
     }
