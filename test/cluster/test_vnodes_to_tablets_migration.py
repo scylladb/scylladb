@@ -31,7 +31,7 @@ from test.pylib.object_storage import Storage
 from test.pylib.util import get_enabled_features, unique_name, wait_for, wait_for_feature, wait_for_cql_and_get_hosts, wait_for_view
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected
+from test.cluster.util import create_new_test_keyspace, disable_schema_agreement_wait, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.object_store.test_backup import topo, create_cluster, take_snapshot, do_backup, \
     do_restore_server, run_cluster_backup
@@ -2008,8 +2008,10 @@ async def test_migration_tablet_maps_exceed_command_size(manager: ScyllaClusterM
     async with new_migrating_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'enabled': false}") as ks:
         tables = [f't{i}' for i in range(num_tables)]
         logger.info(f"Creating {num_tables} tables")
-        for t in tables:
-            await cql.run_async(f"CREATE TABLE {ks}.{t} (pk int PRIMARY KEY, c int)")
+        # Preparing the migration is a group0 operation, so it sees all the tables without this wait.
+        with disable_schema_agreement_wait(cql):
+            for t in tables:
+                await cql.run_async(f"CREATE TABLE {ks}.{t} (pk int PRIMARY KEY, c int)")
 
         coordinator = await get_coordinator_host(manager)
         log = await manager.server_open_log(coordinator.server_id)
@@ -2026,6 +2028,8 @@ async def test_migration_tablet_maps_exceed_command_size(manager: ScyllaClusterM
             " so the test no longer covers the splitting; raise num_tables"
         logger.info(f"Tablet maps were written by {len(parts) + 1} commands")
 
+        # The table ids are read from any node.
+        await asyncio.gather(*(read_barrier(manager.api, s.ip_addr) for s in servers))
         await assert_all_tables_have_tablet_map(manager, servers[0], ks, tables)
 
 
