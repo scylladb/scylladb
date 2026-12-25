@@ -169,7 +169,15 @@ local_file_provider::load_or_create_local(const key_info& info) {
             return make_ready_future<key_ptr>(k);
         }
         // create it.
-        return write_key_file(info);
+        // The file can have more providers, one for each path that names it. Write one at a time,
+        // and keep the keys that the others added after this one had read the file.
+        static thread_local semaphore write_sem(1);
+        return with_semaphore(write_sem, 1, [this, info] {
+            _read_file = false;
+            return read_key_file().then([this, info] {
+                return write_key_file(info);
+            });
+        });
     });
 }
 

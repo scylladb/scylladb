@@ -338,6 +338,33 @@ async def test_local_key_file_is_private(manager: ScyllaClusterManager, workdir)
             assert [line.split(":")[:2] for line in f] == [["AES/CBC/PKCS5Padding", "128"], ["AES/CBC/PKCS5Padding", "256"]]
 
 
+async def test_local_key_file_path_alias(manager: ScyllaClusterManager, workdir):
+    """Adding a key through one path of a key file must keep the keys added through another path. Reproduces SCYLLADB-7384."""
+    server = await manager.server_add()
+    cql = manager.get_cql()
+    paths = [f"{workdir}/key_file", f"{workdir}/./key_file"]
+    # Both paths load the file with the first key. Then each of them adds a key.
+    tables = [(128, paths[0]), (128, paths[1]), (256, paths[0]), (192, paths[1])]
+
+    async with await create_ks(manager) as ks:
+        for i, (strength, path) in enumerate(tables):
+            await cql.run_async(f"""CREATE TABLE {ks}.t{i} (pk int PRIMARY KEY) WITH scylla_encryption_options = {{
+                'key_provider': 'LocalFileSystemKeyProviderFactory',
+                'cipher_algorithm': 'AES/CBC/PKCS5Padding',
+                'secret_key_strength': {strength},
+                'secret_key_file': '{path}'}}""")
+            await cql.run_async(f"INSERT INTO {ks}.t{i} (pk) VALUES ({i})")
+        await manager.api.keyspace_flush(server.ip_addr, ks)
+
+        with open(paths[0], encoding="utf-8") as f:
+            assert sorted(line.split(":")[1] for line in f) == ["128", "192", "256"]
+
+        await manager.server_restart(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        for i in range(len(tables)):
+            assert [row.pk for row in await cql.run_async(f"SELECT pk FROM {ks}.t{i}")] == [i]
+
+
 def get_sstables(node_workdir, ks:str, table:str, sst_type = None):
     """Glob sstable files (of type) of live sstables at node_workdir"""
     base_pattern = os.path.join(node_workdir, "data", f"{ks}*", f"{table}-*", f"*{'-' + sst_type if sst_type else ''}.db")
