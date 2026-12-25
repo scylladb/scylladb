@@ -41,10 +41,14 @@
 #include "sstables/binary_search.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/decompressing_cursor.hh"
+#include "sstables/downsampling.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/consumer.hh"
 
 #include <boost/range/combine.hpp>
+
+#include <filesystem>
+#include <fstream>
 
 using namespace sstables;
 
@@ -170,6 +174,35 @@ SEASTAR_TEST_CASE(missing_summary_first_last_sane) {
         BOOST_REQUIRE(summary.entries.size() == 1);
         BOOST_REQUIRE(bytes_view(summary.first_key) == as_bytes("vinna"));
         BOOST_REQUIRE(bytes_view(summary.last_key) == as_bytes("finna"));
+    });
+}
+
+// Reproduces SCYLLADB-7501: a sampling level which no version writes aborted
+// the node on the first index lookup. The Summary must be rebuilt instead.
+SEASTAR_TEST_CASE(test_summary_with_invalid_sampling_level_is_rebuilt) {
+    return test_env::do_with_async([] (test_env& env) {
+        sstables::scoped_no_abort_on_malformed_sstable_error no_abort;
+        // This sstable has no Scylla component, so its Summary has no digest.
+        const auto dir = env.tempdir().path();
+        for (const auto& entry : fs::directory_iterator(fs::path(uncompressed_dir()))) {
+            if (entry.path().filename().native().find("-1-big-") != std::string::npos) {
+                fs::copy_file(entry.path(), dir / entry.path().filename());
+            }
+        }
+
+        for (uint32_t level : {0u, 129u, std::numeric_limits<uint32_t>::max()}) {
+            testlog.info("sampling level {}", level);
+            const auto be_level = net::hton(level);
+            // The level follows min_index_interval, size and memory_size.
+            std::fstream summary(dir / "la-1-big-Summary.db", std::ios::in | std::ios::out | std::ios::binary);
+            summary.seekp(16).write(reinterpret_cast<const char*>(&be_level), sizeof(be_level));
+            summary.close();
+            BOOST_REQUIRE(summary.good());
+
+            auto sst = env.reusable_sst(uncompressed_schema(), dir.native(), 1, la).get();
+            BOOST_REQUIRE_EQUAL(sst->get_summary().header.sampling_level, uint32_t(downsampling::BASE_SAMPLING_LEVEL));
+            BOOST_REQUIRE_EQUAL(sstables::test(sst).read_indexes(env.make_reader_permit()).get().size(), 4u);
+        }
     });
 }
 

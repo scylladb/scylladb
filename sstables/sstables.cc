@@ -659,6 +659,10 @@ future<> parse(const schema& schema, sstable_version_types v, random_access_read
         throw_malformed_sstable_exception(format("Summary header is inconsistent with component size {}: size={}, memory_size={}",
                 in.size(), s.header.size, s.header.memory_size));
     }
+    // Index lookups assert that the level is in this range.
+    if (s.header.sampling_level < 1 || s.header.sampling_level > downsampling::BASE_SAMPLING_LEVEL) {
+        throw_malformed_sstable_exception(format("Summary has an invalid sampling level: {}", s.header.sampling_level));
+    }
     // Positions are encoded in little-endian.
     s.positions.reserve(s.header.size + 1);
     while (s.positions.size() != s.header.size) {
