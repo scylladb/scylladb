@@ -46,6 +46,7 @@ public:
     virtual std::unique_ptr<prepared_statement> prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) override;
 
     static void check_for_duplicate_names(user_type type);
+    static void check_field_type(const cql3_type::raw& type);
 
 private:
     bool type_exists_in(data_dictionary::keyspace ks) const;
