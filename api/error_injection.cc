@@ -13,7 +13,6 @@
 #include "utils/error_injection.hh"
 #include "utils/rjson.hh"
 #include <seastar/core/future-util.hh>
-#include <seastar/util/short_streams.hh>
 
 namespace api {
 using namespace seastar::httpd;
@@ -25,9 +24,17 @@ void set_error_injection(http_context& ctx, routes& r) {
     hf::enable_injection.set(r, [](std::unique_ptr<request> req) -> future<json::json_return_type> {
         sstring injection = req->get_path_param("injection");
         bool one_shot = get_query_param<bool>(*req, "one_shot");
-        auto params = co_await util::read_entire_stream_contiguous(*req->content_stream);
 
         const size_t max_params_size = 1024 * 1024;
+        std::string params;
+        // One byte over the limit is enough to reject the request, so don't read more.
+        while (params.size() <= max_params_size) {
+            auto buf = co_await req->content_stream->read_up_to(max_params_size + 1 - params.size());
+            if (buf.empty()) {
+                break;
+            }
+            params.append(buf.get(), buf.size());
+        }
         if (params.size() > max_params_size) {
             // This is a hard limit, because we don't want to allocate
             // too much memory or block the thread for too long.
