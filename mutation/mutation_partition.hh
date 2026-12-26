@@ -1665,10 +1665,11 @@ public:
     //
     // Note: If no regular rows are live, but there's something live in the
     // static row, the static row counts as one row. If there is at least one
-    // regular row live, static row doesn't count.
+    // regular row live, static row doesn't count. It never counts if
+    // count_static_row is false.
     //
     uint64_t live_row_count(const schema&,
-        gc_clock::time_point query_time = gc_clock::time_point::min()) const;
+        gc_clock::time_point query_time = gc_clock::time_point::min(), bool count_static_row = true) const;
 
     bool is_static_row_live(const schema&,
         gc_clock::time_point query_time = gc_clock::time_point::min()) const;

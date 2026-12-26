@@ -197,7 +197,7 @@ class compact_mutation_state {
 
     bool _static_row_live{};
     uint64_t _rows_in_current_partition;
-    uint32_t _current_partition_limit;
+    uint64_t _current_partition_limit;
     bool _empty_partition{};
     bool _empty_partition_in_gc_consumer{};
     bool _partition_is_live{};
@@ -404,12 +404,12 @@ public:
         , _slice(slice)
         , _row_limit(limit)
         , _partition_limit(partition_limit)
-        , _partition_row_limit(_slice.options.contains(query::partition_slice::option::distinct) ? 1 : slice.partition_row_limit())
         , _tombstone_gc_state(gc_state)
         , _last_pos(position_in_partition::for_partition_end())
         , _validator("mutation_compactor for read", _schema, validation_level)
     {
         static_assert(!sstable_compaction(), "This constructor cannot be used for sstable compaction.");
+        set_partition_row_limit(slice);
     }
 
     compact_mutation_state(const schema& s, gc_clock::time_point compaction_time,
@@ -673,6 +673,11 @@ public:
         return full_position(_dk->key(), _last_pos);
     }
 
+    /// Use the per partition limit of the given slice from the next page on.
+    void set_partition_row_limit(const query::partition_slice& slice) {
+        _partition_row_limit = slice.options.contains(query::partition_slice::option::distinct) ? 1 : slice.partition_row_limit();
+    }
+
     /// Reset limits and query-time to the new page's ones and re-emit the
     /// partition-header and static row if there are clustering rows or range
     /// tombstones left in the partition.
@@ -712,9 +717,15 @@ public:
         if (next_fragment_region != partition_region::partition_start) {
             _validator.reset(mutation_fragment_v2::kind::partition_start, position_in_partition_view::for_partition_start(), {});
         }
-        if (next_fragment_region == partition_region::clustered && _last_static_row) {
-            // Stopping here would cause an infinite loop so ignore return value.
-            consume(*std::exchange(_last_static_row, {}), consumer, nc);
+        if (next_fragment_region == partition_region::clustered) {
+            // This page's slice starts after the last row. If it has no more rows,
+            // its result has no static content, so don't count a row for it.
+            _return_static_content_on_partition_with_no_rows =
+                    _slice.options.contains(query::partition_slice::option::always_return_static_content);
+            if (_last_static_row) {
+                // Stopping here would cause an infinite loop so ignore return value.
+                consume(*std::exchange(_last_static_row, {}), consumer, nc);
+            }
         }
         if (_effective_tombstone) {
             auto rtc = range_tombstone_change(position_in_partition::after_key(_schema, _last_pos), _effective_tombstone);
