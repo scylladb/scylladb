@@ -1721,8 +1721,11 @@ std::optional<tablet_range_splitter_for_reads::range_split_result> tablet_range_
 
     while (_ranges_it != _ranges.end()) {
         // First, skip all tablet-ranges that are completely before the current range.
-        while (_ranges_it->other_is_before(_tablet_ranges_it->range, cmp)) {
+        while (_tablet_ranges_it != _tablet_ranges.end() && _ranges_it->other_is_before(_tablet_ranges_it->range, cmp)) {
             ++_tablet_ranges_it;
+        }
+        if (_tablet_ranges_it == _tablet_ranges.end()) {
+            return {};
         }
         // Generate intersections with all tablet-ranges that overlap with the current range.
         if (auto intersection = _ranges_it->intersection(_tablet_ranges_it->range, cmp)) {
