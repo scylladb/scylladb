@@ -2466,9 +2466,14 @@ future<> memtable_list::flush() {
 }
 
 lw_shared_ptr<memtable> memtable_list::new_memtable() {
-    return make_lw_shared<memtable>(_current_schema(), *_dirty_memory_manager,
+    auto mt = make_lw_shared<memtable>(_current_schema(), *_dirty_memory_manager,
             _table_shared_data,
             _table_stats, this, _compaction_scheduling_group, _shared_gc_state);
+    if (!can_flush()) {
+        // Memory pressure flushes the largest evictable memtable, so don't let it choose this one.
+        mt->region().ground_evictable_occupancy();
+    }
+    return mt;
 }
 
 std::vector<replica::shared_memtable> memtable_list::make_replacement() {
