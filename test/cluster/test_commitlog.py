@@ -88,3 +88,26 @@ async def test_reboot(request, manager: ScyllaClusterManager):
     logging.info(f"table content before crash [{table_content_before_crash}], "
                  f"after crash [{table_content_after_crash}]")
     assert table_content_before_crash == table_content_after_crash
+
+
+async def test_replay_collection_readded_as_blob(manager: ScyllaClusterManager):
+    """Replay writes of a non-frozen collection column which was then dropped and re-added as a blob.
+
+    The replay converts the old data to the current schema. It took the collection for
+    a compatible value of the blob column, and crashed the node on every start.
+    Reproduces SCYLLADB-7599.
+    """
+    server_info = await manager.server_add(config={'commitlog_sync': 'batch'})
+    cql = manager.cql
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async("CREATE TABLE ks.t (p int PRIMARY KEY, s int, r list<int>)")
+    await cql.run_async("INSERT INTO ks.t (p, s, r) VALUES (1, 2, [3])")
+    await cql.run_async("ALTER TABLE ks.t DROP r")
+    await cql.run_async("ALTER TABLE ks.t ADD r blob")
+
+    await manager.server_stop(server_info.server_id, convict=False)
+    await manager.server_start(server_info.server_id)
+    cql = await reconnect_driver(manager)
+    await wait_for_cql_and_get_hosts(cql, [server_info], time.time() + 60)
+
+    assert list(await cql.run_async("SELECT p, s, r FROM ks.t")) == [(1, 2, None)]
