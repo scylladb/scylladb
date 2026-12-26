@@ -3336,7 +3336,7 @@ future<> storage_service::reset_cleanup_needed() {
         group0_command g0_cmd = _group0->client().prepare_command(std::move(change), guard, ::format("cleanup status reset by force for {}", server.id()));
 
         try {
-            co_await _group0->client().add_entry(std::move(g0_cmd), std::move(guard), _group0_as);
+            co_await _group0->client().add_entry(std::move(g0_cmd), std::move(guard), _group0_as, raft_timeout{});
         } catch (group0_concurrent_modification&) {
             rtlogger.info("cleanup flag clearing: concurrent operation is detected, retrying.");
             continue;
@@ -4433,7 +4433,7 @@ future<> storage_service::set_node_intended_storage_mode(storage_mode mode) {
             ::format("set intended storage mode for node {} to {}", raft_server.id(), mode));
 
         try {
-            co_await _group0->client().add_entry(std::move(g0_cmd), std::move(guard), _group0_as);
+            co_await _group0->client().add_entry(std::move(g0_cmd), std::move(guard), _group0_as, raft_timeout{});
         } catch (group0_concurrent_modification&) {
             slogger.info("set_node_intended_storage_mode: concurrent modification, retrying");
             continue;

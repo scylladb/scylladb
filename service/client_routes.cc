@@ -88,7 +88,7 @@ seastar::future<> service::client_routes_service::set_client_routes_inner(const 
         cmuts.emplace_back(std::move(mut));
     }
     auto cmd = _group0_client.prepare_command(service::write_mutations{std::move(cmuts)}, guard, "insert client routes");
-    co_await _group0_client.add_entry(std::move(cmd), std::move(guard), _abort_source);
+    co_await _group0_client.add_entry(std::move(cmd), std::move(guard), _abort_source, service::raft_timeout{});
 }
 
 seastar::future<> service::client_routes_service::delete_client_routes_inner(const std::vector<service::client_routes_service::client_route_key>& route_keys) {
@@ -101,7 +101,7 @@ seastar::future<> service::client_routes_service::delete_client_routes_inner(con
     }
 
     auto cmd = _group0_client.prepare_command(service::write_mutations{std::move(cmuts)}, guard, "delete client routes");
-    co_await _group0_client.add_entry(std::move(cmd), std::move(guard), _abort_source);
+    co_await _group0_client.add_entry(std::move(cmd), std::move(guard), _abort_source, service::raft_timeout{});
 }
 
 seastar::future<> service::client_routes_service::set_client_routes(std::vector<service::client_routes_service::client_route_entry> route_entries) {
