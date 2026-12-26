@@ -432,6 +432,7 @@ public:
 
     virtual future<> stop_ongoing_compactions(logstor_group&) = 0;
 
+    // Waits for the running compaction of the group, and aborts it if it waits for a segment or a buffer.
     virtual future<compaction_reenabler> disable_compaction(logstor_group&) = 0;
     virtual compaction_reenabler disable_compaction_no_wait(logstor_group&) = 0;
 

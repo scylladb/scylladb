@@ -1684,7 +1684,12 @@ future<> compaction_manager_impl::submit_group_compaction(logstor_group& cg, std
         state->as = {};
         state->completion = shared_future(with_scheduling_group(sg, [state, op = std::move(op)] {
             return op(*state);
-        }).handle_exception([this] (std::exception_ptr ep) {
+        }).handle_exception([this, state] (std::exception_ptr ep) {
+            if (state->as.abort_requested() && try_catch<abort_requested_exception>(ep)) {
+                logstor_logger.debug("logstor compaction was stopped");
+                // The tablet split monitor retries a split on any error but abort_requested_exception.
+                return make_exception_future<>(std::runtime_error("logstor compaction was stopped"));
+            }
             ++_stats.failures;
             logstor_logger.warn("logstor compaction failed: {}", ep);
             return make_exception_future<>(std::move(ep));
@@ -1755,7 +1760,8 @@ future<compaction_reenabler> compaction_manager_impl::disable_compaction(logstor
 
     auto reenabler = hold_compaction_disabled(cg, *state);
 
-    // Wait for any ongoing compaction to finish before disabling
+    // On a full disk, a compaction can wait for a segment that only this caller can free.
+    state->as.request_abort();
     auto f = co_await coroutine::as_future(state->completion.get_future());
     f.ignore_ready_future();
 
@@ -2108,7 +2114,7 @@ future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutati
     // the src and target groups both share the table index
     auto& index = src.logstor_index();
 
-    while (!src_segments.empty() && !as.abort_requested()) {
+    while (!src_segments.empty()) {
         // Collect candidate IDs without yielding to avoid iterator invalidation.
         std::vector<log_segment_id> candidates;
         candidates.reserve(batch_size);
