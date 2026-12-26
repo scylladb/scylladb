@@ -198,7 +198,7 @@ unsigned compaction_manager::current_compaction_fan_in_threshold() const {
         return 0;
     }
     auto largest_fan_in = std::ranges::max(_tasks | std::views::transform([] (auto& task) {
-        return task.compaction_running() ? task.compaction_data().compaction_fan_in : 0;
+        return task.compaction_running() && task.postpones_smaller_compactions() ? task.compaction_data().compaction_fan_in : 0;
     }));
     // conservatively limit fan-in threshold to 32, such that tons of small sstables won't accumulate if
     // running major on a leveled table, which can even have more than one thousand files.
@@ -670,16 +670,23 @@ protected:
 
 class major_compaction_task_executor : public compaction_task_executor {
     bool _consider_only_existing_data;
+    const major_compaction_options _options;
 public:
     major_compaction_task_executor(compaction_manager& mgr,
             throw_if_stopping do_throw_if_stopping,
             compaction_group_view* t,
             bool consider_only_existing_data,
-            std::optional<tombstone_gc_state> pre_flush_gc_state)
+            std::optional<tombstone_gc_state> pre_flush_gc_state,
+            major_compaction_options options)
         : compaction_task_executor(mgr, do_throw_if_stopping, t, compaction_type::Major, "Major compaction")
         , _consider_only_existing_data(consider_only_existing_data)
+        , _options(std::move(options))
         , _pre_flush_gc_state(std::move(pre_flush_gc_state))
     {}
+
+    virtual bool postpones_smaller_compactions() const noexcept override {
+        return bool(_options.postpone);
+    }
 private:
     // Engaged if the caller flushed the table's memtables before submitting this compaction: a
     // snapshot of the gc state taken before that flush.
@@ -702,7 +709,10 @@ protected:
         co_await coroutine::switch_to(_cm.maintenance_sg());
 
         switch_state(state::pending);
-        auto units = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+        std::optional<semaphore_units<named_semaphore_exception_factory>> units;
+        if (_options.take_slot) {
+            units = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+        }
         // Write lock is used to synchronize selection of sstables for compaction and their registration.
         // Also used to synchronize with regular compaction, so major waits for regular to cease before selecting candidates.
         auto lock_holder = co_await _compaction_state.lock.hold_write_lock();
@@ -721,6 +731,7 @@ protected:
         // The schema the compaction runs with, and everything below is decided by, see
         // compaction_descriptor::schema.
         descriptor.schema = t->schema();
+        descriptor.filter = _options.filter;
         if (_consider_only_existing_data) {
             descriptor.gc_scope = tombstone_gc_scope::compacting_sstables_only;
         } else if (_pre_flush_gc_state && _pre_flush_gc_state->is_gc_before_repair_based(*descriptor.schema)) {
@@ -814,13 +825,14 @@ future<> compaction_manager::close_compaction_state_gate(compaction_state& cs) {
     return cs.gate_closed->get_future();
 }
 
-future<> compaction_manager::perform_major_compaction(compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data, std::optional<tombstone_gc_state> pre_flush_gc_state) {
+future<> compaction_manager::perform_major_compaction(compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data, std::optional<tombstone_gc_state> pre_flush_gc_state,
+        major_compaction_options options) {
     auto gh = start_compaction(t);
     if (!gh) {
         co_return;
     }
 
-    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, throw_if_stopping::no, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state)).discard_result();
+    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, throw_if_stopping::no, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state), std::move(options)).discard_result();
 }
 
 class custom_compaction_task_executor : public compaction_task_executor {
@@ -1311,6 +1323,13 @@ compaction_task_executor::state compaction_task_executor::switch_state(state new
         --_cm._stats.active_tasks;
         if (_type == compaction_type::Compaction && --_cm._stats.running_regular_compactions == 0) {
             _cm._stats.regular_compaction_busy_time += lowres_clock::now() - _cm._stats.regular_compaction_busy_since;
+        }
+        // A compaction which stops running may lower the fan-in threshold which
+        // postponed other compactions (see can_register_compaction()), so they
+        // need to be reevaluated - whatever the type of this compaction, and
+        // whether it succeeded or failed.
+        if (new_state != state::active) {
+            _cm.reevaluate_postponed_compactions();
         }
         break;
     }

@@ -394,6 +394,54 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``object_storage_page_cache_disk_fraction``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The fraction of each node's local disk which its object storage page cache may take: the
+       disk space of the cache's tables, including that of evicted pages which weren't compacted
+       away yet. Each shard's cache is limited to its share. Above about ``0.9``, the cache and
+       the node's other data may fill the disk to where the cache shrinks below its limit. ``0``
+       means no limit by the disk's size. Range: 0 to 1. Default: ``0.8``. See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_size_in_mb``
+     - integer
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most disk space, in MiB, which each node's object storage page cache may take. If
+       ``object_storage_page_cache_disk_fraction`` is set too, the lower limit applies. ``0``
+       means no such limit. Default: ``0``. See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_hit_filter_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most memory, in KiB, in which each shard of the object storage page cache
+       remembers the pages whose reads it recorded, in about 1.2 bytes per page, so that it
+       records each page's read only once in a round of eviction. ``0`` records every read.
+       Default: ``16384`` (16 MiB). See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_space_amplification_limit``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most disk space which the object storage page cache's SSTables take, as a multiple of
+       the space which its pages need, before the cache compacts them. A higher limit takes more
+       disk space but fewer writes. It applies to the pages of all the tables cached on a node
+       together. Range: greater than 1. Default: ``1.2``. See
+       :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
+   * - ``object_storage_page_cache_eviction_target``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - When the object storage page cache is full, the fraction of its limit to which it evicts
+       pages, in a compaction which rewrites the pages which it keeps. A higher target misses
+       less, but writes more to the local disk: about ``1 / (1 - target)`` times the bytes
+       which the cache fetches from the object store. Range: 0.5 to 0.99. Default: ``0.85``.
+       See :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_populate_on_flush``
+     - boolean
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Whether memtable flushes of a table whose keyspace uses the object storage
+       page cache (``'disk_cache': 'pages'``) cache the pages of the SSTables which they write.
+       This multiplies the writes to the local disk, so enable it only for tables which mostly
+       read recently written data. Default: ``false``. See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
 
 .. _cql-cluster-config-yaml-options:
 

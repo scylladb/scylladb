@@ -34,6 +34,7 @@
 #include "sstables/sstables.hh"
 #include "sstables/sstable_writer.hh"
 #include "sstables/progress_monitor.hh"
+#include "sstables/object_storage_page_cache_compaction.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction.hh"
 #include "schema/schema.hh"
@@ -335,6 +336,7 @@ class compaction_write_monitor final : public sstables::write_monitor, public ba
     uint64_t _progress_seen = 0;
     api::timestamp_type _maximum_timestamp;
     unsigned _sstable_level;
+    shared_ptr<sstables::page_cache_compaction_output> _page_cache_output;
 public:
     compaction_write_monitor(sstables::shared_sstable sst, compaction_group_view& table_s, api::timestamp_type max_timestamp, unsigned sstable_level)
         : _sst(sst)
@@ -374,6 +376,14 @@ public:
 
     unsigned level() const override {
         return _sstable_level;
+    }
+
+    void set_page_cache_output(shared_ptr<sstables::page_cache_compaction_output> output) noexcept {
+        _page_cache_output = std::move(output);
+    }
+
+    virtual sstables::page_cache_compaction_output* page_cache_output() noexcept override {
+        return _page_cache_output.get();
     }
 };
 
@@ -477,6 +487,7 @@ struct compaction_read_monitor_generator final : public sstables::read_monitor_g
         const sstables::reader_position_tracker* _tracker = nullptr;
         uint64_t _last_position_seen = 0;
         use_backlog_tracker _use_backlog_tracker;
+        sstables::page_cache_compaction_input* _page_cache_input;
     public:
         virtual void on_read_started(const sstables::reader_position_tracker& tracker) override {
             _tracker = &tracker;
@@ -506,8 +517,14 @@ struct compaction_read_monitor_generator final : public sstables::read_monitor_g
             _sst = {};
         }
 
-        compaction_read_monitor(sstables::shared_sstable sst, compaction_group_view& table_s, use_backlog_tracker use_backlog_tracker)
-            : _sst(std::move(sst)), _table_s(table_s), _progress_estimator(*_sst), _use_backlog_tracker(use_backlog_tracker) { }
+        compaction_read_monitor(sstables::shared_sstable sst, compaction_group_view& table_s, use_backlog_tracker use_backlog_tracker,
+                sstables::page_cache_compaction_input* page_cache_input)
+            : _sst(std::move(sst)), _table_s(table_s), _progress_estimator(*_sst), _use_backlog_tracker(use_backlog_tracker),
+              _page_cache_input(page_cache_input) { }
+
+        virtual sstables::page_cache_compaction_input* page_cache_input() noexcept override {
+            return _page_cache_input;
+        }
 
         ~compaction_read_monitor() {
             // We failed to finish handling this SSTable, so we have to update the backlog_tracker
@@ -521,12 +538,17 @@ struct compaction_read_monitor_generator final : public sstables::read_monitor_g
     };
 
     virtual sstables::read_monitor& operator()(sstables::shared_sstable sst) override {
-        auto p = _generated_monitors.emplace(sst->generation(), compaction_read_monitor(sst, _table_s, _use_backlog_tracker));
-        return p.first->second;
+        auto it = _generated_monitors.find(sst->generation());
+        if (it == _generated_monitors.end()) {
+            auto* page_cache_input = _page_cache_compaction ? _page_cache_compaction->add_input(*sst) : nullptr;
+            it = _generated_monitors.emplace(sst->generation(), compaction_read_monitor(sst, _table_s, _use_backlog_tracker, page_cache_input)).first;
+        }
+        return it->second;
     }
 
-    explicit compaction_read_monitor_generator(compaction_group_view& table_s, use_backlog_tracker use_backlog_tracker = use_backlog_tracker::yes)
-        : _table_s(table_s), _use_backlog_tracker(use_backlog_tracker) {}
+    explicit compaction_read_monitor_generator(compaction_group_view& table_s, use_backlog_tracker use_backlog_tracker = use_backlog_tracker::yes,
+            lw_shared_ptr<sstables::page_cache_compaction> page_cache_compaction = nullptr)
+        : _table_s(table_s), _use_backlog_tracker(use_backlog_tracker), _page_cache_compaction(std::move(page_cache_compaction)) {}
 
     uint64_t compacted() const {
         return std::ranges::fold_left(_generated_monitors | std::views::values | std::views::transform([](auto& monitor) { return monitor.compacted(); }), uint64_t(0), std::plus());
@@ -544,6 +566,9 @@ private:
     compaction_group_view& _table_s;
     std::unordered_map<sstables::generation_type, compaction_read_monitor> _generated_monitors;
     use_backlog_tracker _use_backlog_tracker;
+    // Keeps the object storage page cache of the compacted sstables (see
+    // object_storage_page_cache_compaction.hh), or null.
+    lw_shared_ptr<sstables::page_cache_compaction> _page_cache_compaction;
 
     friend class compaction_progress_monitor;
 };
@@ -606,6 +631,7 @@ protected:
     db::replay_position _rp;
     encoding_stats_collector _stats_collector;
     const bool _can_split_large_partition = false;
+    const input_filter _filter;
     bool _contains_multi_fragment_runs = false;
     mutation_source_metadata _ms_metadata = {};
     const compaction_sstable_replacer_fn _replacer;
@@ -635,6 +661,7 @@ private:
     // Keeps track of monitors for input sstable.
     // If _update_backlog_tracker is set to true, monitors are responsible for adjusting backlog as compaction progresses.
     compaction_progress_monitor& _progress_monitor;
+    lw_shared_ptr<sstables::page_cache_compaction> _page_cache_compaction;
     compaction_data& init_compaction_data(compaction_data& cdata, const compaction_descriptor& descriptor) const {
         cdata.compaction_fan_in = descriptor.fan_in();
         return cdata;
@@ -671,6 +698,7 @@ protected:
         , _max_sstable_size(descriptor.max_sstable_bytes)
         , _sstable_level(descriptor.level)
         , _can_split_large_partition(descriptor.can_split_large_partition)
+        , _filter(std::move(descriptor.filter))
         , _replacer(std::move(descriptor.replacer))
         , _run_identifier(descriptor.run_identifier)
         , _sstable_set(std::move(descriptor.all_sstables_snapshot))
@@ -690,7 +718,15 @@ protected:
         _contains_multi_fragment_runs = std::any_of(_sstables.begin(), _sstables.end(), [&ssts_run_ids] (sstables::shared_sstable& sst) {
             return !ssts_run_ids.insert(sst->run_identifier()).second;
         });
-        _progress_monitor.set_generator(std::make_unique<compaction_read_monitor_generator>(_table_s, use_backlog_tracker));
+        // Resharding writes sstables of other shards, whose caches it can't
+        // write. Scrub, in segregate mode, writes its outputs interleaved,
+        // not in the order of their keys, which the cache's copying needs -
+        // and its other modes are excluded too: scrub is rare, and runs on
+        // damaged sstables, whose pages aren't worth a check of the mode.
+        if (_type != compaction_type::Reshard && _type != compaction_type::Scrub) {
+            _page_cache_compaction = sstables::make_page_cache_compaction(_sstables, _schema);
+        }
+        _progress_monitor.set_generator(std::make_unique<compaction_read_monitor_generator>(_table_s, use_backlog_tracker, _page_cache_compaction));
     }
 
     sstables::read_monitor_generator& unwrap_monitor_generator() const {
@@ -706,6 +742,16 @@ protected:
         uint64_t estimated_sstables = std::max(1UL, uint64_t(ceil(double(_compacting_data_file_size) / max_sstable_size)));
         return std::min(uint64_t(ceil(double(_estimated_partitions) / estimated_sstables)),
                         _table_s.get_compaction_strategy().adjust_partition_estimate(_ms_metadata, _estimated_partitions, _schema));
+    }
+
+    // A monitor of the writing of a new sstable, which copies to the object
+    // storage page cache the data which was cached in the compacted sstables.
+    std::unique_ptr<compaction_write_monitor> make_write_monitor(const sstables::shared_sstable& sst) {
+        auto monitor = std::make_unique<compaction_write_monitor>(sst, _table_s, maximum_timestamp(), _sstable_level);
+        if (_page_cache_compaction) {
+            monitor->set_page_cache_output(_page_cache_compaction->make_output(*sst));
+        }
+        return monitor;
     }
 
     void setup_new_sstable(sstables::shared_sstable& sst) {
@@ -850,6 +896,11 @@ private:
                                                         mutation_reader::forwarding) = 0;
 
     mutation_reader setup_sstable_reader() {
+        auto reader = make_input_reader();
+        return _filter ? _filter(std::move(reader)) : std::move(reader);
+    }
+
+    mutation_reader make_input_reader() {
         if (!_owned_ranges_checker) {
             return make_sstable_reader(_schema,
                                        _permit,
@@ -965,6 +1016,10 @@ private:
 
         _ms_metadata.min_timestamp = timestamp_tracker.min();
         _ms_metadata.max_timestamp = timestamp_tracker.max();
+
+        if (_page_cache_compaction) {
+            co_await _page_cache_compaction->start(_sstables);
+        }
     }
 
     // This consumer will perform mutation compaction on producer side using
@@ -1115,6 +1170,12 @@ private:
     virtual void update_pending_ranges() {}
 
     virtual void on_end_of_compaction() {};
+
+    // Whether to complete the current output sstable, after the partition with the given key,
+    // although it didn't reach the maximum size - to release input sstables which were read.
+    virtual bool should_release_inputs(const dht::decorated_key& dk) const {
+        return false;
+    }
 
     // create a writer based on decorated key, writing an sstable of the given output run.
     virtual compaction_writer create_compaction_writer(const dht::decorated_key& dk, sstables::run_id run_identifier) = 0;
@@ -1400,7 +1461,12 @@ stop_iteration compacted_fragments_writer::consume_end_of_partition() {
     // directly (consume_without_gc_writer()), not through the mutation
     // compactor that ignores this result, stopping would end the compaction
     // after the first output sstable and lose the rest of its input.
-    if (do_consume_end_of_partition() == stop_iteration::yes) {
+    //
+    // Only completing a regular output sstable releases input sstables, so
+    // the writer of garbage-collected data, which is the one with an
+    // observer of stop requests, doesn't do it for that.
+    if (do_consume_end_of_partition() == stop_iteration::yes
+            || (!_stop_request_observer && _c.should_release_inputs(*_current_partition.dk))) {
         stop_current_writer();
     }
     return stop_iteration::no;
@@ -1453,7 +1519,7 @@ public:
         auto sst = _sstable_creator(this_shard_id());
         setup_new_sstable(sst);
 
-        auto monitor = std::make_unique<compaction_write_monitor>(sst, _table_s, maximum_timestamp(), _sstable_level);
+        auto monitor = make_write_monitor(sst);
         sstables::sstable_writer_config cfg = make_sstable_writer_config(_type, run_identifier);
         cfg.monitor = monitor.get();
         return compaction_writer{std::move(monitor), sst->get_writer(*_schema, partitions_per_sstable(), cfg, get_encoding_stats()), sst};
@@ -1472,6 +1538,22 @@ public:
 
     virtual void on_end_of_compaction() override {
         replace_remaining_exhausted_sstables();
+    }
+
+    virtual bool should_release_inputs(const dht::decorated_key& dk) const override {
+        // See compaction_descriptor::filter. Counting the bytes of the input, rather than
+        // completing an output sstable whenever an input sstable ends, bounds the number of small
+        // output sstables: otherwise each such compaction could write more sstables than it read.
+        if (!_filter || !enable_garbage_collected_sstable_writer()) {
+            return false;
+        }
+        uint64_t exhausted_bytes = 0;
+        for (const auto& sst : _sstables) {
+            if (sst->get_last_decorated_key().tri_compare(*_schema, dk) <= 0) {
+                exhausted_bytes += sst->bytes_on_disk();
+            }
+        }
+        return exhausted_bytes >= std::max<uint64_t>(_max_sstable_size, 1);
     }
 private:
     void maybe_replace_exhausted_sstables_by_sst(sstables::shared_sstable sst) {
@@ -1744,7 +1826,7 @@ public:
         auto token_range_of_new_sst = _table_s.get_token_range_after_split(dk.token());
         const auto estimated_keys = _sstables[0]->estimated_keys_for_range(token_range_of_new_sst).get();
 
-        auto monitor = std::make_unique<compaction_write_monitor>(sst, _table_s, maximum_timestamp(), _sstable_level);
+        auto monitor = make_write_monitor(sst);
         sstables::sstable_writer_config cfg = make_sstable_writer_config(_type, run_identifier);
         cfg.monitor = monitor.get();
 

@@ -250,6 +250,92 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    // Read by the object storage page cache of each shard of every node (see
+    // object_storage_page_cache_table::plug_cluster_config()).
+    option{
+        .name = option_name::object_storage_page_cache_disk_fraction,
+        .description = "The fraction of the node's local disk which the object storage page cache - the cache, on the node's "
+                "local disk, of the pages of sstables on object storage, of keyspaces with the 'disk_cache': 'pages' storage "
+                "option - may take. The limit applies to the disk space of the cache's tables, including the space of pages "
+                "which were evicted but not yet compacted away; each shard's cache is limited to its share of it. When the cache "
+                "grows beyond its limit, the pages which were used least recently are evicted. The cache may briefly take a "
+                "little more - the pages not yet flushed to the disk, and the output of the compaction which evicts pages - and "
+                "the rest of the disk holds the node's other data, such as the commitlog and local tables, so lower the fraction "
+                "if the disk holds much other data. Above about 0.9, the cache and the other data may fill the disk to within "
+                "5% of critical_disk_utilization_level, where the cache shrinks below its limit. 0 means no limit by the "
+                "disk's size (see object_storage_page_cache_size_in_mb)",
+        .scopes = node_oriented_scopes,
+        .default_value = 0.8,
+        .valid_range = floating_point_range::make({0}, {1}),
+    },
+    option{
+        .name = option_name::object_storage_page_cache_size_in_mb,
+        .description = "The most disk space, in MiB, which each node's object storage page cache may take, as an absolute "
+                "number. Like object_storage_page_cache_disk_fraction, it limits the disk space of the cache's tables; if both "
+                "are set, the lower limit applies. 0 means no such limit",
+        .scopes = node_oriented_scopes,
+        .default_value = int64_t(0),
+        // At most 2^40 MiB (an exbibyte), so that the size in bytes fits in 64 bits.
+        .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
+    },
+    option{
+        .name = option_name::object_storage_page_cache_hit_filter_size_in_kb,
+        .description = "The object storage page cache records the hits of its pages, for choosing which pages to evict. To save "
+                "writes, each shard records a page's hits only once in each round of eviction: it remembers the pages whose hits "
+                "it recorded in a Bloom filter, of about 1.2 bytes per page, sized for as many pages as its cache can hold - but "
+                "in at most this much memory, in KiB, per shard. The filter needs to hold the distinct pages which are hit in a "
+                "round of eviction; the hits of the pages beyond it are recorded every time. The filter is also emptied when it "
+                "is older than an eighth of the time for which the cache keeps a page which isn't read, so that a page which is "
+                "read all the time doesn't seem to have been hit long ago. 0 means to record every hit",
+        .scopes = node_oriented_scopes,
+        .default_value = int64_t(16384),
+        // At most 2^40 KiB, so that the filter's size in bits fits in 64 bits.
+        .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
+    },
+    option{
+        .name = option_name::object_storage_page_cache_space_amplification_limit,
+        .description = "The most disk space which the object storage page cache's sstables take, as a multiple of the space which "
+                "its pages need, before the cache compacts them to free the space of the pages of deleted sstables. A lower limit "
+                "saves disk space and makes lookups read fewer sstables, but costs more writes to the local disk: the cache "
+                "rewrites all of its pages each time it compacts them, which adds about 1 / (limit - 1) writes for each byte of "
+                "pages that is deleted with its sstable - 5 for the default of 1.2, 2 for 1.5, 1 for 2. The cache also "
+                "compacts its sstables whenever it is full, to evict pages, which doesn't depend on this limit. "
+                "Raise it when the local disk's write bandwidth is the bottleneck, for example with caching on flush of a "
+                "write-heavy workload, and the disk has room. The limit applies to the pages of all the tables cached on a "
+                "node together: it can't be set for one table",
+        .scopes = node_oriented_scopes,
+        .default_value = 1.2,
+        .valid_range = floating_point_range::make({1, false}, {std::numeric_limits<double>::max()}),
+    },
+    option{
+        .name = option_name::object_storage_page_cache_eviction_target,
+        .description = "When the object storage page cache grows beyond its limit, it evicts pages until it holds this fraction "
+                "of its limit, in a compaction of all its pages, which rewrites the pages it keeps. So a full cache holds "
+                "between this fraction of its limit and all of it, and each byte which it evicts costs writing about "
+                "target / (1 - target) bytes which it keeps to the local disk: 5.7 for the default of 0.85, 4 for 0.8, 9 for 0.9. "
+                "Since the cache evicts as many bytes as it caches, it writes to the local disk about 1 / (1 - target) "
+                "times the bytes which it fetches from the object store on misses, counting the pages' own writes. A higher "
+                "target holds more pages, so it misses less, but writes more. Raise it when the object store's requests "
+                "cost more than the local disk's writes; lower it when the local disk's write bandwidth or endurance is "
+                "the bottleneck",
+        .scopes = node_oriented_scopes,
+        .default_value = 0.85,
+        .valid_range = floating_point_range::make({0.5}, {0.99}),
+    },
+    // Read by the object storage page cache on each memtable flush of a table
+    // whose keyspace caches pages ('disk_cache': 'pages').
+    option{
+        .name = option_name::object_storage_page_cache_populate_on_flush,
+        .description = "Whether the object storage page cache caches the pages of the sstables which memtable flushes write, as they are "
+                "written, so recently written data is read from the cache rather than from the object store. The flushed pages are "
+                "cached as if they were read when they were flushed, so flushed data which isn't read pushes out the pages which "
+                "reads use. This multiplies the writes to the local disk - the cache then also copies the output of the "
+                "compactions of the flushed data, and its own table writes each page several times - so enable it only for "
+                "tables which mostly read recently written data, not for write-heavy workloads or bulk loads. When disabled, "
+                "compaction still copies the pages which reads cached",
+        .scopes = table_oriented_scopes,
+        .default_value = false,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

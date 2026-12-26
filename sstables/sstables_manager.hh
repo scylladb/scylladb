@@ -24,6 +24,7 @@
 #include "db_clock.hh"
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"
+#include "sstables/object_storage_page_cache_stats.hh"
 #include "sstables/shared_sstable.hh"
 #include "sstables/table_storage_handle.hh"
 #include "sstables/version.hh"
@@ -52,6 +53,7 @@ namespace gms { class feature_service; }
 namespace sstables {
 
 class object_storage_client;
+class object_storage_page_cache;
 class directory_semaphore;
 class storage;
 using schema_ptr = lw_shared_ptr<const schema>;
@@ -295,6 +297,14 @@ private:
     reader_concurrency_semaphore _sstable_metadata_concurrency_sem;
     directory_semaphore& _dir_semaphore;
     std::unique_ptr<sstables::sstables_registry> _sstables_registry;
+    // The database owns the cache, and stops it only after this manager was
+    // closed - after all sstables, and so all their readers, were released.
+    // So a reader which got the cache before it was unplugged (on shutdown)
+    // may keep using it.
+    sstables::object_storage_page_cache* _object_storage_page_cache = nullptr;
+    // The statistics of the reads of each table through the object storage page
+    // cache, which the tables register, and report as metrics.
+    std::unordered_map<table_id, lw_shared_ptr<object_storage_page_cache_table_stats>> _page_cache_table_stats;
     // This function is bound to token_metadata.get_my_id() in the database constructor,
     // it can return unset value (bool(host_id) == false) until host_id is loaded
     // after system_keyspace initialization.
@@ -414,6 +424,60 @@ public:
     bool has_sstables_registry() const noexcept {
         return bool(_sstables_registry);
     }
+
+    // The database plugs the object storage page cache when it plugs its
+    // system keyspace, and unplugs it when it shuts down.
+    void plug_object_storage_page_cache(sstables::object_storage_page_cache&) noexcept;
+    void unplug_object_storage_page_cache() noexcept;
+    // The statistics of the reads of a table through the object storage page
+    // cache: the table registers them, when it is created, and unregisters
+    // them when it is stopped (see table::stop()). The sstables code that
+    // reads through the cache counts its hits and misses in the statistics of
+    // the sstable's table, if it has - and holds them while it reads, so they
+    // outlive the table if it is dropped meanwhile. A table unregisters only
+    // its own statistics, in case another table object with the same id
+    // registered since.
+    void register_page_cache_table_stats(table_id id, lw_shared_ptr<object_storage_page_cache_table_stats> stats) {
+        _page_cache_table_stats[id] = std::move(stats);
+    }
+    void unregister_page_cache_table_stats(table_id id, const lw_shared_ptr<object_storage_page_cache_table_stats>& stats) noexcept {
+        if (auto it = _page_cache_table_stats.find(id); it != _page_cache_table_stats.end() && it->second == stats) {
+            _page_cache_table_stats.erase(it);
+        }
+    }
+    lw_shared_ptr<object_storage_page_cache_table_stats> get_page_cache_table_stats(table_id id) const {
+        auto it = _page_cache_table_stats.find(id);
+        return it == _page_cache_table_stats.end() ? nullptr : it->second;
+    }
+    // The object storage page cache, or a null pointer if it is not plugged.
+    sstables::object_storage_page_cache* get_object_storage_page_cache() const noexcept {
+        return _object_storage_page_cache;
+    }
+    // Drops from this shard's object storage page cache the pages of the
+    // sstables which no longer exist on this shard, or no longer cache pages.
+    // A deleted sstable's pages are dropped when it is deleted, and those of
+    // the sstables of a keyspace whose 'disk_cache' option ALTER KEYSPACE
+    // removes are dropped then (see evict_table_from_page_cache()), but they
+    // may be left behind: when the node shut down, or crashed, before the
+    // sstable was deleted or its pages were dropped, or when the table was
+    // dropped, or the option removed, while the node was down. Called on
+    // startup, after all the sstables are loaded, and before reads start - and
+    // after the commitlog of the system tables was replayed, which it tells
+    // the cache (see object_storage_page_cache::system_tables_replayed()).
+    future<> evict_orphans_from_page_cache() noexcept;
+    // Drops from this shard's object storage page cache the pages of the
+    // sstables of the table with the given storage, which no longer caches
+    // pages: ALTER KEYSPACE removed the 'disk_cache' option of its keyspace
+    // (see replica::table::set_caches_pages()). Stops if the table caches
+    // pages again - if the option was added back meanwhile.
+    future<> evict_table_from_page_cache(table_storage_handle_ptr storage) noexcept;
+    // Copies to this shard's object storage page cache the pages which another
+    // shard cached for the given sstables of a table with the given storage,
+    // which moved from that shard to this one, keeping their sstable_id - in
+    // an intra-node tablet migration. Reading the pages from the other shard's
+    // cache is cheaper than reading them again from the object store.
+    future<> copy_cached_pages(const table_storage_handle& storage,
+            const std::vector<sstable_id>& ssts, shard_id from) noexcept;
 
     // Only for sstable::storage usage
     sstables::sstables_registry& sstables_registry() const noexcept {
