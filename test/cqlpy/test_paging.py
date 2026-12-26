@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-from .util import new_test_table
+from .util import config_value_context, new_test_table
 from cassandra.query import SimpleStatement
 import pytest
 from . import nodetool
@@ -92,3 +92,18 @@ def test_paged_scan_with_static_column_and_deleted_rows(cql, test_keyspace, live
         for page_size in range(1, 8):
             rows = cql.execute(SimpleStatement(f"SELECT p, c, s FROM {table}", fetch_size=page_size))
             assert sorted(rows) == expected, f"page size {page_size}"
+
+# A page which reaches the tombstone limit at a deleted static row must not end there: the
+# next page started after the partition, and skipped its rows. Reproduces SCYLLADB-7788.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+@pytest.mark.parametrize("tombstone_limit", [1, 2, 5])
+def test_paged_scan_with_deleted_static_rows(cql, test_keyspace, tombstone_limit, scylla_only):
+    # By default, the read ignores the tombstones which are older than a second.
+    with new_test_table(cql, test_keyspace, "p int, c int, s int static, PRIMARY KEY (p, c)", extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
+        for p in range(60):
+            cql.execute(f"INSERT INTO {table} (p, c) VALUES ({p}, 1)")
+            if p % 2:  # the page can end at this dead row, before the live one
+                cql.execute(f"DELETE FROM {table} WHERE p = {p} AND c = 0")
+            cql.execute(f"DELETE s FROM {table} WHERE p = {p}")
+        with config_value_context(cql, "query_tombstone_page_limit", str(tombstone_limit)):
+            assert sorted(cql.execute(f"SELECT p, c FROM {table}")) == [(p, 1) for p in range(60)]
