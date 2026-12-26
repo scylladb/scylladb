@@ -572,25 +572,6 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
         }
     });
 }
-
-// Get a new sstable name using the new generation
-// For example:
-//     oldname: me-3ga1_0iiv_2e5uo2flv7lgdl2j0d-big-Index.db
-//      newgen:    3ga1_0iiv_3vj5c2flv7lgdl2j0d
-//     newname: me-3ga1_0iiv_3vj5c2flv7lgdl2j0d-big-Index.db
-static std::string get_sstable_name_with_generation(const file_stream_id& ops_id, const std::string& oldname, const std::string& newgen) {
-    std::string newname = oldname;
-    // The generation name starts after the first '-'.
-    auto it = newname.find("-");
-    if (it != std::string::npos) {
-        newname.replace(++it, newgen.size(), newgen);
-        return newname;
-    } else {
-        auto msg = fmt::format("fstream[{}] Failed to get sstable name for {} with generation {}", ops_id, oldname, newgen);
-        blogger.warn("{}", msg);
-        throw std::runtime_error(msg);
-    }
-}
 }
 
 template<> struct fmt::formatter<streaming::stream_blob_info> : fmt::ostream_formatter {};
@@ -920,17 +901,22 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
             } else {
                 // Byte-streaming path for local-filesystem SSTables.
                 auto sources = co_await create_stream_sources(sst_snapshot, reader);
-                auto newgen = fmt::to_string(sst_gen());
+                auto newgen = sst_gen();
 
                 for (auto&& s : sources) {
                     auto oldname = s->component_basename();
-                    auto newname = get_sstable_name_with_generation(req.ops_id, oldname, newgen);
+                    auto newname = sstables::sstable::component_basename(
+                            sst->get_schema()->ks_name(), sst->get_schema()->cf_name(), sst->get_version(), newgen, sst->get_format(), s->type());
 
                     blogger.debug("fstream[{}] Get name oldname={}, newname={}", req.ops_id, oldname, newname);
 
                     auto& info = files.emplace_back();
                     info.fops = file_ops::stream_sstables;
-                    info.sstable_meta = stream_sstable_meta{*sst_id, sst->generation().as_uuid(), static_cast<int32_t>(sst->get_version()), static_cast<int32_t>(sst->get_format()), sst_state};
+                    // Local sstables may have a numerical generation, on which as_uuid() terminates.
+                    // data_value() keeps its UUID encoding.
+                    auto generation = value_cast<utils::UUID>(data_value(sst->generation()));
+                    info.sstable_meta = stream_sstable_meta{
+                            *sst_id, generation, static_cast<int32_t>(sst->get_version()), static_cast<int32_t>(sst->get_format()), sst_state};
                     info.filename = std::move(newname);
                     info.source = [s = std::move(s)](const file_input_stream_options& options) {
                         return s->input(options);
