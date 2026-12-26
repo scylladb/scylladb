@@ -19,6 +19,7 @@ import uuid
 from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
+from test.pylib.rest_client import inject_error
 from test.pylib.util import wait_for_cql_and_get_hosts
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.skip_types import skip_env
@@ -26,7 +27,7 @@ from test.pylib.sstable_files import glob_live_sstable_files
 
 from test.pylib import nodetool
 
-from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KMSKeyProviderFactory, LocalFileSystemKeyProviderFactory
+from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KMSKeyProviderFactory, LocalFileSystemKeyProviderFactory, ReplicatedKeyProviderFactory
 from test.cluster.util import new_test_keyspace, new_test_table, FeatureConfig
 from test.cluster.dtest.tools.assertions import assert_one
 from test.cqlpy.test_tools import _generate_key_for_shard
@@ -305,6 +306,47 @@ async def test_reboot(manager, key_provider):
                       options=options,
                       num_servers=num_servers,
                       restart=restart)
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_replicated_key_not_used_until_stored(manager: ScyllaClusterManager, tmpdir, scylla_binary):
+    """A key which the replicated provider failed to store must not be used to write data. Reproduces SCYLLADB-7436."""
+    async with ReplicatedKeyProviderFactory(tmpdir, scylla_binary) as key_provider:
+        # Each shard has its own cache of keys.
+        server = await manager.server_add(config=key_provider.configuration_parameters(), cmdline=["--smp=1"])
+        cql = manager.get_cql()
+        async with await create_ks(manager) as ks:
+            create = f"CREATE TABLE {ks}.t (key text PRIMARY KEY, c1 text, c2 text) WITH scylla_encryption_options = {key_provider.additional_cf_options()}"
+            async with inject_error(manager.api, server.ip_addr, "database_apply",
+                                    parameters={"ks_name": "system_replicated_keys", "cf_name": "encrypted_keys", "what": "throw"}):
+                # Creating the table creates the key.
+                with pytest.raises(ConfigurationException, match="encrypted_keys"):
+                    await cql.run_async(create)
+
+            await cql.run_async(create)
+            keys = await prepare_write_workload(cql, f"{ks}.t")
+            await manager.server_restart(server.server_id)
+            cql, _ = await manager.get_ready_cql([server])
+            await read_verify_workload(cql, f"{ks}.t", keys)
+
+
+async def test_replicated_key_from_other_node_survives_crash(manager: ScyllaClusterManager, tmpdir, scylla_binary):
+    """A node must store a key which another node created before it encrypts data with it."""
+    async with ReplicatedKeyProviderFactory(tmpdir, scylla_binary) as key_provider:
+        # The key is written to the commitlog, but not synced before the crash.
+        config = key_provider.configuration_parameters() | {"commitlog_sync": "periodic", "commitlog_sync_period_in_ms": 3600000}
+        servers = await manager.servers_add(2, config=config, auto_rack_dc="dc1")
+        cql, hosts = await manager.get_ready_cql(servers)
+        creator = next(h for h in hosts if h.address == servers[0].ip_addr)
+        async with await create_ks(manager, replication_factor=2) as ks:
+            await cql.run_async(f"CREATE TABLE {ks}.t (key text PRIMARY KEY, c1 text, c2 text) WITH scylla_encryption_options = {key_provider.additional_cf_options()}",
+                                host=creator)
+            keys = await prepare_write_workload(cql, f"{ks}.t", flush=False)
+            await manager.api.keyspace_flush(servers[1].ip_addr, ks)
+            await manager.server_stop(servers[1].server_id, convict=False)
+            await manager.server_start(servers[1].server_id)
+            cql, _ = await manager.get_ready_cql(servers)
+            await read_verify_workload(cql, f"{ks}.t", keys)
+
 
 def get_sstables(node_workdir, ks:str, table:str, sst_type = None):
     """Glob sstable files (of type) of live sstables at node_workdir"""
