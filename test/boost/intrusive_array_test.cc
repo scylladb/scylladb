@@ -39,6 +39,7 @@ public:
         delete _cookie2;
     }
 
+    bool is_moved_from() const noexcept { return _cookie == nullptr; }
     bool is_head() const noexcept { return _head; }
     void set_head(bool v) noexcept { _head = v; }
     bool is_tail() const noexcept { return _tail; }
@@ -152,6 +153,25 @@ void grow_shrink_and_check(test_array& cur, int size, int depth) {
 SEASTAR_THREAD_TEST_CASE(test_grow_shrink_construct) {
     test_array array(12);
     grow_shrink_and_check(array, 1, 5);
+}
+
+// If the new element can't be constructed, the original array must keep its elements.
+// Reproduces SCYLLADB-7469
+SEASTAR_THREAD_TEST_CASE(test_grow_exception_safety) {
+    struct throwing {
+        operator long() const { throw std::bad_alloc(); }
+    };
+    test_array a1(10);
+    test_array* a2 = grow(a1, 2, 1, 20);
+    for (int pos = 0; pos <= 2; pos++) {
+        auto size = sizeof(element) * 3;
+        auto ptr = current_allocator().alloc<test_array>(size);
+        BOOST_REQUIRE_THROW(new (ptr) test_array(*a2, test_array::grow_tag{pos}, throwing()), std::bad_alloc);
+        current_allocator().free(ptr, size);
+        BOOST_REQUIRE(size_check(*a2, 2, 0));
+        BOOST_REQUIRE(!(*a2)[0].is_moved_from() && !(*a2)[1].is_moved_from());
+    }
+    current_allocator().destroy(a2);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_erase) {
