@@ -2641,7 +2641,9 @@ def test_scylla_sstable_layout(cql, test_keyspace, scylla_path, scylla_data_dir)
         # an sstable can be deleted by the running scylla between being listed
         # and being loaded, leaving components of it missing; it fails the
         # operation, unless --ignore-incomplete-sstables asks for it to be left out
-        deleted = os.path.join(table_dir, "mc-998-big-")
+        # The TOC must list the components which this version requires.
+        version = os.path.basename(sstables[0]).split("-")[0]
+        deleted = os.path.join(table_dir, f"{version}-998-big-")
         try:
             # a sealed sstable, but the components its TOC lists are gone
             shutil.copy(sstables[0], deleted + "Data.db")

@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <fstream>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/future-util.hh>
 #include <seastar/core/align.hh>
@@ -1333,7 +1334,12 @@ static future<> test_component_digest_validation(component_type component, sstab
         auto entry_desc = sstables::parse_path(toc_path, schema->ks_name(), schema->cf_name()).value();
         auto dir_path = std::filesystem::path(toc_path).parent_path().string();
 
-        slightly_corrupt_sstable(sst, component);
+        if (component == component_type::TOC) {
+            // A damaged line would be refused as a missing component before the digest is checked.
+            std::ofstream(toc_path, std::ios::app) << "Unknown.db\n";
+        } else {
+            slightly_corrupt_sstable(sst, component);
+        }
 
         BOOST_REQUIRE(sstables::validate_checksums_and_digests(sst, env.make_reader_permit()).get().status == validate_checksums_status::invalid);
 

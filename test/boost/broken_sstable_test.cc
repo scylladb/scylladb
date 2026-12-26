@@ -12,7 +12,10 @@
 
 #include "test/boost/sstable_test.hh"
 #include "test/lib/exception_utils.hh"
+#include "test/lib/log.hh"
 #include "sstables/exceptions.hh"
+
+#include <fstream>
 
 using namespace sstables;
 
@@ -224,7 +227,7 @@ SEASTAR_TEST_CASE(alien_toc) {
 
 SEASTAR_TEST_CASE(truncated_toc) {
     return broken_sst("test/resource/sstables/badtoc", 3,
-               "test/resource/sstables/badtoc/la-3-big-Statistics.db: file not found");
+               "The required component Statistics is not listed in sstable test/resource/sstables/badtoc/la-3-big-TOC.txt");
 }
 
 SEASTAR_TEST_CASE(wrong_format_toc) {
@@ -240,4 +243,110 @@ SEASTAR_TEST_CASE(compression_truncated) {
 SEASTAR_TEST_CASE(compression_bytes_flipped) {
     return broken_sst("test/resource/sstables/badcompression", 2,
                "test/resource/sstables/badcompression/la-2-big-Statistics.db: file not found");
+}
+
+// Reproduces SCYLLADB-7641 and SCYLLADB-7644: an sstable whose TOC doesn't list
+// a component which every version writes must not be loaded. The other
+// components are optional, and an sstable without them must still be loaded.
+SEASTAR_TEST_CASE(test_toc_without_required_component) {
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_no_abort_on_malformed_sstable_error no_abort;
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("pk", utf8_type, column_kind::partition_key)
+                .with_column("v", utf8_type)
+                .set_compressor_params(compression_parameters::no_compression())
+                .build();
+        mutation m(s, partition_key::from_exploded(*s, {to_bytes("a")}));
+        m.set_clustered_cell(clustering_key::make_empty(), to_bytes("v"), data_value("v"), api::new_timestamp());
+
+        for (auto version : writable_sstable_versions) {
+            auto sst = make_sstable_containing(env.make_sstable(s, version), {m}).get();
+            const auto toc_path = test(sst).filename(component_type::TOC);
+            const auto components = sst->all_components();
+            auto load_without = [&] (component_type missing) {
+                std::ofstream toc(toc_path);
+                for (const auto& [type, name] : components) {
+                    // The Scylla component has a digest of the TOC.
+                    if (type != missing && type != component_type::Scylla) {
+                        toc << std::string_view(name) << "\n";
+                    }
+                }
+                toc.close();
+                return env.reusable_sst(s, toc_path.parent_path().native(), sst->generation(), version);
+            };
+            for (const auto& [type, name] : components) {
+                testlog.info("version={} missing={}", version, name);
+                switch (type) {
+                case component_type::TOC:
+                case component_type::Data:
+                case component_type::Statistics:
+                case component_type::Index:
+                case component_type::Partitions:
+                case component_type::Rows:
+                    BOOST_REQUIRE_EXCEPTION(load_without(type).get(), malformed_sstable_exception,
+                            exception_predicate::message_contains(seastar::format("The required component {} is not listed", type)));
+                    break;
+                default:
+                    load_without(type).get();
+                }
+            }
+        }
+    });
+}
+
+// Copies the uncompressed test sstable, which has no Scylla component and so no
+// digests, applies the change to the copy of one component, and loads the copy.
+static void load_with_changed_component(test_env& env, sstring component, std::function<void(std::fstream&)> change) {
+    const auto dir = env.tempdir().path();
+    for (const auto& entry : fs::directory_iterator(fs::path(uncompressed_dir()))) {
+        if (entry.path().filename().native().starts_with("la-1-big-")) {
+            fs::copy_file(entry.path(), dir / entry.path().filename());
+        }
+    }
+    std::fstream file(dir / fmt::format("la-1-big-{}", component), std::ios::in | std::ios::out | std::ios::binary);
+    change(file);
+    file.close();
+    BOOST_REQUIRE(file.good());
+    env.reusable_sst(uncompressed_schema(), dir.native(), 1, la).get();
+}
+
+static void write_be32(std::fstream& file, uint64_t pos, uint32_t value) {
+    value = net::hton(value);
+    file.seekp(pos).write(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// Reproduces SCYLLADB-7640: a lookup in such a filter divided by zero.
+SEASTAR_TEST_CASE(test_filter_without_buckets) {
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_no_abort_on_malformed_sstable_error no_abort;
+        BOOST_REQUIRE_EXCEPTION(load_with_changed_component(env, "Filter.db", [] (std::fstream& file) {
+            // The number of hashes is followed by the number of buckets.
+            write_be32(file, 0, 5);
+            write_be32(file, 4, 0);
+        }), malformed_sstable_exception, exception_predicate::message_contains("Filter has 5 hashes but no buckets"));
+    });
+}
+
+// Reproduces SCYLLADB-7643: rewriting the Statistics of such an sstable read
+// the first offset of a histogram which has none, and crashed.
+SEASTAR_TEST_CASE(test_histogram_with_single_bucket) {
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_no_abort_on_malformed_sstable_error no_abort;
+        BOOST_REQUIRE_EXCEPTION(load_with_changed_component(env, "Statistics.db", [] (std::fstream& file) {
+            auto read_be32 = [&] (uint64_t pos) {
+                uint32_t value = 0;
+                file.seekg(pos).read(reinterpret_cast<char*>(&value), sizeof(value));
+                return net::ntoh(value);
+            };
+            // The number of sections, then the type and the offset of each. Stats starts with a histogram.
+            const auto sections = read_be32(0);
+            for (uint32_t i = 0; i < sections; ++i) {
+                if (read_be32(4 + i * 8) == uint32_t(metadata_type::Stats)) {
+                    write_be32(file, read_be32(8 + i * 8), 1);
+                    return;
+                }
+            }
+            BOOST_FAIL("no Stats section");
+        }), malformed_sstable_exception, exception_predicate::message_contains("Estimated histogram has a single bucket"));
+    });
 }

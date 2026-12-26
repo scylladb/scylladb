@@ -834,6 +834,11 @@ future<> parse(const schema& s, sstable_version_types v, random_access_reader& i
         co_await coroutine::return_exception(malformed_sstable_exception("Estimated histogram with zero size found. Can't continue!"));
     }
 
+    // N buckets have N - 1 offsets, and users of the histogram need at least one.
+    if (length == 1) {
+        throw_malformed_sstable_exception("Estimated histogram has a single bucket and no offsets");
+    }
+
     auto type_size = sizeof(uint64_t) * 2;
     if (length > in.size() / type_size) {
         throw_malformed_sstable_exception(format("Estimated histogram length {} exceeds component size {}", length, in.size()));
@@ -1105,6 +1110,21 @@ future<> sstable::read_toc(sstable_open_config cfg) noexcept {
             if (!_recognized_components.size()) {
                 throw_malformed_sstable_exception("Empty TOC", toc_filename());
             }
+            // Only listed components are linked, moved and deleted, so an unlisted one would be left behind.
+            auto require = [this] (component_type c) {
+                if (!has_component(c)) {
+                    throw_malformed_sstable_exception(format("The required component {} is not listed", c), toc_filename());
+                }
+            };
+            require(component_type::Data);
+            require(component_type::Statistics);
+            if (has_summary_and_index(_version)) {
+                require(component_type::Index);
+            } else {
+                require(component_type::Partitions);
+                require(component_type::Rows);
+            }
+            require(component_type::TOC);
         });
     } catch (std::system_error& e) {
         if (e.code() == std::error_code(ENOENT, std::system_category())) {
@@ -2230,6 +2250,10 @@ future<> sstable::read_filter(sstable_open_config cfg) {
     return seastar::async([this] () mutable {
         sstables::filter filter;
         read_simple_and_verify_digest<component_type::Filter>(filter).get();
+        // Looking up a key calculates its hashes modulo the number of buckets.
+        if (filter.hashes && filter.buckets.elements.empty()) {
+            throw_malformed_sstable_exception(format("Filter has {} hashes but no buckets", filter.hashes), filename(component_type::Filter));
+        }
         auto nr_bits = filter.buckets.elements.size() * std::numeric_limits<typename decltype(filter.buckets.elements)::value_type>::digits;
         large_bitset bs(nr_bits, std::move(filter.buckets.elements));
         _components->filter = utils::filter::create_filter(filter.hashes, std::move(bs), get_filter_format(_version));
