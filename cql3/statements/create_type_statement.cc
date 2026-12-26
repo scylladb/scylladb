@@ -16,6 +16,7 @@
 #include "data_dictionary/user_types_metadata.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/column_identifier.hh"
+#include "cql3/util.hh"
 #include "mutation/mutation.hh"
 
 namespace cql3 {
@@ -111,6 +112,11 @@ std::optional<user_type> create_type_statement::make_type(query_processor& qp) c
     // Can happen with if_not_exists
     if (type_exists_in(ks)) {
         return std::nullopt;
+    }
+
+    util::validate_new_name("User type", _name.get_string_type_name());
+    for (auto&& field : _column_names) {
+        util::validate_new_name("Field", field->text());
     }
 
     auto type = create_type(db);

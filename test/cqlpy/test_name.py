@@ -334,3 +334,23 @@ def test_role_name(cql, scylla_only, create):
     check_new_names(cql, create, 'DROP ROLE "@@"',
         good=[padded_name(192), f'{u}.a-b+c@example.com', f'DB Admins {u}', f'\u00e9 {u}'],
         bad=[padded_name(193), 'a/b', 'a\nb', 'a\x7f'])
+
+# The names of user-defined types and their fields. Cassandra has no limits.
+def test_type_name(cql, scylla_only, test_keyspace):
+    check_new_names(cql, f'CREATE TYPE {test_keyspace}."@@" (a int)', f'DROP TYPE {test_keyspace}."@@"',
+        good=[padded_name(192), 'my-type', 'a b', '\u00e9'],
+        bad=[padded_name(193), 'a\nb', 'a\x7f'])
+
+def test_type_field_name(cql, scylla_only, test_keyspace):
+    t = f'{test_keyspace}.{unique_name()}'
+    good = [padded_name(192), 'my-field', '\u00e9', 'a b']
+    bad = [padded_name(193), 'a\nb', 'a\x7f']
+    check_new_names(cql, f'CREATE TYPE {t} ("@@" int)', f'DROP TYPE {t}', good, bad)
+    cql.execute(f'CREATE TYPE {t} (a int)')
+    try:
+        check_new_names(cql, f'ALTER TYPE {t} RENAME a TO "@@"', f'ALTER TYPE {t} RENAME "@@" TO a', good, bad)
+        # A field can't be dropped, so rename it for the next name.
+        check_new_names(cql, f'ALTER TYPE {t} ADD "@@" int', f'ALTER TYPE {t} RENAME "@@" TO "x@@"',
+            ['my-field', '\u00e9'], bad)
+    finally:
+        cql.execute(f'DROP TYPE {t}')
