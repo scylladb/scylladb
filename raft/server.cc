@@ -1166,6 +1166,7 @@ future<> server_impl::modify_config(std::vector<config_member> add, std::vector<
         if (leader != _id) {
             throw not_a_leader{leader};
         }
+        auto gh = _do_on_leader_gate.hold();
         auto reply = co_await execute_modify_config(leader, std::move(add), std::move(del), as);
         if (std::holds_alternative<raft::entry_id>(reply)) {
             co_return;
@@ -2377,6 +2378,8 @@ bool server_impl::is_alive() const {
 
 future<> server_impl::set_configuration(config_member_set c_new, seastar::abort_source* as) {
     check_not_aborted();
+    // abort() must wait for this call, which uses the server after its waits fail.
+    auto gh = _do_on_leader_gate.hold();
     const auto& cfg = _fsm->get_configuration();
     // 4.1 Cluster membership changes. Safety.
     // When the leader receives a request to add or remove a server
