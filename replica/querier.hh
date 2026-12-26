@@ -226,30 +226,18 @@ class shard_mutation_querier : public querier_base {
     std::unique_ptr<const dht::partition_range_vector> _query_ranges;
     full_position _nominal_pos;
 
-private:
+public:
+    // Must not throw, or the reader is destroyed without being closed.
     shard_mutation_querier(
             std::unique_ptr<const dht::partition_range_vector> query_ranges,
             lw_shared_ptr<const dht::partition_range> reader_range,
             std::unique_ptr<const query::partition_slice> reader_slice,
             mutation_reader reader,
             reader_permit permit,
-            full_position nominal_pos)
+            full_position nominal_pos) noexcept
         : querier_base(permit, std::move(reader_range), std::move(reader_slice), std::move(reader), *query_ranges)
         , _query_ranges(std::move(query_ranges))
         , _nominal_pos(std::move(nominal_pos)) {
-    }
-
-
-public:
-    shard_mutation_querier(
-            const dht::partition_range_vector query_ranges,
-            lw_shared_ptr<const dht::partition_range> reader_range,
-            std::unique_ptr<const query::partition_slice> reader_slice,
-            mutation_reader reader,
-            reader_permit permit,
-            full_position nominal_pos)
-        : shard_mutation_querier(std::make_unique<const dht::partition_range_vector>(std::move(query_ranges)), std::move(reader_range),
-                std::move(reader_slice), std::move(reader), std::move(permit), std::move(nominal_pos)) {
     }
 
     virtual std::optional<full_position_view> current_position() const override {
