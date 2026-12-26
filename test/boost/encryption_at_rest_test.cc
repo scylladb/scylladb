@@ -62,6 +62,7 @@
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/http.hh"
+#include "utils/gcp/gcp_credentials.hh"
 #include "utils/azure/identity/exceptions.hh"
 #include "utils/azure/identity/managed_identity_credentials.hh"
 #include "utils/azure/identity/service_principal_credentials.hh"
@@ -1666,6 +1667,33 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_provider_with_impersonated_user, local_gcp_km
 
         co_await test_provider("'key_provider': 'GcpKeyProviderFactory', 'gcp_host': 'gcp_test', 'cipher_algorithm':'AES/CBC/PKCS5Padding', 'secret_key_strength': 128", tmp, yaml);
     }
+}
+
+/**
+ * The expiry of an impersonated token is sent as UTC, and must not be read as the local time
+ * of the node (SCYLLADB-6680).
+*/
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_impersonated_token_expiry_is_utc, local_gcp_kms_wrapper, *check_run_test_decorator("ENABLE_GCP_TEST", true)) {
+    const char* old_tz = ::getenv("TZ");
+    const auto restore_tz = defer([old = old_tz ? std::make_optional<std::string>(old_tz) : std::nullopt] () noexcept {
+        old ? ::setenv("TZ", old->c_str(), 1) : ::unsetenv("TZ");
+        ::tzset();
+    });
+    ::setenv("TZ", "UTC-5", 1); // POSIX syntax: 5 hours east of UTC
+    ::tzset();
+
+    using namespace utils::gcp;
+    auto user1 = co_await google_credentials::from_file(gcp_user_1_credentials);
+    auto principal = std::get<service_account_credentials>(user1.credentials).client_email;
+    google_credentials creds(impersonated_service_account_credentials(principal,
+            co_await google_credentials::from_file(gcp_user_2_credentials), gcp_iam_endpoint_override));
+
+    const auto before = timeout_clock::now();
+    const auto lifetime = gcp_iam_endpoint_override.empty() ? 1h : 24h; // of tokens from GCP and from the mock server
+    co_await creds.refresh("https://www.googleapis.com/auth/cloudkms");
+    BOOST_REQUIRE(!creds.token.expired());
+    BOOST_REQUIRE(creds.token.expiry > before + lifetime - 30min);
+    BOOST_REQUIRE(creds.token.expiry < before + lifetime + 30min);
 }
 
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_network_error, local_gcp_kms_wrapper, *check_run_test_decorator("ENABLE_GCP_TEST", true)) {
