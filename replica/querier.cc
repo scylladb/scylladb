@@ -272,11 +272,8 @@ void querier_cache::insert_querier(
         ++stats.resource_based_evictions;
         return;
     }
+  // If anything below throws, the destructor of irh closes the reader.
   try {
-    auto cleanup_irh = defer([&] () noexcept {
-        sem.unregister_inactive_read(std::move(irh));
-    });
-
     auto it = index.emplace(key, std::make_unique<Querier>(std::move(q)));
 
     ++stats.population;
@@ -284,6 +281,8 @@ void querier_cache::insert_querier(
         index.erase(it);
         --stats.population;
     });
+
+    utils::get_local_injector().inject("querier_cache_insert_fail", [] { throw std::bad_alloc(); });
 
     auto notify_handler = [&stats, &index, it] (reader_concurrency_semaphore::evict_reason reason) {
         index.erase(it);
@@ -308,7 +307,6 @@ void querier_cache::insert_querier(
     sem.set_notify_handler(irh, std::move(notify_handler), ttl);
     querier_utils::set_inactive_read_handle(*it->second, std::move(irh));
     cleanup_index.cancel();
-    cleanup_irh.cancel();
   } catch (...) {
     // It is okay to swallow the exception since
     // we're allowed to drop the reader upon registration
