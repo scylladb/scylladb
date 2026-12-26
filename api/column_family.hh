@@ -20,6 +20,10 @@ void unset_column_family(http_context& ctx, httpd::routes& r);
 
 table_info parse_table_info(const sstring& name, const replica::database& db);
 
+// Runs `f` on each table of this shard, one at a time, and skips the tables that are being dropped.
+// `f` can take long, so this does not hold the lock that CREATE TABLE and DROP TABLE wait for.
+future<> for_each_table_without_lock(replica::database& db, std::function<future<>(replica::table&)> f);
+
 template<class Mapper, class I, class Reducer>
 future<I> map_reduce_cf_raw(sharded<replica::database>& db, const sstring& name, I init,
         Mapper mapper, Reducer reducer) {
@@ -63,8 +67,8 @@ struct map_reduce_column_families_locally {
     std::function<std::unique_ptr<std::any>(std::unique_ptr<std::any>, std::unique_ptr<std::any>)> reducer;
     future<std::unique_ptr<std::any>> operator()(replica::database& db) const {
         auto res = seastar::make_lw_shared<std::unique_ptr<std::any>>(std::make_unique<std::any>(init));
-        return db.get_tables_metadata().for_each_table_gently([res, this] (table_id, seastar::lw_shared_ptr<replica::table> table) -> future<> {
-            *res = reducer(std::move(*res), co_await mapper(*table.get()));
+        return for_each_table_without_lock(db, [res, this] (replica::table& table) -> future<> {
+            *res = reducer(std::move(*res), co_await mapper(table));
         }).then([res] () {
             return std::move(*res);
         });
