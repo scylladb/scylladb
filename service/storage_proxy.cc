@@ -79,6 +79,7 @@
 #include <type_traits>
 #include "locator/abstract_replication_strategy.hh"
 #include "service/paxos/cas_request.hh"
+#include "mutation/mutation_compactor.hh"
 #include "mutation/mutation_partition_view.hh"
 #include "service/paxos/paxos_state.hh"
 #include "gms/feature_service.hh"
@@ -5689,7 +5690,11 @@ public:
                     co_await apply_gently(m.partition(), schema, i->par->mut().partition(), schema, app_stats);
                 }
             }
-            auto live_row_count = m.live_row_count();
+            // Like compact_for_query(): the result has no row for a static row alone if
+            // the clustering key is restricted.
+            const bool count_static_row = cmd.slice.options.contains<query::partition_slice::option::always_return_static_content>()
+                    || !has_ck_selector(cmd.slice.row_ranges(schema, m.key()));
+            auto live_row_count = m.partition().live_row_count(schema, gc_clock::time_point::min(), count_static_row);
             _total_live_count += live_row_count;
             _live_partition_count += !!live_row_count;
             reconciled_partitions.emplace_back(mutation_and_live_row_count{ std::move(m), live_row_count });
@@ -6157,9 +6162,10 @@ protected:
                     // round we want to ask x column so that x * (l/t) == t, i.e. x = t^2/l.
                     // l can exceed t, when the replicas returned different rows, or rows the per-partition
                     // limit leaves out. Ask for at least t + 1 then, or the retry would get the same result.
+                    // If l = 0, no row is left or l wasn't counted. Double t: a replica can have many rows which others deleted.
                     auto x = [](uint64_t t, uint64_t l) -> uint64_t {
                         using uint128_t = unsigned __int128;
-                        auto ret = std::min<uint128_t>(query::max_rows, l == 0 || l >= t ? t + 1 : (uint128_t) t * t / l + 1);
+                        auto ret = std::min<uint128_t>(query::max_rows, l == 0 ? (uint128_t) t * 2 : l >= t ? t + 1 : (uint128_t) t * t / l + 1);
                         return static_cast<uint64_t>(ret);
                     };
                     auto all_partitions_x = [](uint64_t x, uint32_t partitions) -> uint64_t {

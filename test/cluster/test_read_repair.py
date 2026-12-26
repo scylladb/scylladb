@@ -21,7 +21,7 @@ from cassandra.pool import Host  # type: ignore
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, execute_with_tracing
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import new_test_keyspace
+from test.cluster.util import new_test_keyspace, new_test_table
 
 
 logger = logging.getLogger(__name__)
@@ -385,6 +385,62 @@ async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterMan
         node2_rows = clustering_rows(host2)
         logger.info(f"node2 clustering rows: {node2_rows}")
         assert any((metadata.get("tombstone") or {}).get("timestamp") == 2 for metadata, _ in node2_rows), "node2 did not receive the row tombstone"
+
+
+async def test_paged_scan_after_replicas_missed_different_deletes(manager: ScyllaClusterManager):
+    """A partition which only has a static row in the restricted clustering range has no row
+    in the result, so it must not make a reconciled page look full (SCYLLADB-7791)."""
+    nodes = await manager.servers_add(2, cmdline=["--hinted-handoff-enabled", "0"], auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql, _ = await manager.get_ready_cql(nodes)
+    replication = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}"
+
+    async with new_test_keyspace(manager, f"{replication} AND tablets = {{'enabled': true}}") as ks1, \
+            new_test_keyspace(manager, f"{replication} AND tablets = {{'enabled': false}}") as ks2, \
+            new_test_table(manager, ks1, "pk int, ck int, s int static, PRIMARY KEY (pk, ck)", "WITH speculative_retry = 'NONE'") as table1, \
+            new_test_table(manager, ks2, "pk int, ck int, s int static, PRIMARY KEY (pk, ck)", "WITH speculative_retry = 'NONE'") as table2:
+        tables = [table1, table2]
+        partitions = range(200)
+        for table in tables:
+            await asyncio.gather(*[cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, ck, s) VALUES ({pk}, {100 if pk % 2 else 1}, 1)",
+                                                                consistency_level=ConsistencyLevel.ALL)) for pk in partitions])
+
+        def deletes(remainder: int) -> list[str]:
+            return [f"DELETE FROM {table} WHERE pk = {pk} AND ck = 1" for table in tables for pk in partitions if pk % 8 == remainder]
+        await write_with_others_down(manager, nodes, node1, deletes(0))
+        await write_with_others_down(manager, nodes, node2, deletes(4))
+
+        await manager.driver_connect()
+        cql, _ = await manager.get_ready_cql(nodes)
+        for table in tables:
+            stmt = SimpleStatement(f"SELECT pk FROM {table} WHERE ck < 5 ALLOW FILTERING", consistency_level=ConsistencyLevel.ALL, fetch_size=7)
+            assert sorted(row.pk for row in cql.execute(stmt)) == [pk for pk in partitions if pk % 4 == 2], table
+
+
+async def test_paged_read_after_replica_missed_large_range_delete(manager: ScyllaClusterManager):
+    """If a page of a reconciled read has no live row, the coordinator must raise its limit
+    fast, not by one row per retry, to get past the rows which one replica didn't delete.
+    Such pages became more common with the fix of SCYLLADB-7791."""
+    rows = 2000
+    nodes = await manager.servers_add(2, cmdline=["--hinted-handoff-enabled", "0"], auto_rack_dc="dc1")
+    node1, _ = nodes
+    cql, _ = await manager.get_ready_cql(nodes)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks, \
+            new_test_table(manager, ks, "pk int, ck int, s int static, PRIMARY KEY (pk, ck)", "WITH speculative_retry = 'NONE'") as table:
+        await asyncio.gather(*[cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, ck, s) VALUES (0, {ck}, 1)",
+                                                            consistency_level=ConsistencyLevel.ALL)) for ck in range(rows)])
+        await write_with_others_down(manager, nodes, node1, [f"DELETE FROM {table} WHERE pk = 0 AND ck < {rows}"])
+
+        async def read_retries() -> int:
+            metrics = [await manager.metrics.query(node.ip_addr) for node in nodes]
+            return sum(m.get("scylla_storage_proxy_coordinator_read_retries") or 0 for m in metrics)
+        await manager.driver_connect()
+        cql, _ = await manager.get_ready_cql(nodes)
+        before = await read_retries()
+        stmt = SimpleStatement(f"SELECT ck FROM {table} WHERE pk = 0 AND ck < {rows}", consistency_level=ConsistencyLevel.ALL, fetch_size=100)
+        assert list(cql.execute(stmt)) == []
+        assert 0 < await read_retries() - before < 10
 
 
 @pytest.mark.parametrize("limit, live_ck, shadowed_ck", [("LIMIT 1", 0, 1), ("PER PARTITION LIMIT 1", 0, 1), ("ORDER BY ck DESC LIMIT 1", 1, 0)],

@@ -1664,7 +1664,7 @@ mutation_partition::is_static_row_live(const schema& s, gc_clock::time_point que
 }
 
 uint64_t
-mutation_partition::live_row_count(const schema& s, gc_clock::time_point query_time) const {
+mutation_partition::live_row_count(const schema& s, gc_clock::time_point query_time, bool count_static_row) const {
     check_schema(s);
     uint64_t count = 0;
 
@@ -1675,7 +1675,7 @@ mutation_partition::live_row_count(const schema& s, gc_clock::time_point query_t
         }
     }
 
-    if (count == 0 && is_static_row_live(s, query_time)) {
+    if (count == 0 && count_static_row && is_static_row_live(s, query_time)) {
         return 1;
     }
 
