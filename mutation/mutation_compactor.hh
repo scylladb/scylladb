@@ -197,7 +197,7 @@ class compact_mutation_state {
 
     bool _static_row_live{};
     uint64_t _rows_in_current_partition;
-    uint32_t _current_partition_limit;
+    uint64_t _current_partition_limit;
     bool _empty_partition{};
     bool _empty_partition_in_gc_consumer{};
     bool _partition_is_live{};
