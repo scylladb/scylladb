@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <cctype>
+
 #include "auth/service.hh"
 #include "exceptions/exceptions.hh"
 #include "seastarx.hh"
@@ -17,6 +19,7 @@
 #include "utils/error_injection.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/util.hh"
 
 namespace cql3 {
 
@@ -63,6 +66,13 @@ create_service_level_statement::execute(query_processor& qp,
     qos::service_level_options slo = _slo.replace_defaults(default_slo);
 
     auto& sl = state.get_service_level_controller();
+    if ((co_await sl.get_distributed_service_level(_service_level)).empty()) {
+        util::validate_new_name("Service level", _service_level);
+        // The name becomes a part of the name of a scheduling group, which supports only these.
+        if (_service_level.ends_with('_') || !std::ranges::all_of(_service_level, [] (unsigned char c) { return c == '_' || (c < 0x80 && std::isalnum(c)); })) {
+            throw exceptions::invalid_request_exception("Service level names can have only [0-9A-Za-z_], and can't end with '_'");
+        }
+    }
     co_await sl.add_distributed_service_level(_service_level, slo, _if_not_exists, mc);
     co_await sl.commit_mutations(std::move(mc));
     co_return nullptr;

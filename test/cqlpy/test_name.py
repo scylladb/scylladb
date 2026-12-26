@@ -4,7 +4,7 @@
 
 #############################################################################
 # Tests for limitations on the *names* of keyspaces, tables, indexes, views,
-# functions and columns.
+# functions, columns, user-defined types, roles and service levels.
 #############################################################################
 
 import pytest
@@ -295,3 +295,33 @@ def test_access_table_forbidden_chars(cql, test_keyspace):
         cql.execute(f'SELECT * FROM {test_keyspace}."{bad_name}"')
     with pytest.raises(InvalidRequest, match='does not exist|doesn\'t exist|unconfigured table'):
         cql.execute(f'ALTER TABLE {test_keyspace}."{bad_name}" WITH COMMENT=\'hi\'')
+
+# Check that "create" (a CQL statement with @@ in the place of the name) works
+# with the good names, and is refused with the bad names.
+def check_new_names(cql, create, drop, good, bad):
+    for name in good:
+        cql.execute(create.replace('@@', name))
+        cql.execute(drop.replace('@@', name))
+    for name in bad:
+        with pytest.raises(InvalidRequest, match="shouldn't be more than|control characters|can have only|may not contain"):
+            cql.execute(create.replace('@@', name))
+
+# Service levels don't exist in Cassandra. Their names can have only ASCII
+# letters, digits and underscores, and can't end with an underscore.
+# Refs SCYLLADB-7728.
+def test_service_level_name(cql, scylla_only):
+    check_new_names(cql, 'CREATE SERVICE LEVEL "@@"', 'DROP SERVICE LEVEL "@@"',
+        good=[padded_name(192), 'Sl_1' + unique_name()],
+        bad=[padded_name(193), 'a b', 'a-b', 'a/b', 'a{}', 'a\nb', '\u00e9', unique_name() + '_'])
+
+# An application which runs CREATE ... IF NOT EXISTS at every start must still
+# work after an upgrade. CQL can't create such a service level, so add its row.
+def test_existing_service_level_with_forbidden_name(cql, scylla_only):
+    name = 'a b ' + unique_name()
+    cql.execute(f"INSERT INTO system.service_levels_v2 (service_level) VALUES ('{name}')")
+    try:
+        cql.execute(f'CREATE SERVICE LEVEL IF NOT EXISTS "{name}"')
+    finally:
+        cql.execute(f'DROP SERVICE LEVEL "{name}"')
+    with pytest.raises(InvalidRequest, match='can have only'):
+        cql.execute(f'CREATE SERVICE LEVEL IF NOT EXISTS "{name}"')

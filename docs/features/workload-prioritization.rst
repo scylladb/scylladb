@@ -65,6 +65,8 @@ Create a Service Level
 
 When you create a service level, you allocate a percentage of resources to the service level. Remember to use the correct naming convention to name your service level. If you decide to use :ref:`reserved keywords <appendix-A>`, enclose them in either single or double quotes (for example ``'primary'``).
 
+The name of a new service level can have only ASCII letters, digits, and underscores, can't end with an underscore, and can be up to 192 characters long.
+
 **Syntax**
 
 .. code-block:: none
@@ -73,7 +75,7 @@ When you create a service level, you allocate a percentage of resources to the s
 
 Where:
 
-* ``service_level_name`` - Specifies the name of the service you're creating. This can be any string without spaces. The name should be meaningful, such as class names (silver, gold, diamond, platinum), or categories (OLAP or OLTP), etc.
+* ``service_level_name`` - Specifies the name of the service you're creating. See the allowed names above. The name should be meaningful, such as class names (silver, gold, diamond, platinum), or categories (OLAP or OLTP), etc.
 * ``shares_number`` - The number of shares of the resources you're granting to the service level name.  You can use any number within the range from 1 to 1000. **Default : 1000**
 
 Example

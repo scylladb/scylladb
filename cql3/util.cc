@@ -261,4 +261,14 @@ sstring rename_columns_in_where_clause(const std::string_view& where_clause, std
     return relations_to_where_clause(expr::conjunction{std::move(new_relations)});
 }
 
+void validate_new_name(std::string_view what, std::string_view name) {
+    // The errors don't have the name, because it can be very long or unprintable.
+    if (name.size() > size_t(schema::NAME_LENGTH)) {
+        throw exceptions::invalid_request_exception(fmt::format("{} names shouldn't be more than {} bytes long (got {})", what, schema::NAME_LENGTH, name.size()));
+    }
+    if (std::ranges::any_of(name, [] (unsigned char c) { return c < 0x20 || c == 0x7f; })) {
+        throw exceptions::invalid_request_exception(fmt::format("{} names can't have control characters", what));
+    }
+}
+
 }
