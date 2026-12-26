@@ -30,6 +30,7 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/scylla_test_case.hh"
+#include "test/lib/simple_schema.hh"
 #include "test/lib/test_utils.hh"
 #include "schema/schema.hh"
 #include "sstables/compressor.hh"
@@ -1375,6 +1376,31 @@ SEASTAR_TEST_CASE(test_statistics_rewrite_validates_digest) {
         BOOST_REQUIRE_EQUAL(corrupt_sketch->estimate(), sketch->estimate());
         BOOST_REQUIRE_EXCEPTION(mutate_sstable_level(env, sst, dir_path, 10).get(), malformed_sstable_exception,
             exception_predicate::message_contains("Statistics digest mismatch"));
+    });
+}
+
+// A summary with a wrong digest must be generated again, not used.
+// Reproduces SCYLLADB-7350
+SEASTAR_TEST_CASE(test_summary_with_wrong_digest_is_regenerated) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        utils::chunked_vector<mutation> muts;
+        for (auto& pk : ss.make_pkeys(10)) {
+            muts.emplace_back(s, pk);
+            ss.add_row(muts.back(), ss.make_ckey(0), "v");
+        }
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable::version_types::me), muts).get();
+        auto toc_path = fmt::to_string(sst->toc_filename());
+        auto desc = sstables::parse_path(toc_path, s->ks_name(), s->cf_name()).value();
+        auto dir_path = std::filesystem::path(toc_path).parent_path().string();
+
+        // Changes the last byte, which belongs to the last key.
+        slightly_corrupt_sstable(sst, component_type::Summary);
+
+        auto reloaded = env.make_sstable(s, dir_path, desc.generation, desc.version, desc.format);
+        reloaded->load(s->get_sharder()).get();
+        BOOST_REQUIRE(reloaded->get_last_decorated_key().equal(*s, sst->get_last_decorated_key()));
     });
 }
 

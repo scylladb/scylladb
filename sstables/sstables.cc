@@ -2061,6 +2061,8 @@ future<> sstable::read_summary() noexcept {
         } catch (...) {
             auto ep = std::current_exception();
             sstlog.warn("Couldn't read summary file {}: {}.", this->filename(component_type::Summary), ep);
+            // It can be partly read, or have a wrong digest. generate_summary() keeps an existing one.
+            _components->summary = {};
         }
     }
 
