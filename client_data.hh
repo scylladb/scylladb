@@ -53,6 +53,8 @@ struct client_data {
     client_connection_stage connection_stage = client_connection_stage::established;
     int32_t shard_id;  /// ID of server-side shard which is processing the connection.
 
+    // Keeps the cache alive if the server stops first. Must stay above the cache entries, to be destroyed after them.
+    lw_shared_ptr<client_options_cache_type> options_cache;
     std::optional<client_options_cache_entry_type> driver_name;
     std::optional<client_options_cache_entry_type> driver_version;
     std::optional<sstring> hostname;
