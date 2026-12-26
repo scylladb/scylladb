@@ -16,6 +16,7 @@
 #include <seastar/core/when_all.hh>
 #include <seastar/util/log.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/util/later.hh>
 #include <set>
 #include <string>
 
@@ -318,4 +319,38 @@ SEASTAR_THREAD_TEST_CASE(unregistered_msgid_double_free) {
         const auto dummy = search(c, base_dn).get();
         BOOST_REQUIRE(dummy.get());
     });
+}
+
+// Coroutines use their captures after they suspend, so the function has to live until its
+// future resolves.  Reproduces SCYLLADB-7437.
+SEASTAR_THREAD_TEST_CASE(reuser_keeps_the_function_alive) {
+    set_defbase();
+    ldap_reuser reuser([] {
+        return connect(local_ldap_address).then([] (connected_socket s) {
+            return make_lw_shared<ldap_connection>(std::move(s));
+        });
+    });
+    auto stop = defer([&] noexcept { reuser.stop().get(); });
+
+    // The first call creates the connection, and the second one reuses it.
+    for (int i = 0; i < 2; ++i) {
+        bool called = false;
+        promise<> finish;
+        bool destroyed = false;
+        auto done = reuser.with_connection([&called, &finish, d = defer([&destroyed] noexcept { destroyed = true; })] (ldap_connection&) {
+            called = true;
+            return finish.get_future();
+        });
+        while (!called && !done.available()) {
+            yield().get();
+        }
+        if (!called) {
+            done.get(); // Throws the connection error.
+        }
+        yield().get();
+        BOOST_CHECK(!destroyed);
+        finish.set_value();
+        done.get();
+        BOOST_CHECK(destroyed);
+    }
 }
