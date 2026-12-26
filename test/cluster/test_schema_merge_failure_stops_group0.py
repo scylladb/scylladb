@@ -14,7 +14,7 @@ from cassandra.cluster import Session
 from cassandra.pool import Host
 from cassandra.query import SimpleStatement
 
-from test.pylib.rest_client import read_barrier
+from test.pylib.rest_client import inject_error, read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
@@ -187,3 +187,95 @@ async def test_failed_state_machine_rejects_snapshot_transfer(manager: ScyllaClu
 
     await manager.api.message_injection(joiner.ip_addr, "delay_group0_abort_on_error")
     await start_task
+
+
+# setup statements, statements applied in one merge, a value of the table's column v and what reading it returns
+MERGED_TYPE_CHANGES = {
+    # Control: the new definition only adds a field, like ALTER TYPE does.
+    "recreate_compatible": (
+        ["CREATE TYPE {ks}.t (a int)"],
+        ["DROP TYPE {ks}.t", "CREATE TYPE {ks}.t (a int, b int)", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{a: 1, b: 2}", ((1, 2),)),
+    "recreate_other_field_type": (
+        ["CREATE TYPE {ks}.t (a int)"],
+        ["DROP TYPE {ks}.t", "CREATE TYPE {ks}.t (a text)", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{a: 'x'}", (("x",),)),
+    "recreate_with_table": (
+        ["CREATE TYPE {ks}.t (a int, b int)", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        ["DROP TABLE {ks}.tbl", "DROP TYPE {ks}.t", "CREATE TYPE {ks}.t (a int)", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{a: 1}", ((1,),)),
+    # The type which used the dropped one must not be dropped with it.
+    "recreate_user_of_dropped_type": (
+        ["CREATE TYPE {ks}.inner (x int)", "CREATE TYPE {ks}.t (f frozen<inner>)"],
+        ["DROP TYPE {ks}.t", "DROP TYPE {ks}.inner", "CREATE TYPE {ks}.t (a int)", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{a: 1}", ((1,),)),
+    "alter_to_use_created_type": (
+        ["CREATE TYPE {ks}.t (a int)"],
+        ["CREATE TYPE {ks}.inner (x int)", "ALTER TYPE {ks}.t ADD f frozen<inner>", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{a: 1, f: {x: 2}}", ((1, (2,)),)),
+    "create_using_altered_type": (
+        ["CREATE TYPE {ks}.inner (x int)"],
+        ["ALTER TYPE {ks}.inner ADD y int", "CREATE TYPE {ks}.t (f frozen<inner>)", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{f: {x: 1, y: 2}}", (((1, 2),),)),
+    # The type which uses both of the altered ones must be rebuilt once.
+    "alter_two_types_used_by_third": (
+        ["CREATE TYPE {ks}.a (x int)", "CREATE TYPE {ks}.b (x int)", "CREATE TYPE {ks}.t (f frozen<a>, g frozen<b>)"],
+        ["ALTER TYPE {ks}.a ADD y int", "ALTER TYPE {ks}.b ADD y int", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{f: {x: 1, y: 2}, g: {x: 3, y: 4}}", (((1, 2), (3, 4)),)),
+    # The dropped type is a user of the altered one.
+    "alter_type_used_by_dropped": (
+        ["CREATE TYPE {ks}.t (x int)", "CREATE TYPE {ks}.outer (f frozen<t>)"],
+        ["ALTER TYPE {ks}.t ADD y int", "DROP TYPE {ks}.outer", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{x: 1, y: 2}", ((1, 2),)),
+    "alter_two_types_of_nested_chain": (
+        ["CREATE TYPE {ks}.inner (x int)", "CREATE TYPE {ks}.mid (f frozen<inner>)", "CREATE TYPE {ks}.t (g frozen<mid>)"],
+        ["ALTER TYPE {ks}.inner ADD y int", "ALTER TYPE {ks}.mid ADD z int", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v frozen<t>)"],
+        "{g: {f: {x: 1, y: 2}, z: 3}}", ((((1, 2), 3),),)),
+    "drop_column_and_its_type": (
+        ["CREATE TYPE {ks}.t (a int)", "CREATE TABLE {ks}.tbl (p int PRIMARY KEY, v int, w frozen<t>) WITH cdc = {{'enabled': true}}"],
+        ["ALTER TABLE {ks}.tbl DROP w", "DROP TYPE {ks}.t"],
+        "1", (1,)),
+}
+
+
+@pytest.mark.parametrize("case", MERGED_TYPE_CHANGES)
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_user_type_changes_applied_in_one_merge(manager: ScyllaClusterManager, case: str) -> None:
+    """Verify that a node which lags behind and applies several user type changes in one
+    schema merge ends up with the same types as the other nodes. Reproduces SCYLLADB-7757.
+    """
+    setup, merged, value, expected = MERGED_TYPE_CHANGES[case]
+    servers = await manager.servers_add(2, auto_rack_dc="dc1")
+    lagging = servers[1]
+    cql = manager.get_cql()
+    # The lagging node doesn't reach schema agreement until it is released.
+    cql.cluster.max_schema_agreement_wait = 0
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+
+    ks = "ks"
+    await cql.run_async(f"CREATE KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 2}}", host=hosts[0])
+    for stmt in setup:
+        await cql.run_async(stmt.format(ks=ks), host=hosts[0])
+    await read_barrier(manager.api, lagging.ip_addr)
+
+    await manager.api.set_logger_level(lagging.ip_addr, "group0_raft_sm", "trace")
+    log = await manager.server_open_log(lagging.server_id)
+    mark = await log.mark()
+    injection = "group0_state_machine::block_apply"
+    async with inject_error(manager.api, lagging.ip_addr, injection):
+        # The applier blocks on the first change, and the next ones queue up behind it.
+        await cql.run_async(f"CREATE TABLE {ks}.first (p int PRIMARY KEY)", host=hosts[0])
+        await manager.api.wait_for_injection_enter(lagging.ip_addr, injection)
+        for stmt in merged:
+            await cql.run_async(stmt.format(ks=ks), host=hosts[0])
+        # By acknowledging one more change the node learns that all of the above are committed.
+        await cql.run_async(f"CREATE TABLE {ks}.last (p int PRIMARY KEY)", host=hosts[0])
+    await read_barrier(manager.api, lagging.ip_addr)
+    batches = [int(m[1]) for _, m in await log.grep(r"apply\(\) is called with (\d+) commands", from_mark=mark)]
+    assert max(batches) >= len(merged), "the changes were not applied in one merge"
+
+    for i, host in enumerate(hosts):
+        await cql.run_async(f"INSERT INTO {ks}.tbl (p, v) VALUES ({i}, {value})", host=host)
+    for host in hosts:
+        for i in range(len(hosts)):
+            assert [tuple(r) for r in await cql.run_async(f"SELECT v FROM {ks}.tbl WHERE p = {i}", host=host)] == [expected]
