@@ -563,7 +563,8 @@ private:
                     }
                 } else {
                     auto prev = std::prev(it);
-                    if (prev->key().equal(*_cache._schema, *_last_key->_key)) {
+                    // Without a key, the read started before all partitions, and prev was inserted meanwhile.
+                    if (_last_key->_key && prev->key().equal(*_cache._schema, *_last_key->_key)) {
                         it->set_continuous(true);
                     } else {
                         _cache.on_mispopulate();
