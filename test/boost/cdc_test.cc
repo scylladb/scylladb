@@ -10,6 +10,7 @@
 #include <fmt/core.h>
 #include <iostream>
 #include <seastar/util/defer.hh>
+#include <seastar/util/later.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -47,6 +48,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "mutation/canonical_mutation.hh"
 #include "service/raft/group0_state_machine.hh"
+#include "service/storage_proxy.hh"
 
 using namespace std::string_literals;
 
@@ -2722,6 +2724,66 @@ SEASTAR_THREAD_TEST_CASE(test_cdc_gc_get_new_base) {
             BOOST_REQUIRE(it == std::next(streams_map.begin(), 3));
         }
     }
+}
+
+// Reproduces SCYLLADB-5991: the log of a mutation with many rows was generated
+// without yielding, which stalled the reactor.
+SEASTAR_THREAD_TEST_CASE(test_generating_large_log_yields) {
+    do_with_cql_env_thread([] (cql_test_env& e) {
+        cquery_nofail(e, "CREATE TABLE ks.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH cdc = {'enabled': true}");
+        auto s = e.local_db().find_schema("ks", "tbl");
+        const auto ts = api::new_timestamp();
+
+        auto make_mutation = [&] (int pk, int rows, int timestamps) {
+            mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(pk)));
+            for (int ck = 0; ck < rows; ++ck) {
+                m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(ck)), to_bytes("v"), data_value(ck), ts + ck % timestamps);
+            }
+            return m;
+        };
+
+        const int large = 2;
+        const int large_rows = 10000;
+        // Each of these is split into 4 log mutations, so the vector of mutations
+        // is reallocated while the log of a large mutation is being generated.
+        const int split = 20;
+        const int split_rows = 4;
+        utils::chunked_vector<mutation> mutations;
+        for (int pk = 0; pk < large; ++pk) {
+            mutations.push_back(make_mutation(pk, large_rows, 1));
+        }
+        for (int pk = large; pk < large + split; ++pk) {
+            mutations.push_back(make_mutation(pk, split_rows, split_rows));
+        }
+        const auto base = mutations;
+
+        // Counts how many times other tasks could run.
+        int ticks = 0;
+        bool done = false;
+        auto ticker = do_until([&] { return done; }, [&] {
+            ++ticks;
+            return yield();
+        });
+        auto f = e.get_storage_proxy().local().get_cdc_service()->augment_mutation_call(
+                lowres_clock::time_point::max(), std::move(mutations), nullptr, db::consistency_level::ONE);
+        f.wait();
+        done = true;
+        ticker.get();
+        auto result = std::get<0>(f.get());
+
+        BOOST_REQUIRE_GT(ticks, 10);
+        BOOST_REQUIRE_EQUAL(result.size(), base.size() + large + split * split_rows);
+        size_t log_rows = 0;
+        for (size_t i = 0; i < result.size(); ++i) {
+            if (i < base.size()) {
+                BOOST_REQUIRE(result[i] == base[i]);
+            } else {
+                BOOST_REQUIRE_EQUAL(result[i].schema()->cf_name(), cdc::log_name("tbl"));
+                log_rows += result[i].partition().clustered_rows().calculate_size();
+            }
+        }
+        BOOST_REQUIRE_EQUAL(log_rows, large * large_rows + split * split_rows);
+    }).get();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
