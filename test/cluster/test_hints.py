@@ -4,11 +4,15 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 import asyncio
+import base64
 import glob
+import ipaddress
 import itertools
 import os
 import pytest
+import struct
 import time
+import uuid
 import logging
 import re
 
@@ -1616,6 +1620,28 @@ async def test_hints_switch_config_in_runtime_via_http_api(manager: ScyllaCluste
     await assert_rows_present(manager, [s3], "ks.t", "pk", keys_enabled)
     await assert_rows_not_present(manager, [s3], "ks.t", "pk", keys_disabled)
     await assert_rows_present(manager, [s3], "ks.t", "pk", keys_dc3_only)
+
+
+async def test_v1_sync_point_with_hinted_handoff_disabled(manager: ScyllaClusterManager):
+    """
+    Check that waiting for a sync point in the old V1 format, which names nodes by their address,
+    works on a node which started with hinted handoff disabled. Reproduces SCYLLADB-7397.
+    """
+    server = await manager.server_add(config={"hinted_handoff_enabled": False})
+    host_id = uuid.UUID(await manager.get_host_id(server.server_id))
+
+    def frame(data: bytes) -> bytes:
+        return struct.pack("<I", len(data) + 4) + data
+
+    # See db/hints/sync_point.cc and idl/hinted_handoff.idl.hh for the format.
+    replay_position = frame(struct.pack("<QI", 0, 0))
+    address = int(ipaddress.IPv4Address(server.ip_addr))
+    per_manager = frame(struct.pack("<II", 1, address) + struct.pack("<I", 1) + replay_position)
+    host_id_bytes = struct.pack("<QQ", host_id.int >> 64, host_id.int & (2**64 - 1))
+    sync_point = b"\x01" + frame(host_id_bytes + struct.pack("<H", 1) + per_manager + per_manager)
+
+    # There are no hints, so there is nothing to wait for.
+    assert await await_sync_point(manager.api.client, server.ip_addr, base64.b64encode(sync_point).decode(), 30)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
