@@ -24,6 +24,7 @@
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/util/noncopyable_function.hh>
 
+#include <utility>
 #include <variant>
 
 #include "auth/service.hh"
@@ -1413,7 +1414,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
         if (_topo_sm._topology.global_request) {
             req = *_topo_sm._topology.global_request;
-            req_id = _topo_sm._topology.global_request_id.value();
+            // Null if the request was made before topology_global_request_queue was enabled.
+            req_id = _topo_sm._topology.global_request_id.value_or(utils::UUID{});
         } else {
             SCYLLA_ASSERT(_feature_service.topology_global_request_queue);
             req_id = _topo_sm._topology.global_requests_queue[0];
@@ -1432,13 +1434,15 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             // We don't delete the request now, but only after the generation is committed. If we deleted
             // the request now and received another new_cdc_generation request later, but before committing
             // the new generation, the second request would also create a new generation. Deleting requests
-            // after the generation is committed prevents this from happening. The second request would have
-            // no effect - it would just overwrite the first request.
+            // after the generation is committed prevents this from happening. The second request joins the
+            // pending one.
             builder.set_transition_state(topology::transition_state::commit_cdc_generation)
                    .set_new_cdc_generation_data_uuid(gen_uuid)
                    .set_global_topology_request(req)
-                   .set_global_topology_request_id(req_id)
                    .drop_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, req_id);
+            if (req_id) {
+                builder.set_global_topology_request_id(req_id);
+            }
             auto reason = ::format(
                 "insert CDC generation data (UUID: {})", gen_uuid);
             co_await update_topology_state(std::move(guard), {std::move(mutation), builder.build()}, reason);
@@ -5123,12 +5127,15 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 // Note: if there was a replace or removenode going on, we'd need to put the replaced/removed
                 // node into `exclude_nodes` parameter in `exec_global_command`, but CDC generations are never
                 // introduced during replace/remove.
-                topology_mutation_builder builder(guard.write_timestamp());
-                if (_topo_sm._topology.global_request == global_topology_request::new_cdc_generation) {
+                // A node being added commits its generation here too, possibly while a global request made before
+                // topology_global_request_queue was enabled is still waiting for its turn.
+                const bool for_global_request =
+                        _topo_sm._topology.global_request == global_topology_request::new_cdc_generation && _topo_sm._topology.transition_nodes.empty();
+                const auto end_global_request = [](topology_mutation_builder& builder) {
                     builder.del_global_topology_request();
                     builder.del_global_topology_request_id();
                     builder.del_transition_state();
-                }
+                };
 
                 try {
                     guard = co_await exec_global_command(std::move(guard), raft_topology_cmd::command::barrier, {_raft.id()});
@@ -5147,12 +5154,21 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 }
 
                 if (_rollback) {
-                    if (_topo_sm._topology.global_request == global_topology_request::new_cdc_generation && _feature_service.topology_global_request_queue) {
-                        topology_request_tracking_mutation_builder rtbuilder(*_topo_sm._topology.global_request_id);
+                    if (for_global_request) {
                         // if this is global command fail it since there is nothing to rollback
-                        rtbuilder.done(*_rollback);
-                        _rollback.reset();
-                        co_await update_topology_state(std::move(guard), {builder.build(), rtbuilder.build()}, "committed new CDC generation command failed");
+                        const auto error = *std::exchange(_rollback, std::nullopt);
+                        // The failed barrier consumed the guard.
+                        guard = co_await start_operation();
+                        topology_mutation_builder builder(guard.write_timestamp());
+                        end_global_request(builder);
+                        utils::chunked_vector<canonical_mutation> updates;
+                        updates.push_back(builder.build());
+                        if (const auto& id = _topo_sm._topology.global_request_id) {
+                            topology_request_tracking_mutation_builder rtbuilder(*id);
+                            rtbuilder.done(error);
+                            updates.push_back(rtbuilder.build());
+                        }
+                        co_await update_topology_state(std::move(guard), std::move(updates), "committed new CDC generation command failed");
                     }
                     break;
                 }
@@ -5208,10 +5224,14 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 // committed) - they won't coordinate CDC-enabled writes until they reconnect to the
                 // majority and commit.
                 utils::chunked_vector<canonical_mutation> updates;
+                // Must use the guard taken after the barrier. With an older timestamp, the new generation
+                // would be hidden if the publisher fiber had overwritten the generation sets meanwhile.
+                topology_mutation_builder builder(guard.write_timestamp());
                 builder.add_new_committed_cdc_generation(cdc_gen_id);
-                if (_topo_sm._topology.global_request == global_topology_request::new_cdc_generation) {
-                    if (_feature_service.topology_global_request_queue) {
-                        topology_request_tracking_mutation_builder rtbuilder(*_topo_sm._topology.global_request_id);
+                if (for_global_request) {
+                    end_global_request(builder);
+                    if (const auto& id = _topo_sm._topology.global_request_id) {
+                        topology_request_tracking_mutation_builder rtbuilder(*id);
                         rtbuilder.done();
                         updates.push_back(rtbuilder.build());
                     }
@@ -6097,7 +6117,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     future<> start_vnodes_cleanup_on_dirty_nodes(group0_guard guard, std::variant<std::pair<topology_request, raft::server_id>, utils::UUID> cmd) {
         sstring cleanup_reason;
         if (const auto* global_request_id = std::get_if<utils::UUID>(&cmd)) {
-            cleanup_reason = ::format("by global request {}", *global_request_id);
+            cleanup_reason = *global_request_id ? ::format("by global request {}", *global_request_id) : sstring("by a global request without an ID");
         } else {
             const auto& req = std::get<std::pair<topology_request, raft::server_id>>(cmd);
             cleanup_reason = ::format("required by '{}' of the node {}", req.first, req.second);
@@ -6154,7 +6174,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             muts.reserve(topo.normal_nodes.size() + 2);
             topology_mutation_builder builder(guard.write_timestamp());
             builder.del_global_topology_request();
-            if (_feature_service.topology_global_request_queue) {
+            if (*global_request_id) {
                 topology_request_tracking_mutation_builder rtbuilder(*global_request_id);
                 builder.del_global_topology_request_id()
                        .drop_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, *global_request_id);
