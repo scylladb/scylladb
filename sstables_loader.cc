@@ -244,7 +244,11 @@ private:
 
     future<>
     stream_fully_contained_sstables(const dht::partition_range& pr, std::vector<sstables::shared_sstable> sstables, shared_ptr<stream_progress> progress) {
-        if (_stream_scope != stream_scope::node) {
+        // Moving or repairing a tablet needs the Scylla component. Streaming writes sstables which have it.
+        auto has_scylla_component = [](const sstables::shared_sstable& sst) {
+            return sst->has_scylla_component();
+        };
+        if (_stream_scope != stream_scope::node || !std::ranges::all_of(sstables, has_scylla_component)) {
             co_return co_await stream_sstables(pr, std::move(sstables), std::move(progress), defer_unlinking::no);
         }
         llog.debug("Directly downloading {} fully contained SSTables to local node from object storage.", sstables.size());
