@@ -304,6 +304,8 @@ static void update_status(const locator::tablet_task_info& task_info, tasks::tas
 }
 
 future<std::optional<status_helper>> tablet_virtual_task::get_status_helper(tasks::task_id id, tasks::virtual_task_hint hint) {
+    co_await utils::get_local_injector().inject("tablet_virtual_task_get_status", utils::wait_for_message(std::chrono::seconds(60)));
+
     status_helper res;
     auto table = hint.get_table_id();
     auto task_type = hint.get_task_type();
@@ -355,9 +357,11 @@ future<std::optional<status_helper>> tablet_virtual_task::get_status_helper(task
         res.status.children = co_await get_children(get_module(), id, _ss.get_token_metadata_ptr());
     } else if (is_migration_task(task_type)) {    // Migration task.
         auto tablet_id = hint.get_tablet_id();
-        res.pending_replica = tmap.get_tablet_transition_info(tablet_id)->pending_replica;
+        // The migration could have finished since the task was found.
+        auto* transition = tmap.get_tablet_transition_info(tablet_id);
         auto& task_info = tmap.get_tablet_info(tablet_id).migration_task_info;
-        if (task_info && task_info->tablet_task_id.uuid() == id.uuid()) {
+        if (transition && task_info && task_info->tablet_task_id.uuid() == id.uuid()) {
+            res.pending_replica = transition->pending_replica;
             update_status(*task_info, res.status, sched_nr);
             no_tablets_processed = false;
         }

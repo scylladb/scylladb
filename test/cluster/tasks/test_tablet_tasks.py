@@ -14,7 +14,7 @@ from test import DEBUG_MODES
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import create_table_insert_data_for_repair, get_tablet_task_id
-from test.pylib.rest_client import read_barrier
+from test.pylib.rest_client import HTTPError, read_barrier
 from test.pylib.tablets import get_all_tablet_replicas
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, get_topology_coordinator
 from test.cluster.test_incremental_repair import trigger_tablet_merge
@@ -321,12 +321,12 @@ async def test_tablet_auto_repair_task_is_internal(manager: ScyllaClusterManager
     await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
     await disable_injection(manager, servers, injection)
 
-async def prepare_migration_test(manager: ScyllaClusterManager):
+async def prepare_migration_test(manager: ScyllaClusterManager, config: dict[str, Any] | None = None):
     servers = []
     host_ids = []
 
     async def make_server():
-        s = await manager.server_add(cmdline=extra_scylla_cmdline_options)
+        s = await manager.server_add(config=config, cmdline=extra_scylla_cmdline_options)
         servers.append(s)
         host_ids.append(await manager.get_host_id(s.server_id))
 
@@ -374,6 +374,39 @@ async def test_tablet_migration_task(manager: ScyllaClusterManager):
     assert migration_src[0] != host_ids[1]
     migration_dst = (host_ids[1], 0)
     await asyncio.gather(move_tablet(migration_src, migration_dst), check("migration"))
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("wait", [False, True])
+async def test_tablet_migration_finishes_before_get_status(manager: ScyllaClusterManager, wait: bool):
+    """
+    Check that asking for the status of a migration task, or waiting for it, doesn't crash the node when the
+    migration finishes after the task was found. Reproduces SCYLLADB-7345.
+    """
+    tm = TaskManagerClient(manager.api)
+    # The refresh wakes up the topology coordinator after the injection is disabled. The default is a minute.
+    ks, servers, host_ids = await prepare_migration_test(manager, {'tablet_load_stats_refresh_interval_in_seconds': 1})
+    [tablet] = await get_all_tablet_replicas(manager, servers[0], ks, 'test')
+    [(src_host, src_shard)] = tablet.replicas
+
+    migration_injection = "handle_tablet_migration_end_migration"
+    status_injection = "tablet_virtual_task_get_status"
+    await manager.api.enable_injection(servers[0].ip_addr, migration_injection, False)
+    move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, "test", src_host, src_shard, host_ids[1], 0, 0))
+    [task] = await wait_tasks_created(tm, servers[0], "tablets", 1, "migration", keyspace=ks)
+
+    log = await manager.server_open_log(servers[0].server_id)
+    await manager.api.enable_injection(servers[0].ip_addr, status_injection, True)
+    query = asyncio.create_task((tm.wait_for_task if wait else tm.get_task_status)(servers[0].ip_addr, task.task_id))
+    await log.wait_for(f"{status_injection}: waiting for message")
+
+    await manager.api.disable_injection(servers[0].ip_addr, migration_injection)
+    await move
+    await read_barrier(manager.api, servers[0].ip_addr)
+    await manager.api.message_injection(servers[0].ip_addr, status_injection)
+
+    # The finished migration left no trace, so the task is gone.
+    with pytest.raises(HTTPError, match="not found"):
+        await query
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_migration_task_list(manager: ScyllaClusterManager):
