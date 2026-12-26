@@ -469,6 +469,12 @@ static utils::multiprecision_int get_varint(lua_State* l, int index) {
 }
 
 static sstring get_string(lua_State *l, int index) {
+    // visit_lua_value() parses strings as numbers, which loses the original spelling.
+    if (lua_type(l, index) == LUA_TSTRING) {
+        size_t len;
+        const char* s = lua_tolstring(l, index, &len);
+        return sstring(s, len);
+    }
     return visit_lua_value(l, index,  make_visitor(
         [] (const lua_table&) -> sstring {
             throw exceptions::invalid_request_exception("unexpected value");
