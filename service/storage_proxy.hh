@@ -809,8 +809,9 @@ public:
      * @param keyspace
      * @param cfname
      * @param timeout
+     * @param as ends the wait for a table with tablets, like the timeout; may be null
      */
-    future<> truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms);
+    future<> truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms, abort_source* as);
 
     /**
      * Performs snapshot on keyspace/tables. To snapshot all tables in a keyspace, put "ks: ''" in map

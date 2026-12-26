@@ -713,6 +713,57 @@ async def test_truncate_waits_for_down_view_replica_host(manager: ScyllaClusterM
         assert await view_keys(cql, ks, view) == set()
 
 
+async def test_shutdown_does_not_wait_for_truncate(manager: ScyllaClusterManager, scale_timeout: callable):
+    """A TRUNCATE which waits for a down node must not hold up the shutdown of the node
+    which runs the statement for longer than request_timeout_on_shutdown_in_seconds.
+    The truncate itself goes on and completes, once, when the nodes are back. Reproduces SCYLLADB-7738.
+    """
+    cfg = {'tablets_mode_for_new_keyspaces': 'enabled', 'request_timeout_on_shutdown_in_seconds': 1}
+    truncate_timeout = scale_timeout(100)
+    servers = await manager.servers_add(3, config=cfg, auto_rack_dc='dc1')
+    cql = manager.get_cql()
+
+    # The third node, the topology coordinator, keeps running
+    (coord, _) = await get_raft_leader_and_log(manager, servers)
+    down, stopped = [s for s in servers if s != coord]
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
+                                          "AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)')
+        await cql.run_async(SimpleStatement(f'INSERT INTO {ks}.test (pk, c) VALUES (1, 1)', consistency_level=ConsistencyLevel.ALL))
+        coord_host, stopped_host = await wait_for_cql_and_get_hosts(cql, [coord, stopped], time.time() + scale_timeout(60))
+
+        await manager.server_stop(down.server_id, convict=True)
+        truncate = asyncio.ensure_future(cql.run_async(
+            SimpleStatement(f'TRUNCATE TABLE {ks}.test USING TIMEOUT {truncate_timeout}s', retry_policy=FallthroughRetryPolicy()),
+            host=stopped_host, timeout=2 * truncate_timeout))
+
+        async def truncate_requests():
+            rows = await cql.run_async("SELECT id, done, error FROM system.topology_requests "
+                                       "WHERE request_type = 'truncate_table' ALLOW FILTERING", host=coord_host)
+            return rows or None
+        assert not (await wait_for(truncate_requests, time.time() + scale_timeout(60)))[0].done
+        assert not truncate.done()
+
+        start = time.time()
+        await manager.server_stop_gracefully(stopped.server_id, timeout=2 * truncate_timeout)
+        elapsed = time.time() - start
+        with pytest.raises(Exception):
+            await truncate
+        assert elapsed < truncate_timeout / 2, f'the shutdown took {elapsed:.0f}s, it waited for the TRUNCATE'
+
+        await asyncio.gather(*[manager.server_start(s.server_id) for s in (down, stopped)])
+        async def truncate_done():
+            rows = await truncate_requests()
+            return rows if all(r.done for r in rows) else None
+        rows = await wait_for(truncate_done, time.time() + scale_timeout(60))
+        assert [r.error or '' for r in rows] == ['']
+
+        await wait_for_cql_and_get_hosts(cql, servers, time.time() + scale_timeout(60))
+        row = await cql.run_async(SimpleStatement(f'SELECT COUNT(*) FROM {ks}.test', consistency_level=ConsistencyLevel.ALL))
+        assert row[0].count == 0
+
+
 @pytest.mark.parametrize("join_exit", ["zero_token_node", "join_not_accepted"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_truncate_waits_for_migration_preempted_by_join(manager: ScyllaClusterManager, join_exit: str,
