@@ -4099,6 +4099,65 @@ SEASTAR_THREAD_TEST_CASE(test_evictable_reader_next_pos_is_partition_start) {
     BOOST_REQUIRE_LE(buf1.size(), 10);
 }
 
+// Skipping a partition must keep the position in the next one, if its start is already buffered.
+// Reproduces SCYLLADB-7372
+SEASTAR_THREAD_TEST_CASE(test_evictable_reader_next_partition_with_next_one_buffered) {
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::no_limits{}, get_name(), reader_concurrency_semaphore::register_metrics::no);
+    auto stop_sem = deferred_stop(semaphore);
+    simple_schema s;
+    auto schema = s.schema();
+    auto permit = semaphore.make_tracking_only_permit(schema, get_name(), db::no_timeout, {});
+    const auto pks = s.make_pkeys(2);
+    const auto prange = dht::partition_range::make_open_ended_both_sides();
+    const uint32_t rows = 4;
+
+    std::deque<mutation_fragment_v2> frags;
+    size_t max_buf_size = 0;
+    for (const auto& pk : pks) {
+        frags.emplace_back(*schema, permit, partition_start(pk, {}));
+        for (uint32_t ck = 0; ck < rows; ++ck) {
+            frags.emplace_back(s.make_row_v2(permit, s.make_ckey(ck), "v"));
+        }
+        frags.emplace_back(*schema, permit, partition_end{});
+        if (!max_buf_size) {
+            // The first partition, and the start and the first row of the second one.
+            max_buf_size = std::ranges::fold_left(frags, frags[0].memory_usage() + frags[1].memory_usage(),
+                    [] (size_t n, const auto& mf) { return n + mf.memory_usage(); });
+        }
+    }
+
+    auto ms = mutation_source([&] (schema_ptr schema, reader_permit permit, const dht::partition_range& pr, const query::partition_slice& ps) {
+        auto rd = make_mutation_reader_from_fragments(schema, permit, copy_fragments(*schema, permit, frags), pr, ps);
+        rd.set_max_buffer_size(max_buf_size);
+        return rd;
+    });
+    auto [rd, handle] = make_manually_paused_evictable_reader(ms, schema, permit, prange, schema->full_slice(), {}, mutation_reader::forwarding::no);
+    auto stop_rd = deferred_close(rd);
+    rd.set_max_buffer_size(max_buf_size);
+
+    BOOST_REQUIRE(rd().get()->is_partition_start());
+    rd.next_partition().get();
+    BOOST_REQUIRE(!rd.is_buffer_empty());
+    handle.pause();
+    BOOST_REQUIRE(semaphore.try_evict_one_inactive_read().get());
+
+    auto ps = rd().get();
+    BOOST_REQUIRE(ps && ps->is_partition_start());
+    BOOST_REQUIRE(ps->as_partition_start().key().equal(*schema, pks[1]));
+    for (uint32_t ck = 0; ck < rows; ++ck) {
+        auto mf = rd().get();
+        // A recreated reader resets the active range tombstone.
+        if (mf && mf->is_range_tombstone_change()) {
+            mf = rd().get();
+        }
+        BOOST_REQUIRE(mf && mf->is_clustering_row());
+        BOOST_REQUIRE(mf->key().equal(*schema, s.make_ckey(ck)));
+    }
+    auto pe = rd().get();
+    BOOST_REQUIRE(pe && pe->is_end_of_partition());
+    BOOST_REQUIRE(!rd().get());
+}
+
 SEASTAR_THREAD_TEST_CASE(test_evictable_reader_buffer_overfill) {
     reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, get_name(), 1, 0);
     auto stop_sem = deferred_stop(semaphore);
