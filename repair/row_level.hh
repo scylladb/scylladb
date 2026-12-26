@@ -347,7 +347,6 @@ public:
             table_schema_version schema_version,
             streaming::stream_reason reason,
             gc_clock::time_point compaction_time,
-            abort_source& as,
             service::frozen_topology_guard topo_guard,
             std::optional<int64_t> repaired_at,
             locator::tablet_repair_incremental_mode incremental_mode,
