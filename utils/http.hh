@@ -61,6 +61,11 @@ struct url_info {
 
 url_info parse_simple_url(std::string_view uri);
 
+// Percent-encodes every character that is not RFC 3986 "unreserved"
+// (ALPHA / DIGIT / '-' / '.' / '_' / '~'), including '/'. The input is a single
+// component of a URL, such as a query parameter value, and not a whole URL.
+sstring url_encode(std::string_view component);
+
 // The Content-Range header of a 206 reply: "bytes <first>-<last>/<total>".
 // https://www.rfc-editor.org/rfc/rfc9110#section-14.4
 struct content_range {

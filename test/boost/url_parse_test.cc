@@ -86,3 +86,15 @@ BOOST_AUTO_TEST_CASE(test_parse_content_range) {
         BOOST_CHECK_MESSAGE(!parse_content_range(value), fmt::format("\"{}\" parsed", value));
     }
 }
+
+BOOST_AUTO_TEST_CASE(test_url_encode) {
+    const std::string_view unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    BOOST_CHECK_EQUAL(url_encode(""), "");
+    BOOST_CHECK_EQUAL(url_encode(unreserved), unreserved);
+    BOOST_CHECK_EQUAL(url_encode("a/b c+d"), "a%2Fb%20c%2Bd");
+    BOOST_CHECK_EQUAL(url_encode("%2a"), "%252a");
+    BOOST_CHECK_EQUAL(url_encode("?#&=:@"), "%3F%23%26%3D%3A%40");
+    // Bytes outside ASCII, and NUL.
+    BOOST_CHECK_EQUAL(url_encode("\xc3\xa9\xff"), "%C3%A9%FF");
+    BOOST_CHECK_EQUAL(url_encode(std::string_view("a\0b", 3)), "a%00b");
+}
