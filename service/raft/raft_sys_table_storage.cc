@@ -11,7 +11,10 @@
 #include "cql3/untyped_result_set_idl_utils.hh"
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
+#include "dht/i_partitioner.hh"
+#include "mutation/frozen_mutation.hh"
 #include "raft/raft.hh"
+#include "replica/database.hh"
 #include "utils/UUID.hh"
 
 #include "serializer.hh"
@@ -158,31 +161,43 @@ future<raft::snapshot_descriptor> raft_sys_table_storage::load_snapshot_descript
 future<> raft_sys_table_storage::store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) {
     // TODO: check that snap.idx refers to an already persisted entry
     return execute_with_linearization_point([this, &snap, preserve_log_entries] () -> future<> {
+        // Above the timestamp of every earlier write, even if the clock went back.
+        const auto ts = _dummy_query_state.get_timestamp();
+        utils::chunked_vector<frozen_mutation> muts;
+        std::optional<shard_id> shard;
+        auto add = [&] (const sstring& query, api::timestamp_type ts, std::vector<data_value_or_unset> values) -> future<> {
+            for (const auto& m : co_await _qp.get_mutations_internal(query, _dummy_query_state, ts, std::move(values))) {
+                shard = dht::static_shard_of(*m.schema(), m.token());
+                muts.push_back(freeze(m));
+            }
+        };
+
         static const auto store_snp_cql = format("INSERT INTO system.{} (group_id, snapshot_id, idx, term) VALUES (?, ?, ?, ?)",
             db::system_keyspace::RAFT_SNAPSHOTS);
-        co_await _qp.execute_internal(
-            store_snp_cql,
-            {_group_id.id, snap.id.id, int64_t(snap.idx.value()), int64_t(snap.term.value())},
-            cql3::query_processor::cache_internal::yes
-        );
-        // remove old configs
+        co_await add(store_snp_cql, ts, {_group_id.id, snap.id.id, int64_t(snap.idx.value()), int64_t(snap.term.value())});
+        // remove old configs, but not the new one, which has a later timestamp
         static const auto delete_raft_cfg_cql = format("DELETE FROM system.{} WHERE group_id = ?", db::system_keyspace::RAFT_SNAPSHOT_CONFIG);
-        co_await _qp.execute_internal(delete_raft_cfg_cql, {_group_id.id}, cql3::query_processor::cache_internal::yes);
+        co_await add(delete_raft_cfg_cql, ts - 1, {_group_id.id});
         // store current and previous raft configurations
         static const auto store_raft_cfg_cql = format("INSERT INTO system.{} (group_id, disposition, server_id, can_vote) VALUES (?, ?, ?, ?)",
             db::system_keyspace::RAFT_SNAPSHOT_CONFIG);
         for (const raft::config_member& srv : snap.config.current) {
-            co_await _qp.execute_internal(store_raft_cfg_cql,
-                {_group_id.id, "CURRENT", srv.addr.id.id, srv.can_vote},
-                    cql3::query_processor::cache_internal::yes);
+            co_await add(store_raft_cfg_cql, ts, {_group_id.id, "CURRENT", srv.addr.id.id, bool(srv.can_vote)});
         }
         for (const raft::config_member& srv : snap.config.previous) {
-            co_await _qp.execute_internal(store_raft_cfg_cql,
-                {_group_id.id, "PREVIOUS", srv.addr.id.id, srv.can_vote},
-                    cql3::query_processor::cache_internal::yes);
+            co_await add(store_raft_cfg_cql, ts, {_group_id.id, "PREVIOUS", srv.addr.id.id, bool(srv.can_vote)});
         }
+        static const auto store_latest_id_cql = format("INSERT INTO system.{} (group_id, snapshot_id) VALUES (?, ?)", db::system_keyspace::RAFT);
+        co_await add(store_latest_id_cql, ts, {_group_id.id, snap.id.id});
+        raft::index_t log_tail_idx(snap.idx.value() - preserve_log_entries);
+        static const auto truncate_log_tail_cql = format("DELETE FROM system.{} WHERE group_id = ? AND \"index\" <= ?", db::system_keyspace::RAFT);
+        co_await add(truncate_log_tail_cql, ts, {_group_id.id, int64_t(log_tail_idx.value())});
 
-        co_await update_snapshot_and_truncate_log_tail(snap, preserve_log_entries);
+        // One atomic write, so that a crash can't leave the new index with the configuration missing.
+        // Schema commitlog tables have all their data on one shard.
+        co_await _qp.db().real_database().container().invoke_on(*shard, [&muts] (replica::database& db) {
+            return db.apply(muts, db::no_timeout);
+        });
     });
 }
 
@@ -294,22 +309,6 @@ future<> raft_sys_table_storage::abort() {
     // wait for pending write requests to complete.
     // TODO: should we wait for all kinds of requests?
     return std::move(_pending_op_fut);
-}
-
-future<> raft_sys_table_storage::update_snapshot_and_truncate_log_tail(const raft::snapshot_descriptor &snap, size_t preserve_log_entries) {
-    // Update snapshot and truncate logs in `system.raft` atomically
-    raft::index_t log_tail_idx(snap.idx.value() - preserve_log_entries);
-    static const auto store_latest_id_and_truncate_log_tail_cql = format(
-        "BEGIN UNLOGGED BATCH"
-        "   INSERT INTO system.{} (group_id, snapshot_id) VALUES (?, ?);"   // store latest id
-        "   DELETE FROM system.{} WHERE group_id = ? AND \"index\" <= ?;"   // truncate log tail
-        "APPLY BATCH",
-        db::system_keyspace::RAFT, db::system_keyspace::RAFT);
-    return _qp.execute_internal(
-        store_latest_id_and_truncate_log_tail_cql,
-        {_group_id.id, snap.id.id, _group_id.id, int64_t(log_tail_idx.value())},
-        cql3::query_processor::cache_internal::yes
-    ).discard_result();
 }
 
 future<> raft_sys_table_storage::execute_with_linearization_point(std::function<future<>()> f) {

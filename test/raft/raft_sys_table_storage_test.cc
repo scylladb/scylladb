@@ -11,9 +11,12 @@
 #include <deque>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/smp.hh>
+#include <seastar/coroutine/as_future.hh>
+#include <seastar/util/defer.hh>
 
 #include "db/config.hh"
 #include "raft/raft.hh"
+#include "utils/error_injection.hh"
 #include "utils/UUID_gen.hh"
 
 #include "test/lib/random_utils.hh"
@@ -452,6 +455,66 @@ SEASTAR_TEST_CASE(test_sys_table_store_load_term_and_vote) {
 
 SEASTAR_TEST_CASE(test_sys_table_store_load_snapshot) {
     return test_store_load_snapshot_impl(make_sys_table_storage);
+}
+
+// Replacing a snapshot must never leave a mix of the old one and the new one.
+// Reproduces SCYLLADB-7341
+SEASTAR_TEST_CASE(test_sys_table_store_snapshot_is_atomic) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    return make_ready_future<>();
+#endif
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        auto make_snapshot = [] (uint64_t idx) {
+            raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+            return raft::snapshot_descriptor{
+                .idx = raft::index_t(idx),
+                .term = raft::term_t(idx),
+                .config = raft::configuration({std::move(srv)}),
+                .id = raft::snapshot_id::create_random_id()};
+        };
+        const auto old_snp = make_snapshot(1);
+        co_await make_sys_table_storage(env, gid).store_snapshot_descriptor(old_snp, 0);
+
+        // A write that fails stands for a crash just before it.
+        for (auto table : {db::system_keyspace::RAFT_SNAPSHOTS, db::system_keyspace::RAFT_SNAPSHOT_CONFIG, db::system_keyspace::RAFT}) {
+            auto storage = make_sys_table_storage(env, gid);
+            const auto before = co_await storage.load_snapshot_descriptor();
+            const auto new_snp = make_snapshot(before.idx.value() + 1);
+            co_await utils::get_local_injector().enable_on_all("database_apply", false,
+                    {{"ks_name", db::system_keyspace::NAME}, {"cf_name", table}, {"what", "throw"}});
+            auto f = co_await coroutine::as_future(storage.store_snapshot_descriptor(new_snp, 0));
+            BOOST_CHECK(f.failed());
+            f.ignore_ready_future();
+            // The storage keeps the error for its next operation.
+            (co_await coroutine::as_future(storage.abort())).ignore_ready_future();
+            co_await utils::get_local_injector().disable_on_all("database_apply");
+
+            const auto after = co_await storage.load_snapshot_descriptor();
+            BOOST_CHECK_MESSAGE(after == before, format("changed snapshot after a failed write to {}", table));
+        }
+
+        auto storage = make_sys_table_storage(env, gid);
+        const auto new_snp = make_snapshot(2);
+        co_await storage.store_snapshot_descriptor(new_snp, 0);
+        BOOST_CHECK(co_await storage.load_snapshot_descriptor() == new_snp);
+    });
+}
+
+// If the clock goes back, a snapshot must still replace what was stored before it.
+SEASTAR_TEST_CASE(test_sys_table_store_snapshot_after_clock_went_back) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        auto storage = make_sys_table_storage(env, gid);
+        // Let the log entries have timestamps in the future.
+        service::client_state::for_internal_calls().get_timestamp_for_paxos(api::new_timestamp() + 60'000'000);
+        auto reset_timestamp = defer([] () noexcept { service::client_state::reset_last_timestamp(); });
+        const auto entries = create_test_command_log(3);
+        co_await storage.store_log_entries(entries);
+
+        const raft::snapshot_descriptor snp{.idx = raft::index_t(3), .term = raft::term_t(1),
+                .config = make_single_voter_config(), .id = raft::snapshot_id::create_random_id()};
+        co_await storage.store_snapshot_descriptor(snp, 0);
+        BOOST_CHECK((co_await storage.load_log()).empty());
+    });
 }
 
 SEASTAR_TEST_CASE(test_sys_table_store_load_log_entries) {
