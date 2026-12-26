@@ -271,4 +271,11 @@ void validate_new_name(std::string_view what, std::string_view name) {
     }
 }
 
+void validate_new_resource_name(std::string_view what, std::string_view name) {
+    validate_new_name(what, name);
+    if (name.contains('/')) {
+        throw exceptions::invalid_request_exception(fmt::format("{} name '{}' is invalid: it may not contain '/'", what, name));
+    }
+}
+
 }

@@ -151,6 +151,9 @@ Every ``create_statement`` in the output can be executed, except for objects whi
 created by an older version with a name which is not allowed for new objects: change such a name in the statements
 before executing them. The limits are described with the statement which creates each kind of object.
 
+ScyllaDB can also create a role with such a name by itself, for an LDAP user. If you change the name of this role,
+change it in the LDAP server too.
+
 Objects that ScyllaDB creates automatically are not
 listed: the materialized view backing a secondary index (restored by restoring the index), the CDC log table
 (created with its base table, and followed by an ``ALTER TABLE`` statement restoring its properties) and the paxos

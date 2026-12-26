@@ -325,3 +325,12 @@ def test_existing_service_level_with_forbidden_name(cql, scylla_only):
         cql.execute(f'DROP SERVICE LEVEL "{name}"')
     with pytest.raises(InvalidRequest, match='can have only'):
         cql.execute(f'CREATE SERVICE LEVEL IF NOT EXISTS "{name}"')
+
+# CREATE ROLE and CREATE USER have the same limits. Cassandra has no limits.
+# Refs SCYLLADB-1140.
+@pytest.mark.parametrize("create", ['CREATE ROLE "@@"', "CREATE ROLE '@@'", "CREATE USER '@@'"])
+def test_role_name(cql, scylla_only, create):
+    u = unique_name()
+    check_new_names(cql, create, 'DROP ROLE "@@"',
+        good=[padded_name(192), f'{u}.a-b+c@example.com', f'DB Admins {u}', f'\u00e9 {u}'],
+        bad=[padded_name(193), 'a/b', 'a\nb', 'a\x7f'])
