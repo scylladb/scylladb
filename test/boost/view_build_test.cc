@@ -1075,6 +1075,29 @@ SEASTAR_THREAD_TEST_CASE(test_view_update_generator_buffering_with_empty_mutatio
     vuc.consume_end_of_stream();
 }
 
+// A failure to push view updates must reach the caller, or it would consider
+// the staging sstables as processed. Reproduces SCYLLADB-7378.
+SEASTAR_THREAD_TEST_CASE(test_view_update_generator_push_failure_propagates) {
+    simple_schema ss;
+    auto schema = ss.schema();
+    reader_concurrency_semaphore sem(reader_concurrency_semaphore::for_tests{}, get_name(), 1, replica::new_reader_base_cost);
+    auto stop_sem = deferred_stop(sem);
+    auto permit = sem.make_tracking_only_permit(schema, "test", db::no_timeout, {});
+    abort_source as;
+    auto [staging_reader, staging_reader_handle] = make_manually_paused_evictable_reader(make_empty_mutation_source(), schema, permit,
+            query::full_partition_range, schema->full_slice(), {}, mutation_reader::forwarding::no);
+    auto close_staging_reader = deferred_close(staging_reader);
+
+    auto vuc = db::view::view_updating_consumer(schema, permit, as, staging_reader_handle, [] (mutation) {
+        return make_exception_future<row_locker::lock_holder>(std::runtime_error("push failure"));
+    });
+    vuc.consume_new_partition(ss.make_pkey(0));
+    vuc.consume(ss.new_tombstone());
+    vuc.consume_end_of_partition();
+
+    BOOST_REQUIRE_THROW(vuc.consume_end_of_stream(), std::runtime_error);
+}
+
 // A unit test of the db::view::node_update_backlog class. It used to live in
 // view_schema_test.cc, together with that file's CQL tests of materialized
 // views - but those were all translated to Python in issue #16134, and this

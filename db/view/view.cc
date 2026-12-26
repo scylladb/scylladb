@@ -3406,11 +3406,8 @@ void view_updating_consumer::do_flush_buffer() {
     }
 
     while (!_buffer.empty()) {
-        try {
-            auto lock_holder = _view_update_pusher(std::move(_buffer.front())).get();
-        } catch (...) {
-            vlogger.warn("Failed to push replica updates for table {}.{}: {:t}", _schema->ks_name(), _schema->cf_name(), std::current_exception());
-        }
+        // A failure must reach the generator, so that the sstables stay in staging and are retried.
+        auto lock_holder = _view_update_pusher(std::move(_buffer.front())).get();
         _buffer.pop_front();
     }
 
@@ -3436,12 +3433,27 @@ void view_updating_consumer::maybe_flush_buffer_mid_partition() {
     }
 }
 
-view_updating_consumer::view_updating_consumer(view_update_generator& gen, schema_ptr schema, reader_permit permit, replica::table& table, std::vector<sstables::shared_sstable> excluded_sstables, const seastar::abort_source& as,
+view_updating_consumer::view_updating_consumer(view_update_generator& gen, schema_ptr schema, reader_permit permit, replica::table& table, std::vector<sstables::shared_sstable> excluded_sstables, seastar::abort_source& as,
         evictable_reader_handle& staging_reader_handle)
     : view_updating_consumer(std::move(schema), std::move(permit), as, staging_reader_handle,
-            [table = table.shared_from_this(), excluded_sstables = std::move(excluded_sstables), gen = gen.shared_from_this()] (mutation m) mutable {
-        auto s = m.schema();
-        return table->stream_view_replica_updates(gen, std::move(s), std::move(m), db::no_timeout, excluded_sstables);
+            [table = table.shared_from_this(), excluded_sstables = std::move(excluded_sstables), gen = gen.shared_from_this(), &as] (mutation m) mutable -> future<row_locker::lock_holder> {
+        while (true) {
+            try {
+                co_return co_await table->stream_view_replica_updates(gen, m.schema(), mutation(m), db::no_timeout, excluded_sstables);
+            } catch (const exceptions::invalid_request_exception&) {
+                // E.g., the row's key in the view is too long. A retry would fail forever.
+                vlogger.warn("Skipping view updates from staging sstables for a mutation of {}.{}: {:t}",
+                        table->schema()->ks_name(), table->schema()->cf_name(), std::current_exception());
+                co_return row_locker::lock_holder();
+            } catch (const exceptions::overloaded_exception&) {
+                // Nothing was sent yet. Retry just this mutation: starting over from the first one could
+                // use up the memory for view updates again, and never finish.
+                static thread_local logger::rate_limit rate_limit(std::chrono::seconds(30));
+                vlogger.log(log_level::info, rate_limit, "Waiting for view update memory to process staging sstables of {}.{}",
+                        table->schema()->ks_name(), table->schema()->cf_name());
+            }
+            co_await seastar::sleep_abortable(std::chrono::milliseconds(100), as);
+        }
     })
 { }
 
