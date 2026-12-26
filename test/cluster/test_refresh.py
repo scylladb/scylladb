@@ -381,3 +381,35 @@ async def test_refresh_does_not_claim_sstables_created_by_another_shard(manager:
 
         assert {row.pk for row in cql.execute(f"SELECT pk FROM {ks}.{cf}")} == set(keys)
         await wait_for_upload_dir_empty(upload_dir)
+
+
+async def test_refresh_node_scope_without_scylla_component(manager: ScyllaClusterManager):
+    '''
+    Check that load-and-stream with the node scope loads an sstable that has no Scylla component,
+    like the sstables written by Cassandra. Reproduces SCYLLADB-7405.
+    '''
+    server = await manager.server_add()
+    cql = manager.get_cql()
+    # With a single tablet, the sstable is fully contained in a local tablet.
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.cf (pk int PRIMARY KEY, value int) WITH tablets = {{'max_tablet_count': 1}}")
+        await asyncio.gather(*(cql.run_async(f"INSERT INTO {ks}.cf (pk, value) VALUES ({k}, {k})") for k in range(10)))
+        await take_snapshot(ks, [server], manager, logger)
+        await cql.run_async(f"TRUNCATE TABLE {ks}.cf")
+
+        workdir = await manager.server_get_workdir(server.server_id)
+        [cf_dir] = glob.glob(f'{workdir}/data/{ks}/cf-*')
+        [toc] = glob.glob(f'{cf_dir}/snapshots/*/*-TOC.txt')
+        with open(toc) as f:
+            components = [c for c in f.read().split() if c != 'Scylla.db']
+        upload_toc = f'{cf_dir}/upload/{os.path.basename(toc)}'
+        for component in components:
+            shutil.copy(toc.replace('TOC.txt', component), upload_toc.replace('TOC.txt', component))
+        with open(upload_toc, 'w') as f:
+            f.write('\n'.join(components) + '\n')
+
+        await manager.api.load_new_sstables(server.ip_addr, ks, 'cf', scope='node', load_and_stream=True)
+        assert {row.pk for row in await cql.run_async(f"SELECT pk FROM {ks}.cf")} == set(range(10))
+        # A tablet with an sstable that lacks this component can't be moved or repaired.
+        tocs = glob.glob(f'{cf_dir}/*-TOC.txt')
+        assert tocs and all(os.path.exists(toc.replace('TOC.txt', 'Scylla.db')) for toc in tocs)
