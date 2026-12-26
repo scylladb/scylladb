@@ -199,6 +199,7 @@ public:
     // Start raft server instance, store in the map of raft servers and
     // arm the associated timer to tick the server. The ticker fires
     // raft::server::tick() every tick_interval (defaults to raft_tick_interval).
+    // If it fails, the server is destroyed and the group is not registered.
     future<> start_server_for_group(raft_server_for_group grp, raft_ticker_type::duration tick_interval = raft_tick_interval);
     unsigned shard_for_group(const raft::group_id& gid) const;
     shared_ptr<raft::failure_detector> failure_detector();
