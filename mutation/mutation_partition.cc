@@ -2326,8 +2326,10 @@ void query_result_builder::consume(tombstone t) {
 }
 stop_iteration query_result_builder::consume(static_row&& sr, tombstone t, bool is_live) {
     if (!is_live) {
+        // Don't end the page here: the pager takes a last position in the static row as the
+        // end of the partition. The next dead row or the end of the partition ends it.
         _stop = _rb.bump_and_check_tombstone_limit();
-        return _stop;
+        return stop_iteration::no;
     }
     _stop = _mutation_consumer->consume(std::move(sr), t);
     return _stop;
