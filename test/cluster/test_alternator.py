@@ -2249,3 +2249,14 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+
+async def test_system_clients_after_drain(manager: ScyllaClusterManager):
+    """Reading system.clients on a drained node, whose Alternator server is already
+       stopped, must return no clients. It used to abort the node (SCYLLADB-7746)."""
+    server = await manager.server_add(config=alternator_config)
+    # This endpoint reads system.clients, and the REST API still works after the drain.
+    count_connections = "/service_levels/count_connections"
+    assert await manager.api.client.get_json(count_connections, host=server.ip_addr) != {}
+    await manager.api.drain(server.ip_addr)
+    assert await manager.api.client.get_json(count_connections, host=server.ip_addr) == {}

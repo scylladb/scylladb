@@ -206,7 +206,8 @@ future<> controller::request_stop_server() {
 }
 
 future<utils::chunked_vector<foreign_ptr<std::unique_ptr<client_data>>>> controller::get_client_data() {
-    return _server.local().get_client_data();
+    // system.clients can be read before the server starts and after a drain stops it.
+    return _server.local_is_initialized() ? _server.local().get_client_data() : protocol_server::get_client_data();
 }
 
 }
