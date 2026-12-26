@@ -2656,6 +2656,13 @@ future<> database::do_apply_many(const utils::chunked_vector<frozen_mutation>& m
 
     for (size_t i = 0; i < muts.size(); ++i) {
         auto s = local_schema_registry().get(muts[i].schema_version());
+        // Only "throw" is supported here.
+        co_await utils::get_local_injector().inject("database_apply", [&s] (auto& handler) -> future<> {
+            if (s->ks_name() == handler.get("ks_name") && s->cf_name() == handler.get("cf_name") && handler.get("what") == "throw") {
+                throw std::runtime_error(format("injected error for {}.{}", s->ks_name(), s->cf_name()));
+            }
+            co_return;
+        });
         auto&& cf = find_column_family(muts[i].column_family_id());
 
         // Atomicity here comes from writing all the mutations to the commitlog as one batch, which

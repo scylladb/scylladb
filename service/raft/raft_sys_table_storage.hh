@@ -84,9 +84,6 @@ private:
 
     future<size_t> do_store_log_entries_one_batch(const std::vector<raft::log_entry_ptr>& entries, size_t start_idx);
     future<> do_store_log_entries(const std::vector<raft::log_entry_ptr>& entries);
-    // Truncate all entries from the persisted log with indices <= idx
-    // Called from the `store_snapshot` function.
-    future<> update_snapshot_and_truncate_log_tail(const raft::snapshot_descriptor &snap, size_t preserve_log_entries);
 
     future<> execute_with_linearization_point(std::function<future<>()> f);
 };
