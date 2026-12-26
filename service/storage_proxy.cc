@@ -6077,14 +6077,8 @@ protected:
         make_mutation_data_requests(cmd, data_resolver, _targets.begin(), _targets.end(), timeout);
 
         // Waited on indirectly.
-        (void)data_resolver->done().then_wrapped([this, exec_ = std::move(exec), data_resolver_ = std::move(data_resolver), cmd_ = std::move(cmd), cl_ = cl, timeout_ = timeout] (future<result<>> f) mutable -> future<> {
-            // move captures to coroutine stack frame
-            // to prevent use after free
-            auto exec = std::move(exec_);
-            auto data_resolver = std::move(data_resolver_);
-            auto cmd = std::move(cmd_);
-            auto cl = cl_;
-            auto timeout = timeout_;
+        (void)data_resolver->done().then_wrapped([this, exec = std::move(exec), data_resolver = std::move(data_resolver), cmd = std::move(cmd), cl, timeout] (this auto, future<result<>> f) -> future<> {
+            // `this auto` keeps the captures in the coroutine frame, to prevent use after free.
             try {
                 result<> res = f.get();
                 if (!res) {
