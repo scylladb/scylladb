@@ -17,7 +17,7 @@ from test.pylib.repair import create_table_insert_data_for_repair
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.skip_types import skip_env
-from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas
+from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_count
 from test.pylib.util import unique_name, wait_for, wait_for_first_completed
 from test.cluster.util import wait_for_cql_and_get_hosts, create_new_test_keyspace, new_test_keyspace, reconnect_driver, \
     get_topology_coordinator, parse_replication_options, get_replication, get_replica_count, get_current_group0_config, \
@@ -3199,3 +3199,70 @@ async def test_shutdown_during_counter_update_on_pending_shard(manager: ScyllaCl
         rows = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = 0")
         assert len(rows) == 1 and rows[0].c in (1, 2), f"unexpected counter value: {rows}"
 
+
+@pytest.mark.parametrize("coordinator_is_replica", [True, False])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_range_scan_digest_with_stale_coordinator_tablet_map(manager: ScyllaClusterManager, coordinator_is_replica: bool):
+    """
+    Reproducer for https://scylladb.atlassian.net/browse/SCYLLADB-7617
+
+    A coordinator which has not yet applied a tablet split asks a replica, which
+    has, for a range spanning two of its tablets. The replica must return the same
+    digest as one which reads a single range, so identical replicas are not repaired.
+    Without a local replica, the coordinator also gets the data from such a replica.
+    """
+    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1}
+    cmdline = ['--smp', '1']
+    # Added first, to be the topology coordinator, and alone in its rack, to hold a replica.
+    leader = await manager.server_add(config=cfg, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'r2'})
+    others = await manager.servers_add(1 if coordinator_is_replica else 2, config=cfg, cmdline=cmdline,
+                                       property_file={'dc': 'dc1', 'rack': 'r1'})
+    servers = [leader] + others
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    assert await get_topology_coordinator(manager) == await manager.get_host_id(leader.server_id)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} "
+                                          "AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v blob)")
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+        insert.consistency_level = ConsistencyLevel.ALL
+        # More than one 1 MiB page, so that replicas must also cut pages at the same row.
+        await asyncio.gather(*[cql.run_async(insert, [k, bytes(32 * 1024)]) for k in range(64)])
+
+        replicas = (await get_all_tablet_replicas(manager, leader, ks, 'test'))[0].replicas
+        replica_ids = [host_id for host_id, _ in replicas]
+        host_ids = [await manager.get_host_id(s.server_id) for s in others]
+        stale = next(s for s, host_id in zip(others, host_ids) if (host_id in replica_ids) == coordinator_is_replica)
+        stale_host = next(h for h in hosts if h.address == stale.ip_addr)
+
+        async def read_repairs():
+            metrics = await manager.metrics.query(stale.ip_addr)
+            return metrics.get('scylla_storage_proxy_coordinator_foreground_read_repairs') or 0
+
+        # No migrations: they would fence `stale` off once the split puts two tablets on one node.
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, "tablet_migration_bypass", one_shot=False) for s in servers])
+
+        # Hold the split just before it is committed, then stop `stale` from applying the commit.
+        await manager.api.enable_injection(leader.ip_addr, "tablet_resize_finalization_post_barrier", one_shot=True)
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+        await manager.api.wait_for_injection_enter(leader.ip_addr, "tablet_resize_finalization_post_barrier")
+        await manager.api.enable_injection(stale.ip_addr, "group0_state_machine::block_apply", one_shot=True)
+        try:
+            await manager.api.message_injection(leader.ip_addr, "tablet_resize_finalization_post_barrier")
+            await manager.api.wait_for_injection_enter(stale.ip_addr, "group0_state_machine::block_apply")
+
+            async def split_applied():
+                for s in servers:
+                    if s != stale and await get_tablet_count(manager, s, ks, 'test') != 2:
+                        return None
+                return True
+            await wait_for(split_applied, time.time() + 60)
+
+            before = await read_repairs()
+            select = SimpleStatement(f"SELECT pk, v FROM {ks}.test", consistency_level=ConsistencyLevel.ALL)
+            rows = await cql.run_async(select, host=stale_host)
+            assert sorted(r.pk for r in rows) == list(range(64))
+            assert await read_repairs() == before
+        finally:
+            await manager.api.message_injection(stale.ip_addr, "group0_state_machine::block_apply")
