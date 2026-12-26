@@ -297,9 +297,9 @@ future<> dirty_memory_manager::flush_when_needed() {
                 memtable& candidate_memtable = memtable::from_region(*(this->_region_group.get_largest_region()));
                 memtable_list& mtlist = *(candidate_memtable.get_memtable_list());
 
-                if (!candidate_memtable.region().evictable_occupancy()) {
+                if (!candidate_memtable.region().evictable_occupancy() || !mtlist.can_flush()) {
                     // Soft pressure, but nothing to flush. It could be due to fsync, memtable_to_cache lagging,
-                    // or candidate_memtable failed to flush.
+                    // candidate_memtable failed to flush, or its table is kept only in memory.
                     // Back off to avoid OOMing with flush continuations.
                     return sleep(1ms);
                 }
