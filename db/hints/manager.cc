@@ -637,8 +637,9 @@ future<> manager::drain_for(endpoint_id host_id) noexcept {
     // After an endpoint has been drained, we remove its directory with all of its contents.
     auto drain_ep_manager = [] (hint_endpoint_manager& ep_man) -> future<> {
         // Prevent a drain if the endpoint manager was marked to cancel it.
+        // It must still be stopped, because it is destroyed next.
         if (ep_man.canceled_draining()) {
-            return make_ready_future();
+            return ep_man.stop(drain::no);
         }
         return ep_man.stop(drain::yes).finally([&ep_man] {
             // If draining was canceled, we can't remove the hint directory yet
