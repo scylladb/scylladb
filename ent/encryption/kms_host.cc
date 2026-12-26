@@ -18,7 +18,6 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/json/formatter.hh>
-#include <seastar/http/url.hh>
 
 #include <rapidxml.h>
 
@@ -579,7 +578,7 @@ future<rjson::value> encryption::kms_host::impl::do_post(std::string_view target
             .service = "sts",
             .content_type = "application/x-www-form-urlencoded; charset=utf-8",
             .content = seastar::format("Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName={}",
-                seastar::http::internal::url_encode(aws_assume_role_arn), role_session),
+                utils::http::url_encode(aws_assume_role_arn), role_session),
             .aws_access_key_id = aws_access_key_id,
             .aws_secret_access_key = aws_secret_access_key,
             .security_token = session,

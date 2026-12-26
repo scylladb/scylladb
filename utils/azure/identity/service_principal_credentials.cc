@@ -18,6 +18,7 @@
 #include "types/types.hh"
 #include "utils/base64.hh"
 #include "utils/hashers.hh"
+#include "utils/http.hh"
 #include "utils/rest/client.hh"
 #include "exceptions.hh"
 #include "service_principal_credentials.hh"
@@ -217,8 +218,8 @@ future<> service_principal_credentials::refresh_with_secret(const resource_type&
     sstring body = seastar::format(
             "client_id={}&scope={}&client_secret={}&grant_type={}",
             _client_id,
-            seastar::http::internal::url_encode(scope),
-            seastar::http::internal::url_encode(_client_secret),
+            utils::http::url_encode(scope),
+            utils::http::url_encode(_client_secret),
             grant_type);
     auto resp = co_await with_retries([&] { return post(body); });
     _token = make_token(rjson::parse(resp), resource_uri);
@@ -322,8 +323,8 @@ future<> service_principal_credentials::refresh_with_certificate(const resource_
     sstring body = seastar::format(
             "client_id={}&scope={}&client_assertion_type={}&client_assertion={}&grant_type={}",
             _client_id,
-            seastar::http::internal::url_encode(scope),
-            seastar::http::internal::url_encode(client_assertion_type),
+            utils::http::url_encode(scope),
+            utils::http::url_encode(client_assertion_type),
             sign,
             grant_type);
     auto resp = co_await with_retries([&] { return post(body); });

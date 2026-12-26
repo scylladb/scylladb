@@ -36,7 +36,6 @@
 #include <seastar/util/short_streams.hh>
 #include <seastar/util/lazy.hh>
 #include <seastar/http/request.hh>
-#include <seastar/http/url.hh>
 #include <seastar/http/exception.hh>
 #include <boost/algorithm/string/replace.hpp>
 #include "default_aws_retry_strategy.hh"
@@ -287,7 +286,7 @@ future<> client::update_credentials_in_background(shared_ptr<client>) {
 // with e.g. '(' or '!' in it does not match. x-amz-copy-source takes the same form.
 static sstring uri_encode_path(std::string_view path) {
     // url_encode() encodes each '%' as "%25", so "%2F" in its result is always a '/'.
-    return boost::replace_all_copy(http::internal::url_encode(path), "%2F", "/");
+    return boost::replace_all_copy(utils::http::url_encode(path), "%2F", "/");
 }
 
 future<> client::authorize(http::request& req) {

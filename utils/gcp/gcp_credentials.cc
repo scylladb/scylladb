@@ -20,6 +20,7 @@
 #define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
 #include <jwt/jwt.hpp>
 
+#include "utils/http.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/to_string.hh"
 #include "utils/rest/client.hh"
@@ -311,7 +312,7 @@ static std::string body(key_values kv) {
     std::ostringstream ss;
     std::string_view sep = "";
     for (auto& [k, v] : kv) {
-        ss << sep << k << "=" << http::internal::url_encode(v);
+        ss << sep << k << "=" << utils::http::url_encode(v);
         sep = "&";
     }
     return ss.str();
