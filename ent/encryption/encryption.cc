@@ -289,7 +289,7 @@ class encryption_context_impl : public encryption_context {
     sharded<service::migration_manager>* _mm;
     sharded<replica::database>* _db;
     sharded<service::storage_service>* _ss;
-    shared_ptr<symmetric_key> _cfg_encryption_key;
+    std::vector<shared_ptr<symmetric_key>> _per_thread_cfg_encryption_key;
     bool _allow_per_table_encryption;
     // also per-shard
     std::vector<sm::metric_groups> _metrics;
@@ -309,6 +309,7 @@ public:
         , _mm(find_or_null<service::migration_manager>(services))
         , _db(find_or_null<replica::database>(services))
         , _ss(find_or_null<service::storage_service>(services))
+        , _per_thread_cfg_encryption_key(this_smp_shard_count())
         , _allow_per_table_encryption(_cfg->allow_per_table_encryption())
         , _metrics(this_smp_shard_count())
     {}
@@ -434,11 +435,12 @@ public:
         return *_cfg;
     }
     shared_ptr<symmetric_key> get_config_encryption_key() const override {
-        return _cfg_encryption_key;
+        return _per_thread_cfg_encryption_key[this_shard_id()];
     }
     future<> load_config_encryption_key(const sstring & name) {
-        return get_system_key(name)->get_key().then([this](auto k) {
-            _cfg_encryption_key = std::move(k);
+        // Every shard creates its own hosts, and a key can't be used by two shards.
+        co_await smp::invoke_on_all([this, &name]() -> future<> {
+            _per_thread_cfg_encryption_key[this_shard_id()] = co_await get_system_key(name)->get_key();
         });
     }
     /**
@@ -505,6 +507,7 @@ public:
             _per_thread_gcp_host_cache[this_shard_id()].clear();
             _per_thread_azure_host_cache[this_shard_id()].clear();
             _per_thread_global_user_extension[this_shard_id()] = {};
+            _per_thread_cfg_encryption_key[this_shard_id()] = {};
 
             _metrics[this_shard_id()].clear();
 
@@ -1137,6 +1140,11 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             return opts;
         };
 
+        // The options below create hosts, which decrypt their credentials only once.
+        if (cfg.config_encryption_active()) {
+            co_await ctxt->load_config_encryption_key(cfg.config_encryption_key_name());
+        }
+
         auto opts = maybe_get_options(cfg.system_info_encryption(), "system table encryption");
 
         if (opts) {
@@ -1155,10 +1163,6 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
                     exts.add_extension_to_schema(s, encryption_attribute, f(*opts));
                 }
             });
-        }
-
-        if (cfg.config_encryption_active()) {
-            co_await ctxt->load_config_encryption_key(cfg.config_encryption_key_name());
         }
 
 
