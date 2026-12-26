@@ -21,9 +21,11 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
+#include "cql3/util.hh"
 
 #include "auth/resource.hh"
 #include "auth/service.hh"
+#include "cdc/log.hh"
 #include "schema/schema_builder.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "service/raft/raft_group0_client.hh"
@@ -96,8 +98,21 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
         warnings.emplace_back(std::move(*warning));
     }
 
+    // Not checked in prepare(), which also loads the schemas of existing tables in the tools.
+    auto schema = get_cf_meta_data(db);
+    if (_limit_column_names && !db.has_schema(keyspace(), column_family())) {
+        for (auto&& column : schema->all_columns()) {
+            // DESCRIBE SCHEMA has the log of a table whose CDC is disabled now. Its columns have the
+            // names of the columns of the base table, after a prefix.
+            if (cdc::is_log_name(column_family()) && cdc::is_cdc_metacolumn_name(column.name_as_text())) {
+                continue;
+            }
+            util::validate_new_name("Column", column.name_as_text());
+        }
+    }
+
     try {
-        m = co_await service::prepare_new_column_family_announcement(qp.proxy(), get_cf_meta_data(qp.db()), ts);
+        m = co_await service::prepare_new_column_family_announcement(qp.proxy(), std::move(schema), ts);
     } catch (const exceptions::already_exists_exception& e) {
         if (!_if_not_exists) {
             co_return coroutine::exception(std::current_exception());
@@ -314,6 +329,7 @@ std::unique_ptr<prepared_statement> create_table_statement::raw_statement::prepa
         stmt->_columns.emplace(id, pt.get_type()); // we'll remove what is not a column below
     }
     stmt->validate_columns_for_keyspace(db);
+    stmt->_limit_column_names = get_prepare_context().get_dialect().limit_column_names;
     if (_key_aliases.empty()) {
         throw exceptions::invalid_request_exception("No PRIMARY KEY specified (exactly one required)");
     } else if (_key_aliases.size() > 1) {

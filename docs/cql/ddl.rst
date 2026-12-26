@@ -85,6 +85,8 @@ Further, valid column names are simply defined as:
 
    column_name: `identifier`
 
+The name of a new column can be up to 192 bytes long, and can't have ASCII control characters.
+
 We also define the notion of statement options for use in the following section:
 
 .. code-block:: cql

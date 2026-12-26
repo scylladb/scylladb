@@ -23,7 +23,6 @@ LIMIT_32K = 32 * 1024
 LIMIT_128K = 128 * 1024
 LIMIT_2GB = 2 * 1024 * 1024 * 1024
 
-MAX_KEY_SIZE = LIMIT_64_K
 MAX_BLOB_SIZE = 8388608  # theoretical limit LIMIT_2GB
 MAX_COLUMNS = LIMIT_128K
 MAX_TUPLES = LIMIT_32K
@@ -33,7 +32,6 @@ MAX_CELLS_BATCH_SIZE = 50
 MAX_CELLS = 16777216
 
 # Those are values used to validate the tests code
-# MAX_KEY_SIZE = 1000
 # MAX_BLOB_SIZE = 1000
 # MAX_COLUMNS = 1000
 # MAX_TUPLES = 1000
@@ -51,66 +49,6 @@ class TestLimits(Tester):
         """
         cluster = self.cluster
         return cluster
-
-    def _do_test_max_key_length(self, session, node, size, expect_failure=False):
-        print("Testing max key length for {}.{}".format(size, " Expected failure..." if expect_failure else ""))
-        key_name = "k" * size
-
-        c = f"CREATE TABLE test1 ({key_name} int PRIMARY KEY)"
-        if expect_failure:
-            expected_error = r"Key length of \d+ is longer than maximum of 65535"
-            self.ignore_log_patterns += [expected_error]
-            with pytest.raises(Exception, match=expected_error):
-                session.execute(c)
-            return
-
-        session.execute(c)
-
-        session.execute("insert into ks.test1  (%s) values (1);" % key_name)
-        session.execute("insert into ks.test1  (%s) values (2);" % key_name)
-
-        node.flush()
-        # Select
-        res = session.execute(
-            """
-                SELECT * FROM ks.test1
-                WHERE %s=1
-        """
-            % key_name
-        )
-
-        assert len(res.current_rows) == 1
-
-        res = session.execute(
-            """
-                SELECT * FROM ks.test1
-                WHERE %s=2
-        """
-            % key_name
-        )
-
-        assert len(res.current_rows) == 1
-        session.execute("""DROP TABLE test1""")
-
-    def test_max_key_length(self):
-        cluster = self.prepare()
-        cluster.populate(1).start(wait_for_binary_proto=True)
-        node = cluster.nodelist()[0]
-
-        session = self.patient_cql_connection(node)
-        create_ks(session, "ks", 1)
-
-        # biggest that will currently work in scylla
-        # key_name = "k" * 65526
-        self._do_test_max_key_length(session, node, MAX_KEY_SIZE, expect_failure=True)
-        self._do_test_max_key_length(session, node, MAX_KEY_SIZE - 9, expect_failure=True)
-
-        self._do_test_max_key_length(session, node, MAX_KEY_SIZE - 10)
-
-        size = MAX_KEY_SIZE // 2
-        while size >= 1:
-            self._do_test_max_key_length(session, node, size)
-            size >>= 3
 
     def _do_test_blob_size(self, session, node, size):
         print("Testing blob size %i" % size)

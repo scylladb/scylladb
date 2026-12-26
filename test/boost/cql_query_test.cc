@@ -1905,4 +1905,22 @@ SEASTAR_TEST_CASE(test_prepared_statement_after_use) {
     });
 }
 
+SEASTAR_TEST_CASE(test_create_table_if_not_exists_with_a_column_name_which_is_not_allowed_now) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const sstring name(200, 'a');
+        e.create_table([&name] (std::string_view ks_name) {
+            return *schema_builder(this_smp_shard_count(), ks_name, "cf")
+                    .with_column("p", int32_type, column_kind::partition_key)
+                    .with_column(to_bytes(name), int32_type)
+                    .build();
+        }).get();
+
+        const auto create = seastar::format("CREATE TABLE IF NOT EXISTS ks.cf (p int PRIMARY KEY, {} int)", name);
+        cquery_nofail(e, create);
+        cquery_nofail(e, "ALTER TABLE ks.cf ADD v int");
+        cquery_nofail(e, "DROP TABLE ks.cf");
+        BOOST_REQUIRE_THROW(e.execute_cql(create).get(), exceptions::invalid_request_exception);
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

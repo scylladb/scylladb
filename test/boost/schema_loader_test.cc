@@ -117,6 +117,18 @@ SEASTAR_THREAD_TEST_CASE(test_udts) {
     ).get().size(), 2);
 }
 
+// The tools must load the schema of an existing table also if CREATE and ALTER refuse its names now.
+SEASTAR_THREAD_TEST_CASE(test_names_which_are_not_allowed_now) {
+    db::config dbcfg;
+    dbcfg.rf_rack_valid_keyspaces(true);
+
+    const std::string a(200, 'a'), b(200, 'b');
+    const auto type = fmt::format("CREATE TYPE ks.{} ({} int); ", a, a);
+    const auto table = fmt::format("CREATE TABLE ks.cf (pk int PRIMARY KEY, {} int); ", a);
+    BOOST_REQUIRE_EQUAL(tools::load_schemas(dbcfg, type + table).get().size(), 1);
+    BOOST_REQUIRE_EQUAL(tools::load_schemas(dbcfg, table + fmt::format("ALTER TABLE ks.cf ADD {} int;", b)).get().size(), 1);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_bind_markers_rejected) {
     db::config dbcfg;
     dbcfg.rf_rack_valid_keyspaces(true);

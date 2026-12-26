@@ -171,10 +171,26 @@ def test_function_name(cql, scylla_only, test_keyspace):
         check_new_names(cql, f'CREATE AGGREGATE {test_keyspace}."@@" (int) SFUNC {f} STYPE int',
             f'DROP AGGREGATE {test_keyspace}."@@"', good, bad)
 
-# Test verifies that column names are not restricted by schema::NAME_LENGTH or filesystem constraints.
-def test_column_name_500(cql, test_keyspace):
-    with new_test_table(cql, test_keyspace, "p int primary key, " + padded_name(500) + " int"):
-        pass
+# Cassandra has no limits.
+def test_column_name(cql, scylla_only, test_keyspace):
+    good = [padded_name(192), '\u00e9', 'a b', ':attrs', 'a/b', 'a{}']
+    bad = [padded_name(193), 'a\nb', 'a\x7f']
+    t = f'{test_keyspace}.{unique_name()}'
+    check_new_names(cql, f'CREATE TABLE {t} ("@@" int PRIMARY KEY)', f'DROP TABLE {t}', good, bad)
+    check_new_names(cql, f'CREATE TABLE {t} (p int PRIMARY KEY, "@@" int)', f'DROP TABLE {t}', good, bad)
+    with new_test_table(cql, test_keyspace, 'a int PRIMARY KEY') as table:
+        check_new_names(cql, f'ALTER TABLE {table} ADD "@@" int', f'ALTER TABLE {table} DROP "@@"', good, bad)
+        check_new_names(cql, f'ALTER TABLE {table} RENAME a TO "@@"', f'ALTER TABLE {table} RENAME "@@" TO a', good, bad)
+
+# When CDC is disabled, DESCRIBE SCHEMA has the log as a table, whose column
+# names can be longer than those of the base table. It must be restorable.
+def test_cdc_log_column_name(cql, scylla_only, test_keyspace):
+    t = f'{test_keyspace}.{unique_name()}'
+    name = padded_name(192)
+    cql.execute(f'CREATE TABLE {t}_scylla_cdc_log (p int PRIMARY KEY, "{name}" int, "cdc$deleted_{name}" boolean)')
+    cql.execute(f'DROP TABLE {t}_scylla_cdc_log')
+    with pytest.raises(InvalidRequest, match="shouldn't be more than"):
+        cql.execute(f'CREATE TABLE {t} (p int PRIMARY KEY, "cdc$deleted_{name}" boolean)')
 
 # Test that column names containing hyphens work when double-quoted.
 # Hyphens are not valid in unquoted identifiers (the '-' is parsed as
