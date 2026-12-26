@@ -394,6 +394,11 @@ future<> set_server_service_levels(http_context &ctx, cql_transport::controller&
     });
 }
 
+future<> unset_server_service_levels(http_context& ctx) {
+    co_await ctx.http_server.set_routes([&ctx] (routes& r) { unset_service_levels(ctx, r); });
+    co_await wait_for_service_levels_requests();
+}
+
 future<> set_server_tasks_compaction_module(http_context& ctx, sharded<replica::database>& db, sharded<db::snapshot_ctl>& snap_ctl) {
     auto rb = std::make_shared < api_registry_builder > (ctx.api_doc);
 
