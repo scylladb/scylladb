@@ -89,6 +89,7 @@ double auto_repair_urgency(std::chrono::seconds time_since_repair, std::chrono::
 
 struct load_balancer_dc_stats {
     uint64_t calls = 0;
+    uint64_t calls_skipped = 0;
     uint64_t migrations_produced = 0;
     uint64_t migrations_from_skiplist = 0;
     uint64_t candidates_evaluated = 0;
@@ -109,6 +110,7 @@ struct load_balancer_dc_stats {
     load_balancer_dc_stats operator-(const load_balancer_dc_stats& other) const {
         return {
             calls - other.calls,
+            calls_skipped - other.calls_skipped,
             migrations_produced - other.migrations_produced,
             migrations_from_skiplist - other.migrations_from_skiplist,
             candidates_evaluated - other.candidates_evaluated,
@@ -477,6 +479,10 @@ public:
     future<migration_plan> balance_tablets(locator::token_metadata_ptr, service::topology*, db::system_keyspace*, locator::load_stats_ptr = {}, std::unordered_set<locator::host_id> = {});
 
     void set_load_stats(locator::load_stats_ptr);
+
+    /// Like set_load_stats(), for stats which differ from the current ones only in that the size of
+    /// a migrated tablet moved to its new replica. DCs and racks known to be balanced stay so.
+    void set_load_stats_after_migration(locator::load_stats_ptr);
 
     locator::load_stats_ptr get_load_stats();
 
