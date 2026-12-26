@@ -28,6 +28,7 @@
 #include <seastar/core/fstream.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/metrics.hh>
+#include <seastar/coroutine/exception.hh>
 
 #include <fmt/ranges.h>
 #include <fmt/ostream.h>
@@ -915,9 +916,26 @@ public:
         case sstables::component_type::Unknown:
             break;
         }
-        co_await wrap_writeonly(sst, type, [&sink](shared_ptr<symmetric_key> k) { 
-            sink = data_sink(make_encrypted_sink(std::move(sink), std::move(k))); 
-        });
+        bool encrypted = false;
+        shared_ptr<symmetric_key> key;
+        std::exception_ptr ex;
+        try {
+            encrypted = co_await wrap_writeonly(sst, type, [&key](shared_ptr<symmetric_key> k) {
+                key = std::move(k);
+            });
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        if (ex) {
+            // The caller needs the error of the key: it makes a flush retry instead of aborting the node.
+            co_await sink.close().handle_exception([&](std::exception_ptr e) {
+                logg.warn("Could not close the sink of {}: {}", sst.component_basename(type), e);
+            });
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+        if (encrypted) {
+            co_return data_sink(make_encrypted_sink(std::move(sink), std::move(key)));
+        }
         co_return sink;
     }
 
@@ -942,9 +960,24 @@ public:
         case sstables::component_type::Partitions:
         case sstables::component_type::TemporaryHashes:
         case sstables::component_type::Unknown:
-            auto [id, esx] = get_encryption_schema_extension(sst, type);
-            if (esx) {
-                auto key = co_await esx->key_for_read(std::move(id));
+            bool encrypted = false;
+            shared_ptr<symmetric_key> key;
+            std::exception_ptr ex;
+            try {
+                auto [id, esx] = get_encryption_schema_extension(sst, type);
+                if (esx) {
+                    encrypted = true;
+                    key = co_await esx->key_for_read(std::move(id));
+                }
+            } catch (...) {
+                ex = std::current_exception();
+            }
+            if (ex) {
+                // An S3 source downloads in the background from its creation, until closed.
+                co_await src.close();
+                std::rethrow_exception(std::move(ex));
+            }
+            if (encrypted) {
                 co_return data_source(make_encrypted_source(std::move(src), std::move(key)));
             }
             co_return src;
