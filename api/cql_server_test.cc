@@ -51,7 +51,9 @@ struct connection_sl_params : public json::json_base {
 
 void set_cql_server_test(http_context& ctx, seastar::httpd::routes& r, cql_transport::controller& ctl) {
     cst::connections_params.set(r, [&ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
-        auto sl_params = co_await ctl.get_connections_service_level_params();
+        auto sl_params = co_await smp::submit_to(0, [&ctl] {
+            return ctl.get_connections_service_level_params();
+        });
 
         std::vector<connection_sl_params> result;
         std::ranges::transform(std::move(sl_params), std::back_inserter(result), [] (const cql_transport::connection_service_level_params& params) {
