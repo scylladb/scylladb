@@ -323,3 +323,26 @@ def test_type_create_drop_driver_metadata(cql, test_keyspace):
     with new_type(cql, test_keyspace, '(a int)', name=name):
         assert name in cql.cluster.metadata.keyspaces[test_keyspace].user_types
     assert name not in cql.cluster.metadata.keyspaces[test_keyspace].user_types
+
+# Test that ALTER TYPE ... ALTER can't change a frozen UDT field to a non-frozen
+# one. CREATE TYPE and ALTER TYPE ... ADD refuse such a field, so DESCRIBE would
+# print a type which can't be created again.
+# Scylla-only because Cassandra doesn't support changing the type of a field.
+# Reproduces SCYLLADB-7782.
+def test_alter_type_alter_to_nonfrozen_udt(cql, test_keyspace, scylla_only):
+    with new_type(cql, test_keyspace, '(a int)') as inner:
+        with new_type(cql, test_keyspace, f'(x int, f frozen<{inner}>)') as outer:
+            with pytest.raises(InvalidRequest, match='non-frozen user type'):
+                cql.execute(f'ALTER TYPE {outer} ALTER f TYPE {inner}')
+            # The type can still be used in a new table
+            with new_test_table(cql, test_keyspace, f'p int PRIMARY KEY, v {outer}'):
+                pass
+
+# Test that ALTER TYPE ... ALTER can't make a type contain itself. The new type
+# of the field passes the check that it's compatible with the previous one,
+# because it has the same fields, and one more. Reproduces SCYLLADB-7782.
+def test_alter_type_alter_to_circular_reference(cql, test_keyspace, scylla_only):
+    with new_type(cql, test_keyspace, '(x int)') as inner:
+        with new_type(cql, test_keyspace, f'(x int, f frozen<{inner}>)') as outer:
+            with pytest.raises(InvalidRequest, match='circular reference'):
+                cql.execute(f'ALTER TYPE {outer} ALTER f TYPE frozen<{outer}>')

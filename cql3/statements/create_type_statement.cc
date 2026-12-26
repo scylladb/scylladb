@@ -59,12 +59,17 @@ void create_type_statement::validate(query_processor& qp, const service::client_
     }
 
     for (auto&& type : _column_types) {
-        if (type->is_counter()) {
-            throw exceptions::invalid_request_exception("A user type cannot contain counters");
-        }
-        if (type->is_user_type() && !type->is_frozen()) {
-            throw exceptions::invalid_request_exception("A user type cannot contain non-frozen user type fields");
-        }
+        check_field_type(*type);
+    }
+}
+
+void create_type_statement::check_field_type(const cql3_type::raw& type)
+{
+    if (type.is_counter()) {
+        throw exceptions::invalid_request_exception("A user type cannot contain counters");
+    }
+    if (type.is_user_type() && !type.is_frozen()) {
+        throw exceptions::invalid_request_exception("A user type cannot contain non-frozen user type fields");
     }
 }
 
