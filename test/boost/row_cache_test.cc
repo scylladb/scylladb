@@ -1274,6 +1274,46 @@ static utils::chunked_vector<mutation> updated_ring(utils::chunked_vector<mutati
     return result;
 }
 
+// A single-partition read inserts a missing partition into the range which a scan from
+// the beginning of the ring has just found to be empty. Covers SCYLLADB-7400
+SEASTAR_THREAD_TEST_CASE(test_missing_partition_inserted_during_scan_from_ring_start) {
+    auto s = make_schema();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto ring = make_ring(s, 2);
+    auto mt = make_memtable(s, {ring[1]}).get();
+
+    // Only the scan is throttled.
+    utils::throttle thr;
+    mutation_source plain = mt->as_data_source();
+    mutation_source throttled = throttled_mutation_source(thr, plain);
+    auto source = mutation_source([&] (schema_ptr s, reader_permit permit, const dht::partition_range& pr, const query::partition_slice& slice,
+            tracing::trace_state_ptr trace, streamed_mutation::forwarding fwd, mutation_reader::forwarding fwd_mr) {
+        return (pr.is_singular() ? plain : throttled).make_mutation_reader(std::move(s), std::move(permit), pr, slice, std::move(trace), fwd, fwd_mr);
+    });
+    cache_tracker tracker;
+    row_cache cache(s, snapshot_source_from_snapshot(source), tracker);
+
+    auto present = dht::partition_range::make_singular(ring[1].decorated_key());
+    assert_that(cache.make_reader(s, semaphore.make_permit(), present)).produces(ring[1]).produces_end_of_stream();
+
+    auto entered = thr.block();
+    auto scan = cache.make_reader(s, semaphore.make_permit(), query::full_partition_range);
+    auto close_scan = deferred_close(scan);
+    auto filled = scan.fill_buffer();
+    entered.get();
+    auto missing = dht::partition_range::make_singular(ring[0].decorated_key());
+    assert_that(cache.make_reader(s, semaphore.make_permit(), missing)).produces_end_of_stream();
+    const auto mispopulations = tracker.get_stats().mispopulations;
+    thr.unblock();
+    filled.get();
+    // The scan found the inserted partition instead of the start of the ring.
+    BOOST_REQUIRE_GT(tracker.get_stats().mispopulations, mispopulations);
+
+    auto m = read_mutation_from_mutation_reader(scan).get();
+    BOOST_REQUIRE(m);
+    assert_that(*m).is_equal_to(ring[1]);
+}
+
 SEASTAR_TEST_CASE(test_continuity_flag_and_invalidate_race) {
     return seastar::async([] {
         auto s = make_schema();
