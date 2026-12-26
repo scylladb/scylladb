@@ -379,13 +379,20 @@ void cql_processor::register_forwarding_and_error_metrics() {
     _metrics.add_group("transport", std::move(transport_metrics));
 }
 
-static const db::cluster_config_registry::option& response_compression_threshold_option() {
-    constexpr auto name = db::cluster_config_registry::option_name::cql_response_compression_threshold_in_bytes;
+static const db::cluster_config_registry::option& registered_option(std::string_view name) {
     const auto* found = db::cluster_config_registry::find(name);
     if (!found) {
         on_internal_error(clogger, format("{} is not a registered cluster config option", name));
     }
     return *found;
+}
+
+static const db::cluster_config_registry::option& response_compression_threshold_option() {
+    return registered_option(db::cluster_config_registry::option_name::cql_response_compression_threshold_in_bytes);
+}
+
+static const db::cluster_config_registry::option& parentheses_around_a_single_term_option() {
+    return registered_option(db::cluster_config_registry::option_name::cql_parentheses_around_a_single_term_make_a_tuple);
 }
 
 cql_server::cql_server(sharded<cql3::query_processor>& qp, cql_processor& processor, auth::service& auth_service,
@@ -410,8 +417,14 @@ cql_server::cql_server(sharded<cql3::query_processor>& qp, cql_processor& proces
         _max_type_nesting = cql3::cql3_type::max_nesting(ccm);
         return make_ready_future<>();
     }))
-    // Seeded here since callback delivery is asynchronous. The option is cluster-scoped, so the
-    // lookup context the callback receives doesn't affect its value.
+    // Seeded here since callback delivery is asynchronous. These options are cluster-scoped, so the
+    // lookup context the callback receives doesn't affect their value.
+    , _parentheses_around_a_single_term_make_a_tuple(ccm.resolve_boolean_config(parentheses_around_a_single_term_option(), {}))
+    , _parentheses_around_a_single_term_callback(ccm.register_config_callback(sstring(parentheses_around_a_single_term_option().name),
+            [this] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
+        _parentheses_around_a_single_term_make_a_tuple = db::cluster_config_registry::to_boolean(opt, value);
+        return make_ready_future<>();
+    }))
     , _response_compression_threshold(static_cast<size_t>(ccm.resolve_integer_config(response_compression_threshold_option(), {})))
     , _response_compression_threshold_registration(ccm.register_config_callback(sstring(response_compression_threshold_option().name),
             [this] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
@@ -2480,6 +2493,7 @@ cql_server::connection::get_dialect() const {
         .max_relations_in_where_clause = _server._config.max_relations_in_where_clause,
         .in_bind_variable_name_uses_uppercase_operator = _server._config.cql_in_bind_variable_name_uses_uppercase_operator,
         .max_type_nesting = _server._max_type_nesting,
+        .parentheses_around_a_single_term_make_a_tuple = _server._parentheses_around_a_single_term_make_a_tuple,
     };
 }
 

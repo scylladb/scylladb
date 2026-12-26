@@ -13,8 +13,8 @@
 
 import time
 import pytest
-from cassandra.protocol import InvalidRequest
-from .util import new_test_table, unique_key_int
+from cassandra.protocol import InvalidRequest, SyntaxException
+from .util import eventually, new_test_table, unique_key_int, new_function, new_aggregate, new_materialized_view, new_cql, is_scylla
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):
@@ -83,3 +83,164 @@ def test_parenthesized_value_is_tuple(cql, test_keyspace):
         cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, (3))")
         assert list(cql.execute(f"SELECT t FROM {table} WHERE p = {p}")) == [((3,),)]
         assert list(cql.execute(f"SELECT p FROM {table} WHERE p = {p} AND t = (3) ALLOW FILTERING")) == [(p,)]
+
+@pytest.fixture(scope="module")
+def table2(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, t1 tuple<int>, t2 tuple<int, int>') as table:
+        yield table
+
+# Test that "tuple(x)" works and means a tuple with a single element x. In
+# Cassandra, the syntax "(x)" is the way to write a single-element tuple, but
+# this syntax becomes ambiguous once general expressions are supported (is
+# "(a+b)" parentheses on an expression, or a tuple with a single element?), so
+# Scylla introduced the syntax "tuple(x)" to specify a single-element tuple.
+# This is a Scylla-only extension, so this test is scylla_only.
+def test_tuple_constructor(cql, table2, scylla_only):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table2}(p, t1, t2) VALUES ({p}, tuple(1), tuple(2, 3))")
+    assert list(cql.execute(f"SELECT t1, t2 FROM {table2} WHERE p={p}")) == [((1,), (2, 3))]
+    # It is the same tuple the parentheses build.
+    assert list(cql.execute(f"SELECT t1, t2 FROM {table2} WHERE t1 = tuple(1) AND t2 = (2, 3) ALLOW FILTERING")) == [((1,), (2, 3))]
+    # Spelling is not case-sensitive, as for any other unquoted name.
+    assert list(cql.execute(f"SELECT TUPLE(1) FROM {table2} WHERE p={p}")) == [((1,),)]
+
+# Make "(x)" a one-element tuple, as it is in Cassandra, regardless of the
+# default of Scylla's cluster configuration option. Does nothing on Cassandra.
+@pytest.fixture
+def parentheses_make_a_tuple(cql):
+    if not is_scylla(cql):
+        yield
+        return
+    cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = true")
+    try:
+        # The node applies a change of the option asynchronously.
+        def check():
+            assert list(cql.execute("SELECT (1) FROM system.local")) == [((1,),)]
+        eventually(check)
+        yield
+    finally:
+        cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = NULL")
+
+# Setting cql_parentheses_around_a_single_term_make_a_tuple to true is meant to
+# be compatible with Cassandra, so this test should pass on both.
+def test_parentheses_around_a_single_term_compatible(cql, test_keyspace, parentheses_make_a_tuple):
+    schema = 'p int, c int, t tuple<int>, n tuple<frozen<tuple<int>>>, l list<frozen<tuple<int>>>, m map<frozen<tuple<int>>, int>, PRIMARY KEY (p, c)'
+    with new_test_table(cql, test_keyspace, schema) as table:
+        cql.execute(f"INSERT INTO {table} (p, c, t, n, l, m) VALUES (1, 2, (3), ((4)), [(5), (6)], {{(7): 8}})")
+        assert list(cql.execute(f"SELECT t, n, l, m FROM {table}")) == [((3,), ((4,),), [(5,), (6,)], {(7,): 8})]
+        for where in ['t = (3)', 't > (2)', 'l CONTAINS (5)', 'm CONTAINS KEY (7)', 'p = 1 AND (c) = (2)', 'p = 1 AND (c) > (1)', 'p = 1 AND (c) IN ((1), (2))']:
+            assert list(cql.execute(f"SELECT c FROM {table} WHERE {where} ALLOW FILTERING")) == [(2,)]
+        assert list(cql.execute(f"SELECT c FROM {table} WHERE t = (4) ALLOW FILTERING")) == []
+
+# Which of the two readings of "(x)" is in force is a cluster configuration
+# option, so that the reading CQL has always had can be kept.
+def test_parentheses_around_a_single_term(cql, table2, scylla_only):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table2}(p) VALUES ({p})")
+    # The node applies a change of the option asynchronously.
+    def eventually_parenthesized_1_is(expected):
+        def check():
+            assert list(cql.execute(f"SELECT (1) FROM {table2} WHERE p={p}")) == [(expected,)]
+        eventually(check)
+    # By default "(1)" is the one-element tuple...
+    assert list(cql.execute(f"SELECT (1) FROM {table2} WHERE p={p}")) == [((1,),)]
+    cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = false")
+    try:
+        # ... and read the other way it is simply 1.
+        eventually_parenthesized_1_is(1)
+        # The constructor builds the tuple in either reading, and parentheses
+        # around two or more terms are a tuple in either reading.
+        assert list(cql.execute(f"SELECT tuple(1) FROM {table2} WHERE p={p}")) == [((1,),)]
+        assert list(cql.execute(f"SELECT (1, 2) FROM {table2} WHERE p={p}")) == [((1, 2),)]
+        # GROUP is the next clause, not a column to cast to the type in the parentheses.
+        assert list(cql.execute(f"SELECT p FROM {table2} WHERE p=({p}) GROUP BY p")) == [(p,)]
+    finally:
+        cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = NULL")
+        # The tests that follow expect the default reading.
+        eventually_parenthesized_1_is((1,))
+
+# A tuple has at least one element; "tuple()" is not an empty one. Cassandra
+# doesn't have this syntax, and looks for a function named "tuple".
+def test_tuple_constructor_needs_an_element(cql, table2, scylla_only):
+    with pytest.raises(SyntaxException):
+        cql.execute(f"SELECT tuple() FROM {table2}")
+
+# Only the unquoted keyword is the constructor. A user-defined function named
+# "tuple" (or "TUPLE") is still called by quoting its name, or by qualifying it
+# with its keyspace.
+def test_tuple_constructor_and_function_named_tuple(scylla_only, cql, test_keyspace, table2):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table2}(p, t1) VALUES ({p}, (7))")
+    with new_function(cql, test_keyspace, "(x tuple<int>) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return x[1] + 100'", name="tuple"), \
+         new_function(cql, test_keyspace, "(x tuple<int>) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return x[1] + 200'", name='"TUPLE"'), \
+         new_cql(cql) as ncql:
+        ncql.execute(f"USE {test_keyspace}")
+        def select(selector):
+            return list(ncql.execute(f"SELECT {selector} FROM {table2} WHERE p={p}"))[0][0]
+        assert select("tuple(t1)") == ((7,),)
+        assert select("TUPLE(t1)") == ((7,),)
+        assert select('"tuple"(t1)') == 107
+        assert select('"TUPLE"(t1)') == 207
+        assert select(f"{test_keyspace}.tuple(t1)") == 107
+        assert select(f'{test_keyspace}."TUPLE"(t1)') == 207
+        # In a relation too, the quoted name is a function call, not the constructor
+        # (and function calls other than token() are not supported there).
+        with pytest.raises(InvalidRequest, match='Only the token function'):
+            ncql.execute(f'SELECT p FROM {table2} WHERE "tuple"(t1) = 107 ALLOW FILTERING')
+
+# The CQL text the database stores for itself - a view's WHERE clause, an
+# aggregate's INITCOND - spells a one-element tuple tuple(x), so that it means
+# the same thing however the cluster reads "(x)".  Both are written by the
+# database's own printers, and both are read back when the schema is loaded.
+def test_one_element_tuple_in_stored_view_where_clause(cql, test_keyspace, scylla_only, parentheses_make_a_tuple):
+    schema = "p int, c int, v int, PRIMARY KEY (p, c)"
+    with new_test_table(cql, test_keyspace, schema) as table:
+        where = "p IS NOT NULL AND (c) > (1)"
+        with new_materialized_view(cql, table, "*", "c, p", where) as mv:
+            mv_name = mv.split(".")[1]
+            stored = cql.execute(f"SELECT where_clause FROM system_schema.views WHERE keyspace_name = '{test_keyspace}' AND view_name = '{mv_name}'").one().where_clause
+            assert stored == "p IS NOT null AND tuple(c) > tuple(1)"
+            desc = cql.execute(f"DESCRIBE MATERIALIZED VIEW {mv}").one().create_statement
+            assert "tuple(c) > tuple(1)" in desc
+            # The view is whole: its WHERE clause was read back to build it.
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (1, 2, 3)")
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (1, 0, 3)")
+            assert sorted(r.c for r in cql.execute(f"SELECT c FROM {mv}")) == [2]
+
+def test_one_element_tuple_in_stored_aggregate_initcond(cql, test_keyspace, scylla_only, parentheses_make_a_tuple):
+    sfunc_body = "(acc tuple<int>, v int) CALLED ON NULL INPUT RETURNS tuple<int> LANGUAGE lua AS 'return acc'"
+    with new_function(cql, test_keyspace, sfunc_body) as sfunc:
+        with new_aggregate(cql, test_keyspace, f"(int) SFUNC {sfunc} STYPE tuple<int> INITCOND (7)") as agg:
+            stored = cql.execute(f"SELECT initcond FROM system_schema.aggregates WHERE keyspace_name = '{test_keyspace}' AND aggregate_name = '{agg}'").one().initcond
+            assert stored == "tuple(7)"
+            desc = cql.execute(f"DESCRIBE AGGREGATE {test_keyspace}.{agg}").one().create_statement
+            assert "INITCOND tuple(7)" in desc
+
+# "(a) b" is a type hint, or C-style cast, and GROUP, PER and BYPASS are not
+# reserved words, so any of them could be a column b to cast. When it opens the
+# next clause of the SELECT it must be read as that, and not as the operand of
+# a cast to the "type" (1, 2).
+def test_clause_after_tuple_literal(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int, c frozen<tuple<int, int>>, v int, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, (1, 2), 3)')
+        for relation in ['c = (1, 2)', 'c > (0, 0)']:
+            for clause in ['GROUP BY p', 'PER PARTITION LIMIT 1']:
+                assert list(cql.execute(f'SELECT p, v FROM {table} WHERE p = 1 AND {relation} {clause}')) == [(1, 3)]
+
+# The same for BYPASS CACHE, which is a Scylla extension.
+def test_bypass_cache_after_parentheses(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c frozen<tuple<int, int>>, v int, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, (1, 2), 3)')
+        assert list(cql.execute(f'SELECT p, v FROM {table} WHERE p = 1 AND c = (1, 2) BYPASS CACHE')) == [(1, 3)]
+        # Here the parentheses hold what could be the name of a type. This is
+        # rejected, but for comparing with a column and not as a syntax error.
+        for clause in ['BYPASS CACHE', 'GROUP BY p', 'PER PARTITION LIMIT 1']:
+            with pytest.raises(InvalidRequest, match='cannot be used as a value'):
+                cql.execute(f'SELECT p, v FROM {table} WHERE p = 1 AND c = (v) {clause}')
+
+# A parenthesized term with nothing after it is a one-element tuple, not a type
+# name waiting for an operand. Cassandra doesn't infer the type of an untyped
+# literal in a select clause, so this test is scylla_only.
+def test_one_element_tuple_literal_selector(cql, scylla_only, parentheses_make_a_tuple):
+    assert list(cql.execute("SELECT (1)")) == [((1,),)]
+    assert list(cql.execute("SELECT ((1))")) == [(((1,),),)]

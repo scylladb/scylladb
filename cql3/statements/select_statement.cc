@@ -36,7 +36,7 @@
 #include "cql3/functions/as_json_function.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
-#include "cql3/CqlParser.hpp"
+#include "cql3/selection/raw_selector.hh"
 #include "cql3/parser.hh"
 #include "cql3/util.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
@@ -52,6 +52,7 @@
 #include "query/query_result_merger.hh"
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
+#include "service/raft/raft_group0_client.hh"
 #include <seastar/core/execution_stage.hh>
 #include <seastar/core/on_internal_error.hh>
 #include "view_info.hh"
@@ -2906,38 +2907,6 @@ std::vector<size_t> select_statement::prepare_group_by(const schema& schema, sel
     return indices;
 }
 
-}
-
-}
-
-namespace util {
-
-std::unique_ptr<cql3::statements::raw::select_statement> build_select_statement(
-            const std::string_view& cf_name,
-            const std::string_view& where_clause,
-            bool select_all_columns,
-            const utils::chunked_vector<column_definition>& selected_columns) {
-    std::ostringstream out;
-    out << "SELECT ";
-    if (select_all_columns) {
-        out << "*";
-    } else {
-        // If the column name is not entirely lowercase (or digits or _),
-        // when output to CQL it must be quoted to preserve case as well
-        // as non alphanumeric characters.
-        auto cols = selected_columns
-                | std::views::transform(std::mem_fn(&column_definition::name_as_cql_string))
-                | std::ranges::to<std::vector>();
-        fmt::print(out, "{}", fmt::join(cols, ", "));
-    }
-    // Note that cf_name may need to be quoted, just like column names above.
-    out << " FROM " << util::maybe_quote(sstring(cf_name));
-    if (!where_clause.empty()) {
-        out << " WHERE " << where_clause << " ALLOW FILTERING";
-    }
-    // The database is talking to itself here, over a statement which was already validated when the
-    // user submitted it, so the client-facing dialect limits must not be applied again.
-    return do_with_parser(out.str(), internal_dialect(), std::mem_fn(&cql3_parser::CqlParser::selectStatement));
 }
 
 }

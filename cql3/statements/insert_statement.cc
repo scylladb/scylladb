@@ -396,8 +396,9 @@ insert_statement::prepare_internal(data_dictionary::database db, schema_ptr sche
             // Prepare the value against the column it is written to, exactly as
             // the WHERE clause this used to synthesize did: that is what puts
             // the bind marker in the prepare context under this column's name,
-            // which is what token-aware routing reads back.
-            auto prepared = expr::prepare_expression(value, db, schema->ks_name(), schema.get(),
+            // which is what token-aware routing reads back.  There is no row to
+            // read a column from, so withhold the schema, as for other columns.
+            auto prepared = expr::prepare_expression(value, db, schema->ks_name(), nullptr,
                     def->column_specification);
             // As operation::set_value::prepare() does for the other columns:
             // evaluate() only knows how to call scalar functions.
