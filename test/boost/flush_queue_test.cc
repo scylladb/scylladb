@@ -11,10 +11,13 @@
 #include <bitset>
 #include <ranges>
 #include <boost/test/unit_test.hpp>
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/seastar.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/core/with_timeout.hh>
 #include <seastar/core/when_all.hh>
 #include <seastar/testing/random.hh>
 
@@ -192,4 +195,29 @@ SEASTAR_TEST_CASE(test_no_propagate_exception_in_post) {
                     true,
                     false
                     );
+}
+
+// An operation which is skipped because the one before it failed must not stay in the queue.
+// Reproduces SCYLLADB-7467.
+SEASTAR_TEST_CASE(test_propagate_exception_to_next_ops) {
+    utils::flush_queue<int> queue(true);
+    promise<> pr;
+    std::vector<future<>> ops;
+    ops.push_back(queue.run_with_ordered_post_op(0, [&pr] { return pr.get_future(); }, [] {}));
+    for (int i : {1, 1, 2}) {
+        ops.push_back(queue.run_with_ordered_post_op(i, [] {}, [] { BOOST_FAIL("should not reach"); }));
+    }
+    auto waiter = queue.wait_for_pending(1);
+    auto timeout = [] { return lowres_clock::now() + std::chrono::seconds(10); };
+
+    // Let the operations start to wait for the one before them.
+    co_await sleep(std::chrono::milliseconds(10));
+    pr.set_exception(std::runtime_error("hej"));
+    for (auto& f : ops) {
+        BOOST_REQUIRE_THROW(co_await with_timeout(timeout(), std::move(f)), std::runtime_error);
+    }
+    BOOST_CHECK(queue.empty());
+    BOOST_CHECK_THROW(co_await with_timeout(timeout(), std::move(waiter)), std::runtime_error);
+    co_await with_timeout(timeout(), queue.wait_for_pending());
+    co_await queue.close();
 }
