@@ -1617,7 +1617,11 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "starting system keyspace");
             sys_ks.start(std::ref(qp), std::ref(db)).get();
-            auto stop_sys_ks = defer_verbose_shutdown("system keyspace", [] {
+            auto stop_sys_ks = defer_verbose_shutdown("system keyspace", [&db] {
+                // After a failed startup nothing was drained, and closing the tables of an object
+                // storage keyspace flushes them, which needs the registry that sys_ks.stop() unplugs.
+                sys_ks.invoke_on_all(&db::system_keyspace::drain).get();
+                db.invoke_on_all(&replica::database::shutdown).get();
                 sys_ks.stop().get();
             });
 

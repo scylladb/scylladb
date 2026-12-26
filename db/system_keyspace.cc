@@ -3676,6 +3676,18 @@ system_keyspace::read_cdc_generation_opt(utils::UUID id) {
     co_return cdc::topology_description{std::move(entries)};
 }
 
+// Doesn't write through storage_proxy like execute_cql(): after a failed startup, the tables on
+// object storage are closed, and flushed, when storage_proxy already refuses new writes.
+template <typename... Args>
+static future<> write_registry(shared_ptr<system_keyspace> sys_ks, cql3::query_processor& qp, sstring req, Args... args) {
+    auto& qs = internal_system_query_state();
+    // Unlike api::new_timestamp(), doesn't go back when the clock does.
+    auto muts = co_await qp.get_mutations_internal(req, qs, qs.get_timestamp(), {data_value(std::move(args))...});
+    for (auto& m : muts) {
+        co_await sys_ks->apply_mutation(std::move(m));
+    }
+}
+
 future<> system_keyspace::sstables_registry_create_entry(table_id tid, locator::host_id node_owner, sstring status, sstables::sstable_state state, sstables::entry_descriptor desc) {
     static const auto req = format("INSERT INTO system.{} (table_id, node_owner, generation, status, sstable_id, state, version, format) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", SSTABLES_REGISTRY);
     slogger.trace("Inserting {}.{}.{} into {}", tid, node_owner, desc.generation, SSTABLES_REGISTRY);
@@ -3685,13 +3697,13 @@ future<> system_keyspace::sstables_registry_create_entry(table_id tid, locator::
     } else {
         on_internal_error(slogger, fmt::format("sstables_registry_create_entry: sstable with generation={} has no sstable_id", desc.generation));
     }
-    co_await execute_cql(req, tid.id, node_owner.uuid(), desc.generation, status, sid, sstables::state_to_dir(state), fmt::to_string(desc.version), fmt::to_string(desc.format)).discard_result();
+    co_await write_registry(shared_from_this(), _qp, req, tid.id, node_owner.uuid(), desc.generation, status, sid, sstables::state_to_dir(state), fmt::to_string(desc.version), fmt::to_string(desc.format));
 }
 
 future<> system_keyspace::sstables_registry_update_entry_status(table_id tid, locator::host_id node_owner, sstables::generation_type gen, sstring status) {
     static const auto req = format("UPDATE system.{} SET status = ? WHERE table_id = ? AND node_owner = ? AND generation = ?", SSTABLES_REGISTRY);
     slogger.trace("Updating {}.{}.{} -> status={} in {}", tid, node_owner, gen, status, SSTABLES_REGISTRY);
-    co_await execute_cql(req, status, tid.id, node_owner.uuid(), gen).discard_result();
+    co_await write_registry(shared_from_this(), _qp, req, status, tid.id, node_owner.uuid(), gen);
 }
 
 future<> system_keyspace::sstables_registry_batch_update_entry_status(table_id tid, locator::host_id node_owner, const std::vector<sstables::generation_type>& gens, sstring status) {
@@ -3716,13 +3728,13 @@ future<> system_keyspace::sstables_registry_update_entry_state(table_id tid, loc
     static const auto req = format("UPDATE system.{} SET state = ? WHERE table_id = ? AND node_owner = ? AND generation = ?", SSTABLES_REGISTRY);
     auto new_state = sstables::state_to_dir(state);
     slogger.trace("Updating {}.{}.{} -> state={} in {}", tid, node_owner, gen, new_state, SSTABLES_REGISTRY);
-    co_await execute_cql(req, new_state, tid.id, node_owner.uuid(), gen).discard_result();
+    co_await write_registry(shared_from_this(), _qp, req, new_state, tid.id, node_owner.uuid(), gen);
 }
 
 future<> system_keyspace::sstables_registry_delete_entry(table_id tid, locator::host_id node_owner, sstables::generation_type gen) {
     static const auto req = format("DELETE FROM system.{} WHERE table_id = ? AND node_owner = ? AND generation = ?", SSTABLES_REGISTRY);
     slogger.trace("Removing {}.{}.{} from {}", tid, node_owner, gen, SSTABLES_REGISTRY);
-    co_await execute_cql(req, tid.id, node_owner.uuid(), gen).discard_result();
+    co_await write_registry(shared_from_this(), _qp, req, tid.id, node_owner.uuid(), gen);
 
 }
 

@@ -735,7 +735,10 @@ future<> cql_table_large_data_handler::delete_large_data_entries(const schema& s
         co_return;
     }
     auto sys_ks = _sys_ks.get_permit();
-    SCYLLA_ASSERT(sys_ks);
+    if (!sys_ks) {
+        // A drained node can still delete sstables. The records left behind expire by their TTL.
+        co_return;
+    }
     const sstring req =
             seastar::format("DELETE FROM system.{} WHERE keyspace_name = ? AND table_name = ? AND sstable_name = ?",
                     large_table_name);
@@ -783,7 +786,9 @@ future<> cql_table_large_data_handler::update_large_data_entries_sstable_name(co
         co_return;
     }
     auto sys_ks = _sys_ks.get_permit();
-    SCYLLA_ASSERT(sys_ks);
+    if (!sys_ks) {
+        co_return;
+    }
     // sstable_name is a clustering key, so we can't update it in place.
     // Instead, select all rows with the old name, re-insert with the new name, then delete the old rows.
     const sstring select_req =
