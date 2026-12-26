@@ -157,3 +157,35 @@ def test_multi_column_restriction_eq(cql, table3):
     # The tuple (1,2) is too short, so should also fail.
     with pytest.raises(InvalidRequest):
         cql.execute(f'SELECT * FROM {table3} WHERE a={p} AND (b,c,d) = (1, 2)')
+
+# A mutation can't filter, so UPDATE and DELETE must reject a clustering-key
+# restriction that has no clustering bounds, such as NOT IN and LIKE. A DELETE
+# used to ignore it, and delete also the rows which it excludes.
+# Reproduces SCYLLADB-7420.
+# Scylla-only because Cassandra supports a different set of these operators.
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("restriction", [
+    "c1 NOT IN ('a')",
+    "c1 LIKE 'a%'",
+    "c1 = 'a' AND c1 NOT IN ('b')",
+    "c1 > 'a' AND c1 NOT IN ('b')",
+    "c1 NOT IN ('a') AND c2 = 'a'",
+    "c1 = 'a' AND c2 NOT IN ('a')",
+    "c1 = 'a' AND c2 LIKE 'a%'",
+])
+def test_mutation_clustering_restriction_needs_filtering(cql, test_keyspace, scylla_only, restriction, prepared):
+    execute = (lambda stmt: cql.execute(cql.prepare(stmt))) if prepared else cql.execute
+    with new_test_table(cql, test_keyspace, "p int, c1 text, c2 text, v int, PRIMARY KEY (p, c1, c2)") as table:
+        rows = [(c1, c2, 0) for c1 in ('a', 'b') for c2 in ('a', 'b')]
+        for c1, c2, v in rows:
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (0, '{c1}', '{c2}', {v})")
+        # Not in one "raises" block, so that each statement is checked.
+        # The DELETE of a whole row goes first, it is the one that lost data.
+        for stmt in [f"DELETE FROM {table}", f"DELETE v FROM {table}", f"UPDATE {table} SET v = 1"]:
+            try:
+                execute(f"{stmt} WHERE p = 0 AND {restriction}")
+                rejected = False
+            except InvalidRequest as e:
+                rejected = 'requires filtering' in str(e)
+            assert rows == list(cql.execute(f"SELECT c1, c2, v FROM {table} WHERE p = 0"))
+            assert rejected, stmt
