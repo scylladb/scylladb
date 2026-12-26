@@ -491,8 +491,10 @@ future<entry_descriptor> filesystem_storage::clone_from(sstable& remote, generat
     //
     // In short: Scylla must be written second so that all following output() calls
     // can properly update its metadata instead of silently skipping it.
+    //
+    // SSTables that weren't written by Scylla don't have this component.
     auto scylla_it = std::ranges::find_if(components, [](const auto& component) { return component.first == component_type::Scylla; });
-    if (scylla_it != std::next(components.begin())) {
+    if (scylla_it != components.end() && scylla_it != std::next(components.begin())) {
         swap(*scylla_it, *std::next(components.begin()));
     }
 
