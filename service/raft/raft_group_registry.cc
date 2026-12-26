@@ -408,6 +408,8 @@ future<> raft_group_registry::start_server_for_group(raft_server_for_group new_g
     raft::server& server = *new_grp.server;
 
     try {
+        // Without this, a failed rehash in emplace() would destroy the running server.
+        _servers.reserve(_servers.size() + 1);
         auto [it, inserted] = _servers.emplace(std::move(gid), std::move(new_grp));
 
         if (is_group0) {
@@ -432,12 +434,28 @@ future<> raft_group_registry::start_server_for_group(raft_server_for_group new_g
         std::rethrow_exception(ex);
     }
 
-    co_await container().invoke_on_all([is_group0, shard = this_shard_id(), gid] (raft_group_registry& rg) {
+    try {
+        co_await container().invoke_on_all([is_group0, shard = this_shard_id(), gid] (raft_group_registry& rg) {
+            if (is_group0) {
+                rg._group0_is_alive = true;
+            }
+            utils::get_local_injector().inject("raft_group_registry_fail_to_register_group_shard",
+                    [] { throw std::runtime_error("injected failure to register the shard of a raft group"); });
+            rg._group_shards[gid] = shard;
+        });
+    } catch (...) {
+        ex = std::current_exception();
+    }
+
+    if (ex) {
+        // The caller learns about the server only if we succeed, so nothing else would destroy it.
+        co_await abort_server(gid, "failed to register the group");
+        destroy_server(gid);
         if (is_group0) {
-            rg._group0_is_alive = true;
+            _group0_id.reset();
         }
-        rg._group_shards[gid] = shard;
-    });
+        std::rethrow_exception(ex);
+    }
 }
 
 future<> raft_group_registry::abort_server(raft::group_id gid, sstring reason) {
@@ -466,6 +484,11 @@ future<> raft_group_registry::do_abort_server(raft::group_id gid, raft_server_fo
             }
             rg._group_shards.erase(gid);
         });
+    } catch (...) {
+        rslog.warn("Failed to unregister raft group {}: {:t}", gid, std::current_exception());
+    }
+    // The server is destroyed next, so it must be aborted even if the above failed.
+    try {
         co_await s.server->abort(std::move(reason));
     } catch (...) {
         rslog.warn("Failed to abort raft server of group {}: {:t}", gid, std::current_exception());
