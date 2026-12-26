@@ -266,7 +266,10 @@ void alter_table_statement::alter_column(const query_options&, const schema& sch
         auto* view_def = view->get_column_definition(column_name.name());
         if (view_def) {
             schema_builder builder(view);
-            auto view_type = validate_alter(*view, *view_def, validator);
+            // A virtual column only keeps liveness, so it must not take the base column's new type.
+            auto view_type = validate_alter(*view, *view_def, view_def->is_view_virtual()
+                    ? db::view::virtual_column_type(column_name.name(), type)->as_cql3_type()
+                    : validator);
             builder.alter_column_type(column_name.name(), std::move(view_type));
             view_updates.push_back(view_ptr(builder.build()));
         }

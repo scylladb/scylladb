@@ -514,6 +514,30 @@ def test_alter_incompatible_type(cql, test_keyspace, scylla_only):
             with pytest.raises(ConfigurationException, match='Cannot change c from type int to type blob'):
                 cql.execute(f"alter table {table} alter c type blob")
 
+# Changing the type of a base column which the view doesn't select must keep
+# the view's "virtual column" for it empty. Reproduces SCYLLADB-7573.
+@pytest.mark.parametrize('old_type,new_type,virtual_type,old_value,value', [
+    ('int', 'blob', 'empty', '1', '0x02'),
+    ('int', 'varint', 'empty', '1', '2'),
+    ('frozen<list<int>>', 'blob', 'empty', '[1]', '0x02'),
+    ('list<ascii>', 'list<text>', 'list<empty>', "['a']", "['b']"),
+    ('set<ascii>', 'set<text>', 'set<text>', "{'a'}", "{'b'}"),
+    ('map<int, int>', 'map<int, blob>', 'map<int, empty>', '{1: 1}', '{1: 0x02}'),
+    ('map<ascii, int>', 'map<text, int>', 'map<text, empty>', "{'a': 1}", "{'b': 1}"),
+])
+def test_alter_type_of_unselected_column(cql, test_keyspace, scylla_only, old_type, new_type, virtual_type, old_value, value):
+    with new_test_table(cql, test_keyspace, f'p int, c int, x {old_type}, primary key (p, c)') as table:
+        with new_materialized_view(cql, table, 'p, c', 'c, p', 'p is not null and c is not null') as mv:
+            # A row lives in the view only as long as x does, so it tests the virtual column.
+            cql.execute(f'UPDATE {table} SET x = {old_value} WHERE p=0 AND c=2')
+            cql.execute(f'ALTER TABLE {table} ALTER x TYPE {new_type}')
+            view = mv.split('.')[1]
+            assert list(cql.execute(f"SELECT type FROM system_schema.view_virtual_columns WHERE keyspace_name='{test_keyspace}' AND table_name='{view}' AND column_name='x'")) == [(virtual_type,)]
+            cql.execute(f'UPDATE {table} SET x = {value} WHERE p=1 AND c=2')
+            assert set(cql.execute(f'SELECT p, c FROM {mv}')) == {(0, 2), (1, 2)}
+            cql.execute(f'DELETE x FROM {table} WHERE p=1 AND c=2')
+            assert list(cql.execute(f'SELECT p, c FROM {mv}')) == [(0, 2)]
+
 # Dropping a materialized view which doesn't exist is an error - whether it
 # is the view or its whole keyspace which is missing - unless IF EXISTS is
 # used, and then it silently does nothing.
