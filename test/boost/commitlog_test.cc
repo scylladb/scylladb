@@ -3779,6 +3779,117 @@ SEASTAR_TEST_CASE(test_commitlog_last_written_position_of_a_fragmented_entry) {
     });
 }
 
+static commitlog::config failed_oversized_entry_config() {
+    commitlog::config cfg;
+
+    constexpr uint64_t max_size_mb = 2;
+
+    cfg.commitlog_segment_size_in_mb = max_size_mb;
+    cfg.commitlog_total_space_in_mb = 4 * max_size_mb * this_smp_shard_count();
+    cfg.allow_going_over_size_limit = false;
+    cfg.allow_fragmented_entries = true;
+    cfg.use_o_dsync = false;
+    return cfg;
+}
+
+// Puts one entry in each of three segments, then fails an oversized entry that fills the
+// third and the fourth and times out waiting for a fifth: the disk limit is four.
+static future<std::vector<rp_handle>> fail_oversized_entry(commitlog& log, cf_id_type uuid) {
+    auto add = [&] (size_t size, db::timeout_clock::time_point timeout) {
+        return log.add_mutation(uuid, size, timeout, db::commitlog::force_sync::no, [size](db::commitlog::output& dst) {
+            dst.fill('A', size);
+        });
+    };
+
+    std::vector<rp_handle> handles;
+    std::set<segment_id_type> ids;
+    while (ids.size() < 3) {
+        handles.emplace_back(co_await add(log.max_record_size(), db::timeout_clock::time_point::max()));
+        ids.insert(handles.back().rp().id);
+    }
+
+    // Long enough to get past the wait for the memory units, see
+    // test_commitlog_large_mutation_timeout.
+    auto f = co_await coroutine::as_future(add(log.max_record_size() * 4, db::timeout_clock::now() + 2s));
+    BOOST_REQUIRE_THROW(f.get(), timed_out_error);
+    // It must have reached the fourth segment, and not timed out before it wrote anything.
+    BOOST_REQUIRE_GT(log.get_total_size(), 7 * log.max_record_size());
+    co_return handles;
+}
+
+// SCYLLADB-7591: entries added after a failed oversized entry were written over its parts,
+// and after a crash replay took the rest of those for a damaged segment.
+SEASTAR_TEST_CASE(test_replay_after_failed_oversized_entry) {
+    auto cfg = failed_oversized_entry_config();
+    tmpdir tmp;
+    cfg.commit_log_location = tmp.path().string();
+
+    auto uuid = make_table_id();
+    std::set<replay_position> expected;
+    {
+        auto log = co_await commitlog::create_commitlog(cfg);
+        auto handles = co_await fail_oversized_entry(log, uuid);
+
+        // Make room, but keep the segment the failed entry started in.
+        auto last = std::move(handles.back());
+        BOOST_CHECK_GT(log.last_written_position().id, last.rp().id);
+        handles.clear();
+        co_await log.delete_segments({});
+        co_await log.wait_for_pending_deletes();
+        expected.insert(last.release());
+
+        const sstring data = "hej bubba cow";
+        for (int i = 0; i < 3; ++i) {
+            auto h = co_await log.add_mutation(uuid, data.size(), db::timeout_clock::now() + 60s, db::commitlog::force_sync::yes, [&data](db::commitlog::output& dst) {
+                dst.write(data.data(), data.size());
+            });
+            expected.insert(h.release());
+        }
+
+        // as if we crashed -> segments left on disk
+        co_await log.release();
+        co_await log.shutdown();
+    }
+
+    auto log = co_await commitlog::create_commitlog(cfg);
+    auto files = co_await log.get_segments_to_replay();
+    std::ranges::sort(files, std::less(), [] (const sstring& f) { return commitlog::descriptor(f).id; });
+
+    std::set<replay_position> replayed;
+    commitlog::replay_state state;
+    for (auto& f : files) {
+        try {
+            co_await commitlog::read_log_file(state, f, cfg.fname_prefix, [&](commitlog::buffer_and_replay_position buf_rp) -> future<> {
+                replayed.insert(buf_rp.position);
+                co_return;
+            });
+        } catch (commitlog::segment_truncation&) {
+            // A recycled segment that was not closed ends like this.
+        } catch (commitlog::segment_data_corruption_error& e) {
+            BOOST_ERROR(fmt::format("{}: {}", f, e.what()));
+        }
+    }
+    // The failed entry must not be replayed either.
+    BOOST_CHECK(replayed == expected);
+
+    co_await log.shutdown();
+    co_await log.clear();
+}
+
+// SCYLLADB-7591: what a failed oversized entry wrote stayed in the disk usage for good,
+// so memtables were flushed ever earlier.
+SEASTAR_TEST_CASE(test_disk_usage_after_failed_oversized_entry) {
+    return cl_test(failed_oversized_entry_config(), [](commitlog& log) -> future<> {
+        auto handles = co_await fail_oversized_entry(log, make_table_id());
+        handles.clear();
+        co_await log.delete_segments({});
+        co_await log.force_new_active_segment();
+        co_await log.wait_for_pending_deletes();
+        // Nothing is dirty any more. The failed entry wrote more than a whole segment.
+        BOOST_CHECK_LT(log.get_total_size(), log.max_record_size());
+    });
+}
+
 // Test for #24346. Writing last entry, of last chunk at exactly segment EOF boundary
 SEASTAR_TEST_CASE(test_segment_end_on_entry_end) {
     static auto replay_segment = [] (sstring path) -> future<> {

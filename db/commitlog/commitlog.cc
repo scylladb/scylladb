@@ -1617,15 +1617,6 @@ public:
         return _file_pos;
     }
 
-    void reset_file_position(size_t file_pos) {
-        clogger.trace("{}: set file position to {}", fmt::streamed(*this), file_pos);
-        SCYLLA_ASSERT(_flush_pos >= file_pos);
-        _file_pos = file_pos;
-        _flush_pos = file_pos;
-        _buffer = {};
-        _closed = false;
-    }
-
     // ensures no more of this segment is writeable, by allocating any unused section at the end and marking it discarded
     // a.k.a. zero the tail.
     size_t clear_buffer_slack() {
@@ -2090,9 +2081,16 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
 
     if (failed) {
         clogger.debug("Oversized allocation failed. Rolling back...");
-        // reset file positions.
         for (auto [s, fp] : maybe_clear) {
-            s->reset_file_position(fp);
+            if (s->file_position() == fp) {
+                // Nothing written, so neither were the schema versions which the entry added.
+                s->forget_schema_versions();
+                continue;
+            }
+            // Replay drops an incomplete entry, but writing over its parts would
+            // leave valid old sectors after the new data, which replay reads as damage.
+            co_await s->close();
+            _last_written_position = s->last_written_position();
             if (fp == 0) {
                 s->mark_clean();
                 _segments.erase(std::remove(_segments.begin(), _segments.end(), s), _segments.end());
@@ -2110,10 +2108,8 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
     SCYLLA_ASSERT(nw > 0 || _request_controller.available_units() == (avail + ssize_t(max_request_controller_units())));
 
     if (!failed) {
-        // Only now, not after each part: this write waits for IO between its parts,
-        // and if it fails it is rolled back, after which later entries take the
-        // positions its parts had used. The permit shuts out every other writer, so
-        // the last segment used here still ends with this write.
+        // Once, not after each part: the permit shuts out every other writer, so the
+        // last segment used here still ends with this write.
         _last_written_position = maybe_clear.back().first->last_written_position();
         clogger.trace("Oversized allocation succeeded.");
         co_return;
