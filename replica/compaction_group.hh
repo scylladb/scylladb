@@ -248,6 +248,8 @@ public:
     api::timestamp_type min_memtable_timestamp() const;
     // Returns maximum timestamp from memtable list
     api::timestamp_type max_memtable_timestamp() const;
+    // True if a memtable may hold a tombstone or an expiring cell
+    bool memtables_may_have_deletions() const;
     // Returns minimum timestamp of live data from memtable list
     api::timestamp_type min_memtable_live_timestamp() const;
     // Returns minimum timestamp of live row markers from memtable list
