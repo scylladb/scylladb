@@ -3091,87 +3091,229 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_group_compaction_rewrites_live_records) {
     BOOST_REQUIRE_EQUAL(record_counts.count(api::timestamp_type(2)), 0u); // pk1_v0 - stale
 }
 
+// A store that one group fills up to the compaction reserve. Many segments of the group are three
+// quarters live, so a compaction writes three times as many segments as it reclaims.
+class nearly_full_store {
+    static constexpr size_t segment_size = 128 * 1024;
+    static constexpr size_t segment_count = 512;
+    // A fifth record does not fit, so each write_and_flush_segment() of four records fills a segment.
+    static constexpr size_t records_per_segment = 4;
+
+    tmpdir _dir;
+    shared_logstor_cache _cache;
+public:
+    static constexpr size_t setup_free_segments = compaction_segment_reserve + 4;
+
+    schema_ptr schema = make_kv_schema();
+    logstor ls;
+    std::optional<test_logstor_group> cg;
+    // Disables the compaction of the group until the test resets it.
+    std::optional<compaction_reenabler> setup_guard;
+    // The live version of each key.
+    std::vector<mutation> latest;
+
+    nearly_full_store()
+        : ls(make_test_logstor_config(_dir.path(), logstor_params{
+            .segment_size = segment_size,
+            .disk_size = segment_count * segment_size,
+        }), _cache.shared_tracker)
+    {
+        test_recovery_catalog no_tables;
+        ls.do_recovery(no_tables).get();
+        ls.start().get();
+        cg.emplace(schema, ls);
+        setup_guard = ls.get_compaction_manager().disable_compaction(*cg).get();
+        fill();
+    }
+
+    ~nearly_full_store() {
+        cg.reset();
+        ls.stop().get();
+    }
+
+    size_t free_segments() {
+        return segment_count - ls.get_segment_manager().get_usage().segment_bytes_in_use / segment_size;
+    }
+
+    void require_latest_versions() {
+        for (const auto& m : latest) {
+            auto actual = read_mutation(ls, schema, cg->logstor_index(), m.decorated_key(), schema->full_slice()).get();
+            BOOST_REQUIRE(actual);
+            assert_that(*actual).is_equal_to(m);
+        }
+    }
+
+private:
+    void fill() {
+        const sstring value(29 * 1024, 'x');
+        auto make_record = [&] (size_t key, api::timestamp_type ts) {
+            return make_kv_mutation(schema, fmt::format("pk{}", key), value, ts);
+        };
+
+        // Fill most of the disk, and then overwrite the first key of each segment, four per segment.
+        for (size_t key = 0; free_segments() > segment_count / 6; key += records_per_segment) {
+            std::array<mutation, records_per_segment> ms{make_record(key, 1), make_record(key + 1, 1), make_record(key + 2, 1), make_record(key + 3, 1)};
+            write_and_flush_segment(ls, *cg, ms);
+            for (auto& m : ms) {
+                latest.push_back(std::move(m));
+            }
+        }
+        const size_t first_pass_keys = latest.size();
+        constexpr size_t stride = records_per_segment * records_per_segment;
+        for (size_t key = 0; key + stride <= first_pass_keys && free_segments() > setup_free_segments; key += stride) {
+            std::array<mutation, records_per_segment> ms{make_record(key, 2), make_record(key + 4, 2), make_record(key + 8, 2), make_record(key + 12, 2)};
+            write_and_flush_segment(ls, *cg, ms);
+            for (size_t i = 0; i < records_per_segment; ++i) {
+                latest[key + i * records_per_segment] = std::move(ms[i]);
+            }
+        }
+    }
+};
+
 // Checks that a compaction completes when the writes left free only the compaction reserve of the
 // segment pool, and the compaction needs more output segments than that. A compaction that freed
 // its input segments only when it ended would take the whole reserve and then wait for ever for a
 // segment that only its own end could free.
 SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_needing_more_outputs_than_the_reserve_completes) {
+    nearly_full_store store;
+    auto& cm = store.ls.get_compaction_manager();
+    const auto free_before = store.free_segments();
+    BOOST_REQUIRE_LE(free_before, store.setup_free_segments);
+    const auto group_segments_before = store.cg->logstor_segments().segment_count();
+
+    // The metric counts the input segments of a compaction when it ends. A compaction that cannot
+    // get its output segments never ends, so the test gives up on it, and the teardown aborts it.
+    const auto segments_in_before = read_segment_manager_metric("compaction_segments_in");
+    store.setup_guard.reset();
+    cm.submit(*store.cg);
+    BOOST_REQUIRE(eventually_true([&] { return read_segment_manager_metric("compaction_segments_in") > segments_in_before; }));
+    auto compaction_guard = cm.disable_compaction(*store.cg).get();
+
+    // The compaction needed more output segments than were free when it started.
+    const auto reclaimed = group_segments_before - store.cg->logstor_segments().segment_count();
+    BOOST_REQUIRE_GT(3 * reclaimed, free_before);
+    BOOST_REQUIRE_GT(store.free_segments(), free_before);
+    store.require_latest_versions();
+}
+
+// Checks that a compaction that waits for a segment does not block the operations that disable it.
+// A snapshot holds the segments that the compaction frees, so the compaction runs out of segments.
+// Reproduces SCYLLADB-5946.
+SEASTAR_THREAD_TEST_CASE(test_logstor_stopping_a_compaction_that_waits_for_a_segment) {
+    nearly_full_store store;
+    auto& cm = store.ls.get_compaction_manager();
+    auto& sm = store.ls.get_segment_manager();
+    BOOST_REQUIRE_LE(store.free_segments(), store.setup_free_segments);
+    const auto failures_before = read_segment_manager_metric("compaction_failures");
+    auto deadline = [] { return lowres_clock::now() + std::chrono::seconds(60); };
+
+    auto held = sm.make_snapshot(*store.cg).get();
+    auto start_compaction_that_waits = [&] {
+        store.setup_guard.reset();
+        cm.submit(*store.cg);
+        BOOST_REQUIRE(eventually_true([&] {
+            return store.free_segments() == 0 && read_segment_manager_metric("compaction_buffers_in_use") > 0;
+        }));
+    };
+
+    start_compaction_that_waits();
+    store.setup_guard = with_timeout(deadline(), cm.disable_compaction(*store.cg)).get();
+
+    start_compaction_that_waits();
+    with_timeout(deadline(), sm.make_snapshot(*store.cg)).get();
+
+    start_compaction_that_waits();
+    with_timeout(deadline(), cm.stop_ongoing_compactions(*store.cg)).get();
+
+    // A compaction that was stopped did not fail, and it lost no record.
+    store.setup_guard = with_timeout(deadline(), cm.disable_compaction(*store.cg)).get();
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("compaction_failures"), failures_before);
+    store.require_latest_versions();
+
+    // The group compacts again when segments can become free.
+    const auto segments_in_before = read_segment_manager_metric("compaction_segments_in");
+    held.clear();
+    store.setup_guard.reset();
+    cm.submit(*store.cg);
+    BOOST_REQUIRE(eventually_true([&] { return read_segment_manager_metric("compaction_segments_in") > segments_in_before; }));
+    store.setup_guard = cm.disable_compaction(*store.cg).get();
+    store.require_latest_versions();
+}
+
+// Checks that a split that is stopped while it waits for a segment fails, and that the next one ends.
+// The error is not abort_requested_exception, on which the tablet split monitor does not retry. Refs SCYLLADB-5946.
+SEASTAR_THREAD_TEST_CASE(test_logstor_split_that_is_stopped_fails_and_can_run_again) {
+    nearly_full_store store;
+    auto& cm = store.ls.get_compaction_manager();
+    auto& src = *store.cg;
+    BOOST_REQUIRE_LE(store.free_segments(), store.setup_free_segments);
+
+    test_logstor_group left(store.schema, store.ls, src.logstor_index());
+    test_logstor_group right(store.schema, store.ls, src.logstor_index());
+    // If the test fails while the split runs, this ends the split before the target groups are destroyed.
+    auto abort_split = seastar::defer([&] noexcept { cm.remove(src).get(); });
+
+    auto classify = [] (dht::token t) -> mutation_writer::token_group_id {
+        return t < dht::token(0) ? 0 : 1;
+    };
+    auto submit_split = [&] {
+        return cm.submit_split_compaction(src, classify, [&, classify] (log_segment_id, dht::token first_token, dht::token) -> logstor_group& {
+            return classify(first_token) == 0 ? left : right;
+        });
+    };
+
+    auto held = store.ls.get_segment_manager().make_snapshot(src).get();
+    store.setup_guard.reset();
+    auto split = submit_split();
+    BOOST_REQUIRE(eventually_true([&] { return store.free_segments() == 0; }));
+    store.setup_guard = with_timeout(lowres_clock::now() + std::chrono::seconds(60), cm.disable_compaction(src)).get();
+
+    auto ep = failure_of(std::move(split));
+    BOOST_REQUIRE(!try_catch<abort_requested_exception>(ep));
+    BOOST_REQUIRE_GT(src.logstor_segments().segment_count(), 0u);
+    store.require_latest_versions();
+
+    held.clear();
+    store.setup_guard.reset();
+    with_timeout(lowres_clock::now() + std::chrono::seconds(60), submit_split()).get();
+    BOOST_REQUIRE_EQUAL(src.logstor_segments().segment_count(), 0u);
+    store.require_latest_versions();
+}
+
+// Checks that a split that does not wait for a segment completes when the compaction is disabled.
+SEASTAR_THREAD_TEST_CASE(test_logstor_split_with_free_segments_completes_when_compaction_is_disabled) {
     auto schema = make_kv_schema();
     tmpdir dir;
 
-    constexpr size_t segment_size = 128 * 1024;
-    constexpr size_t segment_count = 512;
-    auto cfg = make_test_logstor_config(dir.path(), logstor_params{
-        .segment_size = segment_size,
-        .disk_size = segment_count * segment_size,
-    });
-
     shared_logstor_cache cache;
-    logstor ls(std::move(cfg), cache.shared_tracker);
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
     test_recovery_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
-    test_logstor_group cg(schema, ls);
-    // No compaction runs before the test submits one.
-    auto setup_guard = std::make_optional(ls.get_compaction_manager().disable_compaction(cg).get());
-    auto& sm = ls.get_segment_manager();
-    auto free_segments = [&] {
-        return segment_count - sm.get_usage().segment_bytes_in_use / segment_size;
+    auto& cm = ls.get_compaction_manager();
+    test_logstor_group src(schema, ls);
+    test_logstor_group left(schema, ls, src.logstor_index());
+    test_logstor_group right(schema, ls, src.logstor_index());
+    auto setup_guard = std::make_optional(cm.disable_compaction(src).get());
+
+    const auto keys = make_token_ordered_keys(schema, 2);
+    const auto boundary = dht::decorate_key(*schema, partition_key::from_single_value(*schema, serialized(keys[0]))).token();
+    auto classify = [boundary] (dht::token t) -> mutation_writer::token_group_id {
+        return t <= boundary ? 0 : 1;
     };
-    // The compaction reserve, and the few segments that a write holds besides it.
-    constexpr size_t setup_free_segments = compaction_segment_reserve + 4;
+    // The split rewrites this segment in its first pass, and moves the new segments in its second pass.
+    const std::array straddling = {make_kv_mutation(schema, keys[0], "v0"), make_kv_mutation(schema, keys[1], "v1")};
+    write_and_flush_segment(ls, src, straddling);
 
-    // Four records fill most of a segment, and a fifth does not fit, so each segment of the group
-    // holds the four records that one write_and_flush_segment() writes.
-    constexpr size_t records_per_segment = 4;
-    const sstring value(29 * 1024, 'x');
-    auto make_record = [&] (size_t key, api::timestamp_type ts) {
-        return make_kv_mutation(schema, fmt::format("pk{}", key), value, ts);
-    };
-
-    // Fill most of the disk, and then overwrite the first key of each segment, four per segment,
-    // until only the compaction reserve and the segments that a write holds are free. The segments
-    // whose first key was overwritten are then three quarters live, so a compaction of them reclaims
-    // a quarter of its inputs, and writes three times as many output segments as it reclaims.
-    std::vector<mutation> latest;
-    for (size_t key = 0; free_segments() > segment_count / 6; key += records_per_segment) {
-        std::array<mutation, records_per_segment> ms{make_record(key, 1), make_record(key + 1, 1), make_record(key + 2, 1), make_record(key + 3, 1)};
-        write_and_flush_segment(ls, cg, ms);
-        for (auto& m : ms) {
-            latest.push_back(std::move(m));
-        }
-    }
-    const size_t first_pass_keys = latest.size();
-    constexpr size_t stride = records_per_segment * records_per_segment;
-    for (size_t key = 0; key + stride <= first_pass_keys && free_segments() > setup_free_segments; key += stride) {
-        std::array<mutation, records_per_segment> ms{make_record(key, 2), make_record(key + 4, 2), make_record(key + 8, 2), make_record(key + 12, 2)};
-        write_and_flush_segment(ls, cg, ms);
-        for (size_t i = 0; i < records_per_segment; ++i) {
-            latest[key + i * records_per_segment] = std::move(ms[i]);
-        }
-    }
-    const auto free_before = free_segments();
-    BOOST_REQUIRE_LE(free_before, setup_free_segments);
-    const auto group_segments_before = cg.logstor_segments().segment_count();
-
-    // A compaction that cannot get its output segments never ends, so the test gives up on it, and
-    // the teardown aborts it.
     setup_guard.reset();
-    ls.get_compaction_manager().submit(cg);
-    auto compaction_guard = with_timeout(lowres_clock::now() + std::chrono::seconds(60),
-            ls.get_compaction_manager().disable_compaction(cg)).get();
-
-    // The compaction needed more output segments than were free when it started.
-    const auto reclaimed = group_segments_before - cg.logstor_segments().segment_count();
-    BOOST_REQUIRE_GT(3 * reclaimed, free_before);
-    BOOST_REQUIRE_GT(free_segments(), free_before);
-    for (const auto& m : latest) {
-        auto actual = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
-        BOOST_REQUIRE(actual);
-        assert_that(*actual).is_equal_to(m);
-    }
+    auto split = cm.submit_split_compaction(src, classify, [&, classify] (log_segment_id, dht::token first_token, dht::token) -> logstor_group& {
+        return classify(first_token) == 0 ? left : right;
+    });
+    setup_guard = cm.disable_compaction(src).get();
+    split.get();
+    BOOST_REQUIRE_EQUAL(src.logstor_segments().segment_count(), 0u);
 }
 
 // Checks that compaction rewrites the records of two schema versions into one segment, whose schema
