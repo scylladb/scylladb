@@ -24,6 +24,9 @@ namespace statements {
 
 
 seastar::future<shared_ptr<functions::function>> create_function_statement::create(query_processor& qp, functions::function* old) const {
+    if (!old) {
+        validate_name("Function");
+    }
     if (old && !dynamic_cast<functions::user_function*>(old)) {
         throw exceptions::invalid_request_exception(format("Cannot replace '{}' which is not a user defined function", *old));
     }
@@ -79,7 +82,6 @@ create_function_statement::audit_info() const {
 }
 
 std::unique_ptr<prepared_statement> create_function_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
-    validate_name("Function");
     std::unordered_set<sstring> arg_names;
     for (const auto& arg_name : _arg_names) {
         if (!arg_names.insert(arg_name->to_string()).second) {

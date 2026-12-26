@@ -161,14 +161,15 @@ def test_index_name_length_500(cql, test_keyspace, cassandra_bug):
             with new_secondary_index(cql, table, "x", name):
                 pass
 
-# Test verifies that column names are not restricted by schema::NAME_LENGTH or filesystem constraints.
-def test_function_name_500(cql, test_keyspace):
-    # ScyllaDB by default supports Lua functions while Cassandra Java only.
-    # In this test we only want to verify function name, hence function body is not important.
-    lang = "lua" if is_scylla(cql) else "java"
-    with new_function(cql, test_keyspace, f"() CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS 'return 0;'",
-                      name=padded_name(500)):
-        pass
+# The names of functions and aggregates. Cassandra doesn't limit their length.
+def test_function_name(cql, scylla_only, test_keyspace):
+    good = [padded_name(192), 'my-func', 'a b', 'a[b]', '\u00e9']
+    bad = [padded_name(193), 'a/b', 'a\nb', 'a\x7f']
+    check_new_names(cql, f"""CREATE FUNCTION {test_keyspace}."@@" (i int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 0;'""",
+        f'DROP FUNCTION {test_keyspace}."@@"', good, bad)
+    with new_function(cql, test_keyspace, "(s int, i int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 0;'") as f:
+        check_new_names(cql, f'CREATE AGGREGATE {test_keyspace}."@@" (int) SFUNC {f} STYPE int',
+            f'DROP AGGREGATE {test_keyspace}."@@"', good, bad)
 
 # Test verifies that column names are not restricted by schema::NAME_LENGTH or filesystem constraints.
 def test_column_name_500(cql, test_keyspace):

@@ -302,6 +302,8 @@ fails if a function with the same signature already exists. If the optional ``IF
 keywords are used, the function will only be created only if another function with the same
 signature does not exist. ``OR REPLACE`` and ``IF NOT EXISTS`` cannot be used together.
 
+The name of a new function or aggregate can be up to 192 bytes long, and can't have a ``/`` or ASCII control characters.
+
 Behavior for null input values must be defined for each function:
 
 * ``RETURNS NULL ON NULL INPUT`` declares that the function will always return null (without being executed) if any of the input arguments is null.

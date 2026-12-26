@@ -13,6 +13,7 @@
 #include "gms/feature_service.hh"
 #include "service/storage_proxy.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/util.hh"
 
 namespace cql3 {
 namespace statements {
@@ -123,14 +124,9 @@ create_function_statement_base::create_function_statement_base(functions::functi
     : function_statement(std::move(name), std::move(raw_arg_types)), _or_replace(or_replace), _if_not_exists(if_not_exists) {}
 
 void create_function_statement_base::validate_name(std::string_view what) const {
-    // A function's auth resource is named "functions/<keyspace>/<name>[<argument types>]",
-    // and parse_resource() splits it on '/', so a '/' in the name would break, e.g.,
-    // LIST PERMISSIONS. Unlike Cassandra, we do allow '[' and ']' in the name:
-    // decode_signature() finds the argument list by the last '[', and argument
-    // types never contain '[' or ']'.
-    if (_name.name.find('/') != sstring::npos) {
-        throw exceptions::invalid_request_exception(fmt::format("{} name '{}' is invalid: it may not contain '/'", what, _name.name));
-    }
+    // Unlike Cassandra, we do allow '[' and ']' in the name: decode_signature() finds the argument
+    // list by the last '[', and argument types never contain '[' or ']'.
+    util::validate_new_resource_name(what, _name.name);
 }
 
 void create_function_statement_base::validate_keyspace_exists(query_processor& qp) const {
