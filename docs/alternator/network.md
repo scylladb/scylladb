@@ -68,6 +68,11 @@ These defaults can be changed with the configuration options
 `alternator_response_compression_threshold_in_bytes` and
 `alternator_response_gzip_compression_level`, respectively.
 
+The threshold doesn't apply to responses over about 100 KB of `GetItem`,
+`BatchGetItem`, `Query`, `Scan` and `GetRecords`. These are sent in pieces while they are
+generated, so their length isn't known in advance, and they are always
+compressed if the client asked for it and compression is enabled.
+
 To use compressed responses, the client library (SDK) used by application
 should be configured to send an `Accept-Encoding: gzip` header and to
 understand the potentially-compressed response. Although DynamoDB does

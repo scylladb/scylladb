@@ -621,9 +621,11 @@ static future<> destroy_gently_nonleaf(rjson::value&& value_in) {
     auto value = std::move(value_in);
 
     if (value.IsObject()) {
-        for (auto it = value.MemberBegin(); it != value.MemberEnd();) {
+        // From the end, because EraseMember() moves all the members after the erased one.
+        while (value.MemberCount()) {
+            auto it = value.MemberEnd() - 1;
             co_await destroy_gently(std::move(it->value));
-            it = value.EraseMember(it);
+            value.EraseMember(it);
         }
     } else if (value.IsArray()) {
         for (auto i = value.Size(); i > 0; --i) {
