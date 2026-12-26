@@ -17,6 +17,7 @@
 #include <seastar/core/file.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/util/later.hh>
 #include "sstables/compress.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/framed_chunk.hh"
@@ -1053,6 +1054,54 @@ SEASTAR_THREAD_TEST_CASE(test_mu_slot_outside_chunk_table_is_rejected) {
         r->advance_lower_and_check_if_present(dht::ring_position_view(dk), utils::make_hashed_key(bytes_view(partitions[1].sst_key(*s)))).get(),
         sstables::malformed_sstable_exception,
         exception_predicate::message_contains("chunk table slot 1, but the page has 1 slots"));
+}
+
+// With a damaged keys position, a read-ahead can still be in progress when the parsing fails.
+// Reproduces SCYLLADB-7642
+SEASTAR_THREAD_TEST_CASE(test_partitions_db_footer_read_ahead_is_waited_for) {
+    class slow_file_impl : public memory_file_impl {
+    public:
+        bool closed = false;
+        using memory_file_impl::memory_file_impl;
+        future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent* intent) override {
+            // The read-ahead must take longer than the read before it.
+            for (uint64_t i = 0; i < 10 + offset / 1024; ++i) {
+                co_await seastar::yield();
+            }
+            co_return co_await memory_file_impl::dma_read_bulk(offset, range_size, intent);
+        }
+        future<> close() override {
+            closed = true;
+            return make_ready_future();
+        }
+    };
+    auto s = make_schema();
+    auto data = make_lw_shared<std::vector<char>>(1024 * 1024);
+    auto tail = data->data() + data->size() - 24;
+    seastar::write_be<uint64_t>(tail, 0); // the position of the keys, which are empty
+    seastar::write_be<uint64_t>(tail + 8, 1); // the partition count
+    seastar::write_be<uint64_t>(tail + 16, 100); // the trie root
+    auto impl = seastar::make_shared<slow_file_impl>(data);
+    seastar::file f(impl);
+    auto read = [&] (uint64_t file_size) {
+        return read_bti_partitions_db_footer(*s, sstable_version_types::ms, f, file_size).get();
+    };
+
+    BOOST_REQUIRE_EXCEPTION(read(data->size()), sstables::malformed_sstable_exception,
+        exception_predicate::message_contains("the keys at 0 end at 4"));
+
+    // Right before the tail, where the writer puts the keys.
+    seastar::write_be<uint64_t>(tail, data->size() - 28);
+    auto footer = read(data->size());
+    BOOST_REQUIRE_EQUAL(footer.partition_count, 1);
+    BOOST_REQUIRE_EQUAL(footer.trie_root_position, 100);
+
+    // The keys start where the length can't fit in the rest of the file.
+    seastar::write_be<uint64_t>(tail, data->size() - 1);
+    BOOST_REQUIRE_THROW(read(data->size()), sstables::malformed_sstable_exception);
+
+    // The file belongs to the caller.
+    BOOST_REQUIRE(!impl->closed);
 }
 
 // An index writer whose file isn't finished, e.g. because the write failed,
