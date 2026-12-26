@@ -1460,7 +1460,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             }
             sstring ks_name;
             std::unordered_map<sstring, sstring> saved_ks_props;
-            if (_topo_sm._topology.new_keyspace_rf_change_ks_name) {
+            // The static columns outlive the legacy request which set them, so their presence alone
+            // doesn't mean that they belong to this request.
+            if (_topo_sm._topology.global_request) {
                 ks_name = *_topo_sm._topology.new_keyspace_rf_change_ks_name;
                 saved_ks_props = *_topo_sm._topology.new_keyspace_rf_change_data;
             } else {
