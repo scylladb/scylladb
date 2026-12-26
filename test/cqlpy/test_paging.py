@@ -107,3 +107,25 @@ def test_paged_scan_with_deleted_static_rows(cql, test_keyspace, tombstone_limit
             cql.execute(f"DELETE s FROM {table} WHERE p = {p}")
         with config_value_context(cql, "query_tombstone_page_limit", str(tombstone_limit)):
             assert sorted(cql.execute(f"SELECT p, c FROM {table}")) == [(p, 1) for p in range(60)]
+
+# A client can ask for a larger page than the previous one. With filtering or a per partition
+# limit, it got a page of the old size, which ended the query. Reproduces SCYLLADB-7789.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+@pytest.mark.parametrize("partition", ["", "p = 1"], ids=["scan", "single_partition"])
+@pytest.mark.parametrize("filtering", [False, True])
+@pytest.mark.parametrize("per_partition_limit", [None, 25])
+def test_increase_page_size_between_pages(cql, test_keyspace, partition, filtering, per_partition_limit):
+    with new_test_table(cql, test_keyspace, "p int, c int, v int, PRIMARY KEY (p, c)") as table:
+        insert = cql.prepare(f"INSERT INTO {table} (p, c, v) VALUES (?, ?, 1)")
+        for p in range(3):
+            for c in range(30):
+                cql.execute(insert, (p, c))
+        where = " AND ".join(filter(None, [partition, "v = 1" if filtering else ""]))
+        query = f"SELECT p, c FROM {table}" + (f" WHERE {where}" if where else "") \
+            + (f" PER PARTITION LIMIT {per_partition_limit}" if per_partition_limit else "") + (" ALLOW FILTERING" if filtering else "")
+        result = cql.execute(SimpleStatement(query, fetch_size=2))
+        rows = list(result.current_rows)
+        while result.has_more_pages:
+            result = cql.execute(SimpleStatement(query, fetch_size=20), paging_state=result.paging_state)
+            rows += result.current_rows
+        assert sorted(rows) == [(p, c) for p in ([1] if partition else range(3)) for c in range(per_partition_limit or 30)]

@@ -404,12 +404,12 @@ public:
         , _slice(slice)
         , _row_limit(limit)
         , _partition_limit(partition_limit)
-        , _partition_row_limit(_slice.options.contains(query::partition_slice::option::distinct) ? 1 : slice.partition_row_limit())
         , _tombstone_gc_state(gc_state)
         , _last_pos(position_in_partition::for_partition_end())
         , _validator("mutation_compactor for read", _schema, validation_level)
     {
         static_assert(!sstable_compaction(), "This constructor cannot be used for sstable compaction.");
+        set_partition_row_limit(slice);
     }
 
     compact_mutation_state(const schema& s, gc_clock::time_point compaction_time,
@@ -671,6 +671,11 @@ public:
             return {};
         }
         return full_position(_dk->key(), _last_pos);
+    }
+
+    /// Use the per partition limit of the given slice from the next page on.
+    void set_partition_row_limit(const query::partition_slice& slice) {
+        _partition_row_limit = slice.options.contains(query::partition_slice::option::distinct) ? 1 : slice.partition_row_limit();
     }
 
     /// Reset limits and query-time to the new page's ones and re-emit the
