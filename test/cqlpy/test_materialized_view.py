@@ -2169,3 +2169,45 @@ def test_view_partition_delete_reads_full_range(cql, test_keyspace, scylla_only)
             fast_path_after = ScyllaMetrics.query(cql).get('scylla_database_clustering_filter_fast_path_count')
             assert list(cql.execute(f"SELECT p, c FROM {table} WHERE v = 7")) == []
             assert fast_path_after - fast_path_before == 1
+
+# With vnodes, the view builder handles view creations and updates in the
+# background, one at a time, and looks the view up again by its name when it
+# gets to it. By then the view may have been dropped and its name taken by a
+# regular table, and Scylla used to crash. Check that the view builder skips
+# such a view, and continues to build other views.
+# Reproduces SCYLLADB-7374.
+@pytest.mark.parametrize("operation", ["create_view", "create_index", "alter_view"])
+def test_view_name_reused_for_table_before_view_builder_handles_it(cql, test_keyspace_vnodes, scylla_only, operation):
+    ks = test_keyspace_vnodes
+    name = unique_name()
+    pause = 'view_builder_pause_before_mark_success'
+    with new_test_table(cql, ks, 'p int primary key, v int') as table:
+        create_view = f"CREATE MATERIALIZED VIEW {ks}.{name} AS SELECT * FROM {table} WHERE v IS NOT NULL AND p IS NOT NULL PRIMARY KEY (v, p)"
+        if operation == "alter_view":
+            cql.execute(create_view)
+            wait_for_view_built(cql, f'{ks}.{name}')
+        try:
+            with scylla_inject_error(cql, pause):
+                # Building this view keeps the view builder busy, on both shards
+                with new_materialized_view(cql, table, '*', 'v, p', 'v is not null and p is not null') as mv:
+                    wait_for_injection_enter(cql, pause, count=2)
+                    if operation == "create_index":
+                        cql.execute(f"CREATE INDEX {name} ON {table}(v)")
+                        cql.execute(f"DROP INDEX {ks}.{name}")
+                        reused = f'{ks}.{name}_index'
+                    else:
+                        cql.execute(f"ALTER MATERIALIZED VIEW {ks}.{name} WITH comment = 'x'" if operation == "alter_view" else create_view)
+                        cql.execute(f"DROP MATERIALIZED VIEW {ks}.{name}")
+                        reused = f'{ks}.{name}'
+                    cql.execute(f"CREATE TABLE {reused} (p int primary key)")
+                    try:
+                        message_injection(cql, pause)
+                        # The node must stay up and the builder keep working: the busy
+                        # view finishes, and a fresh view afterwards also builds.
+                        wait_for_view_built(cql, mv)
+                        with new_materialized_view(cql, table, '*', 'v, p', 'v is not null and p is not null') as mv2:
+                            wait_for_view_built(cql, mv2)
+                    finally:
+                        cql.execute(f"DROP TABLE {reused}")
+        finally:
+            cql.execute(f"DROP MATERIALIZED VIEW IF EXISTS {ks}.{name}")

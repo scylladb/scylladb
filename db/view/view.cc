@@ -2755,6 +2755,10 @@ future<> view_builder::dispatch_create_view(sstring ks_name, sstring view_name) 
     }
 
     auto units = co_await get_or_adopt_view_builder_lock(std::nullopt);
+    // Without the seed, no shard may start building a newer view with this name.
+    if (!try_resolve_view(ks_name, view_name)) {
+        co_return;
+    }
     co_await handle_seed_view_build_progress(ks_name, view_name);
 
     co_await coroutine::all(
@@ -2765,6 +2769,14 @@ future<> view_builder::dispatch_create_view(sstring ks_name, sstring view_name) 
                 return vb.handle_create_view_local(ks_name, view_name, std::nullopt); }); });
 }
 
+view_ptr view_builder::try_resolve_view(const sstring& ks_name, const sstring& view_name) const {
+    if (!_db.has_schema(ks_name, view_name)) {
+        return view_ptr(nullptr);
+    }
+    auto s = _db.find_schema(ks_name, view_name);
+    return s->is_view() ? view_ptr(std::move(s)) : view_ptr(nullptr);
+}
+
 future<> view_builder::handle_seed_view_build_progress(const sstring& ks_name, const sstring& view_name) {
     auto view = view_ptr(_db.find_schema(ks_name, view_name));
     auto& step = get_or_create_build_step(view->view_info()->base_id());
@@ -2773,7 +2785,10 @@ future<> view_builder::handle_seed_view_build_progress(const sstring& ks_name, c
 
 future<> view_builder::handle_create_view_local(const sstring& ks_name, const sstring& view_name, view_builder_units_opt units) {
     [[maybe_unused]] auto sem_units = co_await get_or_adopt_view_builder_lock(std::move(units));
-    auto view = view_ptr(_db.find_schema(ks_name, view_name));
+    auto view = try_resolve_view(ks_name, view_name);
+    if (!view) {
+        co_return;
+    }
     auto& step = get_or_create_build_step(view->view_info()->base_id());
     try {
         co_await coroutine::all(
@@ -2820,7 +2835,10 @@ future<> view_builder::dispatch_update_view(sstring ks_name, sstring view_name) 
 
     [[maybe_unused]] auto sem_units = co_await get_or_adopt_view_builder_lock(std::nullopt);
 
-    auto view = view_ptr(_db.find_schema(ks_name, view_name));
+    auto view = try_resolve_view(ks_name, view_name);
+    if (!view) {
+        co_return;
+    }
     auto step_it = _base_to_build_step.find(view->view_info()->base_id());
     if (step_it == _base_to_build_step.end()) {
         co_return; // In case all the views for this CF have finished building already.
