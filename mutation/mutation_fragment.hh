@@ -281,6 +281,7 @@ private:
     mutation_fragment() = default;
     explicit operator bool() const noexcept { return bool(_data); }
     void destroy_data() noexcept;
+    // Only for constructors: destroys the payload on failure, as the destructor won't run.
     void reset_memory(const schema& s, std::optional<reader_resources> res = {});
     friend class optimized_optional<mutation_fragment>;
 
@@ -364,19 +365,19 @@ public:
 
     void mutate_as_static_row(const schema& s, std::invocable<static_row&> auto&& fn) {
         fn(_data->_static_row);
-        reset_memory(s);
+        _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
     }
     void mutate_as_clustering_row(const schema& s, std::invocable<clustering_row&> auto&& fn) {
         fn(_data->_clustering_row);
-        reset_memory(s);
+        _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
     }
     void mutate_as_range_tombstone(const schema& s, std::invocable<range_tombstone&> auto&& fn) {
         fn(_data->_range_tombstone);
-        reset_memory(s);
+        _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
     }
     void mutate_as_partition_start(const schema& s, std::invocable<partition_start&> auto&& fn) {
         fn(_data->_partition_start);
-        reset_memory(s);
+        _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
     }
 
     static_row&& as_static_row() && { return std::move(_data->_static_row); }

@@ -200,7 +200,7 @@ void mutation_fragment::apply(const schema& s, mutation_fragment&& mf)
     default: abort();
     }
     mf._data.reset();
-    reset_memory(s);
+    _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
 }
 
 position_in_partition_view mutation_fragment::position() const
@@ -285,7 +285,7 @@ void mutation_fragment_v2::apply(const schema& s, mutation_fragment_v2&& mf)
     default: abort();
     }
     mf._data.reset();
-    reset_memory(s);
+    _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
 }
 
 position_in_partition_view mutation_fragment_v2::position() const
