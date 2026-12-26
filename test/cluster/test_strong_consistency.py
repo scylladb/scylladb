@@ -1150,6 +1150,51 @@ async def test_forwarded_write_keeps_its_deadline(manager: ScyllaClusterManager,
 
 
 @pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+async def test_forwarded_read_failure_waits_for_the_forwarders_deadline(manager: ScyllaClusterManager, scale_timeout):
+    """
+    When the target of a forwarded read asks to hold its error back until the read's deadline, the
+    forwarding node waits for its own deadline, and not for the time the target sent: that is by the
+    target's monotonic clock, which can be days away from the forwarding node's (SCYLLADB-7587).
+    Only reads of regular tables ask for that, so the table is recreated as one while the read is on its way.
+    The nodes share a clock here, so the target sends a time other than the deadline: the time of the failure.
+    """
+    forward_injection = "wait_before_handling_forwarded_request"
+    failure_injection = "alternator_query_result_timeout"
+    timeout = scale_timeout(8)
+    target, forwarder = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE,
+                                                  property_file=[{'dc': 'dc1', 'rack': 'rack1'}, {'dc': 'dc2', 'rack': 'rack1'}])
+    (cql, hosts) = await manager.get_ready_cql([target, forwarder])
+    target_host, forwarder_host = hosts
+
+    ks_opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1} AND tablets = {'initial': 1}"
+    ks = await create_new_test_keyspace(cql, f"{ks_opts} AND consistency = 'global'", host=target_host)
+    table = f"{ks}.test"
+    await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)", host=target_host)
+    await read_barrier(manager.api, forwarder.ip_addr)
+
+    await manager.api.enable_injection(target.ip_addr, failure_injection, one_shot=False,
+                                       parameters={'table_name': 'test', 'error': 'read_failure_with_timeout'})
+    await manager.api.enable_injection(target.ip_addr, forward_injection, one_shot=True)
+    select = SimpleStatement(f"SELECT v FROM {table} WHERE pk = 1 USING TIMEOUT {timeout}s",
+                             consistency_level=ConsistencyLevel.ONE, retry_policy=FallthroughRetryPolicy())
+    start = time.monotonic()
+    read = asyncio.ensure_future(cql.run_async(select, host=forwarder_host, timeout=2 * timeout))
+    await manager.api.wait_for_injection_enter(target.ip_addr, forward_injection)
+
+    logger.info("Recreate the table as a regular one while the target holds the read")
+    await cql.run_async(f"DROP KEYSPACE {ks}", host=target_host)
+    await cql.run_async(f"CREATE KEYSPACE {ks} {ks_opts}", host=target_host)
+    await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)", host=target_host)
+    await manager.api.message_injection(target.ip_addr, forward_injection)
+
+    with pytest.raises(ReadTimeout) as e:
+        await read
+    elapsed = time.monotonic() - start
+    assert "while forwarding" not in str(e.value), "the read timed out before the target failed it"
+    assert elapsed >= timeout - 0.1, f"the error came after {elapsed:.1f}s, before the read's deadline of {timeout}s"
+
+
+@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
 @pytest.mark.parametrize("kind", ['insert', 'select'])
 async def test_forwarded_request_arriving_after_its_deadline(manager: ScyllaClusterManager, kind: str):
     """
