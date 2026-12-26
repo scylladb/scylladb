@@ -3565,3 +3565,51 @@ def test_index_restricted_twice(cql, test_keyspace, scylla_only):
         for c0, c1 in [('a', 'b'), ('a', 'b'), ('q', 'b'), ('a', 'e')]:
             cql.execute(f"INSERT INTO {table} (key, c0, c1) VALUES (uuid(), '{c0}', '{c1}')")
         assert list(cql.execute(f"SELECT count(*) FROM {table} WHERE c0 = 'a' AND c0 = 'b'")) == [(0,)]
+
+# PRUNE must keep the valid entries of an index on a static column, whatever
+# clustering rows the base partition has. Reproduces SCYLLADB-7594.
+@pytest.mark.parametrize('type,value', [('int', '1'), ('set<int>', '{1}')])
+def test_prune_static_column_index(cql, test_keyspace, scylla_only, type, value):
+    with new_test_table(cql, test_keyspace, f'pk int, ck text, s {type} STATIC, v int, PRIMARY KEY (pk, ck)') as table:
+        cql.execute(f'CREATE INDEX ON {table}(s)')
+        for pk in (1, 2, 3):
+            cql.execute(f'INSERT INTO {table} (pk, s) VALUES ({pk}, {value})')
+        for pk, ck in [(2, 'a'), (2, 'b'), (3, '')]:
+            cql.execute(f"INSERT INTO {table} (pk, ck, v) VALUES ({pk}, '{ck}', 5)")
+        view = f'{table}_s_idx_index'
+        assert sorted(r.pk for r in cql.execute(f'SELECT pk FROM {view}')) == [1, 2, 3]
+        cql.execute(f'PRUNE MATERIALIZED VIEW {view}')
+        assert sorted(r.pk for r in cql.execute(f'SELECT pk FROM {view}')) == [1, 2, 3]
+
+# PRUNE must delete exactly the index entries that became stale by losing view
+# updates. Reproduces SCYLLADB-7594 for static columns; regular ones are a control.
+@pytest.mark.parametrize('kind', ['STATIC', ''], ids=['static', 'regular'])
+def test_prune_index_with_stale_entries(cql, test_keyspace, scylla_only, kind):
+    schema = f'pk int, ck int, s int {kind}, m set<int> {kind}, v int, PRIMARY KEY (pk, ck)'
+    with new_test_table(cql, test_keyspace, schema) as table:
+        cql.execute(f'CREATE INDEX ON {table}(s)')
+        cql.execute(f'CREATE INDEX ON {table}(m)')
+        # A late index build would add entries for the updates below.
+        ks, cf = table.split('.')
+        wait_for_index(cql, ks, f'{cf}_s_idx')
+        wait_for_index(cql, ks, f'{cf}_m_idx')
+        for pk in (1, 2, 3, 4, 5):
+            cql.execute(f'INSERT INTO {table} (pk, ck, s, m, v) VALUES ({pk}, 0, 1, {{7}}, 5)')
+        where_ck = '' if kind else 'AND ck = 0'
+        with rest_api.scylla_inject_error(cql, 'view_update_generation_failure'):
+            cql.execute(f'UPDATE {table} SET s = 2 WHERE pk = 2 {where_ck}')
+            cql.execute(f'UPDATE {table} SET s = null WHERE pk = 3 {where_ck}')
+            if kind:
+                # Not a partition delete, which can hit SCYLLADB-4072.
+                cql.execute(f'DELETE s, m FROM {table} WHERE pk = 4')
+                # The live row of partition 5 doesn't make its entries valid.
+                cql.execute(f'DELETE s, m FROM {table} WHERE pk = 5')
+            else:
+                cql.execute(f'DELETE FROM {table} WHERE pk = 5 AND ck = 0')
+            cql.execute(f'DELETE FROM {table} WHERE pk = 4 AND ck = 0')
+        # Only s changed in partitions 2 and 3, so their entries for m are valid.
+        for col, expected in [('s', [1]), ('m', [1, 2, 3])]:
+            view = f'{table}_{col}_idx_index'
+            assert sorted(r.pk for r in cql.execute(f'SELECT pk FROM {view}')) == [1, 2, 3, 4, 5]
+            cql.execute(f'PRUNE MATERIALIZED VIEW {view}')
+            assert sorted(r.pk for r in cql.execute(f'SELECT pk FROM {view}')) == expected

@@ -3505,17 +3505,33 @@ future<> delete_ghost_rows_visitor::do_accept_new_row(partition_key pk, clusteri
     }
     partition_key base_pk = partition_key::from_exploded(base_exploded_pk);
     clustering_key base_ck = clustering_key::from_exploded(base_exploded_ck);
+    // The view of an index on a static column has no base clustering key: its rows match whole base partitions.
+    const bool is_static_index =
+            _base_schema->clustering_key_size() > 0 && !_view->get_column_definition(_base_schema->clustering_key_columns().front().name());
 
     dht::partition_range_vector partition_ranges({dht::partition_range::make_singular(dht::decorate_key(*_base_schema, base_pk))});
     auto selection = cql3::selection::selection::for_columns(_base_schema,
         view_key_cols_not_in_base_key.empty() ? std::vector<const column_definition*>({&_base_schema->partition_key_columns().front()}) : view_key_cols_not_in_base_key.keys());
 
     std::vector<query::clustering_range> bounds{query::clustering_range::make_singular(base_ck)};
-    utils::small_vector<column_id, 8> view_key_col_ids;
+    query::column_id_vector static_col_ids;
+    query::column_id_vector regular_col_ids;
     for (const column_definition* col_def : view_key_cols_not_in_base_key.keys()) {
-        view_key_col_ids.push_back(col_def->id);
+        (col_def->is_static() ? static_col_ids : regular_col_ids).push_back(col_def->id);
     }
-    query::partition_slice partition_slice(std::move(bounds), {}, std::move(view_key_col_ids), selection->get_query_options());
+    auto options = selection->get_query_options();
+    if (is_static_index) {
+        // The empty base_ck reads no other rows. Empty bounds can't be used: storage_proxy returns nothing for them.
+        options.set(query::partition_slice::option::always_return_static_content);
+        for (const column_definition& view_cdef : _view->primary_key_columns()) {
+            auto* collection = view_cdef.is_computed() ? dynamic_cast<const collection_column_computation*>(&view_cdef.get_computation()) : nullptr;
+            if (collection && static_col_ids.empty()) {
+                // Unless the collection is selected, the digest doesn't tell whether a replica has it.
+                static_col_ids.push_back(_base_schema->get_column_definition(collection->collection_name())->id);
+            }
+        }
+    }
+    query::partition_slice partition_slice(std::move(bounds), std::move(static_col_ids), std::move(regular_col_ids), options);
     auto command = ::make_lw_shared<query::read_command>(_base_schema->id(), _base_schema->version(), partition_slice,
             _proxy.get_max_result_size(partition_slice), query::tombstone_limit(_proxy.get_tombstone_limit()));
     auto timeout = db::timeout_clock::now() + _timeout_duration;
