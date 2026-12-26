@@ -347,6 +347,11 @@ sync_point::shard_rps manager::calculate_current_sync_point(std::span<const loca
 }
 
 future<> manager::wait_for_sync_point(abort_source& as, const sync_point::shard_rps& rps) {
+    // Also covers a manager that wasn't started, which has no gossiper to translate addresses with.
+    if (_ep_managers.empty()) {
+        co_return;
+    }
+
     abort_source local_as;
 
     auto sub = as.subscribe([&local_as] () noexcept {
@@ -398,6 +403,11 @@ future<> manager::wait_for_sync_point(abort_source& as, const sync_point::shard_
 }
 
 void manager::discard_segments_up_to(const sync_point::shard_rps& rps) {
+    // See wait_for_sync_point().
+    if (_ep_managers.empty()) {
+        return;
+    }
+
     const auto host_id_rps = to_host_id_rps(_gossiper_anchor, rps);
     for (const auto& [ep, rp] : host_id_rps) {
         auto it = _ep_managers.find(ep);
