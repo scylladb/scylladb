@@ -851,6 +851,47 @@ async def test_canceling_hint_draining(manager: ScyllaClusterManager):
     await s1_log.wait_for(f"Removed hint directory for {host_id2}")
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_shutdown_cancels_queued_hint_draining(manager: ScyllaClusterManager):
+    """
+    Only one endpoint is drained at a time. A shutdown must also handle an endpoint
+    whose draining waits for another one. Reproduces SCYLLADB-7398.
+    """
+    # With one shard, the hints of s2 and s3 have the same manager, which drains one of them at a time.
+    s1, s2, s3, *_ = await manager.servers_add(5, cmdline=["--smp=1"], property_file=[
+        {"dc": "dc1", "rack": "rack1"},
+        {"dc": "dc1", "rack": "rack2"},
+        {"dc": "dc1", "rack": "rack2"},
+        {"dc": "dc1", "rack": "rack2"},
+        {"dc": "dc1", "rack": "rack1"},
+    ])
+    # All writes go through s1, so all hints are stored there.
+    cql = await manager.get_cql_exclusive(s1)
+
+    await cql.run_async("CREATE KEYSPACE ks WITH REPLICATION = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1', 'rack2']}")
+    # With enough tablets, both s2 and s3 have some of the replicas of rack2.
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int) WITH tablets = {'min_tablet_count': 16}")
+
+    for s in (s2, s3):
+        await manager.server_stop_gracefully(s.server_id)
+        await manager.others_not_see_server(s.ip_addr)
+    await gather_safely(*[cql.run_async(SimpleStatement(f"INSERT INTO ks.t (pk, v) VALUES ({i}, {i + 1})", consistency_level=ConsistencyLevel.ANY))
+                          for i in range(200)])
+    await wait_until_hint_writing_settled(manager, [s1])
+    assert await get_hint_metrics(manager.metrics, s1.ip_addr, "written") > 0
+
+    log = await manager.server_open_log(s1.server_id)
+    mark = await log.mark()
+    await manager.api.enable_injection(s1.ip_addr, "hinted_handoff_pause_hint_replay", one_shot=False)
+    await manager.remove_node(s1.server_id, s2.server_id, [s3.ip_addr])
+    await manager.remove_node(s1.server_id, s3.server_id)
+    async def drain_is_queued():
+        return await get_hint_metrics(manager.metrics, s1.ip_addr, "pending_drains") > 0 or None
+    await wait_for(drain_is_queued, time.time() + 60)
+
+    await manager.server_stop_gracefully(s1.server_id)
+    assert await log.grep("Shard hint manager has stopped", from_mark=mark)
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_hint_to_pending(manager: ScyllaClusterManager):
     """
     This test reproduces the scenario where sending a hint to a pending replica is needed
