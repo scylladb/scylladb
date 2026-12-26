@@ -5233,8 +5233,10 @@ future<std::vector<std::unique_ptr<sstable_stream_source>>> create_stream_source
                 }
 
                 auto r = file_random_access_reader(_file, size, default_sstable_buffer_size);
-                co_await parse(*_sst->get_schema(), _sst->get_version(), r, tmp);
-                co_await r.close();
+                // Also after an error, or a read-ahead can still be in progress when r is destroyed.
+                co_await parse(*_sst->get_schema(), _sst->get_version(), r, tmp).finally([&r] {
+                    return r.close();
+                });
 
                 tmp.remove_extension_attributes();
 
