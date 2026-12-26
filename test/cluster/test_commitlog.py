@@ -11,7 +11,7 @@ import time
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.random_tables import RandomTables
 from test.pylib.util import wait_for_cql_and_get_hosts
-from test.cluster.util import reconnect_driver
+from test.cluster.util import new_test_keyspace, reconnect_driver
 from test.pylib.random_tables import Column, TextType
 
 logger = logging.getLogger(__name__)
@@ -88,3 +88,36 @@ async def test_reboot(request, manager: ScyllaClusterManager):
     logging.info(f"table content before crash [{table_content_before_crash}], "
                  f"after crash [{table_content_after_crash}]")
     assert table_content_before_crash == table_content_after_crash
+
+
+async def test_unsafe_ignore_truncation_record_value(manager: ScyllaClusterManager):
+    """
+    Check that commitlog replay honors the value of unsafe_ignore_truncation_record.
+
+    With an explicit false, rows truncated before a crash must stay deleted.
+    With true, the same rows must come back: this shows that they really are in
+    the replayed commitlog, so the check for false is not trivially satisfied.
+
+    Reproduces SCYLLADB-7590.
+    """
+    server = await manager.server_add(config={'commitlog_sync': 'batch'})
+    cql, _ = await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        truncated = set(range(10))
+        kept = set(range(10, 20))
+
+        for ignore, expected in [(False, kept), (True, truncated | kept)]:
+            await asyncio.gather(*(cql.run_async(f"INSERT INTO {ks}.t (pk) VALUES ({pk})") for pk in truncated))
+            await cql.run_async(f"TRUNCATE {ks}.t")
+            await asyncio.gather(*(cql.run_async(f"INSERT INTO {ks}.t (pk) VALUES ({pk})") for pk in kept))
+
+            await manager.server_stop(server.server_id, convict=False)
+            await manager.server_update_config(server.server_id, 'unsafe_ignore_truncation_record', ignore)
+            await manager.server_start(server.server_id)
+            cql = await reconnect_driver(manager)
+            await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
+
+            rows = {row.pk for row in await cql.run_async(f"SELECT pk FROM {ks}.t")}
+            assert rows == expected, f"wrong rows after replay with unsafe_ignore_truncation_record={ignore}"
