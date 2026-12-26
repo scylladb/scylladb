@@ -933,6 +933,25 @@ def test_ttl_expiration_after_many_items(dynamodb, metrics, waits_for_expiration
         # Check that the expired item was deleted.
         assert 'Item' not in table.get_item(Key=key, ConsistentRead=True)
 
+# An expiration time too large for a 64-bit integer is in the far future, so the
+# item must not expire, even if the low 64 bits of the number are a recent time.
+# Reproduces SCYLLADB-7571.
+def test_ttl_expiration_huge_number(dynamodb, waits_for_expiration):
+    max_duration = 1200 if is_aws(dynamodb) else 120
+    sleep = 30 if is_aws(dynamodb) else 0.1
+    with new_ttl_table(dynamodb) as table:
+        p = random_string()
+        past = int(time.time()) - 60
+        table.put_item(Item={'p': p, 'c': 1, 'expiration': 2**64 + past})
+        # Scylla deletes the expired items of a partition in order, so when
+        # c=2 is gone, the expiration service has already considered c=1.
+        table.put_item(Item={'p': p, 'c': 2, 'expiration': past})
+        deadline = time.time() + max_duration
+        while 'Item' in table.get_item(Key={'p': p, 'c': 2}, ConsistentRead=True):
+            assert time.time() < deadline, 'the expired item was not deleted'
+            time.sleep(sleep)
+        assert 'Item' in table.get_item(Key={'p': p, 'c': 1}, ConsistentRead=True)
+
 # Alternator uses a tag "system:ttl_attribute" to store the TTL attribute
 # chosen by UpdateTimeToLive. However, this tag is not supposed to be
 # readable or writable by the user directly - it should be read or written
