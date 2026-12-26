@@ -25,6 +25,7 @@
 #include <seastar/core/metrics.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/shard_id.hh>
+#include <seastar/core/shared_future.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
 #include "service_level_controller.hh"
@@ -32,6 +33,7 @@
 #include "service/storage_service.hh"
 #include "service/topology_state_machine.hh"
 #include <seastar/core/reactor.hh>
+#include "utils/exponential_backoff_retry.hh"
 #include "utils/managed_string.hh"
 #include "utils/labels.hh"
 #include "service/raft/raft_group0_client.hh"
@@ -57,6 +59,7 @@ service_level_controller::auth_integration::auth_integration(service_level_contr
 {}
 
 future<> service_level_controller::auth_integration::stop() {
+    _abort_source.request_abort();
     co_await _stop_gate.close();
 }
 
@@ -352,16 +355,36 @@ future<> service_level_controller::update_service_levels_cache(qos::query_contex
     });
 }
 
-future<> service_level_controller::auth_integration::reload_cache(qos::query_context ctx) {
+future<> service_level_controller::auth_integration::reload_cache(
+        qos::query_context ctx, std::optional<auth::role_to_directly_granted_map> retried_grants) {
     SCYLLA_ASSERT(this_shard_id() == global_controller);
     const auto _ = _stop_gate.hold();
 
     auto units = co_await get_units(_sl_controller._global_controller_db->notifications_serializer, 1);
 
+    if (retried_grants && _retried_grants_outdated) {
+        // Another reload got newer grants in the meantime.
+        co_return;
+    }
     auto& qs = qos_query_state(ctx);
     auto& role_manager = _auth_service.underlying_role_manager();
     const auto all_roles = co_await role_manager.query_all(qs);
-    const auto hierarchy = co_await role_manager.query_all_directly_granted(qs);
+    try {
+        _role_grants = retried_grants ? std::move(*retried_grants) : co_await role_manager.query_all_directly_granted(qs);
+        _role_grants_stale = false;
+        _retried_grants_outdated = true;
+    } catch (...) {
+        // The grants may come from an external server (LDAP). Its failure must not fail
+        // the group0 command being applied, which would stop group0 on this node.
+        sl_logger.warn("Failed to get the role grants, using the last known ones to compute effective service levels: {:t}", std::current_exception());
+        _role_grants_stale = true;
+        // Grants which a retry fetched before this failure may miss the change that caused this reload.
+        _retried_grants_outdated = true;
+        if (!_role_grants_retry_pending && !_abort_source.abort_requested()) {
+            // Handles its own exceptions, and stop() waits for it.
+            (void)retry_role_grants();
+        }
+    }
     // includes only roles with attached service level
     const auto attributes = co_await role_manager.query_attribute_for_all("service_level", qs);
 
@@ -414,7 +437,7 @@ future<> service_level_controller::auth_integration::reload_cache(qos::query_con
             }
         }
 
-        auto [it, it_end] = hierarchy.equal_range(role);
+        auto [it, it_end] = _role_grants.equal_range(role);
         while (it != it_end) {
             auto& subrole = it->second;
             std::optional<service_level_options> sub_sl_options = compute_effective_sl(subrole);
@@ -454,6 +477,29 @@ future<> service_level_controller::auth_integration::reload_cache(qos::query_con
         }
         co_await sl_controller.notify_effective_service_levels_cache_reloaded();
     });
+}
+
+future<> service_level_controller::auth_integration::retry_role_grants() {
+    const auto _ = _stop_gate.hold();
+    _role_grants_retry_pending = true;
+    exponential_backoff_retry backoff(1s, 60s);
+    while (_role_grants_stale && !_abort_source.abort_requested()) {
+        try {
+            co_await backoff.retry(_abort_source);
+            _retried_grants_outdated = false;
+            // reload_cache() blocks group0 commands, so fetch the grants before calling it.
+            // stop() doesn't wait for this query, the role manager does.
+            shared_future<auth::role_to_directly_granted_map> grants(
+                    _auth_service.underlying_role_manager().query_all_directly_granted(qos_query_state(query_context::unspecified)));
+            co_await reload_cache(query_context::unspecified, co_await grants.get_future(_abort_source));
+        } catch (...) {
+            _role_grants_stale = true;
+            if (!_abort_source.abort_requested()) {
+                sl_logger.warn("Failed to refresh the role grants, will retry: {:t}", std::current_exception());
+            }
+        }
+    }
+    _role_grants_retry_pending = false;
 }
 
 future<> service_level_controller::update_cache(update_both_cache_levels update_both_cache_levels, qos::query_context ctx) {
