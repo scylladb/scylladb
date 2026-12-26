@@ -9,6 +9,7 @@
 
 #include <fmt/format.h>
 #include <functional>
+#include <seastar/core/fsnotify.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/util/file.hh>
@@ -903,6 +904,59 @@ SEASTAR_THREAD_TEST_CASE(test_system_datadir_layout) {
 
         BOOST_REQUIRE(!file_exists(tbl_dirname.native()).get());
     }, cfg).get();
+}
+
+// Reproducer for SCYLLADB-7619: a crash during the startup cleanup must not
+// leave components without a temporary TOC.
+SEASTAR_TEST_CASE(test_temporary_toc_is_removed_last) {
+    return sstables::test_env::do_with_sharded_async([] (auto& env) {
+        auto dir = env.local().tempdir().path() / fmt::to_string(table_id::create_random_id());
+        recursive_touch_directory(dir.native()).get();
+
+        auto new_sstable = [&] {
+            return env.local().make_sstable(test_table_schema(), dir.native());
+        };
+        // Several sstables, so that an unordered removal can't pass by chance.
+        std::vector<shared_sstable> ssts;
+        std::vector<sstring> temp_tocs;
+        for (int i = 0; i < 8; i++) {
+            ssts.emplace_back(make_sstable_for_this_shard(new_sstable));
+            auto temp_toc = test(ssts.back()).filename(sstables::component_type::TemporaryTOC);
+            rename_file(test(ssts.back()).filename(sstables::component_type::TOC).native(), temp_toc.native()).get();
+            temp_tocs.emplace_back(temp_toc.filename().native());
+        }
+
+        size_t file_count = 0;
+        lister::scan_dir(dir, lister::dir_entry_types::of<directory_entry_type::regular>(),
+                [&file_count] (fs::path, directory_entry) {
+            ++file_count;
+            return make_ready_future<>();
+        }).get();
+
+        seastar::experimental::fsnotifier notifier;
+        auto watch = notifier.create_watch(dir.native(), seastar::experimental::fsnotifier::flags::delete_child).get();
+
+        with_sstable_directory(dir, sstables::sstable_state::normal, env, [&] (sharded<sstables::sstable_directory>& sstdir) {
+            distributed_loader_for_tests::process_sstable_dir(sstdir, { .throw_on_missing_toc = true }).get();
+        });
+
+        std::vector<sstring> removed;
+        while (removed.size() < file_count) {
+            auto events = notifier.wait().get();
+            for (auto& event : events) {
+                removed.push_back(event.name);
+            }
+        }
+        for (const auto& temp_toc : temp_tocs) {
+            // The names of all components of an sstable share the prefix up to the last '-'.
+            auto prefix = temp_toc.substr(0, temp_toc.find_last_of('-') + 1);
+            auto marker = std::ranges::find(removed, temp_toc);
+            BOOST_REQUIRE(marker != removed.end());
+            BOOST_REQUIRE(std::none_of(marker + 1, removed.end(), [&prefix] (const sstring& name) {
+                return name.starts_with(prefix);
+            }));
+        }
+    });
 }
 
 SEASTAR_TEST_CASE(test_pending_log_garbage_collection) {
