@@ -244,8 +244,14 @@ private:
 
     future<>
     stream_fully_contained_sstables(const dht::partition_range& pr, std::vector<sstables::shared_sstable> sstables, shared_ptr<stream_progress> progress) {
-        if (_stream_scope != stream_scope::node) {
+        // Attaching an sstable directly generates no view updates, streaming it does.
+        if (_stream_scope != stream_scope::node || !_table.views().empty()) {
             co_return co_await stream_sstables(pr, std::move(sstables), std::move(progress), defer_unlinking::no);
+        }
+        // The attach below would succeed, but reads of a logstor table ignore sstables.
+        if (_table.uses_logstor()) {
+            throw std::runtime_error(fmt::format("Cannot load sstables into the logstor table {}.{}, because logstor tables do not support sstables",
+                    _table.schema()->ks_name(), _table.schema()->cf_name()));
         }
         llog.debug("Directly downloading {} fully contained SSTables to local node from object storage.", sstables.size());
         auto downloaded_ssts = co_await download_sstables(_table, sstables, {}, llog);
@@ -264,6 +270,15 @@ private:
             // vectors out, so they are empty by now. Each input sstable is downloaded
             // to exactly one shard, so the input size is the number attached.
             progress->advance(sstables.size());
+        }
+        // A view created during the copy got no updates from it: keep the source, so loading it again can fix the view.
+        if (_unlink_sstables && _table.views().empty()) {
+            co_await max_concurrent_for_each(sstables, 16, [](sstables::shared_sstable& sst) {
+                return sst->unlink();
+            });
+        } else if (_unlink_sstables) {
+            llog.warn("A view of {}.{} was created while sstables were loaded, and may lack their rows. Load the sstables again to add them.",
+                    _table.schema()->ks_name(), _table.schema()->cf_name());
         }
     }
 

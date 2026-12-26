@@ -12,6 +12,7 @@
 import os
 import re
 import shutil
+import time
 from contextlib import nullcontext
 
 import pytest
@@ -20,8 +21,9 @@ import requests
 from test.pylib.skip_types import skip_env
 
 from . import nodetool
+from .rest_api import scylla_inject_error
 from .test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
-from .util import new_test_table, unique_name
+from .util import new_materialized_view, new_test_table, unique_name
 
 # Test that loading sstables from the upload directory fails, with an error
 # message which explains why, when the directory isn't writable, when the
@@ -128,3 +130,85 @@ def test_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, te
 @pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
 def test_refresh_snapshot_into_ics_table_without_truncate(cql, test_keyspace, scylla_data_dir, temp_workdir, scylla_only):
     check_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, temp_workdir, 'IncrementalCompactionStrategy', truncate=False)
+
+# Write a row to the given table, move its sstable to the table's upload
+# directory, and return that directory.
+def move_row_to_upload(cql, scylla_data_dir, table, columns='key', values='1'):
+    upload_dir = copy_row_to_upload(cql, scylla_data_dir, table, table, columns, values)
+    cql.execute(f'TRUNCATE {table}')
+    return upload_dir
+
+# Like move_row_to_upload(), but copy the sstable to the upload directory of
+# the given target table, and leave the source table as it is.
+def copy_row_to_upload(cql, scylla_data_dir, table, target, columns='key', values='1'):
+    cql.execute(f'INSERT INTO {table} ({columns}) VALUES ({values})')
+    nodetool.flush(cql, table)
+    directory = table_dir(cql, scylla_data_dir, table)
+    upload_dir = os.path.join(table_dir(cql, scylla_data_dir, target), 'upload')
+    for f in os.listdir(directory):
+        if os.path.isfile(os.path.join(directory, f)):
+            shutil.copy(os.path.join(directory, f), upload_dir)
+    return upload_dir
+
+def load_and_stream(cql, table, scope):
+    ks, cf = table.split('.')
+    return requests.post(f'{nodetool.rest_api_url(cql)}/storage_service/sstables/{ks}',
+                         params={'cf': cf, 'load_and_stream': 'true', 'scope': scope})
+
+# Test that load-and-stream removes the loaded sstables from the upload
+# directory, so the next refresh doesn't load them again.
+# Reproduces SCYLLADB-7620 (tablets with scope=node)
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+@pytest.mark.parametrize('scope', ['all', 'node'])
+def test_load_and_stream_removes_uploaded_sstables(cql, test_keyspace, scylla_data_dir, scylla_only, scope):
+    with new_test_table(cql, test_keyspace, 'key int PRIMARY KEY') as table:
+        upload_dir = move_row_to_upload(cql, scylla_data_dir, table)
+        response = load_and_stream(cql, table, scope)
+        assert response.ok, response.text
+        assert list(cql.execute(f'SELECT * FROM {table}')) == [(1,)]
+        assert os.listdir(upload_dir) == []
+
+# Test that a failed node-scoped load-and-stream keeps the uploaded sstables.
+@pytest.mark.parametrize('test_keyspace', ['tablets'], indirect=True)
+def test_failed_load_and_stream_keeps_uploaded_sstables(cql, test_keyspace, scylla_data_dir, scylla_only):
+    with new_test_table(cql, test_keyspace, 'key int PRIMARY KEY') as table:
+        upload_dir = move_row_to_upload(cql, scylla_data_dir, table)
+        uploaded = sorted(os.listdir(upload_dir))
+        with scylla_inject_error(cql, 'fail_download_sstable'):
+            response = load_and_stream(cql, table, 'node')
+        assert not response.ok
+        assert 'Failing sstable download' in response.json()['message']
+        assert uploaded and sorted(os.listdir(upload_dir)) == uploaded
+
+# Test that load-and-stream into a logstor table, which can't use sstables,
+# fails and keeps the uploaded sstables.
+@pytest.mark.parametrize('test_keyspace', ['tablets'], indirect=True)
+@pytest.mark.parametrize('scope', ['all', 'node'])
+def test_load_and_stream_into_logstor_table_keeps_uploaded_sstables(cql, test_keyspace, scylla_data_dir, scylla_only, scope):
+    schema = 'key int PRIMARY KEY, v int'
+    with new_test_table(cql, test_keyspace, schema) as source, \
+         new_test_table(cql, test_keyspace, schema, "WITH storage_engine = 'logstor'") as table:
+        upload_dir = copy_row_to_upload(cql, scylla_data_dir, source, table)
+        uploaded = sorted(os.listdir(upload_dir))
+        response = load_and_stream(cql, table, scope)
+        assert not response.ok
+        assert 'logstor tables do not support sstables' in response.json()['message']
+        assert uploaded and sorted(os.listdir(upload_dir)) == uploaded
+
+# Test that load-and-stream into a table with a view, which generates view
+# updates from the loaded sstables, removes them from the upload directory.
+# Refs SCYLLADB-7732.
+@pytest.mark.parametrize('test_keyspace', ['tablets'], indirect=True)
+@pytest.mark.parametrize('scope', ['all', 'node'])
+def test_load_and_stream_with_view_removes_uploaded_sstables(cql, test_keyspace, scylla_data_dir, scylla_only, scope):
+    with new_test_table(cql, test_keyspace, 'key int PRIMARY KEY, v int') as table, \
+         new_materialized_view(cql, table, '*', 'v, key', 'v IS NOT NULL AND key IS NOT NULL') as mv:
+        upload_dir = move_row_to_upload(cql, scylla_data_dir, table, 'key, v', '1, 2')
+        response = load_and_stream(cql, table, scope)
+        assert response.ok, response.text
+        assert list(cql.execute(f'SELECT key, v FROM {table}')) == [(1, 2)]
+        deadline = time.time() + 60
+        while list(cql.execute(f'SELECT key, v FROM {mv}')) != [(1, 2)]:
+            assert time.time() < deadline
+            time.sleep(0.1)
+        assert os.listdir(upload_dir) == []
