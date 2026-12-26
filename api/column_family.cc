@@ -23,6 +23,8 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/metadata_collector.hh"
 #include "utils/assert.hh"
+#include "utils/chunked_vector.hh"
+#include "utils/error_injection.hh"
 #include "utils/estimated_histogram.hh"
 #include <algorithm>
 #include <sstream>
@@ -82,6 +84,24 @@ public:
         _db._enable_autocompaction_toggle = true;
     }
 };
+
+future<> for_each_table_without_lock(replica::database& db, std::function<future<>(replica::table&)> f) {
+    // Only the ids: a pointer would keep a dropped table alive, with its index metrics and its token metadata version.
+    utils::chunked_vector<table_id> ids;
+    db.get_tables_metadata().for_each_table([&ids] (table_id id, const lw_shared_ptr<replica::table>&) {
+        ids.push_back(id);
+    });
+    for (const auto id : ids) {
+        co_await utils::get_local_injector().inject("for_each_table_without_lock_wait", utils::wait_for_message(std::chrono::seconds(30)));
+        const auto table = db.get_tables_metadata().get_table_if_exists(id);
+        if (!table || table->async_gate().is_closed()) {
+            continue;
+        }
+        // Keeps the stop of a table that is dropped now waiting until `f` ends.
+        auto holder = table->async_gate().hold();
+        co_await f(*table);
+    }
+}
 
 namespace {
 
@@ -1467,8 +1487,7 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
     cm::get_pending_tasks_by_table.set(r, [&db] (std::unique_ptr<http::request> req) {
         return db.map_reduce0([](replica::database& db) {
             return do_with(std::unordered_map<std::pair<sstring, sstring>, uint64_t, utils::tuple_hash>(), [&db](std::unordered_map<std::pair<sstring, sstring>, uint64_t, utils::tuple_hash>& tasks) {
-                return db.get_tables_metadata().for_each_table_gently([&tasks] (table_id, lw_shared_ptr<replica::table> table) -> future<> {
-                    replica::table& cf = *table.get();
+                return for_each_table_without_lock(db, [&tasks] (replica::table& cf) -> future<> {
                     tasks[std::make_pair(cf.schema()->ks_name(), cf.schema()->cf_name())] = co_await cf.estimate_pending_compactions();
                 }).then([&tasks] {
                     return std::move(tasks);
