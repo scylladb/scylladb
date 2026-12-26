@@ -142,6 +142,24 @@ SEASTAR_TEST_CASE(test_reading_from_single_partition) {
     });
 }
 
+// The row limit has 64 bits, but the compactor cut it to 32, so this limit became 1.
+SEASTAR_THREAD_TEST_CASE(test_row_limit_above_32_bits) {
+    auto s = make_schema();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    utils::chunked_vector<mutation> mutations;
+    for (const char* pk : {"key1", "key2"}) {
+        auto& m = mutations.emplace_back(s, partition_key::from_single_value(*s, bytes(pk)));
+        for (const char* ck : {"A", "B", "C"}) {
+            m.set_clustered_cell(clustering_key::from_single_value(*s, bytes(ck)), "v1", data_value(bytes("v")), 1);
+        }
+    }
+    std::ranges::sort(mutations, mutation_decorated_key_less_comparator());
+    auto slice = make_full_slice(*s);
+    auto result = mutation_query(s, semaphore.make_permit(), make_source(std::move(mutations)), query::full_partition_range, slice,
+            (uint64_t(1) << 32) + 1, query::max_partitions, gc_clock::now());
+    assert_that(to_result_set(result, s, slice)).has_size(6);
+}
+
 SEASTAR_TEST_CASE(test_cells_are_expired_according_to_query_timestamp) {
     return seastar::async([] {
         auto s = make_schema();
