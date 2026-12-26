@@ -194,7 +194,6 @@ future<shared_ptr<cql_transport::messages::result_message>> execute_with_conditi
     auto cas_timeout = now + cfg.cas_timeout;     // Ballot contention timeout.
     auto read_timeout = now + cfg.read_timeout;   // Query timeout.
 
-    computed_function_values cached_fn_calls;
     const std::optional<size_t> routing_statement_index = batch.routing_statement_index(options);
     std::optional<dht::token> routing_token;
 
@@ -216,7 +215,6 @@ future<shared_ptr<cql_transport::messages::result_message>> execute_with_conditi
         } else if (spec.keys.size() != 1 || spec.keys.front().equal(request->key().front(), dht::ring_position_comparator(*schema)) == false) {
             throw exceptions::invalid_request_exception("BATCH with conditions cannot span multiple partitions");
         }
-        cached_fn_calls.merge(std::move(const_cast<cql3::query_options&>(statement_options).take_cached_pk_function_calls()));
         if (i == routing_statement_index) {
             routing_token = routing_token_for(spec);
         }
@@ -229,7 +227,7 @@ future<shared_ptr<cql_transport::messages::result_message>> execute_with_conditi
 
     auto cas_shard = service::cas_shard(*statements[0].statement->s, request->key()[0].start()->value().as_decorated_key().token());
     if (!cas_shard.this_shard()) {
-        co_return qp.bounce_to_shard(cas_shard.shard(), std::move(cached_fn_calls));
+        co_return qp.bounce_to_shard(cas_shard.shard(), std::move(const_cast<cql3::query_options&>(options).take_cached_pk_function_calls()));
     }
 
     service::storage_proxy::cas_result cas_result = co_await qp.proxy().cas(schema, std::move(cas_shard), *request, request->read_command(qp), request->key(),
