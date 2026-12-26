@@ -5618,11 +5618,7 @@ static future<bti_partitions_db_footer> read_paged_bti_partitions_db_footer(cons
 
 // This implementation would belong better in sstables/trie/bti_partition_index_writer.cc,
 // but we put it here to have access to the `parse(...)` helpers.
-future<bti_partitions_db_footer> read_bti_partitions_db_footer(const schema& s, sstable_version_types v, const seastar::file& f, uint64_t file_size) {
-    if (bti_index_has_page_footers(v)) {
-        co_return co_await read_paged_bti_partitions_db_footer(f, file_size);
-    }
-    file_random_access_reader reader(f, file_size, default_sstable_buffer_size);
+static future<bti_partitions_db_footer> parse_bti_partitions_db_footer(const schema& s, sstable_version_types v, random_access_reader& reader, uint64_t file_size) {
     if (file_size < 24) {
         throw_malformed_sstable_exception(fmt::format("Partitions.db file is too small: file_size={}", file_size));
     }
@@ -5644,12 +5640,27 @@ future<bti_partitions_db_footer> read_bti_partitions_db_footer(const schema& s, 
     disk_string<uint16_t> last_key;
     co_await parse(s, v, reader, first_key);
     co_await parse(s, v, reader, last_key);
+    // The writer puts the tail right after the keys. Wrong keys would make reads skip this sstable.
+    if (reader.offset() != file_size - 24) {
+        throw_malformed_sstable_exception(fmt::format("Partitions.db malformed: the keys at {} end at {}, file_size={}", keys_position, reader.offset(), file_size));
+    }
     co_return trie::bti_partitions_db_footer{
         .first_key = sstables::key::from_bytes(std::move(first_key.value)),
         .last_key = sstables::key::from_bytes(std::move(last_key.value)),
         .partition_count = partition_count,
         .trie_root_position = trie_root,
     };
+}
+
+future<bti_partitions_db_footer> read_bti_partitions_db_footer(const schema& s, sstable_version_types v, const seastar::file& f, uint64_t file_size) {
+    if (bti_index_has_page_footers(v)) {
+        co_return co_await read_paged_bti_partitions_db_footer(f, file_size);
+    }
+    file_random_access_reader reader(f, file_size, default_sstable_buffer_size);
+    // A read-ahead can still be in progress. Close only the stream, because the caller owns the file.
+    co_return co_await parse_bti_partitions_db_footer(s, v, reader, file_size).finally([&reader] {
+        return reader.random_access_reader::close();
+    });
 }
 
 } // namespace trie
