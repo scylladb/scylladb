@@ -8,6 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 #include <seastar/core/smp.hh>
+#include <seastar/net/unix_address.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 
@@ -44,6 +45,21 @@ SEASTAR_TEST_CASE(test_client_state_for_another_shard_is_a_snapshot) {
         });
 
         BOOST_REQUIRE_EQUAL(cs.get_raw_keyspace(), "ks_after");
+    });
+}
+
+SEASTAR_TEST_CASE(test_client_state_remote_address_for_logging) {
+    co_await do_with_cql_env([] (cql_test_env& env) -> future<> {
+        auto format_remote = [&env] (const socket_address& addr, bool maintenance_socket) {
+            service::client_state cs(service::client_state::external_tag{}, env.local_auth_service(), nullptr,
+                    infinite_timeout_config, addr, maintenance_socket);
+            return fmt::format("{}", cs.get_remote_address());
+        };
+        BOOST_REQUIRE_EQUAL(format_remote(socket_address(ipv4_addr("127.0.0.1", 9042)), false), "127.0.0.1:9042");
+        BOOST_REQUIRE_EQUAL(format_remote(socket_address(ipv6_addr("::1", 9042)), false), "[::1]:9042");
+        // An unbound AF_UNIX peer must not be shown as a TCP address.
+        BOOST_REQUIRE_EQUAL(format_remote(socket_address(unix_domain_addr("")), true), "{unnamed}");
+        return make_ready_future<>();
     });
 }
 
