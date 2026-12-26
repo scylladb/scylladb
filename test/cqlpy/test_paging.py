@@ -76,3 +76,19 @@ def test_page_size_0(cql, test_keyspace, scylla_only):
         # it's better to stick to the traditional page_size = 0.
         r = cql.execute(SimpleStatement(f'SELECT * FROM {table} WHERE p={p}', fetch_size=-1))
         assert len(r.current_rows) == nrows
+
+# The static row of a partition whose live rows were all on the previous page must not
+# count as a result: the page was one row short, which ended the scan. Reproduces SCYLLADB-7787.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+@pytest.mark.parametrize("live_rows", [0, 1, 3])
+def test_paged_scan_with_static_column_and_deleted_rows(cql, test_keyspace, live_rows):
+    with new_test_table(cql, test_keyspace, "p int, c int, s int static, PRIMARY KEY (p, c)") as table:
+        for p in range(10):
+            cql.execute(f"INSERT INTO {table} (p, s) VALUES ({p}, {p})")
+            for c in range(live_rows):
+                cql.execute(f"INSERT INTO {table} (p, c) VALUES ({p}, {c})")
+            cql.execute(f"DELETE FROM {table} WHERE p = {p} AND c = {live_rows}")
+        expected = [(p, c, p) for p in range(10) for c in (range(live_rows) if live_rows else [None])]
+        for page_size in range(1, 8):
+            rows = cql.execute(SimpleStatement(f"SELECT p, c, s FROM {table}", fetch_size=page_size))
+            assert sorted(rows) == expected, f"page size {page_size}"

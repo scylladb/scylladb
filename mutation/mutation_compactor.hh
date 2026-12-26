@@ -712,9 +712,15 @@ public:
         if (next_fragment_region != partition_region::partition_start) {
             _validator.reset(mutation_fragment_v2::kind::partition_start, position_in_partition_view::for_partition_start(), {});
         }
-        if (next_fragment_region == partition_region::clustered && _last_static_row) {
-            // Stopping here would cause an infinite loop so ignore return value.
-            consume(*std::exchange(_last_static_row, {}), consumer, nc);
+        if (next_fragment_region == partition_region::clustered) {
+            // This page's slice starts after the last row. If it has no more rows,
+            // its result has no static content, so don't count a row for it.
+            _return_static_content_on_partition_with_no_rows =
+                    _slice.options.contains(query::partition_slice::option::always_return_static_content);
+            if (_last_static_row) {
+                // Stopping here would cause an infinite loop so ignore return value.
+                consume(*std::exchange(_last_static_row, {}), consumer, nc);
+            }
         }
         if (_effective_tombstone) {
             auto rtc = range_tombstone_change(position_in_partition::after_key(_schema, _last_pos), _effective_tombstone);
