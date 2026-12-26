@@ -258,57 +258,70 @@ future<db::commitlog> hint_endpoint_manager::add_store() noexcept {
             cfg.base_segment_id = _last_written_rp.base_id();
 
             return commitlog::create_commitlog(std::move(cfg)).then([this] (this auto, commitlog l) -> future<commitlog> {
-                // add_store() is triggered every time hint files are forcefully flushed to I/O (every hints_flush_period).
-                // When this happens we want to refill _sender's segments only if it has finished with the segments he had before.
-                if (_sender.have_segments()) {
-                    co_return l;
-                }
-
-                std::vector<sstring> segs_vec = co_await l.get_segments_to_replay();
-
-                if (segs_vec.empty()) {
-                    // If the segs_vec is empty, this means that there are no more
-                    // hints to be replayed. We can safely skip to the position of the
-                    // last written hint.
-                    //
-                    // This is necessary: remember that we artificially set
-                    // the last replayed position based on the creation time
-                    // of the endpoint manager. If we replay all segments from
-                    // previous runtimes but won't write any new hints during
-                    // this runtime, then without the logic below the hint replay
-                    // tracker won't reach the hint written tracker.
-                    auto rp = _last_written_rp;
-                    rp.pos++;
-                    _sender.rewind_sent_replay_position_to(rp);
-                    co_return l;
-                }
-
-                std::vector<std::pair<db::segment_id_type, sstring>> local_segs_vec;
-                local_segs_vec.reserve(segs_vec.size());
-
-                // Divide segments into those that were created on this shard
-                // and those which were moved to it during rebalancing.
-                for (auto& seg : segs_vec) {
-                    db::commitlog::descriptor desc(seg, manager::FILENAME_PREFIX);
-                    unsigned shard_id = db::replay_position(desc).shard_id();
-                    if (shard_id == this_shard_id()) {
-                        local_segs_vec.emplace_back(desc.id, std::move(seg));
-                    } else {
-                        _sender.add_foreign_segment(std::move(seg));
+                std::exception_ptr ex;
+                try {
+                    // add_store() is triggered every time hint files are forcefully flushed to I/O (every hints_flush_period).
+                    // When this happens we want to refill _sender's segments only if it has finished with the segments he had before.
+                    if (_sender.have_segments()) {
+                        co_return l;
                     }
+
+                    std::vector<sstring> segs_vec = co_await l.get_segments_to_replay();
+                    utils::get_local_injector().inject("fail_to_list_hint_segments", [] { throw std::runtime_error("failed to list hint segments"); });
+
+                    if (segs_vec.empty()) {
+                        // If the segs_vec is empty, this means that there are no more
+                        // hints to be replayed. We can safely skip to the position of the
+                        // last written hint.
+                        //
+                        // This is necessary: remember that we artificially set
+                        // the last replayed position based on the creation time
+                        // of the endpoint manager. If we replay all segments from
+                        // previous runtimes but won't write any new hints during
+                        // this runtime, then without the logic below the hint replay
+                        // tracker won't reach the hint written tracker.
+                        auto rp = _last_written_rp;
+                        rp.pos++;
+                        _sender.rewind_sent_replay_position_to(rp);
+                        co_return l;
+                    }
+
+                    std::vector<std::pair<db::segment_id_type, sstring>> local_segs_vec;
+                    local_segs_vec.reserve(segs_vec.size());
+
+                    // Divide segments into those that were created on this shard
+                    // and those which were moved to it during rebalancing.
+                    for (auto& seg : segs_vec) {
+                        db::commitlog::descriptor desc(seg, manager::FILENAME_PREFIX);
+                        unsigned shard_id = db::replay_position(desc).shard_id();
+                        if (shard_id == this_shard_id()) {
+                            local_segs_vec.emplace_back(desc.id, std::move(seg));
+                        } else {
+                            _sender.add_foreign_segment(std::move(seg));
+                        }
+                    }
+
+                    // Sort local segments by their segment ids, which should
+                    // correspond to the chronological order.
+                    std::sort(local_segs_vec.begin(), local_segs_vec.end());
+
+                    for (auto& [segment_id, seg] : local_segs_vec) {
+                        _sender.add_segment(std::move(seg));
+                    }
+
+                    manager_logger.debug("hint_endpoint_manager[{}]:add_store: Finished", end_point_key());
+
+                    co_return l;
+                } catch (...) {
+                    ex = std::current_exception();
                 }
-
-                // Sort local segments by their segment ids, which should
-                // correspond to the chronological order.
-                std::sort(local_segs_vec.begin(), local_segs_vec.end());
-
-                for (auto& [segment_id, seg] : local_segs_vec) {
-                    _sender.add_segment(std::move(seg));
-                }
-
-                manager_logger.debug("hint_endpoint_manager[{}]:add_store: Finished", end_point_key());
-
-                co_return l;
+                // The commitlog already allocates a segment in the background, so shut it down before destroying it.
+                co_await l.shutdown().finally([&l] {
+                    return l.release();
+                }).handle_exception([this] (auto e) {
+                    manager_logger.error("hint_endpoint_manager[{}]:add_store: Failed to close the store: {}", end_point_key(), e);
+                });
+                co_return coroutine::exception(std::move(ex));
             });
         });
     });
