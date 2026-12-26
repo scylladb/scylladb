@@ -101,7 +101,9 @@ public:
      * Returns a future containing the result of post()
      *
      * Any exception from Func is forwarded to end result, but
-     * in case of exception post is _not_ run.
+     * in case of exception post is _not_ run. If exceptions are chained,
+     * it is not run either if an operation with a lower key failed while
+     * this one waited for it.
      */
     template<typename Func, typename Post>
     auto run_with_ordered_post_op(T rp, Func&& func, Post&& post) {
@@ -125,9 +127,14 @@ public:
 
             using post_result = decltype(call_helper(std::forward<Post>(post), std::move(f)));
 
-            auto run_post = [this, post = std::forward<Post>(post), f = std::move(f), i]() mutable {
+            // Must run also if the previous operation failed, or the entry stays in _map and its waiters wait forever.
+            auto run_post = [this, post = std::forward<Post>(post), f = std::move(f), i](future<> prev) mutable {
                 SCYLLA_ASSERT(i == _map.begin());
-                return call_helper(std::forward<Post>(post), std::move(f)).then_wrapped([this, i](post_result f) {
+                if (prev.failed()) {
+                    f.ignore_ready_future();
+                }
+                auto res = prev.failed() ? futurize<post_result>::make_exception_future(prev.get_exception()) : call_helper(std::forward<Post>(post), std::move(f));
+                return res.then_wrapped([this, i](post_result f) {
                     if (--i->second.count == 0) {
                         auto pr = std::move(i->second.pr);
                         SCYLLA_ASSERT(i == _map.begin());
@@ -143,12 +150,12 @@ public:
             };
 
             if (i == _map.begin()) {
-                return run_post();
+                return run_post(make_ready_future<>());
             }
 
             --i;
 
-            return i->second.pr.get_shared_future().then(std::move(run_post));
+            return i->second.pr.get_shared_future().then_wrapped(std::move(run_post));
         }).finally([this] {
             // note: would have liked to use "with_gate", but compiler fails to
             // infer return type then, since we use "auto" because of future
