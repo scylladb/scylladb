@@ -31,6 +31,7 @@
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
 #include "cql3/statements/ks_prop_defs.hh"
+#include "db/cluster_config_manager.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/system_keyspace.hh"
@@ -202,6 +203,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     topology_coordinator_cmd_rpc_tracker& _topology_cmd_rpc_tracker;
 
     hints_batchlog_flusher _hints_batchlog_flusher;
+    // Wakes the load balancer when the cluster config changes, which can change its plan,
+    // e.g. through tablet_capacity_fraction_target.
+    utils::observer<> _cluster_config_refresh_observer;
 
     const locator::token_metadata& get_token_metadata() const noexcept {
         return *_shared_tm.get();
@@ -1504,6 +1508,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                                 locator::replication_strategy_params params{ks_md->strategy_options(), tablet_count, ks.metadata()->consistency_option()};
                                 auto new_strategy = locator::abstract_replication_strategy::create_replication_strategy("NetworkTopologyStrategy", params, tmptr->get_topology());
 
+                                auto capacity_fraction_targets = _tablet_allocator.get_tablet_capacity_fraction_targets(*tmptr);
                                 for (const auto& table_or_mv : tables_with_mvs) {
                                     if (!tmptr->tablets().is_base_table(table_or_mv->id())) {
                                         // Apply the transition only on base tables.
@@ -1512,7 +1517,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                                         continue;
                                     }
                                     auto old_tablets = co_await tmptr->tablets().get_tablet_map(table_or_mv->id()).clone_gently();
-                                    new_tablet_map = co_await new_strategy->maybe_as_tablet_aware()->reallocate_tablets(table_or_mv, tmptr, co_await old_tablets.clone_gently());
+                                    new_tablet_map = co_await new_strategy->maybe_as_tablet_aware()->reallocate_tablets(table_or_mv, tmptr, co_await old_tablets.clone_gently(),
+                                            capacity_fraction_targets);
 
                                     replica::tablet_mutation_builder tablet_mutation_builder(guard.write_timestamp(), table_or_mv->id());
                                     co_await new_tablet_map.for_each_tablet([&](locator::tablet_id tablet_id, const locator::tablet_info& tablet_info) -> future<> {
@@ -6310,6 +6316,7 @@ public:
         , _voter_handler(group0, topo_sm._topology, gossiper, feature_service)
         , _topology_cmd_rpc_tracker(topology_cmd_rpc_tracker)
         , _hints_batchlog_flusher(_gossiper, _messaging, _shared_tm, db.get_config().repair_hints_batchlog_flush_cache_time_in_ms, cluster_config, _as)
+        , _cluster_config_refresh_observer(cluster_config.observe_refreshes([this] { _topo_sm.event.broadcast(); }))
         , _async_gate("topology_coordinator")
     {
         _lifecycle_notifier.register_subscriber(this);
@@ -6427,6 +6434,7 @@ future<bool> topology_coordinator::maybe_retry_failed_rf_change_tablet_rebuilds(
     }
 
     group0_update_collector updates;
+    auto capacity_fraction_targets = _tablet_allocator.get_tablet_capacity_fraction_targets(*tmptr);
     for (auto& ks_name : _db.get_tablets_keyspaces()) {
         auto& ks = _db.find_keyspace(ks_name);
         auto& strategy = ks.get_replication_strategy();
@@ -6439,7 +6447,8 @@ future<bool> topology_coordinator::maybe_retry_failed_rf_change_tablet_rebuilds(
             }
 
             auto& tablet_map = tmptr->tablets().get_tablet_map(table_or_mv->id());
-            auto new_tablet_map = co_await strategy.maybe_as_tablet_aware()->reallocate_tablets(table_or_mv, tmptr, co_await tablet_map.clone_gently());
+            auto new_tablet_map = co_await strategy.maybe_as_tablet_aware()->reallocate_tablets(table_or_mv, tmptr, co_await tablet_map.clone_gently(),
+                    capacity_fraction_targets);
 
             replica::tablet_mutation_builder tablet_mutation_builder(guard.write_timestamp(), table_or_mv->id());
             co_await new_tablet_map.for_each_tablet([&](locator::tablet_id tablet_id, const locator::tablet_info& tablet_info) -> future<> {

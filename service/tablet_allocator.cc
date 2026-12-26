@@ -240,6 +240,25 @@ auto_repair_settings resolve_auto_repair_settings(const replica::database& db, c
     return settings;
 }
 
+locator::tablet_capacity_fraction_targets resolve_tablet_capacity_fraction_targets(const db::cluster_config_manager& cluster_config_manager,
+        const locator::token_metadata& tm) {
+    locator::tablet_capacity_fraction_targets fractions;
+    namespace ccr = db::cluster_config_registry;
+    const auto* opt = ccr::find(ccr::option_name::tablet_capacity_fraction_target);
+    if (!opt || !cluster_config_manager.is_ready()) {
+        return fractions;
+    }
+    tm.for_each_token_owner([&] (const locator::node& node) {
+        auto fraction = cluster_config_manager.resolve_floating_point_config(*opt, {
+            .dc_name = node.dc(),
+            .rack_name = node.rack(),
+            .node_uuid = node.host_id().uuid(),
+        });
+        fractions.set(node.host_id(), fraction);
+    });
+    return fractions;
+}
+
 struct repair_plan {
     locator::global_tablet_id gid;
     locator::tablet_info tinfo;
@@ -814,10 +833,16 @@ class load_balancer {
         uint64_t shard_count = 0;
         uint64_t tablet_count = 0;
         std::optional<disk_usage> dusage; // Invariant: bool(dusage) || drained.
+        // Tablet replicas are moved away from the node and never to it.
         bool drained = false;
+        // Set together with drained when the node is drained because its tablet_capacity_fraction_target
+        // is 0, rather than by a topology request. Unlike a topology request, it is not an error if
+        // the node keeps replicas which have nowhere else to go, and it does not hold back other
+        // load balancing: its replicas move only when the node is a source of regular balancing.
+        bool capacity_drained = false;
         bool excluded = false;
 
-        // Engaged if and only if drained == true.
+        // Engaged only if drained == true and capacity_drained == false.
         // Determines whether the action is to migrate (leave request) or rebuild (remove request).
         // Looking at is_excluded() is not sufficient because a node may be marked as excluded during decommission,
         // and we don't want to silently upgrade it to a remove operation, which accepts a replica loss.
@@ -856,6 +881,11 @@ class load_balancer {
 
         locator::node::state state() const {
             return node->get_state();
+        }
+
+        // Drained by a topology request (decommission, removenode) or because the node left.
+        bool drained_by_topology_change() const {
+            return drained && !capacity_drained;
         }
 
         // Call when tablet_count or capacity changes.
@@ -913,7 +943,11 @@ class load_balancer {
         node_load_map& nodes;
 
         bool operator()(host_id a, host_id b) const {
-            return nodes[a].avg_load < nodes[b].avg_load;
+            // Drained nodes have no meaningful load. They are the first sources to move
+            // tablets from and the last targets to move tablets to.
+            auto& load_a = nodes[a];
+            auto& load_b = nodes[b];
+            return std::tie(load_a.drained, load_a.avg_load) < std::tie(load_b.drained, load_b.avg_load);
         }
     };
 
@@ -1079,6 +1113,7 @@ class load_balancer {
     locator::load_stats_ptr _table_load_stats;
     load_balancer_stats_manager& _stats;
     std::unordered_set<host_id> _skiplist;
+    locator::tablet_capacity_fraction_targets _capacity_fraction_targets;
     bool _use_table_aware_balancing = true;
     double _initial_scale = 1;
 
@@ -1238,6 +1273,7 @@ public:
         , _table_load_stats(std::move(table_load_stats))
         , _stats(stats)
         , _skiplist(std::move(skiplist))
+        , _capacity_fraction_targets(resolve_tablet_capacity_fraction_targets(cluster_config_manager, *_tm))
         , _size_based_balance_threshold(db.get_config().size_based_balance_threshold_percentage() / 100.0)
         , _force_capacity_based_balancing(db.get_config().force_capacity_based_balancing())
         , _minimal_tablet_size(db.get_config().minimal_tablet_size_for_balancing()) {
@@ -1249,6 +1285,10 @@ public:
         }
         max_read_streaming_load = db.get_config().tablet_streaming_read_concurrency_per_shard();
         max_write_streaming_load = db.get_config().tablet_streaming_write_concurrency_per_shard();
+    }
+
+    const locator::tablet_capacity_fraction_targets& capacity_fraction_targets() const {
+        return _capacity_fraction_targets;
     }
 
     bool ongoing_rack_list_colocation() const {
@@ -1507,6 +1547,16 @@ public:
             } else if (_table_load_stats->capacity.contains(host)) {
                 load.dusage = disk_usage{_table_load_stats->capacity.at(host), 0};
             }
+        }
+
+        auto fraction = _capacity_fraction_targets.get(host);
+        if (fraction == 0) {
+            // The node keeps its whole capacity, so that the loads of its shards stay comparable
+            // for intra-node balancing. Being drained keeps tablets off it.
+            load.drained = true;
+            load.capacity_drained = true;
+        } else if (load.dusage) {
+            load.dusage->capacity *= fraction;
         }
 
         load.shards.resize(load.shard_count);
@@ -2492,7 +2542,9 @@ public:
                 // Also, it can fail the removenode request, as failure of this migration is interpreted as
                 // draining failure.
                 // In case of decommission, draining is more important than co-location, so postponing is good.
-                if (nodes.at(dst.host).drained || nodes.at(src.host).drained) {
+                // A node with no capacity for tablets does not hold co-location back: it may hold replicas
+                // which have nowhere else to go, and the load balancer moves the co-located pair together.
+                if (nodes.at(dst.host).drained_by_topology_change() || nodes.at(src.host).drained_by_topology_change()) {
                     lblogger.debug("Co-locating migration ({}, {}) -> ({}, {}) involves draining nodes, postponing",
                         t2_id, src, t1_id, dst);
                     continue;
@@ -2567,6 +2619,7 @@ public:
 
     locator::load_sketch make_load_sketch() {
         locator::load_sketch sketch(_tm, _table_load_stats, _force_capacity_based_balancing ? _target_tablet_size : 0);
+        sketch.set_capacity_fraction_targets(_capacity_fraction_targets);
         sketch.set_minimal_tablet_size(_minimal_tablet_size);
         sketch.set_force_capacity_based_load(_force_capacity_based_balancing);
         // A node which keeps a table under vnodes-to-tablets migration in vnodes storage
@@ -2744,7 +2797,8 @@ public:
         std::unordered_map<endpoint_dc_rack, unsigned> shards_per_rack;
         std::unordered_map<sstring, std::unordered_set<sstring>> racks_per_dc;
         _tm->for_each_token_owner([&] (const node& n) {
-            if (n.is_normal() && !n.is_draining()) {
+            // A node with no capacity for tablets holds none once balanced, like a draining one.
+            if (n.is_normal() && !n.is_draining() && !_capacity_fraction_targets.has_zero_capacity(n.host_id())) {
                 shards_per_dc[n.dc_rack().dc] += n.get_shard_count();
                 shards_per_rack[n.dc_rack()] += n.get_shard_count();
                 racks_per_dc[n.dc_rack().dc].insert(n.dc_rack().rack);
@@ -4391,11 +4445,14 @@ public:
                 }
             }
 
-            if (host != target && (nodes_to_drain.empty() || node_load.drained)) {
+            // When draining nodes for topology changes, only they are sources: regular balancing, which
+            // includes moving tablets away from nodes with no capacity for them, waits.
+            bool is_source = nodes_to_drain.empty() ? host != target : nodes_to_drain.contains(host);
+            if (is_source) {
                 nodes_by_load.push_back(host);
                 std::make_heap(node_load.shards_by_load.begin(), node_load.shards_by_load.end(),
                                node_load.shards_by_load_cmp());
-            } else {
+            } else if (!node_load.drained) {
                 nodes_by_load_dst.push_back(host);
             }
         }
@@ -4432,7 +4489,7 @@ public:
             auto src_host = nodes_by_load.back();
             auto& src_node_info = nodes[src_host];
 
-            bool drain_skipped = src_node_info.shards_by_load.empty() && src_node_info.drained
+            bool drain_skipped = src_node_info.shards_by_load.empty() && src_node_info.drained_by_topology_change()
                     && !src_node_info.skipped_candidates.empty();
 
             lblogger.debug("source node: {}, avg_load={:.2f}, skipped={}, drain_skipped={}", src_host,
@@ -4441,7 +4498,9 @@ public:
             if (src_node_info.shards_by_load.empty() && !drain_skipped) {
                 lblogger.debug("candidate node {} ran out of candidate shards with {} tablets remaining",
                                src_host, src_node_info.tablet_count);
-                max_off_candidate_load = std::max(max_off_candidate_load, src_node_info.avg_load);
+                if (!src_node_info.drained) {
+                    max_off_candidate_load = std::max(max_off_candidate_load, src_node_info.avg_load);
+                }
                 nodes_by_load.pop_back();
                 continue;
             }
@@ -4510,7 +4569,8 @@ public:
 
             // When draining nodes, disable convergence checks so that all tablets are migrated away.
             bool can_check_convergence = !shuffle && nodes_to_drain.empty();
-            if (can_check_convergence) {
+            // Tablets move away from a node with no capacity for them regardless of balance.
+            if (can_check_convergence && !src_node_info.drained) {
                 // Check if all nodes reached the same avg_load. There are three sets of nodes: target, candidates (nodes_by_load)
                 // and off-candidates (removed from nodes_by_load). At any time, the avg_load for target is not greater than
                 // that of any candidate, and avg_load of any candidate is not greater than that of any in the off-candidates set.
@@ -4573,7 +4633,7 @@ public:
             // When drain_skipped is true, we already picked movement to a viable target.
             if (!drain_skipped) {
                 auto process_skip_info = [&] (migration_tablet_set tablets, skip_info skip) {
-                    if (src_node_info.drained && skip.viable_targets.empty()) {
+                    if (src_node_info.drained_by_topology_change() && skip.viable_targets.empty()) {
                         auto tablet = tablets.tablets().front();
                         auto replicas = tmap.get_tablet_info(tablet.tablet).replicas;
                         auto reason = fmt::format("Unable to find new replica for tablet {} on {} when draining {}. Consider adding new nodes or reducing replication factor. (nodes {}, replicas {})",
@@ -4587,7 +4647,7 @@ public:
                     src_node_info.skipped_candidates.emplace_back(src, tablets, std::move(skip.viable_targets));
                 };
 
-                auto skip = check_constraints(state, nodes, tmap, src_node_info, nodes[dst.host], source_tablets, src_node_info.drained);
+                auto skip = check_constraints(state, nodes, tmap, src_node_info, nodes[dst.host], source_tablets, src_node_info.drained_by_topology_change());
                 if (skip) {
                     for (auto&& [skip_info, tablets] : *skip) {
                         process_skip_info(tablets, skip_info);
@@ -4823,6 +4883,7 @@ public:
                 auto& n = nodes[node.host_id()];
                 n.req = req;
                 n.drained = true;
+                n.capacity_drained = false;
             };
 
             auto req = _topology ? _topology->get_request(raft::server_id(node.host_id().uuid())) : std::nullopt;
@@ -4877,6 +4938,7 @@ public:
                         ensure_node(nodes, r.host);
                         nodes_to_drain.insert(r.host);
                         nodes[r.host].drained = true;
+                        nodes[r.host].capacity_drained = false;
                     }
                 }
 
@@ -5078,9 +5140,13 @@ public:
         load_type max_load = 0;
         load_type min_load = 0;
         std::optional<host_id> min_load_node = std::nullopt;
+        // A node with no capacity for tablets still holds some. Regular balancing moves them away.
+        bool has_capacity_drained_tablets = false;
         for (auto&& [host, load] : nodes) {
             load.update();
             _stats.for_node(dc, host).load = load.avg_load;
+
+            has_capacity_drained_tablets |= load.capacity_drained && load.tablet_count > 0;
 
             if (!load.drained) {
                 if (!min_load_node || load.avg_load < min_load) {
@@ -5098,7 +5164,12 @@ public:
 
         print_node_stats(nodes, only_active::yes);
 
-        if (has_dest_nodes && (!nodes_to_drain.empty() || (_tm->tablets().balancing_enabled() && (shuffle || !is_balanced(min_load, max_load)))) && !nodes.empty()) {
+        if (has_capacity_drained_tablets && !_tm->tablets().balancing_enabled()) {
+            lblogger.debug("Not moving tablets away from nodes with no capacity for them, because balancing is disabled");
+        }
+
+        if (has_dest_nodes && (!nodes_to_drain.empty() || (_tm->tablets().balancing_enabled()
+                && (shuffle || has_capacity_drained_tablets || !is_balanced(min_load, max_load)))) && !nodes.empty()) {
             host_id target = *min_load_node;
             lblogger.info("target node: {}, avg_load: {}, max: {}", target, min_load, max_load);
             auto stage = make_internode_plan(state, plan, nodes, nodes_to_drain, target);
@@ -5202,6 +5273,10 @@ public:
         _use_tablet_aware_balancing = use_tablet_aware_balancing;
     }
 
+    locator::tablet_capacity_fraction_targets get_tablet_capacity_fraction_targets(const locator::token_metadata& tm) {
+        return resolve_tablet_capacity_fraction_targets(_cluster_config_manager.local(), tm);
+    }
+
     // Allocates new tablets for a table which is not co-located with another table.
     tablet_map allocate_tablets_for_new_base_table(const tablet_aware_replication_strategy* tablet_rs, const schema& s) {
         auto tm = _db.get_shared_token_metadata().get();
@@ -5209,7 +5284,7 @@ public:
         auto plan = lb.make_sizing_plan({{s.shared_from_this(), tablet_rs}}).get();
         auto& table_plan = plan.tables[s.id()];
         auto tablet_count = table_plan.target_tablet_count_aligned;
-        auto map = tablet_rs->allocate_tablets_for_new_table(s.shared_from_this(), tm, tablet_count).get();
+        auto map = tablet_rs->allocate_tablets_for_new_table(s.shared_from_this(), tm, tablet_count, lb.capacity_fraction_targets()).get();
         return map;
     }
 
@@ -5496,6 +5571,10 @@ void tablet_allocator::set_load_stats(locator::load_stats_ptr load_stats) {
 
 locator::load_stats_ptr tablet_allocator::get_load_stats() {
     return impl().get_load_stats();
+}
+
+locator::tablet_capacity_fraction_targets tablet_allocator::get_tablet_capacity_fraction_targets(const locator::token_metadata& tm) {
+    return impl().get_tablet_capacity_fraction_targets(tm);
 }
 
 void tablet_allocator::set_use_table_aware_balancing(bool use_tablet_aware_balancing) {

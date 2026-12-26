@@ -30,6 +30,7 @@
 #include "utils/UUID.hh"
 #include "utils/config_file.hh"
 #include "utils/hash.hh"
+#include "utils/observable.hh"
 
 namespace cql3 {
 class query_processor;
@@ -151,6 +152,14 @@ public:
 
     config_callback_registration register_config_callback(sstring config_name, config_callback_function on_change);
 
+    // Calls `on_refresh` on shard 0 after each refresh pass has installed the values on every
+    // shard. Unlike a config callback, this tells about a change of any option at any scope,
+    // for a consumer that resolves values for other nodes or tables than the local ones. Call
+    // on shard 0. Observing does not change the configuration, hence const.
+    utils::observer<> observe_refreshes(std::function<void()> on_refresh) const {
+        return _refreshed.observe(std::move(on_refresh));
+    }
+
 private:
     using config_map = absl::flat_hash_map<sstring, sstring>;
     using rack_key = std::tuple<sstring, sstring>;
@@ -265,6 +274,8 @@ private:
     // Broadcast whenever _completed_refresh_generation advances (and on stop());
     // refresh() waits on it to keep its wait-for-completion contract.
     condition_variable _refresh_done_cv;
+    // Notified alongside _refresh_done_cv after a successful pass, see observe_refreshes().
+    mutable utils::observable<> _refreshed;
     uint64_t _requested_refresh_generation = 0;
     uint64_t _completed_refresh_generation = 0;
     bool _stopping = false;

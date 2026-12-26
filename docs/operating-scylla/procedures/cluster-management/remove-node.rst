@@ -37,6 +37,27 @@ Removing a Running Node
        If a keyspace uses tablets and contains a Materialized View or Secondary Index, or if the `rf_rack_valid_keyspaces` option is set,
        the invariant is enforced for the keyspace, and the node removal will be rejected if it would violate the invariant.
 
+#. Optionally, move the node's tablet replicas away before decommissioning it, in a step that you can
+   undo. Set its ``tablet_capacity_fraction_target`` (see :doc:`Cluster Config </cql/cluster-config>`) to ``0``:
+
+   .. code-block:: cql
+
+      ALTER NODE 675ed9f4-6564-6dbd-ca08-43fddce952de WITH tablet_capacity_fraction_target = 0;
+
+   The tablet load balancer then moves the node's tablet replicas to other nodes, while the node keeps
+   serving requests. Watch ``tablets_allocated`` in ``system.load_per_node`` for the node: when it reaches
+   ``0``, the decommission has no tablets to move. Data of keyspaces that use vnodes is still streamed by
+   the decommission. Tablet replicas that replication cannot place on any other node stay, and the
+   decommission would fail for them as it would without this step. The balancer moves nothing while
+   tablet balancing is disabled.
+
+   To keep the node instead, set the option back; the load balancer then moves tablet replicas to the
+   node again:
+
+   .. code-block:: cql
+
+      ALTER NODE 675ed9f4-6564-6dbd-ca08-43fddce952de WITH tablet_capacity_fraction_target = NULL;
+
 #. Run the ``nodetool netstats`` command to monitor the progress of the token reallocation.
 #. Run the ``nodetool status`` command to verify that the node has been removed.
 

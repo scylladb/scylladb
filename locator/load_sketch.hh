@@ -12,6 +12,7 @@
 #include "locator/topology.hh"
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
+#include "locator/tablet_capacity_fraction_targets.hh"
 #include "utils/stall_free.hh"
 #include "utils/extremum_tracking.hh"
 #include "utils/div_ceil.hh"
@@ -127,6 +128,8 @@ class load_sketch {
     // node's data incomplete, see set_tables_with_optional_sizes().
     std::function<bool(table_id)> _sizes_optional;
 
+    tablet_capacity_fraction_targets _capacity_fraction_targets;
+
 private:
     tablet_replica_set get_replicas_for_tablet_load(const tablet_info& ti, const tablet_transition_info* trinfo) const {
         // We reflect migrations in the load as if they already happened,
@@ -143,6 +146,13 @@ private:
             }
         }
         return std::nullopt;
+    }
+
+    // The capacity the node offers to tablets. A node with fraction 0 keeps its whole capacity,
+    // so that the loads of its shards stay comparable: the callers keep tablets off it instead.
+    uint64_t scale_capacity(host_id node, uint64_t capacity) const {
+        auto fraction = _capacity_fraction_targets.get(node);
+        return fraction > 0 ? uint64_t(capacity * fraction) : capacity;
     }
 
     std::optional<uint64_t> get_tablet_size(host_id host, const range_based_tablet_id& rb_tid, const tablet_info& ti, const tablet_transition_info* trinfo) const {
@@ -172,7 +182,8 @@ private:
                         continue;
                     }
                     auto disk_capacity_opt = get_disk_capacity_for_node(replica.host);
-                    auto [i, _] = _nodes.emplace(replica.host, node_load{node->get_shard_count(), disk_capacity_opt.value_or(_default_tablet_size)});
+                    auto capacity = scale_capacity(replica.host, disk_capacity_opt.value_or(_default_tablet_size));
+                    auto [i, _] = _nodes.emplace(replica.host, node_load{node->get_shard_count(), capacity});
                     if (!disk_capacity_opt && _load_stats) {
                         i->second._has_valid_disk_capacity = false;
                     }
@@ -297,6 +308,15 @@ public:
         _force_capacity_based_load = force_capacity_based_load;
     }
 
+    // Scales the capacity of each node by its tablet_capacity_fraction_target. Call before populating.
+    void set_capacity_fraction_targets(tablet_capacity_fraction_targets fractions) {
+        _capacity_fraction_targets = std::move(fractions);
+    }
+
+    const tablet_capacity_fraction_targets& capacity_fraction_targets() const {
+        return _capacity_fraction_targets;
+    }
+
     node_load& ensure_node(host_id node) {
         if (!_nodes.contains(node)) {
             const topology& topo = _tm->get_topology();
@@ -305,7 +325,8 @@ public:
                 throw std::runtime_error(format("Shard count not known for node {}", node));
             }
             auto disk_capacity_opt = get_disk_capacity_for_node(node);
-            auto [i, _] = _nodes.emplace(node, node_load{shard_count, disk_capacity_opt.value_or(_default_tablet_size)});
+            auto capacity = scale_capacity(node, disk_capacity_opt.value_or(_default_tablet_size));
+            auto [i, _] = _nodes.emplace(node, node_load{shard_count, capacity});
             i->second.populate_shards_by_load();
             if (!disk_capacity_opt && _load_stats) {
                 i->second._has_valid_disk_capacity = false;
