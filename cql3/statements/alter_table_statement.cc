@@ -113,6 +113,11 @@ static data_type validate_alter(const schema& schema, const column_definition& d
                     format("Cannot alter clustering column {} in a non-CQL3 table", def.name_as_text()));
         }
 
+        // is_compatible_with() ignores the difference between a frozen and a non-frozen user type.
+        if (validator.get_type()->is_multi_cell()) {
+            throw exceptions::invalid_request_exception(format("Invalid non-frozen type {} for PRIMARY KEY component {}", validator, def.name_as_text()));
+        }
+
         // Note that CFMetaData.validateCompatibility already validate the change we're about to do. However, the error message it
         // sends is a bit cryptic for a CQL3 user, so validating here for a sake of returning a better error message
         // Do note that we need isCompatibleWith here, not just isValueCompatibleWith.

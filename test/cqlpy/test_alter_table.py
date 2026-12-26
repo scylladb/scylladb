@@ -8,7 +8,7 @@ import re
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import is_scylla, new_test_table, unique_name
+from .util import is_scylla, new_test_table, new_type, unique_name
 from . import nodetool
 from .nodetool import flush, compact
 
@@ -296,3 +296,19 @@ def test_drop_and_readd_column(cql, test_keyspace):
         check()
         nodetool.compact(cql, table)
         check()
+
+# A primary key column can't have a non-frozen type, so ALTER must refuse to
+# change a frozen user type (or a tuple) to a non-frozen one, as CREATE does.
+# Reproduces SCYLLADB-7786, where this crashed the node.
+@pytest.mark.parametrize("old_type", ["frozen<{}>", "frozen<tuple<int>>"], ids=["udt", "tuple"])
+@pytest.mark.parametrize("schema", ["p int, c {}, PRIMARY KEY (p, c)", "p int, c {}, PRIMARY KEY (p, c)) WITH CLUSTERING ORDER BY (c DESC", "c {} PRIMARY KEY"],
+                         ids=["ck", "ck_desc", "pk"])
+def test_alter_primary_key_column_to_non_frozen_type(cql, test_keyspace, scylla_only, schema, old_type):
+    with new_type(cql, test_keyspace, "(a int)") as udt:
+        table = f"{test_keyspace}.{unique_name()}"
+        cql.execute(f"CREATE TABLE {table} ({schema.format(old_type.format(udt))})")
+        try:
+            with pytest.raises((ConfigurationException, InvalidRequest), match="non-frozen|incompatible"):
+                cql.execute(f"ALTER TABLE {table} ALTER c TYPE {udt}")
+        finally:
+            cql.execute(f"DROP TABLE {table}")
