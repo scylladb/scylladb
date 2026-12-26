@@ -1132,6 +1132,7 @@ class abstract_replication_strategy;
 /// * does NOT use tablets, OR,
 /// * for every DC, the replication factor corresponding to that DC must be an element of the set
 ///     {0, 1, the number of racks in that DC with at least one normal node}
+///   A DC with a positive RF must have nodes.
 ///   Special case: if the DC is an arbiter DC (i.e. only consists of zero-token nodes), the RF MUST be equal
 ///   to 0 for that DC.
 ///
@@ -1140,10 +1141,6 @@ class abstract_replication_strategy;
 /// * if the keyspace is RF-rack-invalid, an exception will be thrown. It will contain information about the reason
 ///   why the keyspace is RF-rack-invalid and will be worded in a way that can be returned directly to the user.
 ///   The exception type is std::invalid_argument.
-///
-/// Preconditions:
-/// * Every DC that takes part in replication according to the passed replication strategy MUST be known
-///   by the passed `token_metadata_ptr`.
 ///
 /// Non-requirements:
 /// * The keyspace need not exist. We use its name purely for informational reasons (in error messages).
