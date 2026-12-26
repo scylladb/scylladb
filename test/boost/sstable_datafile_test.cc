@@ -15,6 +15,7 @@
 #include <seastar/core/align.hh>
 #include <seastar/core/aligned_buffer.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/file.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/testing/test_fixture.hh>
 
@@ -4029,5 +4030,68 @@ SEASTAR_TEST_CASE(test_writer_clamps_too_big_ttl) {
         }
 
         BOOST_REQUIRE(!read_mutation_from_mutation_reader(rd).get());
+    });
+}
+
+// Data.db can also be cut where only a node's readers notice it: in a row that
+// the slice skips, or right where a full buffer stopped the parser.
+// Reproduces SCYLLADB-7737.
+SEASTAR_TEST_CASE(test_readers_of_truncated_uncompressed_data) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "truncated")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("v", bytes_type)
+            .set_compressor_params(compression_parameters::no_compression())
+            .build();
+        const auto& v_def = *s->get_column_definition("v");
+        // Too small for an index of the rows, so the parser has to skip the first row.
+        const auto value = bytes(size_t(20 * 1024), bytes::value_type(1));
+        const auto pkeys = tests::generate_partition_keys(2, s);
+        utils::chunked_vector<mutation> muts;
+        for (const auto& pk : pkeys) {
+            mutation m(s, pk);
+            for (int32_t ck : {0, 1}) {
+                m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(ck)), v_def,
+                        atomic_cell::make_live(*bytes_type, api::new_timestamp(), value));
+            }
+            muts.push_back(std::move(m));
+        }
+
+        auto truncated_sst = [&] (sstable_version_types version, uint64_t size) {
+            auto sst = make_sstable_containing(env.make_sstable(s, version), muts).get();
+            auto f = open_file_dma(test(sst).filename(component_type::Data).native(), open_flags::wo).get();
+            auto close_f = deferred_close(f);
+            f.truncate(size).get();
+            // Like a node, don't read the data already here.
+            return env.reusable_sst(s, sstring(sst->get_storage().prefix()), sst->generation(), version, sstable_format_types::big, {}).get();
+        };
+        auto read_all = [] (mutation_reader rd) {
+            auto close_rd = deferred_close(rd);
+            // The parser stops after each fragment.
+            rd.set_max_buffer_size(1);
+            while (rd().get()) { }
+        };
+
+        for (auto version : {sstable_version_types::me, sstable_version_types::ms, sstable_version_types::mt, sstable_version_types::mu}) {
+            testlog.info("version {}", version);
+
+            // The end of the first row, which is where its value ends.
+            const auto valid = make_sstable_containing(env.make_sstable(s, version), muts).get();
+            const auto data = util::read_entire_file_contiguous(test(valid).filename(component_type::Data)).get();
+            const auto row_end = std::string_view(data).find(std::string_view(reinterpret_cast<const char*>(value.data()), value.size())) + value.size();
+            auto sst = truncated_sst(version, row_end);
+            BOOST_CHECK_THROW(read_all(sst->make_full_scan_reader(s, env.make_reader_permit())), malformed_sstable_exception);
+
+            sst = truncated_sst(version, value.size() / 2);
+            const auto range = dht::partition_range::make_ending_with({pkeys[0], true});
+            const auto slice = partition_slice_builder(*s)
+                .with_range(query::clustering_range::make_starting_with({clustering_key::from_single_value(*s, int32_type->decompose(1))}))
+                .build();
+            for (auto fwd_mr : {mutation_reader::forwarding::no, mutation_reader::forwarding::yes}) {
+                BOOST_CHECK_THROW(read_all(sst->make_reader(s, env.make_reader_permit(), range, slice, {},
+                        streamed_mutation::forwarding::no, fwd_mr)), malformed_sstable_exception);
+            }
+        }
     });
 }

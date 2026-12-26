@@ -499,6 +499,11 @@ public:
     bool active() const {
         return _prestate != prestate::NONE;
     }
+
+    // False if read_short_length_bytes() is still waiting for its first byte.
+    bool started_short_length_bytes() const {
+        return _prestate != prestate::READING_U16_BYTES || _pos != 0;
+    }
 };
 
 using primitive_consumer = primitive_consumer_impl<temporary_buffer<char>>;

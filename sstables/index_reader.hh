@@ -1014,6 +1014,10 @@ public:
         utils::get_local_injector().inject("advance_lower_and_check_if_present", [] { throw std::runtime_error("advance_lower_and_check_if_present"); });
         return advance_to(_lower_bound, key).then([this, key] {
             if (eof()) {
+                // At the real end there is no index entry. Otherwise, the data file is truncated.
+                if (partition_data_ready(_lower_bound)) {
+                    throw_malformed_sstable_exception("the index has a partition at the end of the data", _sstable->get_filename());
+                }
                 return make_ready_future<bool>(false);
             }
             return read_partition_data().then([this, key] {
