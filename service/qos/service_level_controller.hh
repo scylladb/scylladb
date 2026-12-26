@@ -472,7 +472,7 @@ public:
 
     static sstring default_service_level_name;
 
-    virtual void on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid) override;
+    virtual void on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid, std::optional<gms::inet_address> cql_address) override;
 };
 
 }

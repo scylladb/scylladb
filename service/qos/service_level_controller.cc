@@ -929,7 +929,7 @@ future<> service_level_controller::do_remove_service_level(sstring name, bool re
     return make_ready_future();
 }
 
-void service_level_controller::on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid) {
+void service_level_controller::on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid, std::optional<gms::inet_address> cql_address) {
     if (this_shard_id() == global_controller && _token_metadata.get()->get_topology().is_me(hid)) {
         _global_controller_db->dist_data_update_aborter.request_abort();
         _global_controller_db->group0_aborter.request_abort();
