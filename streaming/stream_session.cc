@@ -420,6 +420,8 @@ void stream_session::on_error() {
 
 // Only follower calls this function upon receiving of prepare_message from initiator
 future<prepare_message> stream_session::prepare(std::vector<stream_request> requests, std::vector<stream_summary> summaries) {
+    // The plan can fail and drop this session while we yield below.
+    auto self = shared_from_this();
     auto plan_id = this->plan_id();
     auto nr_requests = requests.size();
     sslog.debug("[Stream #{}] prepare requests nr={}, summaries nr={}", plan_id, nr_requests, summaries.size());
@@ -526,7 +528,7 @@ bool stream_session::maybe_completed() {
 void stream_session::prepare_receiving(stream_summary& summary) {
     if (summary.files > 0) {
         // FIXME: handle when cf_id already exists
-        _receivers.emplace(summary.cf_id, stream_receive_task(shared_from_this(), summary.cf_id, summary.files, summary.total_size));
+        _receivers.emplace(summary.cf_id, stream_receive_task(this, summary.cf_id, summary.files, summary.total_size));
     }
 }
 
@@ -535,13 +537,15 @@ void stream_session::start_streaming_files() {
     if (!_transfers.empty()) {
         set_state(stream_session_state::STREAMING);
     }
+    // The plan can fail and drop this session while the transfers still run.
+    auto self = shared_from_this();
     //FIXME: discarded future.
     (void)do_for_each(_transfers.begin(), _transfers.end(), [this] (auto& item) {
         sslog.debug("[Stream #{}] Start to send cf_id={}", this->plan_id(), item.first);
         return item.second.execute();
     }).then([this] {
         this->transfer_task_completed_all();
-    }).handle_exception([this] (auto ep) {
+    }).handle_exception([this, self] (auto ep) {
         sslog.warn("[Stream #{}] Failed to send: {}", this->plan_id(), ep);
         this->on_error();
     });
@@ -582,7 +586,7 @@ void stream_session::add_transfer_ranges(sstring keyspace, dht::token_range_vect
         auto cf_id = cf->schema()->id();
         auto it = _transfers.find(cf_id);
         if (it == _transfers.end()) {
-            stream_transfer_task task(shared_from_this(), cf_id, ranges);
+            stream_transfer_task task(this, cf_id, ranges);
             auto inserted = _transfers.emplace(cf_id, std::move(task)).second;
             SCYLLA_ASSERT(inserted);
         } else {
@@ -638,8 +642,10 @@ void stream_session::start() {
 
     sslog.debug("[Stream #{}] Starting streaming to {}", plan_id(), peer);
 
+    // The plan can fail and drop this session while the prepare phase still runs.
+    auto self = shared_from_this();
     //FIXME: discarded future.
-    (void)on_initialization_complete().handle_exception([this] (auto ep) {
+    (void)on_initialization_complete().handle_exception([this, self] (auto ep) {
         this->on_error();
     });
 }

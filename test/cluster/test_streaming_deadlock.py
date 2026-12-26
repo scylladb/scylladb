@@ -11,6 +11,7 @@ from cassandra.cluster import ConsistencyLevel
 
 from test.cluster.dtest.alternator_utils import random_string
 from test.cluster.util import new_test_keyspace
+from test.pylib.rest_client import HTTPError
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 logger = logging.getLogger(__name__)
@@ -49,3 +50,69 @@ async def test_streaming_deadlock_removenode(request, manager: ScyllaClusterMana
 
         await manager.server_stop_gracefully(servers[0].server_id)
         await manager.remove_node(servers[1].server_id, servers[0].server_id)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_completed_stream_plans_are_freed(manager: ScyllaClusterManager):
+    """
+    Finished stream plans, successful or failed, must release their sessions.
+    They used to stay in memory until restart, because the plan, its sessions and
+    their tasks referenced each other. Reproduces SCYLLADB-7622.
+    """
+    cfg = {
+        'rf_rack_valid_keyspaces': False,
+        'tablets_mode_for_new_keyspaces': 'disabled',
+        'enable_repair_based_node_ops': False,  # Force rebuild to use range_streamer
+    }
+    servers = await manager.servers_add(2, config=cfg)
+    cql = manager.get_cql()
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+
+    async def live_objects(server) -> int:
+        metrics = await manager.metrics.query(server.ip_addr, names=["scylla_memory_malloc_live_objects"])
+        return int(metrics.get("scylla_memory_malloc_live_objects"))
+
+    async def count_plans(log) -> int:
+        return len(await log.grep(r"Executing streaming plan"))
+
+    async def rebuild():
+        await manager.api.rebuild_node(servers[0].ip_addr, timeout=120)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
+        nr_tables = 40
+        await asyncio.gather(*[cql.run_async(f"CREATE TABLE {ks}.t{i} (pk int PRIMARY KEY)") for i in range(nr_tables)])
+
+        # The tables are empty, so that new sstables don't add to the object count.
+        await rebuild()
+        before = [(await live_objects(s), await count_plans(log)) for s, log in zip(servers, logs)]
+        nr_rebuilds = 10
+        for _ in range(nr_rebuilds):
+            await rebuild()
+        for s, log, (objects, plans) in zip(servers, logs, before):
+            new_objects, new_plans = await live_objects(s) - objects, await count_plans(log) - plans
+            logger.info(f"{s}: {new_plans} successful plans, {new_objects} more live objects")
+            assert new_plans > 100
+            # A retained plan costs at least 7 objects. Apart from the plans, each
+            # rebuild adds about 450 objects on the node which is rebuilt.
+            allowed = 600 * nr_rebuilds if s == servers[0] else 0
+            assert new_objects < 4 * new_plans + allowed
+
+        # A failed session still has its tasks, one per table.
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.t{i} (pk) VALUES ({pk})") for i in range(nr_tables) for pk in range(10)])
+        await manager.api.enable_injection(servers[0].ip_addr, "stream_mutation_fragments_rx_error", one_shot=False)
+
+        async def failed_rebuild():
+            with pytest.raises(HTTPError):
+                await rebuild()
+
+        await failed_rebuild()
+        objects = await live_objects(servers[1])
+        nr_failures = 60
+        for _ in range(nr_failures):
+            await failed_rebuild()
+        new_objects = await live_objects(servers[1]) - objects
+        logger.info(f"{servers[1]}: {nr_failures} failed plans, {new_objects} more live objects")
+        # A retained failed plan costs about 185 objects.
+        assert new_objects < 100 * nr_failures
+        assert len(await logs[1].grep(r"Streaming plan for .* failed")) >= nr_failures
+        assert not await logs[1].grep(r"Exceptional future ignored.*Stream failed")
