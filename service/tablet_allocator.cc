@@ -4057,108 +4057,91 @@ public:
         std::unordered_set<host_id> viable_targets;
     };
 
-    // Verifies if moving a given tablet from src_info.id to dst_info.id would not violate
+    // Returns true if moving a given tablet from src_info.id to dst_info.id would violate
     // replication constraints (no increase in replica co-location on nodes, racks).
-    // Returns std::nullopt if it does not and the movement is allowed.
-    std::optional<skip_info> check_constraints(dc_rack_plan_state& state, node_load_map& nodes,
-                                               const locator::tablet_map& tmap,
-                                               node_load& src_info,
-                                               node_load& dst_info,
-                                               global_tablet_id tablet,
-                                               bool need_viable_targets)
-    {
-        int max_rack_load;
-        std::unordered_map<sstring, int> rack_load;
-
+    bool violates_constraints(dc_rack_plan_state& state, const locator::tablet_map& tmap,
+                              const node_load& src_info, const node_load& dst_info, global_tablet_id tablet) {
         auto rs = get_rs(tablet.table);
         if (rs == nullptr) {
             // Table was dropped concurrently. Skip this tablet.
-            return skip_info{};
+            return true;
         }
 
-        auto get_viable_targets = [&] () {
-            std::unordered_set<host_id> viable_targets;
-
-            for (auto&& [id, node] : nodes) {
-                if (node.dc() != src_info.dc() || node.drained) {
-                    continue;
-                }
-                if (rs->is_rack_based(state.dc) && node.rack() != src_info.rack()) {
-                    continue;
-                }
-                viable_targets.emplace(id);
-            }
-
-            for (auto&& r : tmap.get_tablet_info(tablet.tablet).replicas) {
-                viable_targets.erase(r.host);
-            }
-
-            if (state.rack || rs->is_rack_based(state.dc)) {
-                // If state.rack is set, "nodes" contains only nodes from a single rack, and so does viable_targets.
-                // Therefore, rack overload constraints cannot possibly exclude any target.
-                // Also, if replication factor is rack based, we only move tablets within the rack, and
-                // viable targets belong to the same rack as source, and overload also cannot happen.
-                return viable_targets;
-            }
-
-            for (auto&& r : tmap.get_tablet_info(tablet.tablet).replicas) {
-                auto* node = _tm->get_topology().find_node(r.host);
-                if (!node) {
-                    on_internal_error(lblogger, format("Node {} not found in topology", r.host));
-                }
-                if (node->dc() == src_info.dc()) {
-                    rack_load[node->rack()] += 1;
-                }
-            }
-
-            // Drop targets which would increase max rack load.
-
-            max_rack_load = std::max_element(rack_load.begin(), rack_load.end(),
-                                                  [] (auto& a, auto& b) { return a.second < b.second; })->second;
-
-            for (auto i = viable_targets.begin(); i != viable_targets.end(); ) {
-                auto target = *i;
-                auto& t_info = nodes[target];
-                auto old_i = i++;
-                if (src_info.rack() != t_info.rack()) {
-                    auto new_rack_load = rack_load[t_info.rack()] + 1;
-                    if (new_rack_load > max_rack_load) {
-                        viable_targets.erase(old_i);
-                    }
-                }
-            }
-
-            return viable_targets;
-        };
-
+        auto& replicas = tmap.get_tablet_info(tablet.tablet).replicas;
         if (!state.rack && dst_info.rack() != src_info.rack()) {
-            auto targets = get_viable_targets();
             if (rs->is_rack_based(state.dc)) {
                 lblogger.debug("candidate tablet {} skipped because RF is rack-based and it's in a different rack", tablet);
                 state.stats->tablets_skipped_rack++;
-                return skip_info{std::move(targets)};
+                return true;
             }
-            if (!targets.contains(dst_info.id)) {
-                auto new_rack_load = rack_load[dst_info.rack()] + 1;
+            auto [new_rack_load, max_rack_load] = rack_load_after_move(replicas, src_info, dst_info);
+            if (new_rack_load > max_rack_load) {
                 lblogger.debug("candidate tablet {} skipped because it would increase load on rack {} to {}, max={}",
                                tablet, dst_info.rack(), new_rack_load, max_rack_load);
                 state.stats->tablets_skipped_rack++;
-                return skip_info{std::move(targets)};
+                return true;
             }
         }
 
-        for (auto&& r : tmap.get_tablet_info(tablet.tablet).replicas) {
-            if (r.host == dst_info.id) {
-                state.stats->tablets_skipped_node++;
-                lblogger.debug("candidate tablet {} skipped because it has a replica on target node", tablet);
-                if (need_viable_targets) {
-                    return skip_info{get_viable_targets()};
+        if (std::ranges::contains(replicas, dst_info.id, &tablet_replica::host)) {
+            state.stats->tablets_skipped_node++;
+            lblogger.debug("candidate tablet {} skipped because it has a replica on target node", tablet);
+            return true;
+        }
+
+        return false;
+    }
+
+    // Returns the number of replicas the rack of dst_info would have after moving one there from another rack,
+    // and the current maximum among the racks of the DC.
+    std::pair<size_t, size_t> rack_load_after_move(const tablet_replica_set& replicas, const node_load& src_info, const node_load& dst_info) {
+        utils::small_vector<const sstring*, 3> racks;
+        for (auto&& r : replicas) {
+            auto* node = _tm->get_topology().find_node(r.host);
+            if (!node) {
+                on_internal_error(lblogger, format("Node {} not found in topology", r.host));
+            }
+            if (node->dc_rack().dc == src_info.dc()) {
+                racks.push_back(&node->dc_rack().rack);
+            }
+        }
+        auto load = [&] (const sstring& rack) -> size_t {
+            return std::ranges::count_if(racks, [&] (const sstring* r) { return *r == rack; });
+        };
+        size_t max_load = 0;
+        for (auto* rack : racks) {
+            max_load = std::max(max_load, load(*rack));
+        }
+        return {load(dst_info.rack()) + 1, max_load};
+    }
+
+    // Returns the nodes to which a given tablet can move from src_info.id without violating replication constraints.
+    std::unordered_set<host_id> get_viable_targets(dc_rack_plan_state& state, node_load_map& nodes, const locator::tablet_map& tmap,
+                                                   const node_load& src_info, global_tablet_id tablet) {
+        std::unordered_set<host_id> viable_targets;
+        auto rs = get_rs(tablet.table);
+        if (rs == nullptr) {
+            return viable_targets;
+        }
+
+        auto& replicas = tmap.get_tablet_info(tablet.tablet).replicas;
+        for (auto&& [id, node] : nodes) {
+            if (node.dc() != src_info.dc() || node.drained || std::ranges::contains(replicas, id, &tablet_replica::host)) {
+                continue;
+            }
+            // If state.rack is set, "nodes" contains only nodes from a single rack.
+            if (node.rack() != src_info.rack()) {
+                if (rs->is_rack_based(state.dc)) {
+                    continue;
                 }
-                return skip_info{};
+                auto [new_rack_load, max_rack_load] = rack_load_after_move(replicas, src_info, node);
+                if (new_rack_load > max_rack_load) {
+                    continue;
+                }
             }
+            viable_targets.emplace(id);
         }
-
-        return std::nullopt;
+        return viable_targets;
     }
 
     // Verifies if moving a given tablet from src_info.id to dst_info.id would not violate
@@ -4179,6 +4162,8 @@ public:
     //  To allow decommission when co-located replicas don't share a viable target, a skip
     //  info will be returned for each tablet, even though that means breaking this
     //  co-location. Decommission is higher in priority.
+    //
+    // If need_viable_targets is false, the returned vector is empty.
     using skip_info_vector = std::vector<std::pair<skip_info, migration_tablet_set>>;
     std::optional<skip_info_vector>
     check_constraints(dc_rack_plan_state& state, node_load_map& nodes,
@@ -4187,23 +4172,31 @@ public:
                       node_load& dst_info,
                       migration_tablet_set tablet_set,
                       bool need_viable_targets) {
+        if (!need_viable_targets) {
+            // Which tablet was at fault doesn't matter, so save the work.
+            const bool skip = std::ranges::any_of(tablet_set.tablets(), [&] (const global_tablet_id& tablet) {
+                return violates_constraints(state, tmap, src_info, dst_info, tablet);
+            });
+            return skip ? std::make_optional<skip_info_vector>() : std::nullopt;
+        }
+
         std::unordered_map<host_id, unsigned> viable_targets_count;
         std::unordered_map<global_tablet_id, skip_info> skip_info_per_tablet;
         std::unordered_set<host_id> shared_viable_targets;
         const size_t tablet_count = tablet_set.tablets().size();
 
         for (auto tablet : tablet_set.tablets()) {
-            auto skip = check_constraints(state, nodes, tmap, src_info, dst_info, tablet, need_viable_targets);
-            if (!skip) {
+            if (!violates_constraints(state, tmap, src_info, dst_info, tablet)) {
                 continue;
             }
-            for (const auto& target : skip->viable_targets) {
+            skip_info skip{get_viable_targets(state, nodes, tmap, src_info, tablet)};
+            for (const auto& target : skip.viable_targets) {
                 // A viable target is considered shared if all candidates share that same viable target.
                 if (++viable_targets_count[target] == tablet_count) {
                     shared_viable_targets.insert(target);
                 }
             }
-            skip_info_per_tablet.emplace(std::make_pair(tablet, std::move(*skip)));
+            skip_info_per_tablet.emplace(std::make_pair(tablet, std::move(skip)));
         }
         if (skip_info_per_tablet.empty()) {
             return std::nullopt;
