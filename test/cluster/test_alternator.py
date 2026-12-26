@@ -2249,3 +2249,51 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+async def test_disabled_stream_returns_records_in_time_window(manager: ScyllaClusterManager):
+    """
+    A write just before a stream is disabled is hidden by alternator_streams_time_window_s
+    at first. A consumer which reads until its iterator ends must still get it.
+    Reproduces SCYLLADB-7444.
+    """
+    config = alternator_config | {'alternator_streams_time_window_s': 10}
+    server = await manager.server_add(config=config)
+    alternator = get_alternator(server.ip_addr)
+    streams = boto3.client('dynamodbstreams', endpoint_url=alternator.meta.client._endpoint.host,
+        region_name='us-east-1', aws_access_key_id='alternator', aws_secret_access_key='secret_pass')
+    table = alternator.create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
+    arn = table.latest_stream_arn
+
+    shards = []
+    kwargs = {}
+    while True:
+        desc = streams.describe_stream(StreamArn=arn, **kwargs)['StreamDescription']
+        shards += desc['Shards']
+        if 'LastEvaluatedShardId' not in desc:
+            break
+        kwargs = {'ExclusiveStartShardId': desc['LastEvaluatedShardId']}
+    iterators = [streams.get_shard_iterator(StreamArn=arn, ShardId=shard['ShardId'],
+        ShardIteratorType='TRIM_HORIZON')['ShardIterator'] for shard in shards]
+
+    table.put_item(Item={'p': 'dog'})
+    table.update(StreamSpecification={'StreamEnabled': False})
+    for iterator in iterators:
+        assert not streams.get_records(ShardIterator=iterator)['Records'], 'the record is already visible'
+
+    records = []
+    deadline = time.time() + 60
+    while iterators:
+        assert time.time() < deadline, 'the iterators did not end'
+        next_iterators = []
+        for iterator in iterators:
+            response = streams.get_records(ShardIterator=iterator)
+            records += response['Records']
+            if 'NextShardIterator' in response:
+                next_iterators.append(response['NextShardIterator'])
+        iterators = next_iterators
+        await asyncio.sleep(0.1)
+    assert [record['dynamodb']['Keys'] for record in records] == [{'p': {'S': 'dog'}}]
