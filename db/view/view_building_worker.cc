@@ -12,6 +12,7 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/semaphore.hh>
+#include <seastar/util/defer.hh>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -199,15 +200,12 @@ future<> view_building_worker::register_staging_sstable_tasks(std::vector<sstabl
         };
     }) | std::ranges::to<std::vector>();
 
-    co_await container().invoke_on(0, [staging_task_infos = std::move(staging_task_infos), table_id] (view_building_worker& local_vbw) mutable -> future<> {
-        try {
-            auto lock = co_await get_units(local_vbw._staging_sstables_mutex, 1, local_vbw._as);
-            vbw_logger.debug("Saving {} sstables for table {} to create view building tasks", staging_task_infos.size(), table_id);
-            local_vbw._sstables_to_register.insert(staging_task_infos.begin(), staging_task_infos.end());
-            local_vbw._sstables_to_register_event.broadcast();
-        } catch (semaphore_aborted&) {
-            vbw_logger.warn("Semaphore was aborted while waiting to register {} sstables for table {}", staging_task_infos.size(), table_id);
-        }
+    // Must not wait for `_staging_sstables_mutex`, which is held during a group0 operation: callers
+    // may hold operations of the table, and group0 waits for these when it applies DROP TABLE.
+    co_await container().invoke_on(0, [staging_task_infos = std::move(staging_task_infos), table_id] (view_building_worker& local_vbw) {
+        vbw_logger.debug("Saving {} sstables for table {} to create view building tasks", staging_task_infos.size(), table_id);
+        local_vbw._sstables_to_register.insert(staging_task_infos.begin(), staging_task_infos.end());
+        local_vbw._sstables_to_register_event.broadcast();
     });
 }
 
@@ -220,17 +218,8 @@ future<> view_building_worker::run_staging_sstables_registrator() {
         try {
             co_await create_staging_sstable_tasks();
             _as.check();
-            // create_staging_sstable_tasks() releases _staging_sstables_mutex just before
-            // returning here. Releasing a semaphore's units may run a waiter's continuation
-            // right there, and reaching this line after that is itself a deferred/preempted
-            // continuation -- so there is a real scheduling gap, between the mutex being
-            // released and this fiber becoming a waiter on the condition variable, during
-            // which register_staging_sstable_tasks() can grab the mutex, queue an entry and
-            // broadcast() with nobody waiting yet. broadcast() (unlike signal()) does not
-            // remember such a notification, so a bare when() here could sleep forever with
-            // work already queued. Using a predicate closes that gap: it is checked before
-            // suspending, so any entry queued during the gap above is picked up immediately
-            // instead of relying on a broadcast() that may never have had a waiter to wake.
+            // register_staging_sstable_tasks() can queue an entry while the tasks are created.
+            // broadcast() doesn't remember that, so the predicate must be checked before waiting.
             co_await _sstables_to_register_event.when([this] { return !_sstables_to_register.empty(); });
         } catch (semaphore_aborted&) {
             vbw_logger.warn("Got semaphore_aborted while creating staging sstable tasks");
@@ -255,7 +244,7 @@ future<> view_building_worker::run_staging_sstables_registrator() {
 }
 
 future<> view_building_worker::create_staging_sstable_tasks() {
-    // Lock shard0 to prevent other shards from modifying `_sstables_to_register` from `register_staging_sstable_tasks()`
+    // Makes `cleanup_staging_sstables()` wait until the tasks of the entries taken below exist.
     auto lock0 = co_await get_units(_staging_sstables_mutex, 1, _as);
 
     if (_sstables_to_register.empty()) {
@@ -292,7 +281,13 @@ future<> view_building_worker::create_staging_sstable_tasks() {
         return false;
     };
 
-    for (auto& sst_info: _sstables_to_register) {
+    // Entries which are added from now on may need another task, so they must stay in the queue.
+    auto to_register = std::exchange(_sstables_to_register, {});
+    auto requeue = defer([&] () noexcept {
+        _sstables_to_register.merge(to_register);
+    });
+
+    for (auto& sst_info: to_register) {
         if (task_exists(sst_info)) {
             vbw_logger.debug("Process staging task for replica {} already exists, skipping...", locator::tablet_replica{my_host_id, sst_info.shard});
             continue;
@@ -316,7 +311,7 @@ future<> view_building_worker::create_staging_sstable_tasks() {
     cmuts.emplace_back(builder.build());
     auto cmd = _group0.client().prepare_command(service::write_mutations{std::move(cmuts)}, guard, "create view building tasks");
     co_await _group0.client().add_entry(std::move(cmd), std::move(guard), _as);
-    _sstables_to_register.clear();
+    requeue.cancel();
 }
 
 future<> view_building_worker::discover_existing_staging_sstables() {
@@ -795,11 +790,12 @@ future<> view_building_worker::cleanup_staging_sstables(locator::effective_repli
 
     // Remove entries from the shard-0 registration queue, so the registrator doesn't
     // create a `process_staging` task for a tablet whose storage is about to be deleted
-    // (SCYLLADB-2312).
-    co_await container().invoke_on(0, [table_id, tablet_range] (view_building_worker& vbw0) -> future<> {
+    // (SCYLLADB-2312). In an intra-node migration, another shard keeps the tablet, and its entries.
+    co_await container().invoke_on(0, [table_id, tablet_range, shard = this_shard_id()] (view_building_worker& vbw0) -> future<> {
+        vbw_logger.debug("cleanup_staging_sstables: waiting for the registrator, table {}", table_id);
         auto lock = co_await get_units(vbw0._staging_sstables_mutex, 1, vbw0._as);
         auto removed = std::erase_if(vbw0._sstables_to_register, [&] (auto& info) {
-            return info.table_id == table_id && tablet_range.contains(info.last_token, dht::token_comparator());
+            return info.table_id == table_id && info.shard == shard && tablet_range.contains(info.last_token, dht::token_comparator());
         });
         if (removed) {
             vbw_logger.info("cleanup_staging_sstables: removed {} entries from _sstables_to_register for table {}",
