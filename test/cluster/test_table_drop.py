@@ -3,6 +3,7 @@ import logging
 import os
 import shutil
 from test.cluster.util import new_test_keyspace, FeatureConfig, feature_configs, FeatureConfigurations
+from test.pylib.rest_client import inject_error
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import unique_name
 import pytest
@@ -181,3 +182,61 @@ async def test_drop_table_during_load_and_stream(manager: ScyllaClusterManager, 
             await cql.run_async(f"DROP KEYSPACE IF EXISTS {ks}")
         except Exception:
             pass
+
+
+@pytest.mark.parametrize("path", ["pending_tasks", "pending_tasks_by_table"])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_create_and_drop_table_during_pending_compactions_request(manager: ScyllaClusterManager, path: str):
+    """Verify that CREATE TABLE and DROP TABLE don't wait for a REST request that
+    goes over all the tables, like the one `nodetool compactionstats` sends.
+
+    The request estimates the pending compactions of each table, which takes long
+    on a node with many sstables. It used to hold the lock of the tables metadata
+    for all that time, and a schema change needs that lock.
+
+    Reproduces SCYLLADB-4009.
+    """
+    server = await manager.server_add()
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        injection = "estimate_pending_compactions_between_views"
+        async with asyncio.TaskGroup() as tg, inject_error(manager.api, server.ip_addr, injection):
+            request = tg.create_task(
+                manager.api.client.get_json(f"/compaction_manager/metrics/{path}", host=server.ip_addr))
+            await manager.api.wait_for_injection_enter(server.ip_addr, injection)
+
+            # Less than the 30 seconds after which the injection aborts the node.
+            async with asyncio.timeout(25):
+                await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY)")
+                await cql.run_async(f"DROP TABLE {ks}.test")
+            assert not request.done()
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_recreate_table_with_index_during_pending_compactions_request(manager: ScyllaClusterManager):
+    """Verify that a REST request that goes over all the tables doesn't keep a dropped table alive.
+
+    The metrics of an index live as long as its table, so creating the same table and
+    index again registered them twice, and the node aborted in the schema commit.
+    """
+    server = await manager.server_add()
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        async def create_table_and_index():
+            await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int)")
+            await cql.run_async(f"CREATE INDEX ON {ks}.test (v)")
+
+        await create_table_and_index()
+        injection = "for_each_table_without_lock_wait"
+        async with asyncio.TaskGroup() as tg, inject_error(manager.api, server.ip_addr, injection):
+            request = tg.create_task(
+                manager.api.client.get_json("/compaction_manager/metrics/pending_tasks_by_table", host=server.ip_addr))
+            await manager.api.wait_for_injection_enter(server.ip_addr, injection)
+
+            # Less than the 30 seconds after which the injection aborts the node.
+            async with asyncio.timeout(25):
+                await cql.run_async(f"DROP TABLE {ks}.test")
+                await create_table_and_index()
+            assert not request.done()
