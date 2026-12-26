@@ -191,6 +191,25 @@ public:
         muts.emplace_back(std::move(mut));
     }
 
+    // With enforced tablets, a node may join without a new vnode-based CDC generation (see the
+    // topology coordinator), so the newest generation may not cover the token ring. Joining nodes
+    // count too: the coordinator does not reconsider the skip before the join completes.
+    // Not gated on enforced tablets: creating a vnode keyspace takes switching enforcement off.
+    // shortcut: also warns if CDC is enabled during a normal bootstrap, before its generation commits; rare, and the advice is harmless.
+    void warn_if_vnode_generation_stale(bool keyspace_uses_tablets, const schema& s) {
+        auto& db = _ctxt._proxy.get_db().local();
+        if (keyspace_uses_tablets) {
+            return;
+        }
+        auto* gen = _ctxt._cdc_metadata.last_vnode_generation();
+        if (gen && !cdc_generation_covers_ring(*gen, db.get_token_metadata())) {
+            cdc_log.warn("CDC enabled on {}.{}, but the current CDC generation does not match the token ring,"
+                    " so some log writes go to replicas other than those of their base partitions."
+                    " Run nodetool checkAndRepairCdcStreams to create a matching generation;"
+                    " if a node is joining, run it after the join completes.", s.ks_name(), s.cf_name());
+        }
+    }
+
     void on_pre_create_column_families(const keyspace_metadata& ksm, std::vector<schema_ptr>& cfms, api::timestamp_type ts) override {
         std::vector<schema_ptr> new_cfms;
 
@@ -200,6 +219,7 @@ public:
             if (!cdc_enabled(schema)) {
                 continue;
             }
+            warn_if_vnode_generation_stale(ksm.uses_tablets(), schema);
 
             auto& db = _ctxt._proxy.get_db().local();
             auto logname = log_name(schema.cf_name());
@@ -237,6 +257,9 @@ public:
             auto& keyspace = db.find_keyspace(old_schema.ks_name());
             auto has_cdc_log = db.has_schema(old_schema.ks_name(), logname);
             auto log_schema = has_cdc_log ? db.find_schema(old_schema.ks_name(), logname) : nullptr;
+            if (!was_cdc) {
+                warn_if_vnode_generation_stale(keyspace.uses_tablets(), new_schema);
+            }
 
             if (!was_cdc && has_cdc_log) {
                 // make sure the apparent log table really is a cdc log (not user table)

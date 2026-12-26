@@ -916,6 +916,13 @@ async def wait_for_config_map_value_on_hosts(cql, hosts, query: str, params: lis
     ])
 
 
+async def live_update_config(manager: ScyllaClusterManager, servers: list[ServerInfo], key: str, value: str) -> None:
+    """Sets a live-updatable option on every server through system.config. Not persisted: a restart reverts it."""
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    await asyncio.gather(*[cql.run_async("UPDATE system.config SET value=%s WHERE name=%s", [value, key], host=host) for host in hosts])
+
+
 async def set_cluster_config(manager: ScyllaClusterManager, cql, servers: list[ServerInfo], hosts, name: str, value: str) -> None:
     """
     Sets a cluster scope option and waits until every node resolves the new value. The schema map
