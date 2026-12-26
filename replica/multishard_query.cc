@@ -15,6 +15,7 @@
 #include "query/query_result_merger.hh"
 #include "readers/multishard.hh"
 #include "compaction/compaction_manager.hh"
+#include "utils/error_injection.hh"
 
 #include <fmt/core.h>
 #include <seastar/core/coroutine.hh>
@@ -515,14 +516,16 @@ future<> read_context::save_reader(shard_id shard, full_position_view last_pos) 
   return do_with(std::exchange(_readers[shard], {}), [this, shard, last_pos] (reader_meta& rm) mutable {
     return _db.invoke_on(shard, [query_uuid = _cmd.query_uuid, query_ranges = _ranges, &rm,
             last_pos, gts = tracing::global_trace_state_ptr(_trace_state)] (replica::database& db) mutable {
+        auto rparts = rm.rparts.release(); // avoid another round-trip when destroying rparts
+        // Outside of the try block, because it must be closed if saving it fails.
+        mutation_reader_opt reader;
         try {
-            auto rparts = rm.rparts.release(); // avoid another round-trip when destroying rparts
             auto reader_opt = rparts->permit.semaphore().unregister_inactive_read(std::move(*rparts->handle));
 
             if (!reader_opt) {
                 return make_ready_future<>();
             }
-            mutation_reader_opt reader = std::move(*reader_opt);
+            reader = std::move(*reader_opt);
 
             size_t fragments = 0;
             const auto size_before = reader->buffer_size();
@@ -546,15 +549,20 @@ future<> read_context::save_reader(shard_id shard, full_position_view last_pos) 
                 }
             }
 
+            utils::get_local_injector().inject("multishard_query_save_reader_fail", [] { throw std::bad_alloc(); });
+
             const auto size_after = reader->buffer_size();
 
+            // Everything that can throw is evaluated before the reader is moved.
+            auto ranges = std::make_unique<const dht::partition_range_vector>(query_ranges);
+            auto nominal_pos = full_position(last_pos);
             auto querier = shard_mutation_querier(
-                    std::move(query_ranges),
+                    std::move(ranges),
                     std::move(rparts->range),
                     std::move(rparts->slice),
                     std::move(*reader),
                     std::move(rparts->permit),
-                    last_pos);
+                    std::move(nominal_pos));
 
             db.get_querier_cache().insert_shard_querier(query_uuid, std::move(querier), gts.get());
 
@@ -566,7 +574,11 @@ future<> read_context::save_reader(shard_id shard, full_position_view last_pos) 
             // save any of the readers.
             mq_log.debug("Failed to save reader: {:t}", std::current_exception());
             ++db.get_stats().multishard_query_failed_reader_saves;
-            return make_ready_future<>();
+            if (!reader) {
+                return make_ready_future<>();
+            }
+            // The reader refers to the range and the slice in rparts.
+            return reader->close().finally([rparts = std::move(rparts)] {});
         }
     }).handle_exception([this, shard] (std::exception_ptr e) {
         // We don't want to fail a read just because of a failure to
