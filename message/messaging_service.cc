@@ -1250,11 +1250,17 @@ shared_ptr<messaging_service::rpc_protocol_client_wrapper> messaging_service::ge
 
     SCYLLA_ASSERT(!must_encrypt || _credentials);
 
-    client = must_encrypt ?
-                    ::make_shared<rpc_protocol_client_wrapper>(_rpc->protocol(), std::move(opts),
-                                    remote_addr, laddr, _credentials) :
-                    ::make_shared<rpc_protocol_client_wrapper>(_rpc->protocol(), std::move(opts),
-                                    remote_addr, laddr);
+    {
+        // The client's read loop stays in the group it is created in, which must be the connection's, not the caller's.
+        // Switch it by hand: with_scheduling_group() would defer the creation.
+        auto* current_sg = seastar::internal::current_scheduling_group_ptr();
+        auto restore_sg = defer([current_sg, caller_sg = *current_sg]() noexcept {
+            *current_sg = caller_sg;
+        });
+        *current_sg = _scheduling_info_for_connection_index[idx].sched_group;
+        client = must_encrypt ? ::make_shared<rpc_protocol_client_wrapper>(_rpc->protocol(), std::move(opts), remote_addr, laddr, _credentials)
+                              : ::make_shared<rpc_protocol_client_wrapper>(_rpc->protocol(), std::move(opts), remote_addr, laddr);
+    }
 
     // Remember if we had the peer's topology information when creating the client;
     // if not, we shall later drop the client and create a new one after we learn the peer's
