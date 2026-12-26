@@ -27,6 +27,7 @@ enum class failure_policy : uint8_t {
     RETRYABLE_FAILURE = 1,
     NONRETRYABLE_FAILURE = 2,
     NEVERENDING_RETRYABLE_FAILURE = 3,
+    INITIATE_FAILURE = 4,
 };
 
 static uint16_t get_port() {
@@ -247,4 +248,57 @@ SEASTAR_THREAD_TEST_CASE(test_delete_objects_failure_1) {
 SEASTAR_THREAD_TEST_CASE(test_delete_objects_failure_2) {
     BOOST_REQUIRE_EXCEPTION(test_client_delete_objects(seastar_test::get_name(), failure_policy::NONRETRYABLE_FAILURE),
             std::exception, delete_objects_failed_with("-1 (AccessDenied: Access Denied)"));
+}
+
+// After a put() fails, its caller cannot tell which data the sink holds (output_stream drops the
+// buffers queued behind the failed one), so the sink has to stay failed: a flush that wrote what it
+// has would leave a truncated object under the target name. The failed write and the flush after
+// it report the error; close() after them succeeds, since cleanup must not throw, but there is no
+// object and so no etag. A jumbo sink fails the same way when its piece's upload cannot start.
+static void do_test_sink_stays_failed_after_initiate_failure(bool is_jumbo) {
+    const sstring name(fmt::format("/test/initiate-failure-{}-{}", is_jumbo ? "jumbo" : "plain", ::getpid()));
+    register_policy(is_jumbo ? name + "_0" : name, failure_policy::INITIATE_FAILURE);
+    auto cln = s3::client::make(get_address(), make_mock_config());
+    auto close_client = deferred_close(*cln);
+
+    auto [sink, etag] = is_jumbo ? cln->make_upload_jumbo_sink_and_get_etag(name) : cln->make_upload_sink_and_get_etag(name);
+    auto out = output_stream<char>(std::move(sink));
+    // Small writes, so that the failing put() is the one of a buffer the stream filled.
+    const std::vector<char> chunk(1000);
+    BOOST_REQUIRE_THROW(([&] {
+        for (size_t written = 0; written < 6_MiB; written += chunk.size()) {
+            out.write(chunk.data(), chunk.size()).get();
+        }
+    })(), std::exception);
+    // The stream puts what the failed write left, which the sink drops, then flushes the sink.
+    BOOST_REQUIRE_THROW(out.flush().get(), std::exception);
+    out.close().get();
+    BOOST_REQUIRE_THROW(etag.get(), std::exception);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_upload_sink_stays_failed_after_initiate_failure) {
+    do_test_sink_stays_failed_after_initiate_failure(false);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_upload_jumbo_sink_stays_failed_after_initiate_failure) {
+    do_test_sink_stays_failed_after_initiate_failure(true);
+}
+
+// A sink wrapping this one may not close it when its flush fails (encrypted_data_sink does not), so
+// the failing flush has to clean up itself: wait for the copy of the earlier piece still running in
+// the background and abort the upload, rather than leave them to a close() that never comes.
+SEASTAR_THREAD_TEST_CASE(test_upload_jumbo_sink_failed_flush_cleans_up) {
+    const sstring name(fmt::format("/test/piece-initiate-failure-{}", ::getpid()));
+    register_policy(name + "_1", failure_policy::INITIATE_FAILURE);
+    auto cln = s3::client::make(get_address(), make_mock_config());
+    auto close_client = deferred_close(*cln);
+
+    {
+        // One part per piece: the first part hands piece 0 over to the upload, the second starts piece 1.
+        auto sink = cln->make_upload_jumbo_sink(name, s3::object_metadata{}, 1);
+        sink.put(temporary_buffer<char>(6_MiB)).get();
+        BOOST_REQUIRE_THROW(sink.put(temporary_buffer<char>(6_MiB)).get(), std::exception);
+        BOOST_REQUIRE_THROW(sink.flush().get(), std::exception);
+        // Dropped without close().
+    }
 }

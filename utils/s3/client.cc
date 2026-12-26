@@ -1359,7 +1359,18 @@ future<> client::copy_object(sstring source_object, sstring target_object, objec
 }
 
 class client::upload_sink_base : public multipart_upload, public data_sink_impl {
+    // The first failure of put(). The caller of a failed put() cannot tell which of
+    // its data the sink holds (output_stream drops the buffers queued behind it), so
+    // the sink uploads nothing more rather than produce a truncated object. Later
+    // puts drop their data and succeed, so that a wrapping sink still gets to close
+    // this one. The first flush() closes the sink, aborting the multipart upload, if
+    // any, and fails with it, as does the etag; later flushes succeed, so that
+    // output_stream::close() after that failed flush does not throw.
+    std::exception_ptr _put_error;
+    bool _put_error_reported = false;
+
 protected:
+    virtual future<> do_put(std::span<temporary_buffer<char>> data) = 0;
     // Uploads whatever has been put into the sink and produces the object.
     virtual future<> do_flush() = 0;
 
@@ -1375,6 +1386,15 @@ public:
         return _etag.emplace().get_future();
     }
 
+    virtual future<> put(std::span<temporary_buffer<char>> data) override {
+        if (_put_error) {
+            return make_ready_future<>();
+        }
+        return futurize_invoke([this, data] { return do_put(data); }).handle_exception([this] (std::exception_ptr ex) {
+            _put_error = ex;
+            return make_exception_future<>(std::move(ex));
+        });
+    }
     virtual future<> flush() override;
     virtual future<> close() override;
 
@@ -1685,6 +1705,22 @@ future<> client::multipart_upload::finalize_upload() {
 }
 
 future<> client::upload_sink_base::flush() {
+    if (_put_error) {
+        if (auto etag = std::exchange(_etag, std::nullopt)) {
+            etag->set_exception(_put_error);
+        }
+        if (std::exchange(_put_error_reported, true)) {
+            return make_ready_future<>();
+        }
+        // A wrapping sink may not close this one when this flush fails (encrypted_data_sink
+        // does not), so clean up here, as a failing do_flush() does. close() can run again.
+        return close().then_wrapped([this] (future<> f) {
+            if (f.failed()) {
+                s3l.warn("closing {} after a failed put: {}", _object_name, f.get_exception());
+            }
+            return make_exception_future<>(_put_error);
+        });
+    }
     if (!_etag) {
         return do_flush();
     }
@@ -1750,7 +1786,7 @@ public:
         return _size_flushed + _bufs.size();
     }
 
-    virtual future<> put(std::span<temporary_buffer<char>> data) override {
+    virtual future<> do_put(std::span<temporary_buffer<char>> data) override {
         append_buffers(_bufs, std::move(data));
         return maybe_flush();
     }
@@ -1869,7 +1905,7 @@ public:
         SCYLLA_ASSERT(_max_copy_part_size >= 2 * minimum_part_size && _max_copy_part_size <= maximum_part_size);
     }
 
-    virtual future<> put(std::span<temporary_buffer<char>> data) override {
+    virtual future<> do_put(std::span<temporary_buffer<char>> data) override {
         co_await _current->put(std::move(data));
         co_await maybe_flush();
     }
