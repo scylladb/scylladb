@@ -1511,7 +1511,7 @@ void database::remove(table& cf) noexcept {
 global_table_ptr::global_table_ptr() {
     _p.resize(this_smp_shard_count());
     _views.resize(this_smp_shard_count());
-    _base.resize(this_smp_shard_count());
+    _base_schema.resize(this_smp_shard_count());
 }
 
 void global_table_ptr::assign(database& db, table_id uuid) {
@@ -1525,7 +1525,7 @@ void global_table_ptr::assign(database& db, table_id uuid) {
 
     if (t.schema()->is_view()) {
         auto& base = db.find_column_family(t.schema()->view_info()->base_id());
-        _base[this_shard_id()] = make_foreign(base.shared_from_this());
+        _base_schema[this_shard_id()] = make_foreign(base.schema());
     }
 
     _p[this_shard_id()] = make_foreign(t.shared_from_this());
@@ -1544,9 +1544,9 @@ std::vector<lw_shared_ptr<table>>& global_table_ptr::views() const noexcept {
     return *_views[this_shard_id()];
 }
 
- table& global_table_ptr::base() const noexcept {
-    return *_base[this_shard_id()];
- }
+schema_ptr global_table_ptr::base_schema() const noexcept {
+    return _base_schema[this_shard_id()]->shared_from_this();
+}
 
 void tables_metadata_lock_on_all_shards::assign_lock(seastar::rwlock::holder&& h) {
     _holders[this_shard_id()] = make_foreign(std::make_unique<seastar::rwlock::holder>(std::move(h)));
