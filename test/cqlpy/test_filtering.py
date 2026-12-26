@@ -603,3 +603,27 @@ def test_multi_column_slice_with_filtering_on_indexed_column(cql, test_keyspace)
             cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (1, {i}, {i}, {i % 2})")
         assert set(cql.execute(f"SELECT c1, c2 FROM {table} WHERE (c1, c2) < (4, 4) AND v = 1 ALLOW FILTERING")) == {(3, 3), (1, 1)}
         assert set(cql.execute(f"SELECT c1, c2 FROM {table} WHERE (c1, c2) > (2, 2) AND v = 1 ALLOW FILTERING")) == {(5, 5), (3, 3)}
+
+# Selecting WRITETIME() or TTL() of a collection element must not change how
+# restrictions on non-frozen collections are evaluated. Reproduces SCYLLADB-7578.
+@pytest.mark.parametrize("restriction", [
+    "m[1] = 2", "m CONTAINS 2", "m CONTAINS KEY 2", "s CONTAINS 2",
+    "sm[1] = 2", "l CONTAINS 2", "s CONTAINS 2 AND m[1] = 2", "v = 2 AND m[1] = 2",
+])
+def test_filter_collection_with_element_writetime(cql, test_keyspace, restriction):
+    do_test_filter_with_element_writetime(cql, test_keyspace, restriction)
+# Comparing a text field silently dropped the row, instead of failing the request.
+# Cassandra doesn't allow filtering on non-frozen UDTs (CASSANDRA-13247).
+def test_filter_UDT_with_element_writetime(cql, test_keyspace, cassandra_bug):
+    do_test_filter_with_element_writetime(cql, test_keyspace, "u = {t: 'b'}")
+def do_test_filter_with_element_writetime(cql, test_keyspace, restriction):
+    with new_type(cql, test_keyspace, "(t text)") as typ:
+        schema = f"p int, c int, sm map<int, int> static, m map<int, int>, s set<int>, u {typ}, l list<int>, v int, PRIMARY KEY (p, c)"
+        with new_test_table(cql, test_keyspace, schema) as table:
+            for i, t in [(1, 'a'), (2, 'b'), (3, 'c')]:
+                cql.execute(f"INSERT INTO {table} (p, c, sm, m, s, u, l, v) VALUES ({i}, {i}, {{1: {i}}}, {{1: {i}, {i}: {i}}}, {{{i}}}, {{t: '{t}'}}, [{i}], {i}) USING TIMESTAMP 100")
+            where = f"FROM {table} WHERE {restriction} ALLOW FILTERING"
+            assert list(cql.execute(f"SELECT c {where}")) == [(2,)]
+            assert list(cql.execute(f"SELECT c, WRITETIME(m[1]), TTL(m[1]) {where}")) == [(2, 100, None)]
+            assert list(cql.execute(SimpleStatement(f"SELECT c, WRITETIME(m[1]) {where}", fetch_size=1))) == [(2, 100)]
+            assert list(cql.execute(f"SELECT max(WRITETIME(m[1])) {where}")) == [(100,)]

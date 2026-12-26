@@ -648,7 +648,8 @@ void result_set_builder::add(const column_definition& def, const query::result_a
 
 void result_set_builder::add_collection(const column_definition& def, bytes_view c) {
     size_t col_idx = current.size();
-    if (!_collection_element_metadata.empty()) {
+    // Lists are never sent in the extended format, see write_cell().
+    if (!_collection_element_metadata.empty() && !def.type->is_list()) {
         // Extended format produced by serialize_for_cql_with_timestamps()
         // [uint32 cql_len][cql bytes][int32 entry_count]
         // followed by entry_count entries, each:

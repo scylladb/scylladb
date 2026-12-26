@@ -436,10 +436,15 @@ bool_or_null contains_key(const expression& lhs, const expression& rhs, const ev
 }
 
 /// Fetches the next cell value from iter and returns its (possibly null) value.
-managed_bytes_opt next_value(query::result_row_view::iterator_type& iter, const column_definition* cdef) {
+managed_bytes_opt next_value(query::result_row_view::iterator_type& iter, const column_definition* cdef, bool collection_timestamps) {
     if (cdef->type->is_multi_cell()) {
         auto cell = iter.next_collection_cell();
         if (cell) {
+            if (collection_timestamps && !cdef->type->is_list()) {
+                // Skip the timestamps, see serialize_for_cql_with_timestamps().
+                const auto cql_len = read_simple<uint32_t>(*cell);
+                return managed_bytes(read_simple_bytes(*cell, cql_len));
+            }
             return managed_bytes(*cell);
         }
     } else {
@@ -464,11 +469,11 @@ std::vector<managed_bytes_opt> get_non_pk_values(const selection& selection, con
     for (size_t i = 0; i < cols.size(); ++i) {
         switch (cols[i]->kind) {
         case column_kind::static_column:
-            vals[i] = next_value(static_row_iterator, cols[i]);
+            vals[i] = next_value(static_row_iterator, cols[i], selection.collects_collection_timestamps());
             break;
         case column_kind::regular_column:
             if (row) {
-                vals[i] = next_value(*row_iterator, cols[i]);
+                vals[i] = next_value(*row_iterator, cols[i], selection.collects_collection_timestamps());
             }
             break;
         default: // Skip.
