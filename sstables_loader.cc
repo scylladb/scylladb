@@ -17,6 +17,7 @@
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/rpc/rpc.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/util/short_streams.hh> 
 #include "sstables_loader.hh"
 #include "db/config.hh"
@@ -678,6 +679,8 @@ future<> sstables_loader::load_new_sstables(::table_id table_id,
     } else {
         _loading_new_sstables = true;
     }
+    // Validation below can throw too, the flag must not outlive this call.
+    auto reset_loading = defer([this] () noexcept { _loading_new_sstables = false; });
 
     co_await coroutine::switch_to(_sched_group);
 
@@ -715,12 +718,10 @@ future<> sstables_loader::load_new_sstables(::table_id table_id,
     } catch (...) {
         llog.warn("Done loading new SSTables for keyspace={}, table={}, load_and_stream={}, primary_replica_only={}, status=failed: {}",
                 ks_name, cf_name, load_and_stream, primary, std::current_exception());
-        _loading_new_sstables = false;
         throw;
     }
     llog.info("Done loading new SSTables for keyspace={}, table={}, load_and_stream={}, primary_replica_only={}, status=succeeded",
             ks_name, cf_name, load_and_stream, primary);
-    _loading_new_sstables = false;
     co_return;
 }
 

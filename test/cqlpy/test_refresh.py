@@ -67,6 +67,22 @@ def test_refresh_bad_upload_directory(cql, test_keyspace, scylla_data_dir, scyll
         finally:
             os.remove(symlink)
 
+# Test that a refresh rejected because of its options doesn't leave the loader
+# busy, so the next refresh of the same table works.
+# Reproduces SCYLLADB-7623
+@pytest.mark.parametrize('test_keyspace', ['tablets'], indirect=True)
+@pytest.mark.parametrize('option', ['skip_cleanup', 'skip_reshape'])
+def test_refresh_after_rejected_options(cql, test_keyspace, scylla_only, option):
+    with new_test_table(cql, test_keyspace, 'key int PRIMARY KEY') as table:
+        ks, cf = table.split('.')
+        url = f'{nodetool.rest_api_url(cql)}/storage_service/sstables/{ks}'
+        # With tablets, refresh uses load-and-stream, which rejects these options
+        response = requests.post(url, params={'cf': cf, option: 'true'})
+        assert not response.ok
+        assert 'is not possible when doing load-and-stream' in response.json()['message']
+        response = requests.post(url, params={'cf': cf})
+        assert response.ok, response.text
+
 # Write rows 0-3 to a table with the given compaction strategy, each in its
 # own sstable, take a snapshot, write rows 4-7, change the table's compaction
 # strategy to IncrementalCompactionStrategy, and load the snapshot's sstables
