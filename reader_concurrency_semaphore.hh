@@ -216,6 +216,8 @@ public:
         uint64_t reads_queued_because_memory_resources = 0;
         // Total number of reads enqueued because there weren't enough count resources
         uint64_t reads_queued_because_count_resources = 0;
+        // Total number of reads which could be admitted, but were enqueued because other reads were already waiting
+        uint64_t reads_queued_behind_waiters = 0;
         // Total number of reads enqueued to be maybe admitted after evicting some inactive reads
         uint64_t reads_queued_with_eviction = 0;
         // Total number of permits created so far.
@@ -335,7 +337,7 @@ private:
     void schedule_eviction(reader_permit::impl&) noexcept;
     [[nodiscard]] mutation_reader detach_scheduled_inactive_reader(reader_permit::impl&) noexcept;
 
-    enum class reason { all_ok = 0, ready_list, need_cpu_permits, memory_resources, count_resources };
+    enum class reason { all_ok = 0, ready_list, need_cpu_permits, memory_resources, count_resources, waiters };
     reason has_available_units(const resources& r) const;
 
     bool cpu_concurrency_limit_reached() const;

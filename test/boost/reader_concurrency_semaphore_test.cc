@@ -2926,6 +2926,34 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_execution_stage_wakeu
     permit2_fut.get();
 }
 
+// A read which could be admitted but has to wait behind others must not be
+// counted as admitted immediately (SCYLLADB-7014).
+SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_queued_behind_waiters_stats) {
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, get_name(), 2, 4 * 1024, 100);
+    auto stop_sem = deferred_stop(semaphore);
+
+    auto permit1 = reader_permit_opt(semaphore.obtain_permit(nullptr, get_name(), 1024, db::no_timeout, {}).get());
+    auto permit2 = reader_permit_opt(semaphore.obtain_permit(nullptr, get_name(), 1024, db::no_timeout, {}).get());
+    auto permit3_fut = semaphore.obtain_permit(nullptr, get_name(), 1024, db::no_timeout, {});
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().reads_admitted_immediately, 2);
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().reads_queued_because_count_resources, 1);
+
+    // There is room for both waiting reads now, but the first one is admitted in the background.
+    permit1 = {};
+    permit2 = {};
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().waiters, 1);
+    auto permit4_fut = semaphore.obtain_permit(nullptr, get_name(), 1024, db::no_timeout, {});
+
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().waiters, 2);
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().reads_admitted_immediately, 2);
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().reads_queued_behind_waiters, 1);
+
+    permit3_fut.get();
+    permit4_fut.get();
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().reads_admitted, 4);
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().reads_admitted_immediately, 2);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_live_update_count) {
     utils::updateable_value_source<int> count{1};
     const uint32_t initial_memory = 4 * 1024;

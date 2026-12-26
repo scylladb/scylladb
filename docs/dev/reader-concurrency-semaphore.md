@@ -148,6 +148,7 @@ Example diagnostics dump:
     reads_queued_because_need_cpu_permits: 82
     reads_queued_because_memory_resources: 0
     reads_queued_because_count_resources: 0
+    reads_queued_behind_waiters: 0
     reads_queued_with_eviction: 0
     total_permits: 97
     current_permits: 96

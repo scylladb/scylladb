@@ -920,6 +920,7 @@ static void do_dump_reader_permit_diagnostics(std::ostream& os, const reader_con
             "reads_queued_because_need_cpu_permits: {}\n"
             "reads_queued_because_memory_resources: {}\n"
             "reads_queued_because_count_resources: {}\n"
+            "reads_queued_behind_waiters: {}\n"
             "reads_queued_with_eviction: {}\n"
             "total_permits: {}\n"
             "current_permits: {}\n"
@@ -943,6 +944,7 @@ static void do_dump_reader_permit_diagnostics(std::ostream& os, const reader_con
             stats.reads_queued_because_need_cpu_permits,
             stats.reads_queued_because_memory_resources,
             stats.reads_queued_because_count_resources,
+            stats.reads_queued_behind_waiters,
             stats.reads_queued_with_eviction,
             stats.total_permits,
             stats.current_permits,
@@ -1661,7 +1663,8 @@ future<> reader_concurrency_semaphore::do_wait_admission(reader_permit::impl& pe
         &stats::reads_queued_because_ready_list,
         &stats::reads_queued_because_need_cpu_permits,
         &stats::reads_queued_because_memory_resources,
-        &stats::reads_queued_because_count_resources
+        &stats::reads_queued_because_count_resources,
+        &stats::reads_queued_behind_waiters
     };
 
     static const char* result_as_string[] = {
@@ -1669,10 +1672,15 @@ future<> reader_concurrency_semaphore::do_wait_admission(reader_permit::impl& pe
         "queued because of non-empty ready list",
         "queued because of need_cpu permits",
         "queued because of memory resources",
-        "queued because of count resources"
+        "queued because of count resources",
+        "queued behind waiters"
     };
 
-    const auto [admit, why] = can_admit_read(permit);
+    auto [admit, why] = can_admit_read(permit);
+    if (admit == can_admit::yes && !_wait_list.empty()) {
+        // Reads are admitted in order, so this one has to wait too.
+        why = reason::waiters;
+    }
     ++(_stats.*stats_table[static_cast<int>(why)]);
     tracing::trace(permit.trace_state(), "[reader concurrency semaphore {}] {}", _name, result_as_string[static_cast<int>(why)]);
     if (admit != can_admit::yes || !_wait_list.empty()) {
