@@ -5995,6 +5995,9 @@ table::query(schema_ptr query_schema,
     std::optional<querier> querier_opt;
     if (saved_querier) {
         querier_opt = std::move(*saved_querier);
+        if (querier_opt) {
+            querier_opt->set_partition_row_limit(cmd.slice);
+        }
     }
 
     co_await utils::get_local_injector().inject("replica_query_wait", [&] (auto& handler) -> future<> {
@@ -6063,6 +6066,9 @@ table::mutation_query(schema_ptr query_schema,
     std::optional<querier> querier_opt;
     if (saved_querier) {
         querier_opt = std::move(*saved_querier);
+        if (querier_opt) {
+            querier_opt->set_partition_row_limit(cmd.slice);
+        }
     }
     if (!querier_opt) {
         co_await wait_for_tablet_truncate(range);

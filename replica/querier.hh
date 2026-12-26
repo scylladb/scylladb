@@ -170,6 +170,12 @@ public:
         return  _compaction_state->are_limits_reached();
     }
 
+    /// Call it when a saved querier is reused: a filtering pager sets the per
+    /// partition limit to the page size, which can differ between pages.
+    void set_partition_row_limit(const query::partition_slice& slice) {
+        _compaction_state->set_partition_row_limit(slice);
+    }
+
     template <typename Consumer>
     requires CompactedFragmentsConsumer<Consumer>
     auto consume_page(Consumer&& consumer,
