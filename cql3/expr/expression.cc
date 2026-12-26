@@ -23,6 +23,7 @@
 #include "index/secondary_index_manager.hh"
 #include "types/concrete_types.hh"
 #include "types/list.hh"
+#include "types/listlike_partial_deserializing_iterator.hh"
 #include "types/map.hh"
 #include "types/set.hh"
 #include "types/vector.hh"
@@ -1577,6 +1578,35 @@ cql3::raw_value evaluate(const expression& e, const query_options& options) {
     return evaluate(e, evaluation_inputs{.options = &options});
 }
 
+// Checks whether a serialized set or map already has strictly increasing keys and no
+// trailing bytes, i.e. whether sorting and serializing it again would change nothing.
+template <FragmentedView View>
+static bool is_sorted_and_unique(View in, const collection_type_impl& type, const abstract_type& key_type) {
+    const bool is_map = type.is_map();
+    auto less = [&] (const View& a, const View& b) {
+        if (a.current_fragment().size() == a.size_bytes() && b.current_fragment().size() == b.size_bytes()) {
+            return key_type.less(a.current_fragment(), b.current_fragment());
+        }
+        // Linearizing a fragmented key could need a large contiguous allocation.
+        const managed_bytes a_copy(a);
+        const managed_bytes b_copy(b);
+        return key_type.compare(managed_bytes_view(a_copy), managed_bytes_view(b_copy)) < 0;
+    };
+    const int size = read_collection_size(in);
+    std::optional<View> prev;
+    for (int i = 0; i != size; ++i) {
+        const View key = read_collection_key(in);
+        if (is_map) {
+            read_collection_value_nonnull(in);
+        }
+        if (prev && !less(*prev, key)) {
+            return false;
+        }
+        prev.emplace(key);
+    }
+    return in.empty();
+}
+
 // Takes a value and reserializes it where needs_to_be_reserialized() says it's needed
 template <FragmentedView View>
 static managed_bytes reserialize_value(View value_bytes,
@@ -1601,9 +1631,16 @@ static managed_bytes reserialize_value(View value_bytes,
     }
 
     if (type.is_set()) {
+        const set_type_impl& sett = dynamic_cast<const set_type_impl&>(type);
+        const abstract_type& element_type = sett.get_elements_type()->without_reversed();
+
+        // Rebuilding a large set stalls the reactor, so don't if it's already sorted.
+        if (!element_type.bound_value_needs_to_be_reserialized() && is_sorted_and_unique(value_bytes, sett, element_type)) {
+            return managed_bytes(value_bytes);
+        }
+
         utils::chunked_vector<managed_bytes_opt> elements = partially_deserialize_listlike(value_bytes);
 
-        const abstract_type& element_type = dynamic_cast<const set_type_impl&>(type).get_elements_type()->without_reversed();
         if (element_type.bound_value_needs_to_be_reserialized()) {
             for (managed_bytes_opt& element_opt : elements) {
                 if (element_opt) {
@@ -1628,11 +1665,17 @@ static managed_bytes reserialize_value(View value_bytes,
     }
 
     if (type.is_map()) {
-        std::vector<std::pair<managed_bytes, managed_bytes>> elements = partially_deserialize_map(value_bytes);
-
         const map_type_impl& mapt = dynamic_cast<const map_type_impl&>(type);
         const abstract_type& key_type = mapt.get_keys_type()->without_reversed();
         const abstract_type& value_type = mapt.get_values_type()->without_reversed();
+
+        // Rebuilding a large map stalls the reactor, so don't if it's already sorted.
+        if (!key_type.bound_value_needs_to_be_reserialized() && !value_type.bound_value_needs_to_be_reserialized() &&
+                is_sorted_and_unique(value_bytes, mapt, key_type)) {
+            return managed_bytes(value_bytes);
+        }
+
+        std::vector<std::pair<managed_bytes, managed_bytes>> elements = partially_deserialize_map(value_bytes);
 
         if (key_type.bound_value_needs_to_be_reserialized()) {
             for (std::pair<managed_bytes, managed_bytes>& element : elements) {
@@ -1980,14 +2023,6 @@ utils::chunked_vector<managed_bytes_opt> get_set_elements(const cql3::raw_value&
 
     return val.view().with_value([](const FragmentedView auto& value_bytes) {
         return partially_deserialize_listlike(value_bytes);
-    });
-}
-
-std::vector<std::pair<managed_bytes, managed_bytes>> get_map_elements(const cql3::raw_value& val) {
-    ensure_can_get_value_elements(val, "expr::get_map_elements");
-
-    return val.view().with_value([](const FragmentedView auto& value_bytes) {
-        return partially_deserialize_map(value_bytes);
     });
 }
 

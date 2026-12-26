@@ -18,6 +18,7 @@
 #include "utils/overloaded_functor.hh"
 #include "utils/to_string.hh"
 #include "utils/chunked_string.hh"
+#include "utils/fragmented_temporary_buffer.hh"
 #include <cassert>
 #include "cql3/query_options.hh"
 #include "cql3/functions/aggregate_fcts.hh"
@@ -34,6 +35,7 @@
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/native_scalar_function.hh"
 #include "exceptions/exceptions.hh"
+#include <seastar/core/memory.hh>
 #include <seastar/util/defer.hh>
 #include "schema/schema_builder.hh"
 
@@ -638,6 +640,102 @@ BOOST_AUTO_TEST_CASE(evaluate_bind_variable_revalidates_after_prepare) {
 BOOST_AUTO_TEST_CASE(evaluate_bind_variable_vs_unset) {
     auto qo = query_options(cql3::raw_value_vector_with_unset({raw_value::make_null()}, {true}));
     BOOST_REQUIRE_THROW(evaluate(new_bind_variable(0), evaluation_inputs{.options = &qo}), exceptions::invalid_request_exception);
+}
+
+static raw_value evaluate_bound(raw_value value, data_type type) {
+    auto qo = query_options(cql3::raw_value_vector_with_unset({std::move(value)}));
+    return evaluate(new_bind_variable(0, std::move(type)), evaluation_inputs{.options = &qo});
+}
+
+static raw_value append_byte(const raw_value& value) {
+    return raw_value::make_value(to_bytes(value.view()) + to_bytes("x"));
+}
+
+// A bound map or set is stored sorted, without duplicates or trailing bytes,
+// also now that one which is already like that is used as it is (SCYLLADB-5937).
+BOOST_AUTO_TEST_CASE(evaluate_bind_variable_normalizes_map) {
+    auto type = map_type_impl::get_instance(int32_type, int32_type, true);
+    auto entry = [] (int k, int v) { return std::pair(make_int_raw(k), make_int_raw(v)); };
+    // -1 sorts before 1 as an int, but not as bytes.
+    const auto sorted = make_map_raw({entry(-1, 10), entry(1, 20), entry(2, 30)});
+
+    BOOST_REQUIRE_EQUAL(evaluate_bound(make_map_raw({}), type), make_map_raw({}));
+    BOOST_REQUIRE_EQUAL(evaluate_bound(sorted, type), sorted);
+    BOOST_REQUIRE_EQUAL(evaluate_bound(make_map_raw({entry(-1, 10), entry(2, 30), entry(1, 20)}), type), sorted);
+    BOOST_REQUIRE_EQUAL(evaluate_bound(make_map_raw({entry(-1, 10), entry(1, 20), entry(1, 21), entry(2, 30)}), type), sorted);
+    BOOST_REQUIRE_EQUAL(evaluate_bound(append_byte(sorted), type), sorted);
+}
+
+BOOST_AUTO_TEST_CASE(evaluate_bind_variable_normalizes_set) {
+    auto type = set_type_impl::get_instance(int32_type, true);
+    const auto sorted = make_set_raw({make_int_raw(-1), make_int_raw(1), make_int_raw(2)});
+
+    BOOST_REQUIRE_EQUAL(evaluate_bound(make_set_raw({}), type), make_set_raw({}));
+    BOOST_REQUIRE_EQUAL(evaluate_bound(sorted, type), sorted);
+    BOOST_REQUIRE_EQUAL(evaluate_bound(make_set_raw({make_int_raw(2), make_int_raw(-1), make_int_raw(1)}), type), sorted);
+    BOOST_REQUIRE_EQUAL(evaluate_bound(make_set_raw({make_int_raw(-1), make_int_raw(1), make_int_raw(1), make_int_raw(2)}), type), sorted);
+    BOOST_REQUIRE_EQUAL(evaluate_bound(append_byte(sorted), type), sorted);
+}
+
+// A value in a request can be fragmented anywhere, also in the middle of a key.
+BOOST_AUTO_TEST_CASE(evaluate_bind_variable_normalizes_fragmented_map) {
+    auto type = map_type_impl::get_instance(int32_type, int32_type, true);
+    auto entry = [] (int k, int v) { return std::pair(make_int_raw(k), make_int_raw(v)); };
+    const auto sorted = make_map_raw({entry(-1, 10), entry(1, 20), entry(2, 30)});
+    const auto unsorted = make_map_raw({entry(-1, 10), entry(2, 30), entry(1, 20)});
+
+    for (const auto& value : {sorted, unsorted}) {
+        const bytes serialized = to_bytes(value.view());
+        for (size_t fragment_size = 1; fragment_size <= serialized.size(); ++fragment_size) {
+            std::vector<seastar::temporary_buffer<char>> fragments;
+            for (size_t pos = 0; pos < serialized.size(); pos += fragment_size) {
+                fragments.emplace_back(reinterpret_cast<const char*>(serialized.data()) + pos, std::min(fragment_size, serialized.size() - pos));
+            }
+            const fragmented_temporary_buffer buf(std::move(fragments), serialized.size());
+            auto qo = query_options(default_cql_config, db::consistency_level::ONE, std::nullopt,
+                    cql3::raw_value_view_vector_with_unset(std::vector{cql3::raw_value_view::make_value(fragmented_temporary_buffer::view(buf))}),
+                    true, query_options::specific_options::DEFAULT);
+            BOOST_REQUIRE_EQUAL(evaluate(new_bind_variable(0, type), evaluation_inputs{.options = &qo}), sorted);
+        }
+    }
+}
+
+// The keys are in order, but the nested set isn't.
+BOOST_AUTO_TEST_CASE(evaluate_bind_variable_normalizes_set_nested_in_sorted_map) {
+    auto type = map_type_impl::get_instance(int32_type, set_type_impl::get_instance(int32_type, false), true);
+    BOOST_REQUIRE_EQUAL(
+            evaluate_bound(make_map_raw({{make_int_raw(1), make_set_raw({make_int_raw(4), make_int_raw(3)})}}), type),
+            make_map_raw({{make_int_raw(1), make_set_raw({make_int_raw(3), make_int_raw(4)})}}));
+}
+
+// Reproduces SCYLLADB-5937: evaluating a large sorted map or set must not
+// allocate per element, which it did to sort it again.
+BOOST_AUTO_TEST_CASE(evaluate_bind_variable_does_not_rebuild_sorted_collections) {
+    constexpr int size = 1000;
+    std::vector<std::pair<raw_value, raw_value>> map_elements;
+    std::vector<raw_value> set_elements;
+    for (int i = 0; i < size; ++i) {
+        map_elements.emplace_back(make_int_raw(i), make_int_raw(i));
+        set_elements.push_back(make_int_raw(i));
+    }
+
+    auto check = [] (raw_value value, data_type type) {
+        auto qo = query_options(cql3::raw_value_vector_with_unset({value}));
+        const auto bind_var = new_bind_variable(0, std::move(type));
+        // The first evaluation in a process also allocates the LSA tracker and its metrics.
+        evaluate(bind_var, evaluation_inputs{.options = &qo});
+        // This test doesn't run in a reactor thread, so its allocations count as foreign.
+        auto allocations = [] { return seastar::memory::stats().mallocs() + seastar::memory::stats().foreign_mallocs(); };
+        [[maybe_unused]] const auto before = allocations();
+        const auto result = evaluate(bind_var, evaluation_inputs{.options = &qo});
+        [[maybe_unused]] const auto after = allocations();
+        BOOST_REQUIRE_EQUAL(result, value);
+#ifndef SEASTAR_DEFAULT_ALLOCATOR // allocations are counted only by the seastar allocator
+        BOOST_REQUIRE_LT(after - before, uint64_t(size / 10));
+#endif
+    };
+    check(make_map_raw(map_elements), map_type_impl::get_instance(int32_type, int32_type, true));
+    check(make_set_raw(set_elements), set_type_impl::get_instance(int32_type, true));
 }
 
 BOOST_AUTO_TEST_CASE(evaluate_list_collection_constructor_empty) {
