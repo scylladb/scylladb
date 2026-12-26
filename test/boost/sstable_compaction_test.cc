@@ -5012,6 +5012,52 @@ SEASTAR_TEST_CASE(twcs_reshape_skips_window_of_single_run_test) {
     });
 }
 
+// The disjoint runs of a window, e.g. those of merged tablets, don't delay the boot. Overlapping
+// runs are still reshaped, and so are disjoint ones when the node is online.
+SEASTAR_TEST_CASE(twcs_relaxed_reshape_skips_disjoint_runs_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        const unsigned runs = s->max_compaction_threshold();
+        const auto keys = tests::generate_partition_keys(runs, s);
+        const api::timestamp_type next_window = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::days(2)).count();
+        auto make_runs = [&] (bool disjoint, api::timestamp_type ts) {
+            std::vector<shared_sstable> sstables;
+            for (unsigned i = 0; i < runs; i++) {
+                auto sst = env.make_sstable(s);
+                auto& key = keys[disjoint ? i : 0];
+                stats_metadata stats = {};
+                stats.min_timestamp = ts;
+                stats.max_timestamp = ts;
+                sstables::test(sst).set_values(key.key(), key.key(), std::move(stats), 1);
+                sstables::test(sst).set_run_identifier(sstables::run_id::create_random_id());
+                sstables.push_back(std::move(sst));
+            }
+            return sstables;
+        };
+
+        auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::time_window, {});
+        auto disjoint = make_runs(true, 0);
+        BOOST_REQUIRE(get_reshaping_job(cs, disjoint, s, compaction::reshape_mode::relaxed).sstables.empty());
+        BOOST_REQUIRE_EQUAL(get_reshaping_job(cs, disjoint, s, compaction::reshape_mode::strict).sstables.size(), runs);
+
+        // One more run which overlaps all the others, e.g. from repair, doesn't change that.
+        auto with_spanning_run = disjoint;
+        auto spanning = env.make_sstable(s);
+        sstables::test(spanning).set_values(keys.front().key(), keys.back().key(), stats_metadata{}, 1);
+        with_spanning_run.push_back(std::move(spanning));
+        BOOST_REQUIRE(get_reshaping_job(cs, with_spanning_run, s, compaction::reshape_mode::relaxed).sstables.empty());
+
+        // A disjoint window doesn't hide a later one, which overlaps.
+        auto overlapping = make_runs(false, next_window);
+        auto all = disjoint;
+        all.insert(all.end(), overlapping.begin(), overlapping.end());
+        auto job = get_reshaping_job(cs, all, s, compaction::reshape_mode::relaxed);
+        BOOST_REQUIRE(std::unordered_set<shared_sstable>(job.sstables.begin(), job.sstables.end())
+                == std::unordered_set<shared_sstable>(overlapping.begin(), overlapping.end()));
+    });
+}
+
 SEASTAR_FIXTURE_TEST_CASE(twcs_reshape_with_disjoint_set_gcs_test, gcs_fixture, *tests::check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
     return test_env::do_with_async([](test_env& env) { twcs_reshape_with_disjoint_set_fn(env, 64); },
                                    test_env_config{.storage = make_test_object_storage_options("GS")});

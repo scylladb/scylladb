@@ -321,6 +321,11 @@ time_window_compaction_strategy::get_reshaping_job(std::vector<sstables::shared_
         // A compacted window holds a single run, of possibly many fragments, so count runs, as ICS does.
         auto run_count = incremental_compaction_strategy::sstable_run_count(ssts);
         if (run_count >= offstrategy_threshold) {
+            // The relaxed mode is used on boot, before the node is online. Disjoint runs don't slow down reads, so
+            // leave them to regular compaction. At most overlap_count() + 1 runs overlap at any one token.
+            if (mode == reshape_mode::relaxed && overlap_count(ssts) + 1 < offstrategy_threshold) {
+                continue;
+            }
             clogger.debug("time_window_compaction_strategy::get_reshaping_job: bucket={} bucket_size={} runs={}", bucket, ssts.size(), run_count);
             if (all_disjoint) {
                 std::copy(ssts.begin(), ssts.end(), std::back_inserter(single_window));
