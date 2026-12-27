@@ -7,9 +7,8 @@
  */
 
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
@@ -21,6 +20,8 @@
 #include "schema/schema_builder.hh"
 #include "utils/error_injection.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(storage_proxy_test)
 

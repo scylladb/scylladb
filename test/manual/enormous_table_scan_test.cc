@@ -9,7 +9,8 @@
 
 #include "utils/assert.hh"
 #include <boost/test/unit_test.hpp>
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/log.hh"
@@ -23,6 +24,9 @@
 #include "readers/mutation_reader.hh"
 #include "readers/mutation_reader_fwd.hh"
 #include "replica/database.hh"
+
+import seastar;
+import seastar.testing;
 
 class enormous_table_reader final : public mutation_reader::impl {
 // Reader for a table with 4.5 billion rows, all with partition key 0 and an incrementing clustering key

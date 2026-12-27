@@ -7,8 +7,8 @@
  */
 
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "db/config.hh"
 #include "locator/tablets.hh"
@@ -27,6 +27,8 @@
 #include "readers/from_mutations.hh"
 #include "service/storage_service.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(sstable_set_test)
 

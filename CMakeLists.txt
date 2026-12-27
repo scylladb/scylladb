@@ -82,11 +82,6 @@ set(FMT_FUZZ OFF CACHE BOOL "" FORCE)
 set(FMT_MODULE OFF CACHE BOOL "" FORCE)
 add_subdirectory(fmt)
 
-# SEASTAR_TESTING_MAIN is added later (after add_subdirectory(seastar) and
-# add_subdirectory(abseil)) to avoid leaking into the seastar subdirectory.
-# If SEASTAR_TESTING_MAIN is defined globally before seastar, it causes a
-# duplicate 'main' symbol in seastar_testing.
-
 # Look for the c-ares that Conan installed, by its config file. Only
 # CMAKE_PREFIX_PATH is searched, so the host's c-ares is never picked up here:
 # without a Conan package, c-ares_FOUND is false and Seastar finds c-ares on
@@ -193,8 +188,9 @@ else()
       -fmodule-file=seastar=${CMAKE_CURRENT_BINARY_DIR}/seastar/CMakeFiles/seastar.dir/seastar.pcm)
     list(APPEND scylla_cxx_module_dependencies seastar)
     set(scylla_testing_module_flags
+      -fmodule-file=seastar.testing=${CMAKE_CURRENT_BINARY_DIR}/seastar/CMakeFiles/seastar_testing.dir/seastar.testing.pcm
       -fmodule-file=seastar.perf_testing=${CMAKE_CURRENT_BINARY_DIR}/seastar/CMakeFiles/seastar_perf_testing.dir/seastar.perf_testing.pcm)
-    set(scylla_testing_module_dependencies seastar_perf_testing)
+    set(scylla_testing_module_dependencies seastar_testing seastar_perf_testing)
 endif()
 
 set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
@@ -231,11 +227,6 @@ add_library(absl::headers ALIAS absl-headers)
 # variant because `set_target_properties` does not understand the latter form,
 # unfortunately.
 set_target_properties(absl_strerror PROPERTIES EXCLUDE_FROM_ALL TRUE)
-
-# Now that seastar and abseil subdirectories are fully processed, add
-# SEASTAR_TESTING_MAIN globally. This matches configure.py's global define
-# without leaking into seastar (which would cause duplicate main symbols).
-add_compile_definitions(SEASTAR_TESTING_MAIN)
 
 # System libraries dependencies
 find_package(Boost REQUIRED

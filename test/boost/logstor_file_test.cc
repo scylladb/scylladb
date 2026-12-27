@@ -10,7 +10,8 @@
 
 
 
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "exceptions/exceptions.hh"
 #include "replica/logstor/ondisk.hh"
@@ -23,6 +24,8 @@
 #include "utils/exceptions.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace replica::logstor;
 

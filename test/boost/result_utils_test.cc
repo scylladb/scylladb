@@ -14,7 +14,11 @@ import std.compat;
 #include "utils/result_try.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+
+import seastar;
+import seastar.testing;
 
 class foo_exception : public std::exception {
 public:

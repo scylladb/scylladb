@@ -9,6 +9,7 @@
 #include "utils/gcp/object_storage.hh"
 #include "utils/gcp/gcp_credentials.hh"
 
+#include <sys/uio.h>
 #include <boost/test/unit_test.hpp>
 
 
@@ -32,9 +33,11 @@
 #include "utils/exceptions.hh"
 
 #include "seastarx.hh"
-#include <seastar/testing/test_fixture.hh>
+#include <seastar/testing/macros.hh>
 import boost;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;

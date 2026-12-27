@@ -7,11 +7,16 @@
  */
 
 import std.compat;
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "service/direct_failure_detector/failure_detector.hh"
 
 #include "test/raft/helpers.hh"
+
+import seastar;
+import seastar.testing;
 
 future<> ping_shards() {
     if (this_smp_shard_count() == 1) {

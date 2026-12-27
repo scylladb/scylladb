@@ -8,20 +8,20 @@
 
 #include "utils/assert.hh"
 
-#include <seastar/testing/test_fixture.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"
 #include "sstables/compressor.hh"
 #include "sstables/sstable_compressor_factory.hh"
 #include "sstables/metadata_collector.hh"
-#include <seastar/testing/thread_test_case.hh>
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
 #include "sstables/sstable_writer.hh"
 #include "test/boost/sstable_test.hh"
-#include <seastar/testing/test_case.hh>
 #include "dht/i_partitioner.hh"
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/s3_fixture.hh"
@@ -52,6 +52,8 @@
 import fmt;
 import boost;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 namespace fs = std::filesystem;
 

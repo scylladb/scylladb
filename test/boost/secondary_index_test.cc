@@ -10,8 +10,8 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "transport/messages/result_message.hh"
 #include "service/pager/paging_state.hh"
 #include "types/map.hh"
@@ -26,6 +26,9 @@
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "index/secondary_index.hh"
+
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(secondary_index_test)
 

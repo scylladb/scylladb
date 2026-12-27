@@ -1,5 +1,5 @@
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
@@ -10,6 +10,8 @@
 #include "cql3/query_processor.hh"
 #include "cql3/selection/selection.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(per_partition_rate_limit_test)
 

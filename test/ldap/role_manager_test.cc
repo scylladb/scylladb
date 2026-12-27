@@ -14,7 +14,9 @@
 #include "db/config.hh"
 
 #include "utils/to_string.hh"
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
@@ -27,6 +29,8 @@
 #include "types/types.hh"
 #include "auth/service.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 auto make_manager(cql_test_env& env) {
     auto stop_role_manager = [] (auth::standard_role_manager* m) {

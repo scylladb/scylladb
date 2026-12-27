@@ -10,8 +10,7 @@
 
 #include <boost/test/unit_test.hpp>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
@@ -20,6 +19,8 @@
 #include "db/system_keyspace.hh"
 #include "db/view/view_builder.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(virtual_reader_test)
 

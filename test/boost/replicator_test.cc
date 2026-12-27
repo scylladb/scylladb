@@ -15,12 +15,13 @@
 #include "utils/replicator.hh"
 #include "utils/throttle.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 import std.compat;
 
 import fmt;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(replicator_test)
 

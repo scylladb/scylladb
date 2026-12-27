@@ -22,9 +22,12 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/log.hh"
 #include "cql3/query_processor.hh"
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 import std.compat;
+import seastar;
+import seastar.testing;
 
 namespace {
 

@@ -9,7 +9,8 @@
 #include <boost/test/unit_test.hpp>
 
 
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
@@ -21,6 +22,8 @@
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/tmpdir.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

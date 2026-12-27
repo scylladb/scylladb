@@ -11,8 +11,7 @@
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/random.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
@@ -27,6 +26,9 @@ import boost;
 #include "test/lib/make_random_string.hh"
 #endif
 #include "utils/log.hh"
+
+import seastar;
+import seastar.testing;
 
 [[gnu::unused]]
 static auto x = [] {

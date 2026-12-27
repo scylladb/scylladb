@@ -25,8 +25,7 @@
 import std.compat;
 #include <boost/test/unit_test.hpp>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "cql3/column_identifier.hh"
 #include "cql3/column_specification.hh"
@@ -48,6 +47,9 @@ import std.compat;
 #include "types/vector.hh"
 
 #include "seastarx.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace cql3;
 using namespace cql3::expr;

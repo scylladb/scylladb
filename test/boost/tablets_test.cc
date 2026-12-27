@@ -10,15 +10,13 @@
 
 #include "utils/UUID.hh"
 #include <boost/test/tools/old/interface.hpp>
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "test/lib/random_utils.hh"
 #include "service/topology_mutation.hh"
 #include "service/storage_service.hh"
 #include "db/system_keyspace.hh"
 #include "mutation/atomic_cell.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/on_internal_error.hh>
 #include "test/lib/cql_test_env.hh"
 #include "message/messaging_service.hh"
 #include "test/lib/log.hh"
@@ -64,6 +62,8 @@
 import fmt;
 import boost;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 namespace service {
 // Test access to the private storage_service::topology_state_load()

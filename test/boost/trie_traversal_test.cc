@@ -8,13 +8,16 @@
 
 #include "test/lib/log.hh"
 #include "test/lib/key_utils.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "sstables/trie/trie_traversal.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 import std.compat;
 
 import fmt;
+import seastar;
+import seastar.testing;
 namespace trie = sstables::trie;
 
 using trie::const_bytes;

@@ -14,7 +14,7 @@
 #include "query/query-result-writer.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/result_set_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
@@ -30,6 +30,8 @@
 #include "mutation/frozen_mutation_consumer.hh"
 #include "readers/mutation_source.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 using namespace std::literals::chrono_literals;
 

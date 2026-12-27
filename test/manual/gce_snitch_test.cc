@@ -23,7 +23,11 @@
 import std.compat;
 #include "locator/gce_snitch.hh"
 #include "seastarx.hh"
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
+
+import seastar;
+import seastar.testing;
 
 namespace fs = std::filesystem;
 

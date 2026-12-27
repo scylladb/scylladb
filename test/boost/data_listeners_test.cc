@@ -8,14 +8,16 @@
 
 #include <boost/test/unit_test.hpp>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/log.hh"
 #include "readers/filtering.hh"
 
 #include "db/data_listeners.hh"
 #include "replica/database.hh"
+
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(data_listeners_test)
 

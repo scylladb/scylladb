@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "cdc/log.hh"
 #include "cdc/cdc_options.hh"
@@ -42,6 +41,8 @@
 #include "service/raft/group0_state_machine.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace std::string_literals;
 

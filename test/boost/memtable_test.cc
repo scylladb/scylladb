@@ -12,9 +12,7 @@
 #include "db/config.hh"
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 
@@ -42,6 +40,8 @@
 #include "db/config.hh"
 #include "service/storage_service.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(memtable_test)
 

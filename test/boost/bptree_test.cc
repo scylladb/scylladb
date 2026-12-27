@@ -9,13 +9,16 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "utils/assert.hh"
 #include "utils/bptree.hh"
 #include "collection_stress.hh"
 #include "bptree_validation.hh"
 #include "tree_test_key.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 struct int_compare {
     bool operator()(const int& a, const int& b) const noexcept { return a < b; }

@@ -8,10 +8,14 @@
 
 #include <boost/test/unit_test.hpp>
 import std.compat;
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "transport/generic_server.hh"
 #include "utils/assert.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace generic_server;
 using namespace logging;

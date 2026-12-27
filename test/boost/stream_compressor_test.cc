@@ -11,11 +11,13 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "seastarx.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include <boost/test/unit_test.hpp>
 
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 template<class T>
 concept RpcBuf = std::same_as<T, rpc::rcv_buf> || std::same_as<T, rpc::snd_buf>;

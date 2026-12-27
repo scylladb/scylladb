@@ -10,7 +10,8 @@
 #include <boost/test/unit_test.hpp>
 
 
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "ent/encryption/encryption.hh"
 #include "ent/encryption/symmetric_key.hh"
@@ -22,6 +23,8 @@
 #include "test/lib/limiting_data_source.hh"
 #include "utils/io-wrappers.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 
 using namespace encryption;

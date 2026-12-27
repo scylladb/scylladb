@@ -11,6 +11,7 @@
 // Using slower but precise clock
 
 #include "replication.hh"
+#include <seastar/testing/main.hh>
 
 import fmt;
 #ifdef SEASTAR_DEBUG

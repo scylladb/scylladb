@@ -11,10 +11,7 @@
 
 
 #include "sstables/generation_type.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/on_internal_error.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/eventually.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_reader_assertions.hh"
@@ -61,6 +58,8 @@
 #include "locator/tablets.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(mutation_reader_test)
 

@@ -8,8 +8,8 @@
 
 import std.compat;
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "test/lib/test_utils.hh"
 
 #include "auth/authenticated_user.hh"
@@ -24,6 +24,8 @@ import std.compat;
 #include "test/lib/exception_utils.hh"
 
 import fmt;
+import seastar;
+import seastar.testing;
 BOOST_AUTO_TEST_SUITE(cql_auth_query_test)
 
 static const auto alice = std::string_view("alice");

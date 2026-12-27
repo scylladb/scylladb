@@ -9,12 +9,15 @@
 import std.compat;
 #include "seastarx.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "sstables/checksum_utils.hh"
 #include "sstables/digest_checked_data_source.hh"
 #include "test/lib/random_utils.hh"
+
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(digest_checked_data_source_test)
 

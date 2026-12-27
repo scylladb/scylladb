@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#undef SEASTAR_TESTING_MAIN
 #include <boost/test/unit_test.hpp>
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
@@ -22,6 +21,9 @@
 #include "types/types.hh"
 #include "utils/error_injection.hh"
 #include "db/commitlog/commitlog.hh"
+
+import seastar;
+import seastar.testing;
 
 // A schema change is committed shard by shard, shard 0 first (see schema_applier::commit()).
 // The tests below pause the applier in between and send requests built on shard 0 to shard 1

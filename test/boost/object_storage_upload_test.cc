@@ -8,9 +8,9 @@
 
 #include "utils/assert.hh"
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/test_fixture.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "db/config.hh"
 #include "sstables/sstables_manager.hh"
@@ -29,6 +29,8 @@
 #include "test/lib/key_utils.hh"
 #include "test/lib/gcs_fixture.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 namespace fs = std::filesystem;
 

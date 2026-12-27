@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/random.hh>
 #include "readers/from_mutations.hh"
 #include "schema/schema_builder.hh"
 #include "sstables/sstable_writer.hh"
@@ -18,6 +17,8 @@
 import fmt;
 import boost;
 import xxhash;
+import seastar;
+import seastar.testing;
 
 namespace bpo = boost::program_options;
 

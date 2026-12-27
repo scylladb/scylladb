@@ -10,13 +10,15 @@
 #include <boost/test/unit_test.hpp>
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "collection_stress.hh"
 #include "btree_validation.hh"
 #include "tree_test_key.hh"
 #include "utils/intrusive_btree.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace intrusive_b;
 

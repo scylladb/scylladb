@@ -9,11 +9,13 @@
 
 import std.compat;
 #include <boost/test/unit_test.hpp>
-#include <seastar/testing/random.hh>
 
 #include "seastarx.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "utils/flush_queue.hh"
+
+import seastar;
+import seastar.testing;
 
 SEASTAR_TEST_CASE(test_queue_ordering_random_ops) {
     struct env {

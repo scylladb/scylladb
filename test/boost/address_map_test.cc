@@ -7,13 +7,16 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/testing/on_internal_error.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 import std.compat;
 
 #include "service/address_map.hh"
 #include "gms/inet_address.hh"
 #include "utils/UUID.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace service;
 using namespace std::chrono_literals;

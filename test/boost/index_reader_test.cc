@@ -6,7 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "test/lib/simple_schema.hh"
 #include "test/lib/sstable_test_env.hh"
@@ -14,6 +16,9 @@
 #include "test/lib/make_random_string.hh"
 
 #include "readers/from_mutations.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace sstables;
 

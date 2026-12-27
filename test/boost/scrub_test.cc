@@ -8,10 +8,8 @@
 
 #include "seastarx.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/test_fixture.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "test/lib/error_injection.hh"
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/eventually.hh"
@@ -33,6 +31,8 @@
 #include "readers/from_mutations.hh"
 import std.compat;
 import boost;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(scrub_test)
 

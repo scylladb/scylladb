@@ -11,8 +11,7 @@
 
 
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
@@ -39,6 +38,8 @@
 #include "locator/abstract_replication_strategy.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(commitlog_test)
 

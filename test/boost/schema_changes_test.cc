@@ -9,11 +9,14 @@
 
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "sstables/sstables.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/sstable_utils.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace sstables;
 using namespace std::chrono_literals;

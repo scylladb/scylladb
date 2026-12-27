@@ -13,10 +13,14 @@ import std.compat;
 #include <boost/test/unit_test.hpp>
 
 #include "seastarx.hh"
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "utils/assert.hh"
 #include "utils/exceptions.hh"
+
+import seastar;
+import seastar.testing;
 
 class base_exception : public std::exception {};
 class derived_exception : public base_exception {};

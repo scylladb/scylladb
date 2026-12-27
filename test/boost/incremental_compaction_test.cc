@@ -6,8 +6,8 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "sstables/sstables.hh"
 #include "compaction/incremental_compaction_strategy.hh"
 #include "schema/schema.hh"
@@ -36,6 +36,8 @@
 import fmt;
 import boost;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 namespace fs = std::filesystem;
 

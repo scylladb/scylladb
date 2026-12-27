@@ -17,15 +17,16 @@
 #include "test/lib/eventually.hh"
 #include "db/config.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "readers/from_mutations.hh"
 #include "readers/empty.hh"
 #include "replica/database.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(querier_cache_test)
 

@@ -13,8 +13,9 @@ import std.compat;
 #include "test/lib/s3_fixture.hh"
 #include "utils/assert.hh"
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/test_fixture.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "db/config.hh"
 #include "db/consistency_level_type.hh"
@@ -40,6 +41,8 @@ import std.compat;
 #include "seastarx.hh"
 #include "service/storage_service.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 using namespace std::string_literals;
 
