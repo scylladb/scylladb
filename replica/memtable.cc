@@ -24,6 +24,7 @@ namespace replica {
 
 static mutation_reader make_partition_snapshot_reader_from_snp_schema(
         bool is_reversed,
+        const schema_ptr& query_schema,
         reader_permit permit,
         dht::decorated_key dk,
         query::clustering_key_filter_ranges crr,
@@ -498,7 +499,7 @@ public:
                         auto cr = query::clustering_key_filter_ranges::get_ranges(*schema(), _slice, key_and_snp->first.key());
                         bool digest_requested = _slice.options.contains<query::partition_slice::option::with_digest>();
                         bool is_reversed = _slice.is_reversed();
-                        _delegate = make_partition_snapshot_reader_from_snp_schema(is_reversed, _permit, std::move(key_and_snp->first), std::move(cr), std::move(key_and_snp->second), digest_requested, region(), read_section(), mtbl(), streamed_mutation::forwarding::no, *mtbl());
+                        _delegate = make_partition_snapshot_reader_from_snp_schema(is_reversed, schema(), _permit, std::move(key_and_snp->first), std::move(cr), std::move(key_and_snp->second), digest_requested, region(), read_section(), mtbl(), streamed_mutation::forwarding::no, *mtbl());
                         _delegate->upgrade_schema(schema());
                     } else {
                         _end_of_stream = true;
@@ -622,6 +623,7 @@ public:
 
 static mutation_reader make_partition_snapshot_reader_from_snp_schema(
         bool is_reversed,
+        const schema_ptr& query_schema,
         reader_permit permit,
         dht::decorated_key dk,
         query::clustering_key_filter_ranges crr,
@@ -632,7 +634,8 @@ static mutation_reader make_partition_snapshot_reader_from_snp_schema(
         std::any pointer_to_container,
         streamed_mutation::forwarding fwd, memtable& memtable) {
     if (is_reversed) {
-        schema_ptr rev_snp_schema = snp->schema()->make_reversed();
+        // Reuse the query's schema: building one for every partition is expensive.
+        schema_ptr rev_snp_schema = query_schema->version() == reversed(snp->schema()->version()) ? query_schema : snp->schema()->make_reversed();
         return make_partition_snapshot_reader<true, partition_snapshot_read_accounter>(std::move(rev_snp_schema), std::move(permit), std::move(dk), std::move(crr), std::move(snp), digest_requested, region, read_section, pointer_to_container, fwd, memtable);
     } else {
         schema_ptr snp_schema = snp->schema();
@@ -753,7 +756,7 @@ memtable::make_mutation_reader_opt(schema_ptr query_schema,
         auto dk = pos.as_decorated_key();
         auto cr = query::clustering_key_filter_ranges::get_ranges(*query_schema, slice, dk.key());
         bool digest_requested = slice.options.contains<query::partition_slice::option::with_digest>();
-        auto rd = make_partition_snapshot_reader_from_snp_schema(is_reversed, std::move(permit), std::move(dk), std::move(cr), std::move(snp), digest_requested, *this, _table_shared_data.read_section, shared_from_this(), fwd, *this);
+        auto rd = make_partition_snapshot_reader_from_snp_schema(is_reversed, query_schema, std::move(permit), std::move(dk), std::move(cr), std::move(snp), digest_requested, *this, _table_shared_data.read_section, shared_from_this(), fwd, *this);
         rd.upgrade_schema(query_schema);
         return rd;
     } else {
