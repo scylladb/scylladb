@@ -5499,6 +5499,50 @@ async def test_storage_mode_change_rejected_while_snapshot_shares_sstables(manag
         await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
 
 
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_storage_mode_change_rejected_during_load_and_stream(manager: ScyllaClusterManager):
+    """Verify that a node cannot be marked for upgrade to tablets while it runs
+    load-and-stream on a migrating table.
+
+    The load starts before the migration, so it is accepted. The storage mode
+    upgrade requires a restart, which would interrupt it. The request is
+    accepted once the load is over.
+    """
+    server, cql = await setup_single_node(manager)
+    num_keys = 10
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await create_vnode_table(cql, ks, 't', num_keys)
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+
+        logger.info("Copying a snapshot of the table to its upload directory")
+        snap_name = unique_name('snap_')
+        await manager.api.take_snapshot(server.ip_addr, ks, snap_name)
+        workdir = await manager.server_get_workdir(server.server_id)
+        [table_dir] = glob.glob(os.path.join(workdir, "data", ks, "t-*"))
+        shutil.copytree(os.path.join(table_dir, "snapshots", snap_name), os.path.join(table_dir, "upload"),
+                        ignore=shutil.ignore_patterns("manifest.json", "schema.cql"), dirs_exist_ok=True)
+        await manager.api.delete_snapshot(server.ip_addr, snap_name, ks)
+        await truncate_table(cql, ks, 't')
+
+        injection = "load_and_stream_before_streaming_batch"
+        async with inject_error(manager.api, server.ip_addr, injection):
+            load = asyncio.create_task(manager.api.load_new_sstables(server.ip_addr, ks, 't', load_and_stream=True))
+            await manager.api.wait_for_injection_enter(server.ip_addr, injection)
+            await manager.api.create_vnode_tablet_migration(server.ip_addr, ks)
+            with pytest.raises(HTTPError, match=f"table '{ks}.t' is being streamed"):
+                await manager.api.upgrade_node_to_tablets(server.ip_addr)
+
+        # Disabling the injection releases the load.
+        await load
+        await verify_data_integrity(cql, ks, 't', num_keys)
+        await manager.api.upgrade_node_to_tablets(server.ip_addr)
+
+        logger.info("Rolling back the migration")
+        await manager.api.downgrade_node_to_vnodes(server.ip_addr)
+        await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
+
+
 async def test_restore_rejected_during_migration(manager: ScyllaClusterManager):
     """Verify that sstables cannot be loaded into a keyspace while it is migrating to tablets.
 

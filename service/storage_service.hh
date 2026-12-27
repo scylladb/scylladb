@@ -974,6 +974,7 @@ private:
             reset_streaming_result reset_result = reset_streaming_result::no);
 
     std::optional<sstring> find_keyspace_migrating_to_tablets() const;
+    future<> check_no_streams_in_progress(const std::vector<schema_ptr>& tables);
     future<> check_no_snapshot_shares_sstables(std::vector<schema_ptr> tables);
     future<> raft_decommission();
     future<> drain_hints_before_leaving();

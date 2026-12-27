@@ -4400,6 +4400,19 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
     slogger.info("Successfully prepared vnodes-to-tablets migration for keyspace '{}'", ks_name);
 }
 
+future<> storage_service::check_no_streams_in_progress(const std::vector<schema_ptr>& tables) {
+    for (const auto& schema : tables) {
+        const auto streams = co_await _db.map_reduce0([id = schema->id()] (replica::database& db) {
+            const auto table = db.get_tables_metadata().get_table_if_exists(id);
+            return table ? table->streams_in_progress() : 0;
+        }, size_t(0), std::plus<size_t>());
+        if (streams) {
+            throw std::runtime_error(fmt::format("Cannot set the intended storage mode: table '{}.{}' is being streamed."
+                    " Wait for the running restore or repair to finish and retry.", schema->ks_name(), schema->cf_name()));
+        }
+    }
+}
+
 future<> storage_service::check_no_snapshot_shares_sstables(std::vector<schema_ptr> tables) {
     auto& db = _db.local();
     for (const auto& schema : tables) {
@@ -4503,6 +4516,7 @@ future<> storage_service::set_node_intended_storage_mode(storage_mode mode) {
             // Do not hold the guard during the scan, it may be slow. Retry to
             // catch keyspaces which start migrating in the meantime.
             release_guard(std::move(guard));
+            co_await check_no_streams_in_progress(unchecked_tables);
             co_await check_no_snapshot_shares_sstables(std::move(unchecked_tables));
             continue;
         }
