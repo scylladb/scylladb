@@ -485,7 +485,7 @@ set_validate_assignable_to(const collection_constructor& c, data_dictionary::dat
     if (!receiver.type->without_reversed().is_set()) {
         // We've parsed empty maps as a set literal to break the ambiguity so
         // handle that case now
-        if (dynamic_pointer_cast<const map_type_impl>(receiver.type) && c.elements.empty()) {
+        if (receiver.type->without_reversed().is_map() && c.elements.empty()) {
             return;
         }
 
@@ -550,8 +550,7 @@ set_prepare_expression(const collection_constructor& c, data_dictionary::databas
         }
         // We've parsed empty maps as a set literal to break the ambiguity so
         // handle that case now. This branch works for frozen sets/maps only.
-        const map_type_impl* maybe_map_type = dynamic_cast<const map_type_impl*>(receiver->type.get());
-        if (maybe_map_type != nullptr) {
+        if (receiver->type->without_reversed().is_map()) {
             collection_constructor map_value {
                 .style = collection_constructor::style_type::map,
                 .elements = {},

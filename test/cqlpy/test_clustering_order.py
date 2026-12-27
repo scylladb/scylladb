@@ -293,7 +293,8 @@ def test_reversed_query_twcs(cql, test_keyspace):
 # type, and code that handles a literal may forget to look through it. This
 # is what happened with blob literals, where the 0x wasn't removed.
 # For each type we have two literals, the smaller one first.
-# Literals of user types are tested in test_udt.py.
+# Literals of user types are tested in test_udt.py, and an empty map in the
+# next test.
 # Reproduces SCYLLADB-7811.
 def test_literal_desc_clustering_key(cql, test_keyspace):
     literals = [
@@ -348,3 +349,18 @@ def test_literal_desc_clustering_key(cql, test_keyspace):
             assert select(f'AND c{i} IN ({small}, {big})') == [2, 1], cql_type
             cql.execute(f'DELETE FROM {table} WHERE p = {i}' + equals(smalls))
             assert select('') == [2], cql_type
+
+# Check that the empty map literal {} works for a frozen map clustering column
+# with descending order. {} is parsed as an empty set, and the code which
+# allows it for a map didn't recognize the column's "reversed" type as a map.
+# Cassandra has the same bug (CASSANDRA-22006), and fails with a
+# ClassCastException.
+# Reproduces SCYLLADB-7811.
+def test_empty_map_literal_desc_clustering_key(cql, test_keyspace, cassandra_bug):
+    with new_test_table(cql, test_keyspace, 'p int, c frozen<map<int, int>>, v int, PRIMARY KEY (p, c)',
+            'WITH CLUSTERING ORDER BY (c DESC)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (0, {{}}, 1)')
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (0, {{1: 2}}, 2)')
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = 0')) == [(2,), (1,)]
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = 0 AND c = {{}}')) == [(1,)]
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = 0 AND c > {{}}')) == [(2,)]
