@@ -261,7 +261,7 @@ a_exhausted:
 b_exhausted:
     // Note: b_sp might be empty here, if b_it is exhausted.
     // That's fine, in this case the pointer will be one-past the last fragment of b_it.
-    return {i, &b_sp[0]};
+    return {i, b_sp.data()};
 }
 
 } // sstables::trie
