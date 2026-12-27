@@ -54,6 +54,7 @@
 #include "utils/error_injection.hh"
 #include "utils/http.hh"
 #include "utils/memory_data_sink.hh"
+#include "utils/object_storage_utils.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/aws_sigv4.hh"
 #include "utils/hashers.hh"
@@ -308,10 +309,6 @@ future<> client::authorize(http::request& req) {
     }
 
     utils::aws::sign_request(req, _credentials, _cfg->region, "s3", utils::aws::unsigned_content);
-}
-
-static future<semaphore_units<>> claim_unit(semaphore& sem, seastar::abort_source* as) {
-    return as ? get_units(sem, 1, *as) : get_units(sem, 1);
 }
 
 client::group_client::group_client(std::unique_ptr<http::connection_factory> f, unsigned max_conn) : http(std::move(f), max_conn), max_connections(max_conn) {
@@ -1487,7 +1484,7 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
         co_await start_upload();
     }
 
-    auto mpu = co_await claim_unit(_client->_mpus_sem, _as);
+    auto mpu = co_await utils::claim_unit(_client->_mpus_sem, _as);
 
     unsigned part_number = _part_etags.size();
     _part_etags.emplace_back();
@@ -2356,7 +2353,7 @@ class client::do_upload_file : private multipart_upload {
         // https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html
         //
         // The claim is held for the whole request, including the response
-        auto mpu = co_await claim_unit(_client->_mpus_sem, _as);
+        auto mpu = co_await utils::claim_unit(_client->_mpus_sem, _as);
 
         auto req = http::request::make("PUT", _client->_host, _object_name);
         req._headers["Content-Length"] = to_sstring(part_size);
