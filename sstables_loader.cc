@@ -1401,7 +1401,8 @@ public:
 };
 
 future<> sstables_loader::do_restore_tablets(tablet_restore_progress& progress, table_id tid, const sstring& snap_name, size_t tablet_count,
-        std::optional<size_t> original_min_tablet_count, std::optional<size_t> original_max_tablet_count, service::restore_repair repair) {
+        std::optional<size_t> original_min_tablet_count, std::optional<size_t> original_max_tablet_count, service::restore_repair repair,
+        const db::snapshot_table_entry& table_entry) {
     progress.start();
     std::exception_ptr eptr;
     try {
@@ -1428,6 +1429,15 @@ future<> sstables_loader::do_restore_tablets(tablet_restore_progress& progress, 
     }
 
     co_await progress.stop();
+
+    // A truncate or drop of the table finds the sstables marked as downloaded through this
+    // entry, so it must not expire before them. They got their TTL during the restore.
+    try {
+        co_await db::snapshot_table_helper(_sys_dist_ks.qp()).insert_snapshot_tables(std::span(&table_entry, 1));
+    } catch (...) {
+        llog.warn("Failed to refresh the snapshot_tables entry of {}.{} for snapshot {}: {}",
+                table_entry.keyspace_name, table_entry.table_name, snap_name, std::current_exception());
+    }
 
     if (eptr) {
         std::rethrow_exception(eptr);
@@ -1526,12 +1536,14 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
         throw replica::no_such_column_family(tid);
     }
     schema_ptr original_schema;
+    db::snapshot_table_entry table_entry;
     if (entries.empty()) {
         original_schema = t->schema();
-        auto entry = sth.make_snapshot_table_entry(snap_name, *t);
-        co_await sth.insert_snapshot_tables(std::span(&entry, 1));
+        table_entry = sth.make_snapshot_table_entry(snap_name, *t);
+        co_await sth.insert_snapshot_tables(std::span(&table_entry, 1));
     } else {
         const auto& entry = entries.front();
+        table_entry = entry;
         if (entry.type != db::snapshot_table_type::cql_table) {
             throw std::runtime_error(fmt::format("Failed to recover the pre-restore schema of table {}.{} stored for snapshot {}: the entry does not describe a CQL table (type={})",
                 keyspace, table, snap_name, static_cast<int32_t>(entry.type)));
@@ -1569,8 +1581,9 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
                     });
                 });
     auto task = co_await std::move(task_builder).build([this, progress, tid, snap_name = std::move(snap_name), tablet_count = summary.tablet_count,
-            original_min_tablet_count = original_hints.min_tablet_count, original_max_tablet_count = original_hints.max_tablet_count, repair] (tasks::task_manager::task::impl&) {
-        return do_restore_tablets(*progress, tid, snap_name, tablet_count, original_min_tablet_count, original_max_tablet_count, repair);
+            original_min_tablet_count = original_hints.min_tablet_count, original_max_tablet_count = original_hints.max_tablet_count, repair,
+            table_entry = std::move(table_entry)] (tasks::task_manager::task::impl&) {
+        return do_restore_tablets(*progress, tid, snap_name, tablet_count, original_min_tablet_count, original_max_tablet_count, repair, table_entry);
     });
     co_return task->id();
 }
