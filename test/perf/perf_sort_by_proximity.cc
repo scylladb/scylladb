@@ -10,7 +10,6 @@
 #include "seastarx.hh"
 
 #include <seastar/testing/perf_tests.hh>
-#include <seastar/testing/test_runner.hh>
 
 #include "locator/token_metadata.hh"
 #include "test/lib/log.hh"

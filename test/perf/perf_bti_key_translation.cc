@@ -7,7 +7,6 @@
  */
 
 #include <seastar/testing/perf_tests.hh>
-#include <seastar/testing/test_runner.hh>
 
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
