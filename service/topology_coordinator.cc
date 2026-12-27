@@ -4441,6 +4441,16 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 throw std::invalid_argument(fmt::format("Cannot TRUNCATE table with UUID {} because it does not exist.", id));
             }
             , [&](const std::unordered_set<table_id>& tables, const service::frozen_topology_guard& frozen_guard, utils::UUID request_id) -> future<> {
+                // Before the truncate: if the truncate fails, the next restore downloads
+                // sstables which are still there, which is wasteful but not wrong.
+                db::snapshot_table_helper sth(_sys_ks.query_processor());
+                auto nr_reset = co_await sth.reset_restore_progress(ks_name, {cf_name},
+                        db::snapshot_table_helper::datacenter_racks(get_token_metadata().get_topology()),
+                        get_token_metadata().count_normal_token_owners(), &_as);
+                if (nr_reset) {
+                    rtlogger.info("TRUNCATE of {}.{} reset the restore progress of {} snapshot sstables", ks_name, cf_name, nr_reset);
+                }
+
                 auto tm = get_token_metadata_ptr();
                 const table_id id = truncated_id;
                 if (tm->tablets().get_tablet_map(id).has_raft_info()) {

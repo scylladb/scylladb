@@ -911,7 +911,7 @@ async def test_restore_tablets_completions_do_not_collide(build_mode: str, manag
 
 
 async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager, object_storage, topology, num_tables, num_restore_nodes, with_views=False,
-                                  repair=None):
+                                  repair=None, wipe=None):
     # The restore splits the destination tables to the backup's tablet count, and the split
     # finalizes only at the next tablet load stats refresh, every 60 s by default.
     servers, host_ids = await create_cluster(topology, manager, logger, object_storage,
@@ -1030,14 +1030,29 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
             assert res and all(x.extra is None for x in res), f'{dst_ks}.{tables[0]}_restored has {len(res)} rows and a non-null extra after restore'
 
             expected = {str(i): i for i in range(num_keys)}
-            for cf in tables:
-                # check_mutation_replicas() above compares partition keys and replica counts, so
-                # the values are only checked here
-                restored = {x.pk: x.value for x in await cql.run_async(f"SELECT pk, value FROM {dst_ks}.{cf}_restored;")}
-                assert restored == expected, f'Unexpected contents of {dst_ks}.{cf}_restored after restore: {len(restored)} rows'
 
-                kept = {x.pk: x.value for x in await cql.run_async(f"SELECT pk, value FROM {src_ks}.{cf};")}
-                assert kept == expected, f'Restore into {dst_ks} modified the source table {src_ks}.{cf}: {len(kept)} rows'
+            async def check_contents():
+                for cf in tables:
+                    # check_mutation_replicas() above compares partition keys and replica counts, so
+                    # the values are only checked here
+                    restored = {x.pk: x.value for x in await cql.run_async(f"SELECT pk, value FROM {dst_ks}.{cf}_restored;")}
+                    assert restored == expected, f'Unexpected contents of {dst_ks}.{cf}_restored after restore: {len(restored)} rows'
+
+                    kept = {x.pk: x.value for x in await cql.run_async(f"SELECT pk, value FROM {src_ks}.{cf};")}
+                    assert kept == expected, f'Restore into {dst_ks} modified the source table {src_ks}.{cf}: {len(kept)} rows'
+
+            await check_contents()
+
+            if wipe:
+                # The first restore marked every sstable as downloaded. Once the data is gone,
+                # restoring the same snapshot again must download them again (SCYLLADB-4472).
+                for cf in tables:
+                    await cql.run_async(f"TRUNCATE {dst_ks}.{cf}_restored")
+                    assert not await cql.run_async(f"SELECT pk FROM {dst_ks}.{cf}_restored;"), f'{dst_ks}.{cf}_restored is not empty after {wipe}'
+
+                await asyncio.gather(*(restore_table(i, cf) for i, cf in enumerate(tables)))
+                await manager.api.quiesce_topology(servers[0].ip_addr)
+                await check_contents()
 
             if with_views:
                 print('Check that the view eventually gets repopulated from the restored base table')
@@ -1045,6 +1060,14 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
                     res = await cql.run_async(f"SELECT COUNT(*) FROM {dst_ks}.{view}")
                     return (res[0][0] == num_keys) or None
                 await wait_for(view_repopulated, time.time() + 60)
+
+
+@pytest.mark.parametrize("wipe", ["truncate"])
+async def test_restore_tablets_after_wipe(build_mode: str, manager: ScyllaClusterManager, object_storage, wipe):
+    '''Restore a table, wipe its data and restore the same snapshot again. The second restore
+    must not skip the sstables the first one marked as downloaded.'''
+    await do_test_restore_tablets(build_mode, manager, object_storage, topo(rf=2, nodes=2, racks=2, dcs=1),
+                                  num_tables=1, num_restore_nodes=1, wipe=wipe)
 
 
 @pytest.mark.xfail(reason="download_tablet_sstables()'s attach_sstable() hardcodes "
