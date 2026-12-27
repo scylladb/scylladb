@@ -14,7 +14,8 @@
 import time
 import pytest
 from cassandra.protocol import InvalidRequest
-from .util import new_test_table, unique_key_int
+from .util import new_test_table, unique_key_int, config_value_context
+from .nodetool import flush
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):
@@ -83,3 +84,72 @@ def test_parenthesized_value_is_tuple(cql, test_keyspace):
         cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, (3))")
         assert list(cql.execute(f"SELECT t FROM {table} WHERE p = {p}")) == [((3,),)]
         assert list(cql.execute(f"SELECT p FROM {table} WHERE p = {p} AND t = (3) ALLOW FILTERING")) == [(p,)]
+
+# Utility function for the two tests below. Given a table whose clustering key
+# is (c tuple<int, int>, d int), and has in partition 0 the given rows (x, d)
+# with c = (x, null), check that c = (20, null) finds its rows, and check
+# slices of c bounded by (20, 5). A null component is sorted before any other
+# value, so (20, null) is before (20, 5).
+def check_slices_of_tuple_with_null(cql, table, rows, bypass_cache=''):
+    for restriction, expected in [
+            ('c = (20, null)', (20,)),
+            ('c < (20, 5)', (10, 20)),
+            ('c <= (20, 5)', (10, 20)),
+            ('c = (20, 5)', ()),
+            ('c >= (20, 5)', (30,)),
+            ('c > (20, 5)', (30,))]:
+        for order in ['ASC', 'DESC']:
+            result = [(r.c[0], r.d) for r in cql.execute(
+                f'SELECT c, d FROM {table} WHERE p = 0 AND {restriction} ORDER BY c {order} {bypass_cache}')]
+            assert result == sorted([r for r in rows if r[0] in expected], reverse=(order == 'DESC'))
+
+# Check slices of a clustering key which is a tuple with a null component.
+# This is also a sanity check for the next test, which can't run on Cassandra:
+# it shows that the results which that test expects are correct.
+@pytest.mark.parametrize('table_order', ['ASC', 'DESC'])
+def test_clustering_key_tuple_with_null_slice(cql, test_keyspace, table_order):
+    with new_test_table(cql, test_keyspace, 'p int, c tuple<int, int>, d int, PRIMARY KEY (p, c, d)',
+            f'WITH CLUSTERING ORDER BY (c {table_order}, d {table_order})') as table:
+        rows = [(x, d) for x in (10, 20, 30) for d in range(4)]
+        for x, d in rows:
+            cql.execute(f'INSERT INTO {table} (p, c, d) VALUES (0, ({x}, null), {d})')
+        check_slices_of_tuple_with_null(cql, table, rows)
+
+# Check that after a tuple in a clustering key is changed to a longer one, a
+# slice bounded by a longer tuple returns the existing rows. The index of an
+# existing sstable was searched using the old, shorter, type, which ignores the
+# additional component, so rows with c = (20) were missed by c < (20, 5).
+# The bug was in three separate places, so there are three cases:
+# * A partition large enough to have an index of its rows in the sstable. This
+#   index has two implementations: the promoted index (used by the "me" format)
+#   and the trie index (used by newer formats, such as "mt").
+# * TimeWindowCompactionStrategy, where a read skips an entire sstable if its
+#   range of clustering keys doesn't match. This doesn't use the index, so the
+#   partition is small, to check only this.
+# The slices are read in both orders from tables of both orders, because a
+# reversed read has a reversed schema, but the sstable needs the table's schema.
+# The reads bypass the cache to use the sstables.
+# test_udt.py has a similar test for adding a field to a user type.
+# This test is scylla_only because Cassandra doesn't support changing the type
+# of a column (CASSANDRA-12443).
+# Reproduces SCYLLADB-7810.
+@pytest.mark.parametrize('sstable_format,compaction,length', [
+    ('me', 'IncrementalCompactionStrategy', 4000),
+    ('mt', 'IncrementalCompactionStrategy', 4000),
+    ('mt', 'TimeWindowCompactionStrategy', 1),
+])
+@pytest.mark.parametrize('table_order', ['ASC', 'DESC'])
+def test_alter_clustering_key_longer_tuple_slice(cql, test_keyspace, scylla_only, sstable_format, compaction, length, table_order):
+    with new_test_table(cql, test_keyspace, 'p int, c tuple<int>, d int, v text, PRIMARY KEY (p, c, d)',
+            f"WITH CLUSTERING ORDER BY (c {table_order}, d {table_order}) AND compaction = {{'class': '{compaction}'}}") as table, \
+            config_value_context(cql, 'sstable_format', sstable_format):
+        rows = [(x, d) for x in (10, 20, 30) for d in range(4)]
+        # Each value of c is in a separate sstable, so if the read of a slice
+        # wrongly skips an sstable, its rows are missed.
+        for x in (10, 20, 30):
+            for d in range(4):
+                cql.execute(f"INSERT INTO {table} (p, c, d, v) VALUES (0, ({x}), {d}, '{'x' * length}')")
+            flush(cql, table)
+        cql.execute(f'ALTER TABLE {table} ALTER c TYPE tuple<int, int>')
+        # The existing (x) is now the same as (x, null).
+        check_slices_of_tuple_with_null(cql, table, rows, 'BYPASS CACHE')

@@ -2940,7 +2940,7 @@ void sstable::validate_sstable_identifier() const {
     }
 }
 
-bool sstable::may_contain_rows(const query::clustering_row_ranges& ranges) const {
+bool sstable::may_contain_rows(const schema& s, const query::clustering_row_ranges& ranges) const {
     if (_version < sstables::sstable_version_types::md) {
         return true;
     }
@@ -2956,8 +2956,8 @@ bool sstable::may_contain_rows(const query::clustering_row_ranges& ranges) const
         }
     }
 
-    return std::ranges::any_of(ranges, [this] (const query::clustering_range& range) {
-        return _min_max_position_range.overlaps(*_schema,
+    return std::ranges::any_of(ranges, [this, &s] (const query::clustering_range& range) {
+        return _min_max_position_range.overlaps(s,
             position_in_partition_view::for_range_start(range),
             position_in_partition_view::for_range_end(range));
     });
@@ -3494,7 +3494,14 @@ sstable::make_reader(
     const auto reversed = slice.is_reversed();
 
     auto index_caching = use_caching(global_cache_index_pages && !slice.options.contains(query::partition_slice::option::bypass_cache));
-    auto index_reader = make_index_reader(permit, trace_state, index_caching, range.is_singular());
+    // If a clustering key's tuple or user type got more components after this
+    // sstable was opened, the type in _schema ignores them when comparing
+    // keys, and searching the index with it could miss rows. So use the
+    // query's schema, un-reversed because the index is in the table's order.
+    const auto table_schema_version = reversed ? ::reversed(query_schema->version()) : query_schema->version();
+    auto index_schema = table_schema_version == _schema->version() ? _schema
+            : reversed ? query_schema->get_reversed() : query_schema;
+    auto index_reader = make_index_reader(permit, trace_state, index_caching, range.is_singular(), std::move(index_schema));
 
     if (_version >= version_types::mc && (!reversed || range.is_singular())) {
         return mx::make_reader(
@@ -5080,7 +5087,8 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
     reader_permit permit,
     tracing::trace_state_ptr trace_state,
     use_caching caching,
-    bool single_partition_read
+    bool single_partition_read,
+    schema_ptr schema
 ) {
     if (!_index_file) {
         if (!_partitions_db_footer) [[unlikely]] {
@@ -5124,13 +5132,13 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
             end_position(),
             _version,
             canonical_nans_and_varints(index_keys_have_canonical_nans_and_varints(_version)),
-            _schema,
+            schema ? std::move(schema) : _schema,
             get_bti_position_encoding(),
             std::move(permit),
             std::move(trace_state)
         );
     }
-    return std::make_unique<index_reader>(shared_from_this(), std::move(permit), std::move(trace_state), caching, single_partition_read);
+    return std::make_unique<index_reader>(shared_from_this(), std::move(permit), std::move(trace_state), caching, single_partition_read, std::move(schema));
 }
 
 // Returns error code, 0 is success

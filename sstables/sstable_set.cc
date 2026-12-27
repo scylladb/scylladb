@@ -880,6 +880,23 @@ filter_sstable_for_reader(std::vector<shared_sstable>&& sstables, const schema& 
     return std::move(sstables);
 }
 
+// The returned function uses the sstable's metadata to check whether the given
+// sstable may have clustering rows in the given ranges.
+//
+// If `reversed`, the ranges and the schema are those of a native-reversed slice.
+// They are both un-reversed, because the sstable's metadata is in the table's order.
+static std::predicate<const sstable&> auto
+make_ck_filter(const schema_ptr& schema, query::clustering_row_ranges ranges, bool reversed) {
+    if (reversed) {
+        for (auto& r : ranges) {
+            r = query::reverse(r);
+        }
+    }
+    return [ranges = std::move(ranges), table_schema = reversed ? schema->get_reversed() : schema] (const sstable& sst) {
+        return sst.may_contain_rows(*table_schema, ranges);
+    };
+}
+
 // Filter out sstables for reader using sstable metadata that keeps track
 // of a range for each clustering component.
 static std::vector<shared_sstable>
@@ -896,14 +913,7 @@ filter_sstable_for_reader_by_ck(std::vector<shared_sstable>&& sstables, replica:
     stats->clustering_filter_count++;
     stats->sstables_checked_by_clustering_filter += sstables.size();
 
-    // `sstable::may_contain_rows()` interprets the ranges using the table (non-reversed)
-    // schema, so a native-reversed slice must have its range bounds put back in table order.
     auto ck_filtering_all_ranges = slice.get_all_ranges();
-    if (slice.is_reversed()) {
-        for (auto& r : ck_filtering_all_ranges) {
-            r = query::reverse(r);
-        }
-    }
     // fast path to include all sstables if only one full range was specified.
     // For example, this happens if query only specifies a partition key.
     if (ck_filtering_all_ranges.size() == 1 && ck_filtering_all_ranges[0].is_full()) {
@@ -912,8 +922,9 @@ filter_sstable_for_reader_by_ck(std::vector<shared_sstable>&& sstables, replica:
         return std::move(sstables);
     }
 
-    auto skipped = std::partition(sstables.begin(), sstables.end(), [&ranges = ck_filtering_all_ranges] (const shared_sstable& sst) {
-        return sst->may_contain_rows(ranges);
+    auto ck_filter = make_ck_filter(schema, std::move(ck_filtering_all_ranges), slice.is_reversed());
+    auto skipped = std::partition(sstables.begin(), sstables.end(), [&ck_filter] (const shared_sstable& sst) {
+        return ck_filter(*sst);
     });
     sstables.erase(skipped, sstables.end());
     stats->surviving_sstables_after_clustering_filter += sstables.size();
@@ -1039,14 +1050,7 @@ time_series_sstable_set::create_single_key_sstable_reader(
     };
 
     auto pk_filter = make_pk_filter(pos, hash, *schema);
-    // See the comment in `filter_sstable_for_reader_by_ck()`.
-    auto ck_ranges = slice.get_all_ranges();
-    if (slice.is_reversed()) {
-        for (auto& r : ck_ranges) {
-            r = query::reverse(r);
-        }
-    }
-    auto ck_filter = [ranges = std::move(ck_ranges)] (const sstable& sst) { return sst.may_contain_rows(ranges); };
+    auto ck_filter = make_ck_filter(schema, slice.get_all_ranges(), slice.is_reversed());
 
     // We're going to pass this filter into sstable_position_reader_queue. The queue guarantees that
     // the filter is going to be called at most once for each sstable and exactly once after

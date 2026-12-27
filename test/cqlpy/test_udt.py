@@ -20,6 +20,7 @@ import pytest
 from cassandra.protocol import InvalidRequest
 from .util import new_test_keyspace, new_test_table, unique_key_int, unique_name, new_type
 from . import nodetool
+from .util import is_scylla
 
 # In test_select_collection_element.py we test that we can select
 # WRITETIME(col[key]) and TTL(col[key]) for an element in a map and a set,
@@ -221,6 +222,36 @@ def test_alter_type_of_desc_clustering_key(cql, test_keyspace, column_type, chan
             assert [r.d for r in cql.execute(f'SELECT d FROM {table} WHERE p = 0 ORDER BY c ASC')] == [1, 2, 3, 4]
             for i in [1, 2, 3, 4]:
                 assert [r.d for r in cql.execute(select, [c(i)])] == [i]
+
+# Check that after ALTER TYPE adds a field to a user type in a clustering key,
+# a slice bounded by a value with the new field returns the existing rows. An
+# existing sstable was searched using the old type, which ignores the new
+# field, so rows with c = {a: 20} were missed by c < {a: 20, b: 5}.
+# The partition is large enough to have an index of its rows in the sstable,
+# and on Scylla the reads bypass the cache to use it. The similar test for
+# changing a tuple to a longer one, in test_type_tuple.py, checks more cases.
+# The values are bound, because a literal of a user type didn't work for a DESC
+# column (#9215).
+# Reproduces SCYLLADB-7810.
+@pytest.mark.parametrize('table_order', ['ASC', 'DESC'])
+def test_add_field_to_type_in_clustering_key_slice(cql, test_keyspace, table_order):
+    bypass_cache = 'BYPASS CACHE' if is_scylla(cql) else ''
+    with new_type(cql, test_keyspace, '(a int)') as typ:
+        with new_test_table(cql, test_keyspace, f'p int, c frozen<{typ}>, d int, v text, PRIMARY KEY (p, c, d)',
+                f'WITH CLUSTERING ORDER BY (c {table_order}, d {table_order})') as table:
+            insert = cql.prepare(f'INSERT INTO {table} (p, c, d, v) VALUES (0, ?, ?, ?)')
+            rows = [(20, d) for d in range(4)]
+            for a, d in rows:
+                cql.execute(insert, [(a,), d, 'x' * 4000])
+            nodetool.flush(cql, table)
+            cql.execute(f'ALTER TYPE {typ} ADD b int')
+            # The existing {a: 20} is the same as {a: 20, b: null}, which is
+            # sorted before {a: 20, b: 5}.
+            for op, expected in [('<', rows), ('<=', rows), ('=', []), ('>=', []), ('>', [])]:
+                for order in ['ASC', 'DESC']:
+                    select = cql.prepare(f'SELECT c.a, d FROM {table} WHERE p = 0 AND c {op} ? ORDER BY c {order} {bypass_cache}')
+                    result = [tuple(r) for r in cql.execute(select, [(20, 5)])]
+                    assert result == (expected if order == 'ASC' else expected[::-1])
 
 # A UDT literal nested in a map, with an unknown (or misspelled) field or a field
 # of the wrong type, is rejected. Replaces dtest's udtencoding_test.py::test_udt (see SCYLLADB-1929).

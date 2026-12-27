@@ -442,6 +442,8 @@ struct index_bound {
 // If eof() then the lower bound cursor is positioned past all partitions in the sstable.
 class index_reader final : public abstract_index_reader {
     shared_sstable _sstable;
+    // Used to compare clustering positions. May be newer than the sstable's schema.
+    schema_ptr _schema;
     reader_permit _permit;
     tracing::trace_state_ptr _trace_state;
     std::unique_ptr<partition_index_cache> _local_index_cache; // Used when caching is disabled
@@ -793,8 +795,10 @@ public:
     index_reader(shared_sstable sst, reader_permit permit,
                  tracing::trace_state_ptr trace_state = {},
                  use_caching caching = use_caching::yes,
-                 bool single_partition_read = false)
+                 bool single_partition_read = false,
+                 schema_ptr schema = nullptr)
         : _sstable(std::move(sst))
+        , _schema(schema ? std::move(schema) : _sstable->get_schema())
         , _permit(std::move(permit))
         , _trace_state(std::move(trace_state))
         , _local_index_cache(caching ? nullptr
@@ -817,6 +821,7 @@ public:
     static
     std::unique_ptr<clustered_index_cursor> make_cursor(const parsed_promoted_index_entry& pi,
         shared_sstable sst,
+        const schema& s,
         reader_permit permit,
         tracing::trace_state_ptr trace_state,
         file_input_stream_options options,
@@ -830,7 +835,7 @@ public:
                                                         sst->manager().get_cache_tracker().get_lru(),
                                                         sst->manager().get_cache_tracker().region(),
                                                         sst->_index_file_size);
-            return std::make_unique<mc::bsearch_clustered_cursor>(*sst->get_schema(),
+            return std::make_unique<mc::bsearch_clustered_cursor>(s,
                 pi.promoted_index_start, pi.promoted_index_size,
                 promoted_index_cache_metrics, permit,
                 sst->get_column_translation(), cached_file_ptr, pi.num_blocks, trace_state, sst->features());
@@ -838,7 +843,7 @@ public:
 
         auto file = make_tracked_index_file(*sst, permit, std::move(trace_state), caching);
         auto promoted_index_stream = make_file_input_stream(std::move(file), pi.promoted_index_start, pi.promoted_index_size,options);
-        return std::make_unique<scanning_clustered_index_cursor>(*sst->get_schema(), permit,
+        return std::make_unique<scanning_clustered_index_cursor>(s, permit,
             std::move(promoted_index_stream), pi.promoted_index_size, pi.num_blocks, std::nullopt);
     }
 
@@ -880,7 +885,7 @@ public:
                 partition_index_page& page = current_page(bound);
                 if (page.has_promoted_index(bound.current_index_idx)) {
                     promoted_index& pi = page.get_promoted_index(bound.current_index_idx);
-                    bound.clustered_cursor = make_cursor(pi, _sstable, _permit, _trace_state,
+                    bound.clustered_cursor = make_cursor(pi, _sstable, *_schema, _permit, _trace_state,
                         get_file_input_stream_options(), _use_caching);
                 }
             });
