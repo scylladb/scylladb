@@ -3798,8 +3798,8 @@ public:
             // 1) src and dst are chosen.
             // 2) src_shards.back() == src.
             if (shuffle) {
-                src = src_shards[rand_shard(src_shards.size())];
-                std::swap(src_shards.back(), src_shards[src]);
+                std::swap(src_shards.back(), src_shards[rand_shard(src_shards.size())]);
+                src = src_shards.back();
                 do {
                     dst = rand_shard(node_load.shard_count);
                 } while (src == dst); // There are at least two shards here so this converges.
