@@ -265,7 +265,9 @@ static_assert(all_registry_options_are_single_domain(),
         "A cluster config option must not mix table-oriented (KEYSPACE/TABLE) and "
         "node-oriented (DATACENTER/RACK/NODE) scopes");
 
-// The feature names of options removed from the registry; see retired_feature_names().
+// The feature names of options removed from the registry; see retired_feature_names(). An
+// option gated by a declared feature (option::feature) adds nothing here: its feature stays
+// declared in gms::feature_service.
 constexpr std::array<std::string_view, 0> retired_option_features = {};
 
 // The order of the floating-point numbers, for the interval a floating_point_range is. It is
@@ -675,7 +677,7 @@ seastar::future<> add_test_only_option_on_all_shards(seastar::sharded<gms::featu
         add_test_only_option(opt);
         // feature::enable() runs the feature's listeners, which expect a seastar thread.
         return seastar::async([&fs, opt] {
-            fs.add_cluster_config_option_feature(opt.name).enable();
+            fs.add_cluster_config_option_feature(opt).enable();
         });
     });
 }

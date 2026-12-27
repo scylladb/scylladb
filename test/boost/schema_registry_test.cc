@@ -246,6 +246,57 @@ SEASTAR_THREAD_TEST_CASE(test_cluster_config_registry_is_supported_needs_base_an
     BOOST_REQUIRE(!ccr::is_supported(*auto_repair_enabled, fs));
 }
 
+// An option that names a declared feature in option::feature is gated by that feature, as
+// every other option of the same larger feature is, and gets no CLUSTER_CONFIG_<NAME>
+// feature of its own.
+SEASTAR_THREAD_TEST_CASE(test_cluster_config_registry_option_gated_by_declared_feature) {
+    namespace ccr = db::cluster_config_registry;
+    dummy_init dummy;
+
+    // A feature created by add_feature() stands in for a declared one.
+    auto& shared = dummy.fs.add_feature("TEST_SHARED_FEATURE");
+    const auto first = ccr::option{
+        .name = "test_shared_feature_first",
+        .scopes = ccr::scope_set::of<ccr::scope::cluster>(),
+        .default_value = false,
+        .feature = "TEST_SHARED_FEATURE",
+    };
+    const auto second = ccr::option{
+        .name = "test_shared_feature_second",
+        .scopes = ccr::scope_set::of<ccr::scope::cluster>(),
+        .default_value = int64_t(1),
+        .feature = "TEST_SHARED_FEATURE",
+    };
+
+    // Check that both options get the declared feature, and that no feature is created
+    // for them.
+    BOOST_REQUIRE(&dummy.fs.add_cluster_config_option_feature(first) == &shared);
+    BOOST_REQUIRE(&dummy.fs.add_cluster_config_option_feature(second) == &shared);
+    BOOST_REQUIRE(dummy.fs.cluster_config_option_feature(first.name) == &shared);
+    BOOST_REQUIRE(dummy.fs.cluster_config_option_feature(second.name) == &shared);
+    for (const auto& opt : {first, second}) {
+        BOOST_REQUIRE(!dummy.fs.registered_features().contains(ccr::feature_name(opt.name)));
+        BOOST_REQUIRE(!dummy.fs.supported_feature_set().contains(ccr::feature_name(opt.name)));
+    }
+
+    // Check that the declared feature gates both options, together with the base feature.
+    dummy.fs.cluster_config.enable();
+    BOOST_REQUIRE(!ccr::is_supported(first, dummy.fs));
+    BOOST_REQUIRE(!ccr::is_supported(second, dummy.fs));
+    shared.enable();
+    BOOST_REQUIRE(ccr::is_supported(first, dummy.fs));
+    BOOST_REQUIRE(ccr::is_supported(second, dummy.fs));
+
+    // Check that the declared feature alone is not enough without the base feature.
+    gms::feature_config cfg;
+    cfg.disabled_features.emplace("CLUSTER_CONFIG");
+    gms::feature_service fs(cfg);
+    auto& shared_without_base = fs.add_feature("TEST_SHARED_FEATURE");
+    fs.add_cluster_config_option_feature(first);
+    shared_without_base.enable();
+    BOOST_REQUIRE(!ccr::is_supported(first, fs));
+}
+
 SEASTAR_THREAD_TEST_CASE(test_learn_schema_with_cdc) {
     dummy_init dummy;
     auto s_cdc = schema_builder(this_smp_shard_count(), "ks", "cdc_cf")
