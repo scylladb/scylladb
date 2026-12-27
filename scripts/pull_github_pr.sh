@@ -13,15 +13,9 @@ shopt -s extglob
 
 trap 'echo "error $? in $0 line $LINENO"' ERR
 
-gh_hosts=~/.config/gh/hosts.yml
 jenkins_url="https://jenkins.scylladb.com"
 ORANGE='\033[0;33m'
 NC='\033[0m'
-
-if [[ ( -z "$GITHUB_LOGIN" || -z "$GITHUB_TOKEN" ) && -f "$gh_hosts" ]]; then
-	GITHUB_LOGIN=$(awk '/user:/ { print $2 }' "$gh_hosts")
-	GITHUB_TOKEN=$(awk '/oauth_token:/ { print $2 }' "$gh_hosts")
-fi
 
 if [[ -z "$JENKINS_USERNAME" || -z "$JENKINS_API_TOKEN" ]]; then
   echo "
@@ -131,12 +125,31 @@ if [ -z "$PR_NUM" ]; then
 	exit 1
 fi
 
-curl() {
+# GitHub allows only 60 unauthenticated API requests an hour, so use the
+# token of the GitHub CLI's login ("gh auth login"). The scylladb organization
+# no longer accepts classic personal access tokens, which is what the
+# GITHUB_LOGIN and GITHUB_TOKEN variables that this script used to read
+# usually hold. So GITHUB_TOKEN is ignored, also by gh, which would otherwise
+# prefer it over its own login. gh's own GH_TOKEN variable still works.
+github_token=
+if type gh >& /dev/null; then
+	github_token=$(env -u GITHUB_TOKEN gh auth token --hostname github.com 2> /dev/null || true)
+fi
+if [[ -z "$github_token" ]]; then
+	echo -e "${ORANGE}WARNING:${NC} no GitHub CLI (gh) login, see \"gh auth login\", so GitHub API requests are anonymous and limited to 60 an hour" >&2
+	if [[ -n "$GITHUB_TOKEN" ]]; then
+		echo "    GITHUB_TOKEN is ignored, because the scylladb organization does not accept classic personal access tokens" >&2
+	fi
+fi
+
+# curl for GitHub API requests only, because it sends the GitHub token.
+# --oauth2-bearer, unlike --header, hides the token from ps.
+github_curl() {
     local opts=()
-    if [[ -n "$GITHUB_LOGIN" && -n "$GITHUB_TOKEN" ]]; then
-        opts+=(--user "${GITHUB_LOGIN}:${GITHUB_TOKEN}")
+    if [[ -n "$github_token" ]]; then
+        opts+=(--oauth2-bearer "$github_token")
     fi
-    command curl "${opts[@]}" "$@"
+    curl "${opts[@]}" "$@"
 }
 
 set_jenkins_job() {
@@ -201,7 +214,7 @@ fi
 PR_PREFIX=https://api.github.com/repos/$PR_PROJECT/pulls
 
 echo "Fetching info on PR #$PR_NUM... "
-PR_DATA=$(curl -s $PR_PREFIX/$PR_NUM)
+PR_DATA=$(github_curl -s $PR_PREFIX/$PR_NUM)
 MESSAGE=$(jq -r .message <<< $PR_DATA)
 if [ "$MESSAGE" != null ]
 then
@@ -214,7 +227,7 @@ echo "    $PR_TITLE"
 PR_DESCR=$(jq -r .body <<< $PR_DATA)
 PR_LOGIN=$(jq -r .user.login <<< $PR_DATA)
 echo -n "Fetching full name of author $PR_LOGIN... "
-USER_NAME=$(curl -s "https://api.github.com/users/$PR_LOGIN" | jq -r .name)
+USER_NAME=$(github_curl -s "https://api.github.com/users/$PR_LOGIN" | jq -r .name)
 echo "$USER_NAME"
 
 if [[ $ALLOW_ANY_BRANCH -eq 0 ]]; then
@@ -286,7 +299,7 @@ git commit --amend # for a manual double-check
 
 # Check PR tests status
 PR_HEAD_SHA=$(jq -r .head.sha <<< $PR_DATA)
-PR_TESTS_STATUS=$(curl -s "https://api.github.com/repos/$PROJECT/commits/$PR_HEAD_SHA/status" | jq -r .state)
+PR_TESTS_STATUS=$(github_curl -s "https://api.github.com/repos/$PROJECT/commits/$PR_HEAD_SHA/status" | jq -r .state)
 if [ "$PR_TESTS_STATUS" != "success" ]; then
   ORANGE='\033[0;33m'
   NC='\033[0m'
