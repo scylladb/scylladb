@@ -82,7 +82,7 @@ struct backup_manifest_info {
 
 struct backup_location_info {
     snapshot_dc_location location;
-    std::vector<backup_manifest_info> manifests;
+    utils::chunked_vector<backup_manifest_info> manifests;
 };
 
 future<std::vector<backup_location_info>>
