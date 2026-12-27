@@ -72,8 +72,10 @@ future<tasks::task_id>
 start_cluster_clear_snapshot(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name);
 
 struct backup_manifest_info {
-    snapshot_table_entry table_info;
-    std::unordered_set<std::string> datacenters;
+    sstring snapshot_name;
+    sstring keyspace_name;
+    sstring table_name;
+    std::unordered_set<sstring> datacenters;
 
     uint64_t size;
     uint64_t num_sstables;

@@ -2004,11 +2004,11 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
                 manifest_info minfo;
                 cluster_snapshot_table tinfo;
 
-                tinfo.table = manifest.table_info.table_name;
-                tinfo.keyspace = manifest.table_info.keyspace_name;
+                tinfo.table = manifest.table_name;
+                tinfo.keyspace = manifest.keyspace_name;
 
                 minfo.table = std::move(tinfo);
-                minfo.name = manifest.table_info.snapshot_name;
+                minfo.name = manifest.snapshot_name;
                 minfo.size = manifest.size;
                 minfo.num_sstables = manifest.num_sstables;
                 minfo.num_nodes = manifest.num_nodes;
