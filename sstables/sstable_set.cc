@@ -1019,9 +1019,13 @@ time_series_sstable_set::create_single_key_sstable_reader(
     // 3. The sstables cannot have partition tombstones for the same reason as above.
     //    TWCS sstables will usually pass this condition.
     // 4. The optimized query path must be enabled.
+    // 5. The sstables must be ordered by the clustering key types of the query's schema. When
+    //    ALTER changes these types, the set keeps its old order until a compaction replaces it.
+    const auto& set_schema = slice.is_reversed() ? *_reversed_schema : *_schema;
     using sst_entry = std::pair<position_in_partition, shared_sstable>;
     if (!_enable_optimized_twcs_queries
             || schema->has_static_columns()
+            || !std::ranges::equal(schema->clustering_key_type()->types(), set_schema.clustering_key_type()->types())
             || std::any_of(_sstables->begin(), _sstables->end(),
                 [] (const sst_entry& e) {
                     return e.second->get_version() < sstable_version_types::md

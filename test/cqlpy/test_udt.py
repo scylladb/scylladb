@@ -253,6 +253,42 @@ def test_add_field_to_type_in_clustering_key_slice(cql, test_keyspace, table_ord
                     result = [tuple(r) for r in cql.execute(select, [(20, 5)])]
                     assert result == (expected if order == 'ASC' else expected[::-1])
 
+# Check that after ALTER TYPE adds a field to a user type in a clustering key,
+# rows which are read from several sstables of a table which uses
+# TimeWindowCompactionStrategy are merged correctly. Scylla opens such sstables
+# one by one, in the order of their first clustering key. This order was still
+# determined by the old type, which ignores the new field, so an sstable could
+# be opened too late: a deleted row was returned, an overwritten row was
+# returned twice, or the rows were returned in the wrong order.
+# A reversed read uses the order of the last key in each sstable, so for ORDER
+# BY DESC the test mirrors the values of b, to have the same problem there.
+# Reproduces SCYLLADB-7812.
+@pytest.mark.parametrize('table_order', ['ASC', 'DESC'])
+@pytest.mark.parametrize('order', ['ASC', 'DESC'])
+def test_add_field_to_type_in_clustering_key_twcs(cql, test_keyspace, table_order, order):
+    bypass_cache = 'BYPASS CACHE' if is_scylla(cql) else ''
+    with new_type(cql, test_keyspace, '(a int)') as typ:
+        with new_test_table(cql, test_keyspace, f'p int, c frozen<{typ}>, v int, PRIMARY KEY (p, c)',
+                f"WITH CLUSTERING ORDER BY (c {table_order}) AND compaction = {{'class': 'TimeWindowCompactionStrategy'}}") as table:
+            cql.execute(f'ALTER TYPE {typ} ADD b int')
+            insert = cql.prepare(f'INSERT INTO {table} (p, c, v) VALUES (?, ?, ?)')
+            delete = cql.prepare(f'DELETE FROM {table} WHERE p = ? AND c = ?')
+            def c(b):
+                return (20, b if order == 'ASC' else 10 - b)
+            # Each partition has the same rows in the first two sstables, and
+            # a different change in the third.
+            for sstable in [(1, 7), (9,)]:
+                for p in range(3):
+                    for b in sstable:
+                        cql.execute(insert, [p, c(b), b])
+                nodetool.flush(cql, table)
+            cql.execute(delete, [0, c(7)])
+            cql.execute(insert, [1, c(7), 700])
+            cql.execute(insert, [2, c(5), 5])
+            nodetool.flush(cql, table)
+            for p, expected in enumerate([[1, 9], [1, 700, 9], [1, 5, 7, 9]]):
+                assert [r.v for r in cql.execute(f'SELECT v FROM {table} WHERE p = {p} ORDER BY c {order} {bypass_cache}')] == expected
+
 # A UDT literal nested in a map, with an unknown (or misspelled) field or a field
 # of the wrong type, is rejected. Replaces dtest's udtencoding_test.py::test_udt (see SCYLLADB-1929).
 def test_udt_literal_invalid_field_in_map(cql, test_keyspace):
