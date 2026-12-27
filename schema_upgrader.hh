@@ -58,6 +58,10 @@ class schema_upgrader_v2 {
     std::optional<reader_permit> _permit;
 private:
     row transform(row&& r, column_kind kind) {
+        // Reversed reads convert between separate copies of one reversed schema: keep the row and its cached hashes.
+        if (_new->version() == _prev->version()) {
+            return std::move(r);
+        }
         return converting_mutation_partition_applier::upgrade_row(*_new, *_prev, kind, r);
     }
 public:

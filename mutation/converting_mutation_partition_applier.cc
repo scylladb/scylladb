@@ -182,6 +182,10 @@ converting_mutation_partition_applier::accept_row_cell(column_id id, collection_
 
 row
 converting_mutation_partition_applier::upgrade_row(const schema& new_schema, const schema& old_schema, column_kind kind, const row& r) {
+    // A reversed schema differs only in clustering key order: keep the cells and their cached hashes, as a forward read does.
+    if (new_schema.version() == reversed(old_schema.version())) {
+        return row(new_schema, kind, r);
+    }
     // Columns of a kind are sorted by name in every schema version, so
     // the converted cells are still in column order.
     row new_row;

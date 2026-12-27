@@ -3649,6 +3649,40 @@ SEASTAR_THREAD_TEST_CASE(test_row_digest_independent_of_cached_hashes) {
     BOOST_REQUIRE_EQUAL(compute_hash(r), uncached);
 }
 
+// Reversing a row keeps every cell, whether it is copied whole or merged from several versions,
+// even a cell older than the drop of a column which was added back.
+SEASTAR_THREAD_TEST_CASE(test_reversed_row_keeps_cells_older_than_column_drop) {
+    const auto kind = column_kind::regular_column;
+    auto s = schema_builder(schema_builder(schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("r1", int32_type)
+            .with_column("r2", int32_type)
+            .build()).remove_column("r2", 100).build())
+            .with_column("r2", int32_type)
+            .build();
+    auto rev_s = s->make_reversed();
+    auto& r1_def = *s->get_column_definition(to_bytes("r1"));
+    auto& r2_def = *s->get_column_definition(to_bytes("r2"));
+    BOOST_REQUIRE_EQUAL(r2_def.dropped_at(), 100);
+
+    row older, newer;
+    older.apply(*s, r2_def, atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 50, int32_type->decompose(2))));
+    newer.apply(*s, r1_def, atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 200, int32_type->decompose(1))));
+    row whole(*s, kind, older);
+    whole.apply(*s, kind, newer);
+
+    const auto copied = row::construct(*rev_s, *s, kind, whole);
+    BOOST_REQUIRE(copied.equal(kind, *rev_s, whole, *s));
+
+    auto merged = row::construct(*rev_s, *s, kind, newer);
+    merged.apply(*rev_s, *s, kind, older);
+    BOOST_REQUIRE(merged.equal(kind, *rev_s, whole, *s));
+    auto merged_from_rvalue = row::construct(*rev_s, *s, kind, newer);
+    merged_from_rvalue.apply(*rev_s, *s, kind, std::move(older));
+    BOOST_REQUIRE(merged_from_rvalue.equal(kind, *rev_s, whole, *s));
+}
+
 SEASTAR_THREAD_TEST_CASE(test_mutation_consume) {
     std::mt19937 engine(tests::random::get_int<uint32_t>());
 
