@@ -6,8 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "test/lib/log.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/key_utils.hh"
@@ -18,6 +19,8 @@
 import fmt;
 import xxhash;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace sstables::trie;
 

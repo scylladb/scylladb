@@ -10,8 +10,7 @@
 #include <boost/test/unit_test.hpp>
 
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
@@ -24,6 +23,8 @@
 #include "utils/rjson.hh"
 #include "replica/database.hh"
 import boost;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(json_cql_query_test)
 

@@ -12,7 +12,8 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "sstables/checksum_utils.hh"
 #include "sstables/compress.hh"
@@ -20,6 +21,8 @@
 #include "sstables/file_cursor.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 namespace {
 

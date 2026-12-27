@@ -30,7 +30,8 @@
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
 
-#include <seastar/testing/test_fixture.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "utils/base64.hh"
 #include "bytes.hh"
@@ -38,6 +39,8 @@
 
 #include "replica/database.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 // Tests of the export (sink) and import (source) pipelines from alternator/export.hh.
 // Except for the test_s3_* ones, which need an S3 server, they use the in-memory storage backend,

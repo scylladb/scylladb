@@ -10,11 +10,15 @@
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "utils/tagged_integer.hh"
 #include "gms/generation-number.hh"
 #include "gms/version_generator.hh"
+
+import seastar;
+import seastar.testing;
 
 using test_tagged_int = utils::tagged_integer<struct test_int_tag, int>;
 

@@ -6,7 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 import std.compat;
 
@@ -15,6 +16,9 @@ import std.compat;
 #include <boost/test/unit_test.hpp>
 
 #include "seastarx.hh"
+
+import seastar;
+import seastar.testing;
 
 extern "C" {
 #include <crypt.h>

@@ -6,9 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "test/lib/log.hh"
 #include "utils/sorting.hh"
+
+import seastar;
+import seastar.testing;
 
 struct sorting_test_data {
     std::multimap<int, int> adjacent_map;

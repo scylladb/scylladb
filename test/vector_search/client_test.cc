@@ -13,7 +13,12 @@
 #include "utils.hh"
 #include "utils/rjson.hh"
 #include <boost/test/tools/old/interface.hpp>
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
+
+import seastar;
+import seastar.testing;
 
 using namespace vector_search;
 using namespace test::vector_search;

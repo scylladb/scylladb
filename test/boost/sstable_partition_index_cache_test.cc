@@ -9,10 +9,13 @@
 #include <boost/test/unit_test.hpp>
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "sstables/partition_index_cache.hh"
 #include "test/lib/simple_schema.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace sstables;
 

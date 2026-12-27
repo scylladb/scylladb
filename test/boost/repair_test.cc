@@ -18,8 +18,8 @@
 #include "test/lib/cql_test_env.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "test/lib/sstable_utils.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "schema/schema_registry.hh"
@@ -29,6 +29,8 @@
 #include "db/config.hh"
 import boost;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(repair_test)
 

@@ -9,8 +9,7 @@
 
 #include <boost/test/unit_test.hpp>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/error_injection.hh"
@@ -33,6 +32,8 @@
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace std::chrono_literals;
 

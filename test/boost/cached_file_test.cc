@@ -7,13 +7,17 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/tmpdir.hh"
 
 #include "utils/cached_file.hh"
+
+import seastar;
+import seastar.testing;
 
 static lru cf_lru;
 

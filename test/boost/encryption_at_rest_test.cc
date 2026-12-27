@@ -10,9 +10,8 @@
 
 
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/test_fixture.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 
 #include "ent/encryption/azure_host.hh"
@@ -57,6 +56,8 @@
 
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace std::chrono_literals;
 

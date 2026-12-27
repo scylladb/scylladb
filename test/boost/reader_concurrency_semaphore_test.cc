@@ -22,10 +22,7 @@
 #include "test/lib/tmpdir.hh"
 
 #include <sys/stat.h>
-#include <seastar/testing/on_internal_error.hh>
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include <boost/test/unit_test.hpp>
 #include "readers/empty.hh"
 #include "readers/from_mutations.hh"
@@ -33,6 +30,8 @@
 #include "db/config.hh"
 
 import fmt;
+import seastar;
+import seastar.testing;
 
 using namespace std::chrono_literals;
 

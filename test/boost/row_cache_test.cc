@@ -9,8 +9,7 @@
 
 #include <boost/test/unit_test.hpp>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_reader_assertions.hh"
@@ -39,9 +38,10 @@
 #include "readers/from_mutations.hh"
 #include "readers/delegating_impl.hh"
 #include "readers/empty.hh"
-#include <seastar/testing/thread_test_case.hh>
 #include "service/raft/raft_group0_client.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 using namespace std::chrono_literals;
 

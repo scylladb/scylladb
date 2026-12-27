@@ -7,6 +7,7 @@
  */
 
 #include "replication.hh"
+#include <seastar/testing/main.hh>
 
 import fmt;
 // Test Raft library with declarative test definitions

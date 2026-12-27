@@ -8,9 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/on_internal_error.hh>
+#include <seastar/testing/macros.hh>
 
 #include "clocks-impl.hh"
 #include "db/commitlog/commitlog.hh"
@@ -45,6 +43,8 @@
 #include "mutation/mutation.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 

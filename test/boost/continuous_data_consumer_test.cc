@@ -18,8 +18,10 @@
 
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 import std.compat;
+import seastar;
+import seastar.testing;
 
 namespace {
 

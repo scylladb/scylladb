@@ -8,7 +8,8 @@
 
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 
 #include "mutation/mutation.hh"
@@ -39,6 +40,8 @@
 #include "readers/compacting.hh"
 #include "readers/nonforwardable.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 struct mock_consumer {
     struct result {

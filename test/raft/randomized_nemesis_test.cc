@@ -9,7 +9,9 @@
 #include "raft/raft.hh"
 #include "utils/assert.hh"
 import seastar;
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "service/direct_failure_detector/failure_detector.hh"
 #include "raft/server.hh"
@@ -26,6 +28,7 @@ import seastar;
 #include "test/raft/generator.hh"
 #include "test/raft/helpers.hh"
 import fmt;
+import seastar.testing;
 
 
 namespace std {

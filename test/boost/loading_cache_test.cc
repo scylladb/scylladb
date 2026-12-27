@@ -13,9 +13,7 @@
 
 #include "seastarx.hh"
 #include "test/lib/eventually.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/tmpdir.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
@@ -24,6 +22,8 @@
 #include "exceptions/exceptions.hh"
 #include "cql3/query_processor.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 
 using namespace std::chrono_literals;

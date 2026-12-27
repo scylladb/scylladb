@@ -9,9 +9,7 @@
 #include <boost/test/unit_test.hpp>
 
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
@@ -27,6 +25,8 @@
 #include "utils/logalloc.hh"
 #include "seastarx.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(cluster_config_manager_test)
 

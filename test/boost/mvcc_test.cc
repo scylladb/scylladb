@@ -14,7 +14,8 @@
 #include "keys/clustering_interval_set.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_source_test.hh"
@@ -24,6 +25,8 @@
 #include "test/boost/range_tombstone_list_assertions.hh"
 #include "real_dirty_memory_accounter.hh"
 import boost;
+import seastar;
+import seastar.testing;
 
 using namespace std::chrono_literals;
 

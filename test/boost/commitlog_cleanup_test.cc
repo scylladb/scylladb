@@ -7,8 +7,8 @@
  */
 
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "replica/database.hh"
 #include "db/commitlog/commitlog_replayer.hh"
@@ -19,6 +19,8 @@
 #include "cql3/query_processor.hh"
 #include "transport/messages/result_message.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(commitlog_cleanup_test)
 

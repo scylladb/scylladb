@@ -8,8 +8,8 @@
 
 import std.compat;
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
@@ -19,6 +19,9 @@ import std.compat;
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"
 #include "seastarx.hh"
+
+import seastar;
+import seastar.testing;
 
 namespace {
 

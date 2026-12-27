@@ -10,7 +10,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "mutation/frozen_mutation.hh"
 #include "mutation/frozen_mutation_consumer.hh"
@@ -25,6 +25,9 @@
 
 #include "readers/from_mutations.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
+
+import seastar;
+import seastar.testing;
 
 static schema_builder new_table() {
     return { this_smp_shard_count(), "some_keyspace", "some_table" };

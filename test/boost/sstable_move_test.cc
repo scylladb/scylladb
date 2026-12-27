@@ -8,7 +8,8 @@
 
 import std.compat;
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 #include "utils/lister.hh"
 #include "test/lib/tmpdir.hh"
@@ -18,6 +19,9 @@ import std.compat;
 #include "test/lib/error_injection.hh"
 #include "sstable_test.hh"
 #include "sstables/exceptions.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace sstables;
 namespace fs = std::filesystem;

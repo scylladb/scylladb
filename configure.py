@@ -978,7 +978,6 @@ if args.list_artifacts:
     exit(0)
 
 defines = ['XXH_PRIVATE_API',
-           'SEASTAR_TESTING_MAIN',
            # Work around a libstdc++ bug
            # (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=129252): in
            # C++26 mode, a translation unit that both imports std and includes
@@ -3411,8 +3410,11 @@ def write_build_file(f,
         seastar_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar.dir/seastar.pcm'
         add_library_module('seastar', seastar_pcm, obj=None)
 
-        # seastar.perf_testing module — likewise, but its object is in
-        # libseastar_perf_testing, which only perf tests link.
+        # seastar.testing and seastar.perf_testing modules — likewise, but their
+        # objects are in libseastar_testing and libseastar_perf_testing, so only
+        # binaries that link those can import them.
+        seastar_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_testing.dir/seastar.testing.pcm'
+        add_library_module('seastar.testing', seastar_testing_pcm, obj=None)
         seastar_perf_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_perf_testing.dir/seastar.perf_testing.pcm'
         add_library_module('seastar.perf_testing', seastar_perf_testing_pcm, obj=None)
 
@@ -3684,7 +3686,7 @@ def write_build_file(f,
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar\n')
-        f.write(f'build {seastar_testing_dep}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        f.write(f'build {seastar_testing_dep} {seastar_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar_testing\n')

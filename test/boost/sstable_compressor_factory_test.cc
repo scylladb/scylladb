@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "sstables/sstable_compressor_factory.hh"
 #include "sstables/compress.hh"
 #include "sstables/exceptions.hh"
@@ -15,6 +15,8 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(sstable_compressor_factory_test)
 

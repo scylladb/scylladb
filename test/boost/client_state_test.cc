@@ -9,11 +9,13 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 #include "seastarx.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "service/client_state.hh"
 #include "test/lib/cql_test_env.hh"
+
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(client_state_test)
 

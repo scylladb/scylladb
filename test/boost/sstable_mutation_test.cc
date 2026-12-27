@@ -10,7 +10,7 @@
 #include <boost/test/unit_test.hpp>
 #include "sstables/generation_type.hh"
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "test/boost/sstable_test.hh"
 #include "sstables/key.hh"
@@ -34,6 +34,8 @@
 
 #include "readers/from_fragments.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace sstables;
 using namespace std::chrono_literals;

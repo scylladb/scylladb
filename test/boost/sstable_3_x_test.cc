@@ -12,7 +12,7 @@ import fmt;
 #include <boost/test/unit_test.hpp>
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "sstables/sstables.hh"
 #include "compaction/compaction_manager.hh"
@@ -43,6 +43,8 @@ import fmt;
 #include "utils/chunked_string.hh"
 import boost;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace sstables;
 

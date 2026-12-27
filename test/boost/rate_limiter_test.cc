@@ -7,10 +7,15 @@
  */
 
 import std.compat;
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "db/rate_limiter.hh"
 #include "utils/rate_limiter.hh"
+
+import seastar;
+import seastar.testing;
 
 using test_rate_limiter = db::generic_rate_limiter<seastar::manual_clock>;
 

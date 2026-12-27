@@ -7,8 +7,8 @@
  */
 
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 
 
@@ -22,6 +22,8 @@
 #include "replica/database.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(statement_restrictions_test)
 

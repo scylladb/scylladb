@@ -8,13 +8,15 @@
 
 import std.compat;
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "mutation/atomic_cell_or_collection_block.hh"
 #include "utils/logalloc.hh"
 #include "test/lib/random_utils.hh"
 import seastar;
+import seastar.testing;
 
 using block = atomic_cell_or_collection_block;
 using builder = atomic_cell_or_collection_block_builder;

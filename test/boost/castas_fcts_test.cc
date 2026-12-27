@@ -11,14 +11,16 @@
 
 #include "utils/big_decimal.hh"
 #include "exceptions/exceptions.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/exception_utils.hh"
 
 #include "transport/messages/result_message.hh"
 #include "utils/chunked_string.hh"
+
+import seastar;
+import seastar.testing;
 
 BOOST_AUTO_TEST_SUITE(castas_fcts_test)
 

@@ -7,7 +7,8 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 
@@ -18,6 +19,8 @@
 #include "dht/murmur3_partitioner.hh"
 
 import fmt;
+import seastar;
+import seastar.testing;
 static std::vector<managed_bytes> to_bytes_vec(std::vector<sstring> values) {
     std::vector<managed_bytes> result;
     for (auto&& v : values) {

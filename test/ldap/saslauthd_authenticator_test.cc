@@ -7,8 +7,9 @@
  */
 
 import std.compat;
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "utils/to_string.hh"
 
@@ -21,6 +22,8 @@ import std.compat;
 #include "seastarx.hh"
 #include "auth/service.hh"
 import fmt;
+import seastar;
+import seastar.testing;
 
 const auto sockpath = std::getenv("SASLAUTHD_MUX_PATH");
 

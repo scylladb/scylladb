@@ -3,7 +3,7 @@
 #include "sstables/sstables.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/s3_fixture.hh"
-#include <seastar/testing/test_fixture.hh>
+#include <seastar/testing/macros.hh>
 #include "schema/schema.hh"
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
@@ -17,6 +17,8 @@
 #include "db/config.hh"
 import fmt;
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace sstables;
 

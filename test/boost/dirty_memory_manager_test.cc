@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
 #include "utils/phased_barrier.hh"
@@ -22,6 +22,9 @@ import boost;
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
 #include "utils/log.hh"
+
+import seastar;
+import seastar.testing;
 
 [[gnu::unused]]
 static auto x = [] {

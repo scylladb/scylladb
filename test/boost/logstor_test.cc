@@ -17,8 +17,8 @@
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "replica/logstor/write_buffer.hh"
-#include <seastar/testing/on_internal_error.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/segment_scanner.hh"
@@ -45,6 +45,8 @@
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 import std.compat;
+import seastar;
+import seastar.testing;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

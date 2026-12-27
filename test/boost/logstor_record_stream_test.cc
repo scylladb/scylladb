@@ -7,12 +7,10 @@
  */
 
 // combined_tests has the main function.
-#undef SEASTAR_TESTING_MAIN
 
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/testing/on_internal_error.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
@@ -32,6 +30,8 @@
 #include "utils/phased_barrier.hh"
 import std.compat;
 import fmt;
+import seastar;
+import seastar.testing;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

@@ -9,8 +9,11 @@
 #include <boost/test/unit_test.hpp>
 #include "utils/serialized_action.hh"
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "utils/phased_barrier.hh"
+
+import seastar;
+import seastar.testing;
 
 using namespace std::chrono_literals;
 

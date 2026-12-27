@@ -8,7 +8,8 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <boost/test/unit_test.hpp>
+#include <seastar/testing/macros.hh>
 
 import std.compat;
 
@@ -17,6 +18,8 @@ import std.compat;
 #include "test/lib/random_utils.hh"
 
 import fmt;
+import seastar;
+import seastar.testing;
 class compound_key {
 public:
     int key;
