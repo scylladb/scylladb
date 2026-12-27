@@ -3256,6 +3256,14 @@ def write_build_file(f,
               command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {module_sanitizer_flags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags -x c++-module -fmodule-output=$pcm -c -o $out $in
               description = CXX-MODULE $out
               depfile = $out.d
+            # Write a header with the macros of a module's headers. The flags must
+            # match those of cxx_build_module.
+            rule extract_module_macros.{mode}
+              command = scripts/extract-module-macros.py --prefix $prefix --output $out --depfile $out.d -- $cxx {module_sanitizer_flags} $cxxflags_{mode} $cxxflags -x c++-module $in
+              description = MACROS $out
+              depfile = $out.d
+              deps = gcc
+              restat = 1
             # Scan a translation unit for the modules it imports (P1689).
             # $scan_in and $scan_flags reproduce the compile command of the
             # edge being scanned. The output is replaced only when it changes,
@@ -3401,8 +3409,8 @@ def write_build_file(f,
         build_library_module('fmt', 'fmt/src/fmt.cc', imports=['std'],
                              obj_cxxflags='-DFMT_IMPORT_STD -DFMT_ATTACH_TO_GLOBAL_MODULE')
 
-        # boost module — wraps Boost libraries (excluding Boost.Test, which is
-        # macro-based and stays textual).
+        # boost module — wraps Boost libraries (excluding Boost.Test, which has
+        # its own module, boost.test).
         build_library_module('boost', 'modules/boost.cppm')
 
         # seastar module — built by Seastar's own CMake (Seastar_MODULE=ON in
@@ -3417,6 +3425,14 @@ def write_build_file(f,
         add_library_module('seastar.testing', seastar_testing_pcm, obj=None)
         seastar_perf_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_perf_testing.dir/seastar.perf_testing.pcm'
         add_library_module('seastar.perf_testing', seastar_perf_testing_pcm, obj=None)
+
+        # boost.test module — separate from the boost module, so that only tests
+        # link the test framework. Its macros go to a generated header.
+        boost_test_module_src = 'modules/boost_test.cppm'
+        build_library_module('boost.test', boost_test_module_src)
+        boost_test_macros = f'$builddir/{mode}/gen/boost_test_macros.hh'
+        f.write(f'build {boost_test_macros}: extract_module_macros.{mode} {boost_test_module_src} | scripts/extract-module-macros.py\n')
+        f.write('  prefix = BOOST_\n')
 
         # The map that module-collate.py works from: for each module, its BMI
         # and the modules that it imports.
@@ -3627,6 +3643,7 @@ def write_build_file(f,
         gen_headers += list(ragels.keys())
         gen_headers += list(rust_headers.keys())
         gen_headers.append('$builddir/{}/gen/rust/cxx.h'.format(mode))
+        gen_headers.append(boost_test_macros)
         gen_headers_dep = ' '.join(gen_headers)
 
         for hh in rust_headers:
