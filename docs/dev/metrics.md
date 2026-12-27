@@ -112,15 +112,22 @@ but the metrics relabel rules (see `relabel_config_file`) can match them
 to single these series out. The tables of internal keyspaces are left
 out. This set is controlled by the `enable_node_aggregated_table_metrics`
 flag, which only applies while `enable_keyspace_column_family_metrics`
-is off.
+is off. The `aggregated_metrics` cluster config option overrides the
+flag per cluster, keyspace or table, without a restart; materialized
+views, secondary indexes and Paxos state tables follow their base table.
+Each shard applies a change on its own, so while it spreads, a summed
+counter can briefly drop, which Prometheus reads as a counter reset.
 
-In short, the two flags pick one of three behaviours:
+In short, for each table, one of three behaviours applies:
 
 * `enable_keyspace_column_family_metrics` on: the full set, reported by
   each shard separately.
-* it off and `enable_node_aggregated_table_metrics` on (the default): the
-  reduced set, summed over the shards of the node.
-* both off: no per-table metrics at all.
+* it off and aggregation on for the table (`aggregated_metrics` where a
+  scope sets it, else `enable_node_aggregated_table_metrics`, on by
+  default): the reduced set, summed over the shards of the node.
+* both off: no per-table metrics for the table.
+
+The per-table metrics of strongly consistent tables follow the same choice.
 
 We are planning to rethink this approach in the future. In particular,
 it's not great that we currently need to restart Scylla to make the full

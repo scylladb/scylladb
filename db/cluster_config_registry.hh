@@ -79,6 +79,7 @@ inline constexpr std::string_view compaction_rate_matching_controller_responsive
 inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 inline constexpr std::string_view auto_repair_threshold_size_fraction = "auto_repair_threshold_size_fraction";
 inline constexpr std::string_view auto_repair_threshold_min_size_in_bytes = "auto_repair_threshold_min_size_in_bytes";
+inline constexpr std::string_view aggregated_metrics = "aggregated_metrics";
 
 }
 
@@ -182,6 +183,10 @@ bool is_supported(const option& opt, const gms::feature_service& features);
 // scheduler falls back to when no scope stores an override, so the two cannot drift apart.
 constexpr bool auto_repair_enabled_default = false;
 constexpr int64_t auto_repair_threshold_default_seconds = 24 * 3600;
+
+// Default of aggregated_metrics, and of the yaml option enable_node_aggregated_table_metrics,
+// which tables fall back to when no scope stores an override.
+constexpr bool aggregated_metrics_default = true;
 
 // Returns nullopt on success. On failure, returns a human-readable reason.
 std::optional<seastar::sstring> validate_value(const option& opt, std::string_view value);

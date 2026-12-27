@@ -131,7 +131,7 @@ name                 kind       mandatory    default    description
 =================== ========== =========== =========== ===================================================================
 
 A keyspace also accepts the options that can be set through CQL at the ``KEYSPACE`` scope, such as
-``auto_repair_enabled`` and ``auto_repair_threshold_in_seconds``; setting one to ``NULL`` removes it from the keyspace. See
+``auto_repair_enabled``, ``auto_repair_threshold_in_seconds`` and ``aggregated_metrics``; setting one to ``NULL`` removes it from the keyspace. See
 :doc:`configuring a cluster with CQL </cql/cluster-config>`.
 
 The ``replication`` property is optional. Omitting it is equivalent to supplying an empty map (``replication = {}``),
@@ -1011,6 +1011,10 @@ A table supports the following options:
      - simple
      - inherited
      - Floor below which ``auto_repair_threshold_size_fraction`` is not consulted for a tablet of the table, so that a nearly empty tablet is not repaired over and over for a handful of bytes. Accepts ``0`` or more. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting. See :doc:`configuring a cluster with CQL </cql/cluster-config>`.
+   * - ``aggregated_metrics``
+     - simple
+     - inherited
+     - Report the table's per-table metrics, aggregated across shards into one series per node; ``false`` drops them. Not accepted by materialized views, which follow their base table. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting. See :doc:`configuring a cluster with CQL </cql/cluster-config>`.
    * - ``compaction``
      - map
      - see below
