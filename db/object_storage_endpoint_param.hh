@@ -80,6 +80,11 @@ public:
     // entry it cannot decode, this throws std::invalid_argument for anything that is not a
     // list of valid entries with distinct names.
     static std::vector<object_storage_endpoint_param> parse_list(std::string_view text);
+    // Throws std::invalid_argument when `next` changes more than the credentials of an entry of
+    // `current` that has the same name, or the region of one that has the same address. Open
+    // sstables and uploads keep the client of an address, and S3 signs requests for the region
+    // of the bucket, so a live entry can change only its credentials.
+    static void check_update(const std::vector<object_storage_endpoint_param>& current, const std::vector<object_storage_endpoint_param>& next);
     // The list as compact JSON. Throws std::invalid_argument for text that is not a JSON list
     // of objects, for a key given twice in an entry, and for a member of the wrong JSON type.
     // It does not decode the entries: parse_list() does.

@@ -109,15 +109,16 @@ class storage_manager : public peering_sharded_service<storage_manager> {
         object_storage_endpoint(db::object_storage_endpoint_param);
     };
 
-    semaphore _object_storage_clients_memory;
     s3::group_connections _group_connections;
     std::unordered_map<sstring, db::object_storage_endpoint_param> _object_storage_endpoints;
     // The clients that talk to the object storage, one per address. Endpoints that
     // have the same address share one.
     std::unordered_map<sstring, object_storage_endpoint> _address_clients;
+    // The clients of addresses dropped from the config. Open sstables or a backup in
+    // progress may still use them, so they are closed only in stop().
+    std::vector<shared_ptr<object_storage_client>> _retired_clients;
     std::unique_ptr<config_updater_sync> _config_updater;
     std::unique_ptr<connections_updater_sync> _connections_updater;
-    seastar::metrics::metric_groups metrics;
 
     const db::object_storage_endpoint_param& get_endpoint(const sstring& ep) const;
     void add_address(const db::object_storage_endpoint_param& ep);
@@ -179,12 +180,7 @@ class storage_manager : public peering_sharded_service<storage_manager> {
     seastar::named_gate _table_directories_gate{"storage_manager::table_directories"};
 
 public:
-    struct config {
-        size_t object_storage_clients_memory = 16 << 20; // 16M by default
-        bool skip_metrics_registration = false;
-    };
-
-    storage_manager(const db::config&, config cfg);
+    explicit storage_manager(const db::config&);
     shared_ptr<object_storage_client> get_endpoint_client(sstring endpoint);
     // With no type (default), just checks that the endpoint is configured at all.
     // With a type ("s3"/"gs"), also checks that the endpoint is configured as that type.

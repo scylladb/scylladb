@@ -34,7 +34,8 @@ scylla --object-storage-endpoints '[{"name": "http://127.0.0.1:9000", "aws_regio
 ```
 
 The option can also be changed while Scylla is running, by updating the
-`system.config` table with the same string. The new list replaces the old one:
+`system.config` table with the same string. The new list replaces the old one,
+with the restrictions described below:
 ```cql
 UPDATE system.config SET value = '[{"name": "http://127.0.0.1:9000", "aws_region": "us-east-1"}]'
     WHERE name = 'object_storage_endpoints';
@@ -49,10 +50,21 @@ object_storage_endpoints:
     aws_region: us-east-1
 ```
 The `storage_manager` keeps one client per address, and entries with the same
-`uri` share it. When the `uri` of an entry changes in a live configuration
-update, the entry resolves to the client of the new address from then on. An
-sstable that is already open keeps the client it was opened with. When no entry
-names the old address, the `storage_manager` drops its client from the map.
+`uri` share it. An sstable that is already open, and an upload in progress,
+keep the client they were opened with. When no entry names an address any
+more, the `storage_manager` retires its client: whoever holds it keeps using
+it, with the credentials it had, and the client is closed when the node stops.
+An entry that names the address again gets a new client.
+
+A live update of the list (from `scylla.yaml` on SIGHUP, from `system.config`,
+or from cluster config) can change only the credentials of an entry that keeps
+its name: `iam_role_arn` for S3, `credentials_file` for GCS. The client of the
+address takes them in place, so the sstables and uploads that hold it keep
+working. A change of the type, address or region of such an entry, or a new
+name on an existing address with another region, is rejected by
+`object_storage_endpoint_param::check_update()`: `ALTER CLUSTER` checks it in
+the statement, and the other sources through the validator that `db::config`
+installs on the option. The values in `scylla.yaml` at startup are not checked.
 
 The endpoint list can also be stored in cluster config, as the option
 `object_storage_endpoints` (see `docs/dev/cluster_config.md`). Its value is the

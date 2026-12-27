@@ -30,12 +30,6 @@ seastar::future<s3::aws_credentials> aws_credentials_provider_chain::get_aws_cre
     co_return s3::aws_credentials{};
 }
 
-void aws_credentials_provider_chain::invalidate_credentials() {
-    for (const auto& provider : providers) {
-        provider->invalidate_credentials();
-    }
-}
-
 aws_credentials_provider_chain& aws_credentials_provider_chain::add_credentials_provider(std::unique_ptr<aws_credentials_provider>&& provider) {
     providers.emplace_back(std::move(provider));
     return *this;

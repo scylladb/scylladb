@@ -14,7 +14,6 @@ namespace aws {
 class aws_credentials_provider_chain final {
 public:
     seastar::future<s3::aws_credentials> get_aws_credentials();
-    void invalidate_credentials();
     aws_credentials_provider_chain& add_credentials_provider(std::unique_ptr<aws_credentials_provider>&& provider);
 
 private:
