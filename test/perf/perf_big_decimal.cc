@@ -6,12 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 
 import std.compat;
 
 #include "utils/big_decimal.hh"
 #include "test/lib/make_random_string.hh"
+
+import seastar;
+import seastar.perf_testing;
 
 struct big_decimal_test {
     const sstring data_int = make_random_numeric_string(37);

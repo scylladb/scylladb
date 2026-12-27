@@ -8,7 +8,7 @@
 
 
 #include "seastarx.hh"
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 
 #include "test/lib/simple_schema.hh"
 #include "test/lib/simple_position_reader_queue.hh"
@@ -19,6 +19,9 @@
 #include "readers/empty.hh"
 #include "readers/combined.hh"
 #include "replica/memtable.hh"
+
+import seastar;
+import seastar.perf_testing;
 
 namespace tests {
 

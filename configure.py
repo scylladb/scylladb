@@ -3411,6 +3411,11 @@ def write_build_file(f,
         seastar_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar.dir/seastar.pcm'
         add_library_module('seastar', seastar_pcm, obj=None)
 
+        # seastar.perf_testing module — likewise, but its object is in
+        # libseastar_perf_testing, which only perf tests link.
+        seastar_perf_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_perf_testing.dir/seastar.perf_testing.pcm'
+        add_library_module('seastar.perf_testing', seastar_perf_testing_pcm, obj=None)
+
         # The map that module-collate.py works from: for each module, its BMI
         # and the modules that it imports.
         module_map = f'{outdir}/{mode}/modules/modules.json'
@@ -3691,7 +3696,7 @@ def write_build_file(f,
         f.write(f'  target = fmt\n')
         f.write(f'  profile_dep = {profile_dep}\n')
 
-        f.write(f'build {seastar_perf_testing_dep}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        f.write(f'build {seastar_perf_testing_dep} {seastar_perf_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar_perf_testing\n')
