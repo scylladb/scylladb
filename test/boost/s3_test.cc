@@ -7,6 +7,7 @@
  */
 
 
+#include <sys/uio.h>
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/log.hh"

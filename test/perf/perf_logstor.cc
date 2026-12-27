@@ -274,7 +274,6 @@
 
 
 
-#include <seastar/testing/test_runner.hh>
 
 #include "dht/i_partitioner.hh"
 #include "keys/keys.hh"

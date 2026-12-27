@@ -11,7 +11,6 @@
 
 #include "test/lib/cql_test_env.hh"
 #include "test/perf/perf.hh"
-#include <seastar/testing/test_runner.hh>
 #include "test/lib/random_utils.hh"
 #include "db/config.hh"
 

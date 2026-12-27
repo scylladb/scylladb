@@ -8,7 +8,6 @@
 
 
 
-#include <seastar/testing/test_runner.hh>
 
 #include "test/lib/tmpdir.hh"
 #include "test/perf/perf.hh"

@@ -18,8 +18,8 @@ import jsoncpp;
 #include "release.hh"
 #include "db/config.hh"
 #include "partition_slice_builder.hh"
+#include <sys/stat.h>
 #include <seastar/testing/random.hh>
-#include <seastar/testing/test_runner.hh>
 #include "compaction/compaction_manager.hh"
 #include "transport/messages/result_message.hh"
 #include "sstables/partition_index_cache.hh"
