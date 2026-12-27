@@ -13,14 +13,14 @@ shopt -s extglob
 
 trap 'echo "error $? in $0 line $LINENO"' ERR
 
-jenkins_url="https://jenkins.scylladb.com"
+jenkins_url="https://jenkins.int.scylladb.com"
 ORANGE='\033[0;33m'
 NC='\033[0m'
 
 if [[ -z "$JENKINS_USERNAME" || -z "$JENKINS_API_TOKEN" ]]; then
   echo "
     JENKINS_USERNAME or JENKINS_API_TOKEN is missing from env.
-    To create a TOKEN, browse to https://jenkins.scylladb.com, then click on your username (upper right corner) and go to the Security tab. Click on Add new token and set the JENKINS_USERNAME and JENKINS_API_TOKEN environment variables accordingly.
+    To create a TOKEN, browse to ${jenkins_url}, then click on your username (upper right corner) and go to the Security tab. Click on Add new token and set the JENKINS_USERNAME and JENKINS_API_TOKEN environment variables accordingly.
   "
   exit 1
 fi
@@ -176,7 +176,10 @@ check_jenkins_job_status() {
   set_jenkins_job
 
   lastCompletedJobName="$jenkins_url/job/$jenkins_job/lastCompletedBuild"
-  getBuildResult=$(curl -s --user $JENKINS_USERNAME:$JENKINS_API_TOKEN $lastCompletedJobName/api/json?tree=result)
+  if ! getBuildResult=$(curl -sS --connect-timeout 10 --user $JENKINS_USERNAME:$JENKINS_API_TOKEN $lastCompletedJobName/api/json?tree=result); then
+      echo -e "${ORANGE}WARNING:${NC} Cannot reach $jenkins_url, which needs the VPN. Use --allow-unstable to skip the check of the last build"
+      exit 1
+  fi
   if [[ $getBuildResult =~ (Access Denied|401 Unauthorized) ]]; then
       echo -e "${ORANGE}WARNING:${NC} Access Denied to $lastCompletedJobName. \nPlease check your JENKINS_USERNAME and JENKINS_API_TOKEN setting"
       exit 1
