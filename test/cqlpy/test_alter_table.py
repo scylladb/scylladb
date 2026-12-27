@@ -8,7 +8,7 @@ import re
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import is_scylla, new_test_table, unique_name
+from .util import is_scylla, new_test_table, new_type, new_materialized_view, new_secondary_index, unique_name
 from . import nodetool
 from .nodetool import flush, compact
 
@@ -295,4 +295,153 @@ def test_drop_and_readd_column(cql, test_keyspace):
             assert list(cql.execute(f'SELECT c1 FROM {table} WHERE key = 3')) == [(4,)]
         check()
         nodetool.compact(cql, table)
+        check()
+
+# The following tests check ALTER TABLE ... ALTER ... TYPE, which changes a
+# column's type without rewriting the existing data. They are scylla_only
+# because Cassandra removed this feature (CASSANDRA-12443).
+
+# Try to change a column's type, and return True if it was refused. The tests
+# of a change which must be refused first check that the existing data can
+# still be read, and only then that the change was refused. This way, if it
+# isn't refused, they fail by showing the damage that it did.
+def alter_type_refused(cql, table, column, new_type):
+    try:
+        cql.execute(f'ALTER TABLE {table} ALTER {column} TYPE {new_type}')
+        return False
+    except ConfigurationException as e:
+        assert f'Cannot change {column}' in str(e)
+        return True
+
+# A partition's token is a hash of its serialized key. So a partition key
+# column can't be changed to a type which reads the old values correctly but
+# serializes the same value differently - a bigint 1 is 8 bytes, a varint 1 is
+# one byte - because existing partitions could no longer be found by their key.
+# Check that such a change is refused, also when nested in another type.
+# Reproduces SCYLLADB-7807.
+@pytest.mark.parametrize('old_type,altered_type,value', [
+    ('bigint', 'varint', '1'),
+    ('timestamp', 'varint', '1'),
+    ('tuple<int, int>', 'tuple<varint, int>', '(1, 2)'),
+    ('frozen<list<int>>', 'frozen<list<varint>>', '[1]'),
+    ('frozen<set<int>>', 'frozen<set<varint>>', '{1}'),
+    ('frozen<map<int, int>>', 'frozen<map<varint, int>>', '{1: 2}'),
+    ('frozen<map<int, int>>', 'frozen<map<int, varint>>', '{1: 2}'),
+    ('vector<int, 2>', 'vector<varint, 2>', '[1, 2]'),
+])
+def test_alter_partition_key_type_serialized_differently(cql, test_keyspace, scylla_only, old_type, altered_type, value):
+    with new_test_table(cql, test_keyspace, f'p1 int, p2 {old_type}, v int, PRIMARY KEY ((p1, p2))') as table:
+        cql.execute(f'INSERT INTO {table} (p1, p2, v) VALUES (0, {value}, 3)')
+        refused = alter_type_refused(cql, table, 'p2', altered_type)
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p1 = 0 AND p2 = {value}')) == [(3,)]
+        assert refused
+
+# Same as the previous test, for changing a tuple to a longer one. The existing
+# (1) is the same as (1, null), but the latter is serialized differently.
+# Reproduces SCYLLADB-7807.
+def test_alter_partition_key_longer_tuple(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p tuple<int> PRIMARY KEY, v int') as table:
+        cql.execute(f'INSERT INTO {table} (p, v) VALUES ((1), 3)')
+        refused = alter_type_refused(cql, table, 'p', 'tuple<int, int>')
+        key = '(1)' if refused else '(1, null)'
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = {key}')) == [(3,)]
+        assert refused
+
+# Same as the previous tests, for changing a user type to another user type,
+# which has a varint field instead of an int, or an additional field.
+# Reproduces SCYLLADB-7807.
+@pytest.mark.parametrize('new_fields', ['(a varint)', '(a int, b int)'])
+def test_alter_partition_key_user_type_serialized_differently(cql, test_keyspace, scylla_only, new_fields):
+    with new_type(cql, test_keyspace, '(a int)') as old_type, new_type(cql, test_keyspace, new_fields) as new_udt:
+        with new_test_table(cql, test_keyspace, f'p frozen<{old_type}> PRIMARY KEY, v int') as table:
+            cql.execute(f'INSERT INTO {table} (p, v) VALUES ({{a: 1}}, 3)')
+            refused = alter_type_refused(cql, table, 'p', f'frozen<{new_udt}>')
+            assert list(cql.execute(f'SELECT v FROM {table} WHERE p = {{a: 1}}')) == [(3,)]
+            assert refused
+
+# Check that a partition key column can be changed to a type which serializes
+# the same values to the same bytes, and existing partitions are still found.
+@pytest.mark.parametrize('old_type,altered_type,old_value,new_value', [
+    ('ascii', 'text', "'a'", "'a'"),
+    ('bigint', 'blob', '1', '0x0000000000000001'),
+    ('varint', 'blob', '1', '0x01'),
+    ('bigint', 'timestamp', '1', '1'),
+    ('tinyint', 'varint', '-1', '-1'),
+    ('timeuuid', 'uuid', '50554d6e-29bb-11e5-b345-feff819cdc9f', '50554d6e-29bb-11e5-b345-feff819cdc9f'),
+    ('tuple<int, ascii>', 'tuple<blob, text>', "(1, 'a')", "(0x00000001, 'a')"),
+    ('frozen<list<int>>', 'frozen<list<blob>>', '[1]', '[0x00000001]'),
+    ('frozen<map<ascii, int>>', 'frozen<map<text, blob>>', "{'a': 1}", "{'a': 0x00000001}"),
+])
+def test_alter_partition_key_type_serialized_the_same(cql, test_keyspace, scylla_only, old_type, altered_type, old_value, new_value):
+    with new_test_table(cql, test_keyspace, f'p {old_type} PRIMARY KEY, v int') as table:
+        cql.execute(f'INSERT INTO {table} (p, v) VALUES ({old_value}, 3)')
+        cql.execute(f'ALTER TABLE {table} ALTER p TYPE {altered_type}')
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = {new_value}')) == [(3,)]
+
+# A regular column can be the partition key of a materialized view. Changing it
+# from bigint to varint must be refused too, or existing rows could no longer
+# be found through the view. Reproduces SCYLLADB-7807.
+def test_alter_type_of_view_partition_key(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v bigint') as table:
+        with new_materialized_view(cql, table, '*', 'v, p', 'v IS NOT NULL AND p IS NOT NULL') as mv:
+            cql.execute(f'INSERT INTO {table} (p, v) VALUES (0, 1)')
+            refused = alter_type_refused(cql, table, 'v', 'varint')
+            assert list(cql.execute(f'SELECT p FROM {mv} WHERE v = 1')) == [(0,)]
+            assert refused
+        # Without the view, the change is allowed.
+        cql.execute(f'ALTER TABLE {table} ALTER v TYPE varint')
+
+# Same as the previous test, for a secondary index instead of a view.
+# Reproduces SCYLLADB-7807.
+def test_alter_type_of_indexed_column(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v bigint') as table:
+        with new_secondary_index(cql, table, 'v'):
+            cql.execute(f'INSERT INTO {table} (p, v) VALUES (0, 1)')
+            refused = alter_type_refused(cql, table, 'v', 'varint')
+            assert list(cql.execute(f'SELECT p FROM {table} WHERE v = 1')) == [(0,)]
+            assert refused
+        # Without the index, the change is allowed.
+        cql.execute(f'ALTER TABLE {table} ALTER v TYPE varint')
+
+# An index on the elements, keys, values or entries of a collection also has
+# them in the partition key of its view. Check that changing them from bigint
+# to varint is refused, or existing rows could no longer be found through the
+# index. Reproduces SCYLLADB-7807.
+@pytest.mark.parametrize('old_type,altered_type,value,index,where', [
+    ('set<bigint>', 'set<varint>', '{1}', 'values(x)', 'x CONTAINS 1'),
+    ('list<bigint>', 'list<varint>', '[1]', 'values(x)', 'x CONTAINS 1'),
+    ('map<bigint, int>', 'map<varint, int>', '{1: 2}', 'keys(x)', 'x CONTAINS KEY 1'),
+    ('map<int, bigint>', 'map<int, varint>', '{2: 1}', 'values(x)', 'x CONTAINS 1'),
+    ('map<int, bigint>', 'map<int, varint>', '{2: 1}', 'entries(x)', 'x[2] = 1'),
+])
+def test_alter_type_of_indexed_collection(cql, test_keyspace, scylla_only, old_type, altered_type, value, index, where):
+    with new_test_table(cql, test_keyspace, f'p int PRIMARY KEY, x {old_type}') as table:
+        with new_secondary_index(cql, table, index):
+            cql.execute(f'INSERT INTO {table} (p, x) VALUES (0, {value})')
+            refused = alter_type_refused(cql, table, 'x', altered_type)
+            assert list(cql.execute(f'SELECT p FROM {table} WHERE {where}')) == [(0,)]
+            assert refused
+
+# Unlike a partition key, a regular column - including the elements of a set
+# and the keys of a map - can be changed from bigint to varint. Check that old
+# and new values work together when read from the memtable and sstables, and
+# after compaction. The results are read as JSON, because the driver's set and
+# map types could hide duplicate elements.
+def test_alter_regular_column_bigint_to_varint(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v bigint, s set<bigint>, m map<bigint, bigint>') as table:
+        cql.execute(f'INSERT INTO {table} (p, v, s, m) VALUES (0, 1, {{-5, 1, 2}}, {{1: 1, 2: 2}})')
+        flush(cql, table)
+        cql.execute(f'ALTER TABLE {table} ALTER v TYPE varint')
+        cql.execute(f'ALTER TABLE {table} ALTER s TYPE set<varint>')
+        cql.execute(f'ALTER TABLE {table} ALTER m TYPE map<varint, varint>')
+        assert list(cql.execute(f'SELECT p FROM {table} WHERE v = 1 ALLOW FILTERING')) == [(0,)]
+        # Add an existing element, a new one, and one too big for a bigint,
+        # and delete an old one.
+        cql.execute(f'UPDATE {table} SET s = s + {{2, 3, {10**20}}}, m[2] = 22, m[3] = 33 WHERE p = 0')
+        cql.execute(f'DELETE s[1], m[1] FROM {table} WHERE p = 0')
+        def check():
+            assert list(cql.execute(f'SELECT JSON v, s, m FROM {table}')) == [
+                (f'{{"v": 1, "s": [-5, 2, 3, {10**20}], "m": {{"2": 22, "3": 33}}}}',)]
+        check()
+        compact(cql, table)
         check()

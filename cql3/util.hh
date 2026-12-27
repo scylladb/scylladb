@@ -86,6 +86,12 @@ sstring quote(const std::string_view s);
 /// Single quoting is necessary for dates, IP addresses or string literals.
 sstring single_quote(const std::string_view s);
 
+/// Whether a value which was serialized as type "from" is serialized to the same
+/// bytes as type "to". Assumes that "to" is value-compatible with "from", which
+/// only means that "to" can read the old bytes: varint can read the 8 bytes of
+/// a bigint 1, but serializes 1 to a single byte.
+bool serializes_like(const abstract_type& to, const abstract_type& from);
+
 // Check whether timestamp is not too far in the future as this probably
 // indicates its incorrectness (for example using other units than microseconds).
 void validate_timestamp(const cql_config& cql_cfg, const query_options& options, const std::unique_ptr<attributes>& attrs);
