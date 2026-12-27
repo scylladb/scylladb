@@ -8,7 +8,7 @@ import re
 import pytest
 
 from cassandra.protocol import ConfigurationException, InvalidRequest
-from .util import is_scylla, new_test_table, new_type, new_materialized_view, new_secondary_index, unique_name
+from .util import is_scylla, new_test_table, new_type, new_materialized_view, new_secondary_index, index_table_name, unique_name
 from . import nodetool
 from .nodetool import flush, compact
 
@@ -422,6 +422,18 @@ def test_alter_type_of_indexed_collection(cql, test_keyspace, scylla_only, old_t
             assert list(cql.execute(f'SELECT p FROM {table} WHERE {where}')) == [(0,)]
             assert refused
 
+# A tinyint is serialized like a varint, so existing rows are still found, but
+# the index's view keeps the old type, and couldn't read a new key which is too
+# big for it. Check that this change is refused too.
+def test_alter_type_of_indexed_collection_tinyint(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, x map<tinyint, int>') as table:
+        with new_secondary_index(cql, table, 'entries(x)'):
+            refused = alter_type_refused(cql, table, 'x', 'map<varint, int>')
+            if not refused:
+                cql.execute(f'INSERT INTO {table} (p, x) VALUES (0, {{1000: 1}})')
+                assert list(cql.execute(f'SELECT p FROM {table} WHERE x[1000] = 1')) == [(0,)]
+            assert refused
+
 # Unlike a partition key, a regular column - including the elements of a set
 # and the keys of a map - can be changed from bigint to varint. Check that old
 # and new values work together when read from the memtable and sstables, and
@@ -445,3 +457,96 @@ def test_alter_regular_column_bigint_to_varint(cql, test_keyspace, scylla_only):
         check()
         compact(cql, table)
         check()
+
+# In a clustering key, an integer can't be changed to varint, also when nested
+# in another type. The index of an existing sstable has the old keys encoded
+# as integers, so with a partition large enough to have such an index, reading
+# rows by their key failed or missed existing rows, and compaction could crash.
+# Check that such a change is refused.
+# Reproduces SCYLLADB-7809.
+@pytest.mark.parametrize('old_type,altered_type,value,order', [
+    ('bigint', 'varint', '%d', 'ASC'),
+    ('bigint', 'varint', '%d', 'DESC'),
+    ('int', 'varint', '%d', 'ASC'),
+    ('smallint', 'varint', '%d', 'ASC'),
+    ('tuple<int, int>', 'tuple<int, varint>', '(1, %d)', 'ASC'),
+    ('frozen<list<int>>', 'frozen<list<varint>>', '[%d]', 'ASC'),
+    ('frozen<set<int>>', 'frozen<set<varint>>', '{%d}', 'ASC'),
+    ('frozen<map<int, int>>', 'frozen<map<int, varint>>', '{1: %d}', 'ASC'),
+    ('frozen<map<int, int>>', 'frozen<map<varint, int>>', '{%d: 1}', 'ASC'),
+    ('vector<int, 2>', 'vector<varint, 2>', '[1, %d]', 'ASC'),
+])
+def test_alter_clustering_key_integer_to_varint(cql, test_keyspace, scylla_only, old_type, altered_type, value, order):
+    with new_test_table(cql, test_keyspace, f'p int, c {old_type}, v text, PRIMARY KEY (p, c)', f'WITH CLUSTERING ORDER BY (c {order})') as table:
+        n = 10
+        for i in range(n):
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, {value % i}, '{'x' * 4000}')")
+        flush(cql, table)
+        refused = alter_type_refused(cql, table, 'c', altered_type)
+        for i in range(n):
+            assert list(cql.execute(f'SELECT p FROM {table} WHERE p = 0 AND c = {value % i} BYPASS CACHE')) == [(0,)]
+        assert refused
+
+# Same as the previous test, for tinyint. It is serialized like a varint, so
+# existing rows are still found by their key. But the old type reads only the
+# first byte of a bigger number, so 1000 (0x03e8) was considered to be 3, and
+# c < 1000 missed existing rows. Reproduces SCYLLADB-7809.
+def test_alter_clustering_key_tinyint_to_varint(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c tinyint, v text, PRIMARY KEY (p, c)') as table:
+        n = 10
+        for i in range(n):
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, {i}, '{'x' * 4000}')")
+        flush(cql, table)
+        refused = alter_type_refused(cql, table, 'c', 'varint')
+        limit = 100 if refused else 1000
+        assert list(cql.execute(f'SELECT c FROM {table} WHERE p = 0 AND c < {limit} BYPASS CACHE')) == [(i,) for i in range(n)]
+        assert refused
+
+# A regular column can be in the clustering key of a materialized view. Check
+# that changing it from bigint to varint is refused too, or reading existing
+# rows of a large partition of the view would fail. Reproduces SCYLLADB-7809.
+def test_alter_type_of_view_clustering_key(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c text, v bigint, PRIMARY KEY (p, c)') as table:
+        with new_materialized_view(cql, table, '*', 'p, v, c', 'p IS NOT NULL AND v IS NOT NULL AND c IS NOT NULL') as mv:
+            n = 10
+            for i in range(n):
+                cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, '{i}{'x' * 4000}', {i})")
+            flush(cql, mv)
+            refused = alter_type_refused(cql, table, 'v', 'varint')
+            for i in range(n):
+                assert list(cql.execute(f'SELECT v FROM {mv} WHERE p = 0 AND v = {i} BYPASS CACHE')) == [(i,)]
+            assert refused
+
+# Same as the previous test, for the view behind a local secondary index. The
+# view is read directly, because reading through the index uses the cache.
+# Reproduces SCYLLADB-7809.
+def test_alter_type_of_locally_indexed_column(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c text, v bigint, PRIMARY KEY (p, c)') as table:
+        with new_secondary_index(cql, table, '(p), v') as index:
+            n = 10
+            for i in range(n):
+                cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, '{i}{'x' * 4000}', {i})")
+            mv = index_table_name(index)
+            flush(cql, mv)
+            refused = alter_type_refused(cql, table, 'v', 'varint')
+            for i in range(n):
+                assert list(cql.execute(f'SELECT v FROM {mv} WHERE p = 0 AND v = {i} BYPASS CACHE')) == [(i,)]
+            assert refused
+
+# Check that other changes of a clustering key's type are still allowed, and
+# existing rows are found by their key. The partition is large enough to have
+# an index of its rows in the sstable, and the reads bypass the cache to use it.
+@pytest.mark.parametrize('old_type,altered_type,old_value,new_value', [
+    ('ascii', 'text', lambda i: f"'{i:02}'", lambda i: f"'{i:02}'"),
+    ('text', 'blob', lambda i: f"'{i:02}'", lambda i: '0x' + f'{i:02}'.encode().hex()),
+    ('tuple<int>', 'tuple<int, int>', lambda i: f'({i})', lambda i: f'({i})'),
+], ids=['ascii-text', 'text-blob', 'longer-tuple'])
+def test_alter_clustering_key_allowed_type(cql, test_keyspace, scylla_only, old_type, altered_type, old_value, new_value):
+    with new_test_table(cql, test_keyspace, f'p int, c {old_type}, v text, PRIMARY KEY (p, c)') as table:
+        n = 40
+        for i in range(n):
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, {old_value(i)}, '{'x' * 4000}')")
+        flush(cql, table)
+        cql.execute(f'ALTER TABLE {table} ALTER c TYPE {altered_type}')
+        for i in range(n):
+            assert list(cql.execute(f'SELECT p FROM {table} WHERE p = 0 AND c = {new_value(i)} BYPASS CACHE')) == [(0,)]

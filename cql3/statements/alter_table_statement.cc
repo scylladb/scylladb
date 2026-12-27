@@ -134,6 +134,15 @@ static data_type validate_alter(const schema& schema, const column_definition& d
                            def.type->as_cql3_type(),
                            validator));
         }
+        if (util::changes_integer_to_varint(*type->underlying_type(), *def.type->underlying_type())) {
+            throw exceptions::configuration_exception(
+                    format("Cannot change {} from type {} to type {}: it is in the clustering key of {}.{}, where an integer can't be changed to varint.",
+                           def.name_as_text(),
+                           def.type->as_cql3_type(),
+                           validator,
+                           schema.ks_name(),
+                           schema.cf_name()));
+        }
         break;
 
     case column_kind::regular_column:
@@ -271,8 +280,11 @@ void alter_table_statement::alter_column(const query_options&, const schema& sch
 
     // An index on the keys, values or entries of a collection has them in the
     // partition key of its view, but in a computed column with another name,
-    // so the loop over the views below doesn't check it.
-    if (type->is_collection() && type->is_multi_cell() && !schema.indices().empty() && !util::serializes_like(*type, *def->type)) {
+    // so the loop over the views below doesn't check it. That column also keeps
+    // its old type, so even a tinyint, which serializes like a varint, can't be
+    // changed to varint: the view couldn't read a new key longer than one byte.
+    if (type->is_collection() && type->is_multi_cell() && !schema.indices().empty()
+            && (!util::serializes_like(*type, *def->type) || util::changes_integer_to_varint(*type, *def->type))) {
         auto dependent_indices = cf.get_index_manager().get_dependent_indices(*def);
         if (!dependent_indices.empty()) {
             throw exceptions::configuration_exception(

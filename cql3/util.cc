@@ -315,4 +315,10 @@ bool serializes_like(const abstract_type& to, const abstract_type& from) {
     });
 }
 
+bool changes_integer_to_varint(const abstract_type& to, const abstract_type& from) {
+    return !all_nested_types(to, from, [] (const abstract_type& to, const abstract_type& from) {
+        return to.get_kind() != abstract_type::kind::varint || from.get_kind() == abstract_type::kind::varint;
+    });
+}
+
 }
