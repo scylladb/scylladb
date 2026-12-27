@@ -19,6 +19,7 @@
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
+#include "utils/on_internal_error.hh"
 #include "service/storage_service.hh"
 
 namespace gms {
@@ -49,7 +50,7 @@ feature_service::feature_service(feature_config cfg) : _config(cfg) {
     }
 
     for (const auto& opt : db::cluster_config_registry::options()) {
-        add_cluster_config_option_feature(opt.name);
+        add_cluster_config_option_feature(opt);
     }
     // A retired name must not be reused by a live option or a declared feature, or the
     // feature would stand for two different things.
@@ -58,15 +59,26 @@ feature_service::feature_service(feature_config cfg) : _config(cfg) {
     }
 }
 
-feature& feature_service::add_cluster_config_option_feature(std::string_view option_name) {
-    if (const auto it = _cluster_config_option_features.find(option_name); it != _cluster_config_option_features.end()) {
+feature& feature_service::add_cluster_config_option_feature(const db::cluster_config_registry::option& opt) {
+    if (const auto it = _cluster_config_option_features.find(opt.name); it != _cluster_config_option_features.end()) {
         return it->second.get();
     }
-    const auto name = db::cluster_config_registry::feature_name(option_name);
+    if (!opt.feature.empty()) {
+        // The feature is declared, not created: a misspelled name would otherwise
+        // create a feature that no other code checks.
+        const auto it = _registered_features.find(sstring(opt.feature));
+        if (it == _registered_features.end()) {
+            utils::on_internal_error(fmt::format("cluster config option '{}' names the undeclared feature '{}'",
+                    opt.name, opt.feature));
+        }
+        _cluster_config_option_features.emplace(opt.name, it->second);
+        return it->second.get();
+    }
+    const auto name = db::cluster_config_registry::feature_name(opt.name);
     // A clash with a declared feature would alias two unrelated things.
     SCYLLA_ASSERT(!_registered_features.contains(name));
     auto& f = add_feature(name);
-    _cluster_config_option_features.emplace(option_name, f);
+    _cluster_config_option_features.emplace(opt.name, f);
     return f;
 }
 
