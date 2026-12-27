@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
@@ -21,6 +21,7 @@ import yaml_cpp;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace db;
 

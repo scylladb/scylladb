@@ -7,7 +7,7 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
@@ -21,6 +21,7 @@
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 static std::vector<managed_bytes> to_bytes_vec(std::vector<sstring> values) {
     std::vector<managed_bytes> result;
     for (auto&& v : values) {

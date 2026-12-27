@@ -7,7 +7,7 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 
 #include "test/boost/sstable_test.hh"
@@ -16,6 +16,7 @@
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 

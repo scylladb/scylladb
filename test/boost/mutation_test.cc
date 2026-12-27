@@ -27,7 +27,7 @@
 #include "compaction/compaction_manager.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -58,6 +58,7 @@ import boost;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

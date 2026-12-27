@@ -8,9 +8,9 @@
 
 import fmt;
 import boost;
-#define BOOST_TEST_MODULE core
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 import std.compat;
 
 #include "schema/schema_builder.hh"
@@ -18,6 +18,8 @@ import std.compat;
 #include "locator/token_metadata.hh"
 
 #include "test/lib/test_utils.hh"
+
+import boost.test;
 
 using ring_position = dht::ring_position;
 

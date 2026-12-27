@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <strings.h>
 #include "test/lib/test_utils.hh"
 
 #include "test/lib/log.hh"

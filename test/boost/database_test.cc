@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/tools/old/interface.hpp>
+#include "boost_test_macros.hh"
 
-#include <boost/test/unit_test.hpp>
 #include <seastar/testing/macros.hh>
 
 #include "test/lib/cql_test_env.hh"
@@ -61,6 +60,7 @@ import fmt;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 using namespace sstables;

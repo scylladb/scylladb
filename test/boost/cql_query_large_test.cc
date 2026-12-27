@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 
 #include <seastar/testing/macros.hh>
@@ -27,6 +27,7 @@ import fmt;
 import boost;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(cql_query_large_test)
 

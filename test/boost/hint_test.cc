@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 import std.compat;
 #include "utils/base64.hh"
@@ -17,6 +17,7 @@ import std.compat;
 #include "db/hints/sync_point.hh"
 
 import fmt;
+import boost.test;
 enum class encode_version {
     v1,
     v2,

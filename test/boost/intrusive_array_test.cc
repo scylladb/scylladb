@@ -6,13 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
 #include "utils/allocation_strategy.hh"
 #include "utils/intrusive-array.hh"
 
 import fmt;
+import boost.test;
 class element {
     bool _head = false;
     bool _tail = false;

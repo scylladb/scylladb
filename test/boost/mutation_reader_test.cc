@@ -29,7 +29,7 @@
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "dht/sharder.hh"
 #include "schema/schema_builder.hh"
 #include "replica/cell_locking.hh"
@@ -60,6 +60,7 @@ import fmt;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(mutation_reader_test)
 

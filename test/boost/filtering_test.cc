@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 
 #include "test/lib/eventually.hh"
@@ -23,6 +23,7 @@
 import boost;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(filtering_test)
 

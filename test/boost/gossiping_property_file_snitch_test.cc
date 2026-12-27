@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 import std.compat;
@@ -17,6 +17,7 @@ import std.compat;
 #include "locator/production_snitch_base.hh"
 
 import fmt;
+import boost.test;
 static std::filesystem::path test_files_subdir("test/resource/snitch_property_files");
 
 future<> one_test(const std::string& property_fname, bool exp_result) {

@@ -8,10 +8,11 @@
 
 #pragma once
 
-#include <boost/test/tree/visitor.hpp>
+#include "boost_test_macros.hh"
 
 import std.compat;
 import fmt;
+import boost.test;
 
 namespace internal {
 

@@ -10,7 +10,7 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "transport/messages/result_message.hh"
 #include "service/pager/paging_state.hh"
@@ -29,6 +29,7 @@
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(secondary_index_test)
 

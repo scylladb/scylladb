@@ -6,11 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
 #include "utils/managed_vector.hh"
 #include "utils/logalloc.hh"
+
+import boost.test;
 
 static constexpr unsigned count = 125;
 

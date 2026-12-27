@@ -7,7 +7,8 @@
  */
 
 import std.compat;
-#include <boost/test/unit_test.hpp>
+#include <unistd.h>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 
@@ -24,6 +25,7 @@ import std.compat;
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 const auto sockpath = std::getenv("SASLAUTHD_MUX_PATH");
 

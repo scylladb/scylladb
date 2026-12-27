@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <unistd.h>
 #include "test/lib/scylla_test_case.hh"
 
 import std.compat;

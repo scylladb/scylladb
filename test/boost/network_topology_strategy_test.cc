@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "db/tablet_options.hh"
 #include "gms/inet_address.hh"
 #include "gms/feature_service.hh"
@@ -38,6 +38,7 @@ import boost;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace locator;
 

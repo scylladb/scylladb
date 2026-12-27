@@ -8,7 +8,7 @@
 
 // combined_tests has the main function.
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 
 #include "replica/logstor/ondisk.hh"
@@ -21,6 +21,7 @@ import fmt;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

@@ -6,10 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "utils/largest_k.hh"
 import std.compat;
+import boost.test;
 
 
 using utils::largest_k;

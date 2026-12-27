@@ -9,8 +9,7 @@
 
 
 #include "utils/UUID.hh"
-#include <boost/test/tools/old/interface.hpp>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "test/lib/random_utils.hh"
 #include "service/topology_mutation.hh"
@@ -64,6 +63,7 @@ import boost;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 namespace service {
 // Test access to the private storage_service::topology_state_load()

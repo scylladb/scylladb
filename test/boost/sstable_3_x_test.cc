@@ -9,7 +9,7 @@
 import fmt;
 #include "utils/assert.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/macros.hh>
@@ -45,6 +45,7 @@ import boost;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 

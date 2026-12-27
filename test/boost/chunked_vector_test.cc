@@ -8,13 +8,15 @@
 
 import fmt;
 import boost;
-#define BOOST_TEST_MODULE core
 
 import std.compat;
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/amortized_reserve.hh"
+
+import boost.test;
 
 using disk_array = utils::chunked_vector<uint64_t, 1024>;
 

@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "test/lib/result_set_assertions.hh"
+
+import boost.test;
 
 static inline
 sstring to_sstring(const bytes& b) {

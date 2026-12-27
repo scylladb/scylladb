@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include <seastar/testing/macros.hh>
 
@@ -26,6 +26,7 @@
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 // Regression test for use-after-free in table_helper::insert() when the
 // prepared_statements_cache entry is invalidated (e.g. DROP TABLE) while a

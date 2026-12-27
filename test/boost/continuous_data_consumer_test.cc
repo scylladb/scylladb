@@ -16,12 +16,13 @@
 #include "schema/schema.hh"
 #include "sstables/processing_result_generator.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/macros.hh>
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 namespace {
 

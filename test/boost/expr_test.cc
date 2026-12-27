@@ -7,10 +7,9 @@
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/vector.hh"
-#include <boost/test/tools/old/interface.hpp>
-#define BOOST_TEST_MODULE core
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
-#include <boost/test/unit_test.hpp>
 import std.compat;
 #include "cql3/expr/expression.hh"
 #include "utils/overloaded_functor.hh"
@@ -35,6 +34,7 @@ import std.compat;
 #include "seastarx.hh"
 
 import fmt;
+import boost.test;
 using namespace cql3;
 using namespace cql3::expr;
 using namespace cql3::expr::test_utils;
@@ -96,7 +96,6 @@ BOOST_AUTO_TEST_CASE(expr_visit_ref) {
 
     BOOST_REQUIRE_EQUAL(ref2.bind_index, 135);
 }
-
 
 struct rvalue_visitor {
     rvalue_visitor(){};
@@ -338,7 +337,6 @@ BOOST_AUTO_TEST_CASE(expr_printer_in_test) {
     };
     BOOST_REQUIRE_EQUAL(expr_print(a_in_int_list_const), "a IN (13, 45, 90)");
 }
-
 
 // Test that the user-oriented output of expression::printer ({:user}, which
 // relations_to_where_clause() uses) is CQL text which can be parsed back to the
@@ -3104,7 +3102,6 @@ BOOST_AUTO_TEST_CASE(prepare_writetime_ttl) {
     }
 }
 
-
 // Test how evaluating a given binary operator behaves when null is present.
 // A binary with null on either side should evaluate to null.
 static void test_evaluate_binop_null(oper_t op, expression valid_lhs, expression valid_rhs) {
@@ -3918,7 +3915,6 @@ BOOST_AUTO_TEST_CASE(evaluate_field_selection) {
             .structure = value, .field = make_shared<column_identifier_raw>(selected_field, true), .type = field_type};
     };
 
-
     auto prepare_and_evaluate = [&,db = db] (const expression& e, const evaluation_inputs& inputs) {
         auto prepared = prepare_expression(e, db, "", schema.get(), nullptr);
         return evaluate(prepared, inputs);
@@ -4698,7 +4694,6 @@ BOOST_AUTO_TEST_CASE(prepare_binary_operator_eq_neq_lt_lte_gt_gte_multi_column) 
     }
 }
 
-
 // `float_col IN ()`
 BOOST_AUTO_TEST_CASE(prepare_binary_operator_float_col_in_empty_list) {
     schema_ptr table_schema = schema_builder(1, "test_ks", "test_cf")
@@ -5371,7 +5366,6 @@ BOOST_AUTO_TEST_CASE(test_aggregation_depth) {
     
     BOOST_REQUIRE_EQUAL(aggregation_depth(avg_sum_r), 2);
 
-
     // Now test something with an imbalance
     auto avg_r = function_call{
             .func = functions::function_name("", "avg"),
@@ -5623,7 +5617,6 @@ BOOST_AUTO_TEST_CASE(evaluate_add_nested) {
     expression outer = binary_operator(make_int_const(1), oper_t::ADD, make_int_const(2));
     BOOST_REQUIRE_EQUAL(raw_to<int32_t>(eval_add(outer, make_int_const(4)), int32_type), 7);
 }
-
 
 // ADD on non-numeric types should throw
 BOOST_AUTO_TEST_CASE(evaluate_add_non_numeric_type) {

@@ -8,7 +8,7 @@
 
 
 #include <sys/uio.h>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
@@ -33,6 +33,7 @@
 #include "seastarx.hh"
 import boost;
 import std.compat;
+import boost.test;
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;

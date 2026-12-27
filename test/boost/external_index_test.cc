@@ -6,12 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "cql3/column_identifier.hh"
 #include "cql3/statements/index_target.hh"
 #include "exceptions/exceptions.hh"
 #include "index/external_index.hh"
 #include "utils/rjson.hh"
+
+import boost.test;
 
 using namespace secondary_index;
 using namespace cql3;

@@ -7,6 +7,7 @@
  */
 
 import std.compat;
+#include <unistd.h>
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/scylla_test_case.hh"

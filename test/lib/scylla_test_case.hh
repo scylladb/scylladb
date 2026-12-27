@@ -10,12 +10,13 @@
 
 /* That's to define a new entry point that process scylla tests specific options */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "test/lib/scylla_tests_cmdline_options.hh"
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 int main(int argc, char** argv) {
     scylla_tests_cmdline_options_processor processor;

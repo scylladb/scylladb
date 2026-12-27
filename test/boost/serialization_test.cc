@@ -7,8 +7,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE test-serialization
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 
 #include "utils/serialization.hh"
@@ -18,6 +18,7 @@
 #include "test/lib/test_utils.hh"
 #include "serializer_impl.hh"
 import std.compat;
+import boost.test;
 
 void show(std::stringstream &ss) {
 	char c;

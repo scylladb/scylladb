@@ -8,10 +8,11 @@
 
 #include "test/lib/exception_utils.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 import boost;
 
 import fmt;
+import boost.test;
 std::function<bool(const std::exception&)> exception_predicate::make(
         std::function<bool(const std::exception&)> check,
         std::function<sstring(const std::exception&)> err) {

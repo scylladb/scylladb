@@ -6,11 +6,11 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "utils/streaming_histogram.hh"
 import std.compat;
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(basic_streaming_histogram_test) {
     utils::streaming_histogram hist(5);

@@ -9,7 +9,7 @@
 
 
 #include "utils/assert.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "test/lib/scylla_test_case.hh"
 #include "schema/schema_builder.hh"
@@ -26,6 +26,7 @@
 #include "test/lib/test_utils.hh"
 
 import std.compat;
+import boost.test;
 
 /*
  * ===================

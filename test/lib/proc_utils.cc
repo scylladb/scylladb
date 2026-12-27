@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <unistd.h>
 #include "proc_utils.hh"
 
 import std.compat;

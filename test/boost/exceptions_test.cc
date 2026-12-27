@@ -8,9 +8,7 @@
 
 import std.compat;
 #include <cxxabi.h>
-#include <boost/test/unit_test_log.hpp>
-#include <boost/test/tools/old/interface.hpp>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "seastarx.hh"
 #include <seastar/testing/macros.hh>
@@ -21,6 +19,7 @@ import std.compat;
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 class base_exception : public std::exception {};
 class derived_exception : public base_exception {};

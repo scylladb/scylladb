@@ -6,10 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
 #include "utils/assert.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 
 
@@ -171,6 +170,7 @@ struct const_template_arg_test_object {
 #include "idl/idl_test.dist.impl.hh"
 import fmt;
 import std.compat;
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(test_simple_compound)
 {

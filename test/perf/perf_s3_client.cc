@@ -7,6 +7,7 @@
  */
 
 import std.compat;
+#include <unistd.h>
 #include "test/lib/test_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/s3/client.hh"

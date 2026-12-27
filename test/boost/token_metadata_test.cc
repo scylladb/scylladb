@@ -6,8 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <boost/test/tools/output_test_stream.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 #include "locator/token_metadata.hh"
@@ -19,6 +18,7 @@
 #include "service/topology_state_machine.hh"
 import fmt;
 import std.compat;
+import boost.test;
 
 using namespace locator;
 

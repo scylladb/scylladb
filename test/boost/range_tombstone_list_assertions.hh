@@ -8,8 +8,10 @@
 
 #pragma once
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "mutation/range_tombstone_list.hh"
+
+import boost.test;
 
 class range_tombstone_list_assertions {
     const schema& _s;

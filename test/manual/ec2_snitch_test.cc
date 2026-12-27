@@ -8,13 +8,14 @@
 
 
 import std.compat;
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 #include "locator/snitch_base.hh"
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 namespace fs = std::filesystem;
 

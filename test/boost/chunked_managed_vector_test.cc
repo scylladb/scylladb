@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
 import std.compat;
@@ -15,6 +15,7 @@ import std.compat;
 #include "utils/managed_ref.hh"
 #include "test/lib/log.hh"
 import boost;
+import boost.test;
 
 using namespace logalloc;
 

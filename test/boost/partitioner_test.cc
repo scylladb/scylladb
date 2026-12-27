@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/tools/old/interface.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
 #include "dht/token.hh"
@@ -28,6 +28,7 @@
 import fmt;
 import boost;
 import std.compat;
+import boost.test;
 
 static dht::token token_from_long(uint64_t value) {
     return dht::token(value);

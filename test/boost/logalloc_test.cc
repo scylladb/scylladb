@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
@@ -29,6 +29,7 @@ import boost;
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 [[gnu::unused]]
 static auto x = [] {

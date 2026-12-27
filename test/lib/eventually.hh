@@ -8,11 +8,13 @@
 
 #pragma once
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 import std.compat;
 
 #include "seastarx.hh"
+
+import boost.test;
 
 using sleep_fn = std::function<future<>(std::chrono::milliseconds)>;
 

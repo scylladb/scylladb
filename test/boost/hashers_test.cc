@@ -9,7 +9,7 @@
 #include "db/timeout_clock.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "utils/hashers.hh"
 #include "utils/xx_hasher.hh"
@@ -25,6 +25,7 @@
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 bytes text_part1("sanity");
 bytes text_part2("check");

@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 import boost;
 
 #include <seastar/testing/macros.hh>
@@ -19,6 +19,7 @@ import boost;
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 
 BOOST_AUTO_TEST_SUITE(aggregate_fcts_test)

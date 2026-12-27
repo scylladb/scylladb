@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "db/schema_tables.hh"
 #include "mutation/canonical_mutation.hh"
@@ -16,6 +16,8 @@
 #include "test/lib/mutation_assertions.hh"
 
 #include "test/lib/scylla_test_case.hh"
+
+import boost.test;
 
 SEASTAR_THREAD_TEST_CASE(test_conversion_back_and_forth) {
     for (auto do_make_canonical_mutation_gently : {false, true}) {

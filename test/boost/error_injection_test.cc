@@ -7,7 +7,7 @@
  */
 
 #include "test/lib/cql_test_env.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "utils/error_injection.hh"
 #include "db/timeout_clock.hh"
@@ -19,6 +19,7 @@
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(error_injection_test)
 

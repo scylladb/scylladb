@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "keys/keys.hh"
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
@@ -17,6 +16,8 @@
 #include "idl/keys.dist.hh"
 #include "serializer_impl.hh"
 #include "idl/keys.dist.impl.hh"
+
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(test_key_is_prefixed_by) {
     auto s_ptr = schema_builder(1, "", "")
