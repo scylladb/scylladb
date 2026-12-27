@@ -39,6 +39,8 @@
 #include "db/tags/extension.hh"
 #include "db/tags/utils.hh"
 #include "db/schema_tables.hh"
+#include "db/pitr/pitr.hh"
+#include "data_dictionary/keyspace_metadata.hh"
 #include "alternator/ttl_tag.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/statements/create_table_statement.hh"
@@ -83,7 +85,10 @@ future<> alter_table_statement::check_access(query_processor& qp, const service:
             type = cdt::ALTER_WITH_OPTS;
         }
     }
-    return state.has_column_family_access(keyspace(), column_family(), auth::permission::ALTER, type);
+    co_await state.has_column_family_access(keyspace(), column_family(), auth::permission::ALTER, type);
+    if (_properties) {
+        co_await db::pitr::check_permission(state, *_properties);
+    }
 }
 
 static data_type validate_alter(const schema& schema, const column_definition& def, const cql3_type& validator)
@@ -638,7 +643,14 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
         const bool has_legacy_props = _properties->has_non_table_config_properties(db.features());
 
         if (has_config_props) {
-            validate_altered_table(db);
+            auto altered = validate_altered_table(db);
+            const auto updates = _properties->get_config_updates(db.features());
+            if (auto warning = co_await db::pitr::long_retention_warning(qp, updates)) {
+                warnings.push_back(std::move(*warning));
+            }
+            if (db::pitr::enables_continuous_backup(updates)) {
+                co_await db::pitr::check_allowed_on(qp, *db.find_keyspace(keyspace()).metadata(), *altered);
+            }
             // The mutation is an incremental update of the stored `configs` map (a live
             // cell per assigned key, a per-key tombstone per removed key), so the currently
             // stored map does not need to be read here.

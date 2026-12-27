@@ -20,3 +20,5 @@ Index
 [Module list and dependencies](modules.md)
 
 [Repository layout and short summary of components](repository_layout.md)
+
+[Point-in-time recovery (continuous backup)](point-in-time-recovery.md)

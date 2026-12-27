@@ -498,3 +498,42 @@ node's own value on every node it applies to:
        stays in the list can change only its credentials, and one that a keyspace uses cannot be
        removed. See :ref:`Configuring Object Storage <admin-object-storage-cql>`. Without a
        stored value, each node uses its ``scylla.yaml`` list.
+   * - ``continuous_backup_enabled``
+     - boolean
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Back up the table continuously, so that it can be restored to any point in time within
+       ``continuous_backup_retention_seconds`` (point-in-time recovery). Only a table of a keyspace
+       that uses tablets, has ``durable_writes = true`` and is not strongly consistent can have it, and
+       not a counter table, a table with the ``logstor`` storage engine, a materialized view, an index, a
+       CDC log table or a ``$paxos`` table of lightweight transactions. Setting ``true`` at ``TABLE``
+       scope for any other table is rejected; a ``KEYSPACE`` or ``CLUSTER`` value skips such tables.
+       Setting ``true`` at any scope is rejected while ``continuous_backup_location`` is unset. A
+       table created with the DynamoDB API stores ``false`` at ``TABLE`` scope, so it is backed up only
+       once ``UpdateContinuousBackups`` enables it.
+       Setting ``true`` at ``KEYSPACE`` or ``TABLE`` scope also needs the ``MODIFY`` permission on
+       ``ALL OBJECT STORAGE``.
+       Default: ``false``.
+   * - ``continuous_backup_retention_seconds``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - How far back, in seconds, a table with ``continuous_backup_enabled`` can be restored.
+       Setting it at ``KEYSPACE`` or ``TABLE`` scope also needs the ``MODIFY`` permission on
+       ``ALL OBJECT STORAGE``.
+       The retention of a keyspace or a table can only be shorter than the cluster's: if it is longer,
+       the statement returns a warning, and the cluster's is used.
+       Range: 1 to 315360000 (ten years). Default: ``3024000`` (35 days).
+   * - ``continuous_backup_location``
+     - text
+     - ``CLUSTER``
+     - Where continuous backups are stored, as a JSON object:
+       ``{"endpoint": "<name>", "bucket": "<bucket>", "prefix": "<prefix>"}``. ``endpoint`` is the
+       name of an entry of ``object_storage_endpoints``; ``prefix`` is optional. Several clusters can
+       have the same location, because each writes to a directory of its own in it. The name of the
+       directory has the cluster's name, the time when the cluster first set a location, and a random
+       number, for example ``mycluster-2027-01-02T0412Z-7f3a9c12``. Still, a different ``prefix`` for
+       each cluster makes it easier to find the backup of a cluster that was lost. A location whose
+       endpoint is not in that list is rejected, and while the location is set, so is removing its
+       endpoint from the list. The location is stored in a compact form, with the members in this
+       order and without an empty ``prefix``.
+       In this version it cannot be set for a keyspace or a table, because the commit logs of all
+       tables are stored together, and so are their backups.

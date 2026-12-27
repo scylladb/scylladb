@@ -67,6 +67,7 @@
 #include "gms/gossiper.hh"
 #include "utils/error_injection.hh"
 #include "db/schema_tables.hh"
+#include "db/cluster_config_registry.hh"
 #include "utils/rjson.hh"
 #include "alternator/extract_from_attrs.hh"
 #include "types/types.hh"
@@ -2667,6 +2668,14 @@ future<executor::request_return_type> executor::commit_table_creation(
             schemas.push_back(view_builder.build());
         }
         co_await service::prepare_new_column_families_announcement(schema_mutations, _proxy, *ksm, schemas, ts);
+        // A new table doesn't have point-in-time recovery until
+        // UpdateContinuousBackups enables it, whatever its keyspace or the
+        // cluster sets.
+        if (const auto& opt = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::continuous_backup_enabled);
+                db::cluster_config_registry::is_supported(opt, _proxy.features())) {
+            schema_mutations.push_back(db::schema_tables::make_scylla_table_configs_mutation(
+                    keyspace_name, table_name, {{sstring(opt.name), "false"}}, ts));
+        }
         if (ksm->uses_tablets()) {
             co_await mark_view_schemas_as_built(schema_mutations, schemas, ts, _proxy);
         }
@@ -5827,35 +5836,6 @@ static locator::replication_strategy_config_options get_network_topology_options
         options.emplace(dc, std::to_string(rf));
     }
     return options;
-}
-
-future<executor::request_return_type> executor::describe_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
-    _stats.api_operations.describe_continuous_backups++;
-    // Unlike most operations which return ResourceNotFound when the given
-    // table doesn't exists, this operation returns a TableNoteFoundException.
-    // So we can't use the usual get_table() wrapper and need a bit more code:
-    std::string table_name = get_table_name(request);
-    sstring ks_name = seastar::format("{}{}", executor::KEYSPACE_NAME_PREFIX, table_name);
-    maybe_audit(audit_info, audit::statement_category::QUERY, ks_name, table_name, "DescribeContinuousBackups", request);
-    schema_ptr schema;
-    try {
-        schema = _proxy.data_dictionary().find_schema(ks_name, table_name);
-    } catch(data_dictionary::no_such_column_family&) {
-        // DynamoDB returns validation error even when table does not exist
-        // and the table name is invalid.
-        validate_table_name(table_name);
-
-        throw api_error::table_not_found(
-                fmt::format("Table {} not found", table_name));
-    }
-    rjson::value desc = rjson::empty_object();
-    rjson::add(desc, "ContinuousBackupsStatus", "DISABLED");
-    rjson::value pitr = rjson::empty_object();
-    rjson::add(pitr, "PointInTimeRecoveryStatus", "DISABLED");
-    rjson::add(desc, "PointInTimeRecoveryDescription", std::move(pitr));
-    rjson::value response = rjson::empty_object();
-    rjson::add(response, "ContinuousBackupsDescription", std::move(desc));
-    co_return rjson::print(std::move(response));
 }
 
 static std::optional<unsigned> get_initial_tablet_count(const std::map<sstring, sstring>& tags_map,

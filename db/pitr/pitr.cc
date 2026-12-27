@@ -1,0 +1,310 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#include "db/pitr/pitr.hh"
+
+#include <algorithm>
+#include <stdexcept>
+
+#include <fmt/format.h>
+#include <seastar/core/coroutine.hh>
+
+#include "auth/permission.hh"
+#include "auth/resource.hh"
+#include "cql3/statements/cluster_config_read.hh"
+#include "cql3/statements/property_definitions.hh"
+#include "cql3/query_processor.hh"
+#include "cdc/log.hh"
+#include "data_dictionary/consistency_config_options.hh"
+#include "data_dictionary/data_dictionary.hh"
+#include "data_dictionary/keyspace_metadata.hh"
+#include "db/config.hh"
+#include "db/cluster_config_registry.hh"
+#include "db/object_storage_endpoint_param.hh"
+#include "db/schema_tables.hh"
+#include "exceptions/exceptions.hh"
+#include "schema/schema.hh"
+#include "service/client_state.hh"
+#include "service/paxos/paxos_state.hh"
+#include "utils/rjson.hh"
+
+// Defined in replica/distributed_loader.cc.
+bool is_internal_keyspace(std::string_view name);
+
+namespace db::pitr {
+
+location parse_location(std::string_view json) {
+    rjson::value doc;
+    try {
+        doc = rjson::parse(json);
+    } catch (...) {
+        throw std::invalid_argument(fmt::format("the value is not JSON: {}", std::current_exception()));
+    }
+    if (!doc.IsObject()) {
+        throw std::invalid_argument("the value is not a JSON object");
+    }
+    location loc;
+    bool seen_endpoint = false;
+    bool seen_bucket = false;
+    bool seen_prefix = false;
+    for (auto it = doc.MemberBegin(); it != doc.MemberEnd(); ++it) {
+        const auto key = rjson::to_string_view(it->name);
+        bool* seen;
+        std::string* member;
+        if (key == "endpoint") {
+            seen = &seen_endpoint;
+            member = &loc.endpoint;
+        } else if (key == "bucket") {
+            seen = &seen_bucket;
+            member = &loc.bucket;
+        } else if (key == "prefix") {
+            seen = &seen_prefix;
+            member = &loc.prefix;
+        } else {
+            throw std::invalid_argument(fmt::format("unknown key {}", key));
+        }
+        if (*seen) {
+            throw std::invalid_argument(fmt::format("the key {} is given twice", key));
+        }
+        *seen = true;
+        if (!it->value.IsString()) {
+            throw std::invalid_argument(fmt::format("the value of {} is not a string", key));
+        }
+        *member = std::string(rjson::to_string_view(it->value));
+    }
+    if (loc.endpoint.empty()) {
+        throw std::invalid_argument("endpoint is missing or empty");
+    }
+    if (loc.bucket.empty()) {
+        throw std::invalid_argument("bucket is missing or empty");
+    }
+    return loc;
+}
+
+static std::string to_json(const location& loc) {
+    rjson::value doc = rjson::empty_object();
+    rjson::add(doc, "endpoint", rjson::from_string(loc.endpoint));
+    rjson::add(doc, "bucket", rjson::from_string(loc.bucket));
+    if (!loc.prefix.empty()) {
+        rjson::add(doc, "prefix", rjson::from_string(loc.prefix));
+    }
+    return std::string(rjson::print(doc));
+}
+
+std::string canonical_location_json(std::string_view json) {
+    return to_json(parse_location(json));
+}
+
+// Why no table of the keyspace `ks` can have PITR, or nullopt if its tables
+// can.
+static std::optional<sstring> keyspace_unsupported_reason(const data_dictionary::keyspace_metadata& ks) {
+    if (is_internal_keyspace(ks.name())) {
+        return "it is an internal keyspace";
+    }
+    if (!ks.uses_tablets()) {
+        return "it does not use tablets";
+    }
+    if (!ks.durable_writes()) {
+        return "it has durable_writes = false, so its writes are not in the commitlog";
+    }
+    if (data_dictionary::is_strongly_consistent(ks.consistency_option())) {
+        return "it is strongly consistent";
+    }
+    return std::nullopt;
+}
+
+std::optional<sstring> unsupported_reason(const data_dictionary::keyspace_metadata& ks, const schema& s) {
+    if (auto reason = keyspace_unsupported_reason(ks)) {
+        return fmt::format("its keyspace {}: {}", ks.name(), *reason);
+    }
+    if (s.is_view()) {
+        return "it is a materialized view or an index, which a restore rebuilds";
+    }
+    if (cdc::is_log_schema(s)) {
+        return "it is a CDC log table";
+    }
+    if (service::paxos::paxos_store::try_get_base_table(s.cf_name())) {
+        return "it holds the state of another table's lightweight transactions";
+    }
+    if (s.is_counter()) {
+        return "it is a counter table";
+    }
+    if (s.storage_engine() == storage_engine_type::logstor) {
+        return "it uses the logstor storage engine";
+    }
+    return std::nullopt;
+}
+
+static bool has_endpoint(const std::vector<db::object_storage_endpoint_param>& endpoints, std::string_view name) {
+    return std::ranges::any_of(endpoints, [&] (const db::object_storage_endpoint_param& ep) { return ep.key() == name; });
+}
+
+void check_location_for_enabling(const std::vector<db::object_storage_endpoint_param>& endpoints, const std::optional<sstring>& location_value) {
+    if (!location_value) {
+        throw exceptions::configuration_exception(
+                "Continuous backup cannot be enabled: no continuous_backup_location is configured. "
+                "Set it first, e.g. ALTER CLUSTER WITH continuous_backup_location = "
+                "'{\"endpoint\": \"<endpoint name>\", \"bucket\": \"<bucket>\"}'");
+    }
+    location loc;
+    try {
+        loc = parse_location(*location_value);
+    } catch (const std::invalid_argument& e) {
+        // Only a corrupt or out-of-band write gets here: ALTER CLUSTER
+        // validates the value.
+        throw exceptions::configuration_exception(fmt::format(
+                "Continuous backup cannot be enabled: continuous_backup_location is invalid: {}", e.what()));
+    }
+    if (!has_endpoint(endpoints, loc.endpoint)) {
+        throw exceptions::configuration_exception(fmt::format(
+                "Continuous backup cannot be enabled: continuous_backup_location names the endpoint '{}', "
+                "which is not in object_storage_endpoints", loc.endpoint));
+    }
+}
+
+static future<std::map<sstring, sstring>> read_cluster_configs(cql3::query_processor& qp) {
+    return cql3::statements::read_configs_column(qp,
+            fmt::format("SELECT configs FROM system_schema.{} WHERE cluster_name = ?", db::schema_tables::SCYLLA_CLUSTERS),
+            {sstring(db::schema_tables::CLUSTER_CONFIG_SINGLETON_KEY)});
+}
+
+static std::optional<sstring> stored_location(const std::map<sstring, sstring>& cluster_configs) {
+    auto it = cluster_configs.find(sstring(db::cluster_config_registry::option_name::continuous_backup_location));
+    return it != cluster_configs.end() ? std::make_optional(it->second) : std::nullopt;
+}
+
+static std::vector<db::object_storage_endpoint_param> current_endpoints(cql3::query_processor& qp, const std::map<sstring, sstring>& cluster_configs) {
+    if (auto it = cluster_configs.find("object_storage_endpoints"); it != cluster_configs.end()) {
+        return db::object_storage_endpoint_param::parse_list(it->second);
+    }
+    // Unset at cluster scope, the list comes from this node's scylla.yaml.
+    return qp.db().get_config().object_storage_endpoints();
+}
+
+future<> check_location_for_enabling(cql3::query_processor& qp) {
+    const auto configs = co_await read_cluster_configs(qp);
+    check_location_for_enabling(current_endpoints(qp, configs), stored_location(configs));
+}
+
+future<> check_new_location(cql3::query_processor& qp, std::string_view location_value) {
+    const auto loc = parse_location(location_value);
+    const auto configs = co_await read_cluster_configs(qp);
+    if (!has_endpoint(current_endpoints(qp, configs), loc.endpoint)) {
+        throw exceptions::invalid_request_exception(fmt::format(
+                "continuous_backup_location names the endpoint '{}', which is not in object_storage_endpoints", loc.endpoint));
+    }
+}
+
+future<> check_new_endpoints(cql3::query_processor& qp, const std::optional<sstring>& endpoints_value) {
+    const auto location_value = stored_location(co_await read_cluster_configs(qp));
+    if (!location_value) {
+        co_return;
+    }
+    location loc;
+    try {
+        loc = parse_location(*location_value);
+    } catch (const std::invalid_argument&) {
+        // A corrupt or out-of-band write. It names no endpoint to keep.
+        co_return;
+    }
+    if (!endpoints_value) {
+        // Each node returns to its scylla.yaml list, which cannot be checked
+        // from here.
+        throw exceptions::invalid_request_exception(fmt::format(
+                "continuous_backup_location uses the object storage endpoint '{}': set a list that has it instead of removing the option",
+                loc.endpoint));
+    }
+    if (!has_endpoint(db::object_storage_endpoint_param::parse_list(*endpoints_value), loc.endpoint)) {
+        throw exceptions::invalid_request_exception(fmt::format(
+                "continuous_backup_location uses the object storage endpoint '{}', which is not in the new list", loc.endpoint));
+    }
+}
+
+future<> check_allowed_on(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s) {
+    if (auto reason = unsupported_reason(ks, s)) {
+        throw exceptions::configuration_exception(fmt::format(
+                "Continuous backup cannot be enabled for table {}.{}: {}", s.ks_name(), s.cf_name(), *reason));
+    }
+    co_await check_location_for_enabling(qp);
+}
+
+static bool needs_object_storage_permission(const cql3::statements::property_definitions& props) {
+    namespace reg = db::cluster_config_registry;
+    for (const auto& [name, value] : props.properties()) {
+        const auto* option = reg::find(name);
+        if (!option || props.is_null_keyword(name)) {
+            continue;
+        }
+        if (option->name == reg::option_name::continuous_backup_retention_seconds) {
+            return true;
+        }
+        if (option->name == reg::option_name::continuous_backup_enabled) {
+            // The permissions are checked before the values, so this value may
+            // be invalid.
+            const auto text = cql3::statements::property_definitions::value_as_string(name, value);
+            if (reg::validate_value(*option, text) || reg::canonicalize_value(*option, text) == "true") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+future<> check_permission(const service::client_state& state, const cql3::statements::property_definitions& props) {
+    if (needs_object_storage_permission(props)) {
+        co_await state.ensure_has_permission(auth::command_desc(auth::permission::MODIFY, auth::root_object_storage_resource()));
+    }
+}
+
+static int64_t cluster_retention(const std::map<sstring, sstring>& cluster_configs) {
+    namespace reg = db::cluster_config_registry;
+    const auto& option = *reg::find(reg::option_name::continuous_backup_retention_seconds);
+    const auto it = cluster_configs.find(sstring(option.name));
+    return reg::to_integer(option, it == cluster_configs.end() ? std::nullopt : std::make_optional(it->second));
+}
+
+future<std::optional<sstring>> long_retention_warning(cql3::query_processor& qp, const std::map<sstring, std::optional<sstring>>& updates) {
+    namespace reg = db::cluster_config_registry;
+    const auto& option = *reg::find(reg::option_name::continuous_backup_retention_seconds);
+    const auto it = updates.find(sstring(option.name));
+    if (it == updates.end() || !it->second) {
+        co_return std::nullopt;
+    }
+    const auto max = cluster_retention(co_await read_cluster_configs(qp));
+    if (reg::to_integer(option, it->second) <= max) {
+        co_return std::nullopt;
+    }
+    co_return fmt::format("{} is {} for the whole cluster, and a higher value for one keyspace or table has no effect, because all the tables "
+            "share the same archived commitlog", option.name, max);
+}
+
+future<table_settings> read_table_settings(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s) {
+    const auto table_configs = co_await cql3::statements::read_configs_column(qp,
+            fmt::format("SELECT configs FROM system_schema.{} WHERE keyspace_name = ? AND table_name = ?", db::schema_tables::SCYLLA_TABLES),
+            {sstring(s.ks_name()), sstring(s.cf_name())});
+    const auto cluster_configs = co_await read_cluster_configs(qp);
+    // The keyspace's configs are in its metadata, updated with the rest of the
+    // schema.
+    auto resolve = [&] (std::string_view name) -> std::optional<sstring> {
+        for (const auto* configs : {&table_configs, &ks.config_options(), &cluster_configs}) {
+            if (auto it = configs->find(sstring(name)); it != configs->end()) {
+                return it->second;
+            }
+        }
+        return std::nullopt;
+    };
+    namespace reg = db::cluster_config_registry;
+    const auto& enabled_option = *reg::find(reg::option_name::continuous_backup_enabled);
+    const auto& retention_option = *reg::find(reg::option_name::continuous_backup_retention_seconds);
+    co_return table_settings{
+        .enabled = reg::to_boolean(enabled_option, resolve(enabled_option.name)) && !unsupported_reason(ks, s),
+        .retention_seconds = std::min(reg::to_integer(retention_option, resolve(retention_option.name)), cluster_retention(cluster_configs)),
+    };
+}
+
+}

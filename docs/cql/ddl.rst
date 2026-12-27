@@ -1011,6 +1011,14 @@ A table supports the following options:
      - simple
      - inherited
      - Floor below which ``auto_repair_threshold_size_fraction`` is not consulted for a tablet of the table, so that a nearly empty tablet is not repaired over and over for a handful of bytes. Accepts ``0`` or more. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting. See :doc:`configuring a cluster with CQL </cql/cluster-config>`.
+   * - ``continuous_backup_enabled``
+     - simple
+     - inherited
+     - Back up the table continuously, so that it can be restored to any point in time within ``continuous_backup_retention_seconds``. Setting ``true`` is rejected for a table that can't have it (see the option in :doc:`configuring a cluster with CQL </cql/cluster-config>`) and while ``continuous_backup_location`` is unset. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting.
+   * - ``continuous_backup_retention_seconds``
+     - simple
+     - inherited
+     - How far back, in seconds, the table can be restored when ``continuous_backup_enabled`` is set. It can only be shorter than the cluster's. When not set for the table, the keyspace or cluster value applies. Set to ``NULL`` to remove the table setting. See :doc:`configuring a cluster with CQL </cql/cluster-config>`.
    * - ``compaction``
      - map
      - see below

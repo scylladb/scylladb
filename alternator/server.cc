@@ -1070,10 +1070,8 @@ server::server(executor& exec, service::storage_proxy& proxy, gms::gossiper& gos
         {"ImportTable", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
             return e.import_table(client_state, std::move(trace_state), std::move(permit), std::move(json_request), audit_info);
         }},
-        {"UpdateContinuousBackups", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) -> future<executor::request_return_type> {
-            ++e._stats.unsupported_operations;
-            ++e._stats.api_operations.update_continuous_backups;
-            return make_ready_future<executor::request_return_type>(api_error::unknown_operation("Unsupported operation UpdateContinuousBackups - scylla doesn't support continuous backups and the call is not required for ExportTableToPointInTime to work."));
+        {"UpdateContinuousBackups", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+            return e.update_continuous_backups(client_state, std::move(permit), std::move(json_request), audit_info);
         }},
         {"DescribeExport", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
             return e.describe_export(client_state, std::move(trace_state), std::move(permit), std::move(json_request), audit_info);

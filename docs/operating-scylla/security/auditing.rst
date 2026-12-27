@@ -100,7 +100,8 @@ Each Alternator API operation is assigned to one of the standard audit categorie
 =========  ====================================================================================================
 Category   Alternator Operations
 =========  ====================================================================================================
-DDL        CreateTable, DeleteTable, UpdateTable, TagResource, UntagResource, UpdateTimeToLive
+DDL        CreateTable, DeleteTable, UpdateTable, TagResource, UntagResource, UpdateTimeToLive,
+           UpdateContinuousBackups
 ---------  ----------------------------------------------------------------------------------------------------
 DML        PutItem, UpdateItem, DeleteItem, BatchWriteItem
 ---------  ----------------------------------------------------------------------------------------------------

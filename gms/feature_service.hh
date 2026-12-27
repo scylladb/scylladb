@@ -221,6 +221,9 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // Point-in-time recovery: gates its cluster config options (continuous_backup_*),
+    // which name this feature in option::feature, and the Alternator operations that set them.
+    gms::feature point_in_time_recovery { *this, "POINT_IN_TIME_RECOVERY"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option without option::feature, from the registry at construction, plus any a

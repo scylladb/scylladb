@@ -479,7 +479,9 @@ permissions can be granted on which types of resources, and which statements are
      - Alternator's ``DescribeExport`` and ``ListExports``
    * - ``MODIFY``
      - ``ALL OBJECT STORAGE``
-     - Alternator's ``ExportTableToPointInTime`` (with ``SELECT`` on the table)
+     - Alternator's ``ExportTableToPointInTime`` (with ``SELECT`` on the table). Enabling continuous backup or setting its
+       retention, with ``CREATE`` or ``ALTER`` of a table or a keyspace or with Alternator's ``UpdateContinuousBackups``
+       (with the permission that the operation itself needs)
    * - ``AUTHORIZE``
      - ``ALL OBJECT STORAGE``
      - ``GRANT PERMISSION`` and ``REVOKE PERMISSION`` on ``ALL OBJECT STORAGE``

@@ -26,6 +26,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
+#include "db/pitr/pitr.hh"
 #include "auth/service.hh"
 
 #include <boost/regex.hpp>
@@ -58,7 +59,8 @@ const ks_prop_defs& create_keyspace_statement::attrs() const
 
 future<> create_keyspace_statement::check_access(query_processor& qp, const service::client_state& state) const
 {
-    return state.has_all_keyspaces_access(auth::permission::CREATE);
+    co_await state.has_all_keyspaces_access(auth::permission::CREATE);
+    co_await db::pitr::check_permission(state, *_attrs);
 }
 
 void create_keyspace_statement::validate(query_processor& qp, const service::client_state& state) const
@@ -114,6 +116,14 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
     try {
         auto ksm = _attrs->as_ks_metadata(_name, *tmptr, feat, cfg);
         m = service::prepare_new_keyspace_announcement(qp.db().real_database(), ksm, ts);
+        if (_attrs->has_keyspace_config_properties(feat)) {
+            if (auto warning = co_await db::pitr::long_retention_warning(qp, _attrs->get_keyspace_config_updates(feat) | std::ranges::to<std::map>())) {
+                warnings.push_back(std::move(*warning));
+            }
+        }
+        if (_attrs->has_keyspace_config_properties(feat) && db::pitr::enables_continuous_backup(_attrs->get_keyspace_config_updates(feat))) {
+            co_await db::pitr::check_location_for_enabling(qp);
+        }
         // If the new keyspace uses tablets, as long as there are features
         // which aren't supported by tablets we want to warn the user that
         // they will not be usable on the new keyspace - and suggest how a

@@ -21,6 +21,8 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
+#include "db/pitr/pitr.hh"
+#include "data_dictionary/keyspace_metadata.hh"
 
 #include "auth/resource.hh"
 #include "auth/service.hh"
@@ -61,7 +63,10 @@ create_table_statement::create_table_statement(cf_name name,
 }
 
 future<> create_table_statement::check_access(query_processor& qp, const service::client_state& state) const {
-    return state.has_keyspace_access(keyspace(), auth::permission::CREATE);
+    co_await state.has_keyspace_access(keyspace(), auth::permission::CREATE);
+    if (_properties) {
+        co_await db::pitr::check_permission(state, *_properties);
+    }
 }
 
 // Column definitions
@@ -96,8 +101,9 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
         warnings.emplace_back(std::move(*warning));
     }
 
+    auto new_schema = get_cf_meta_data(qp.db());
     try {
-        m = co_await service::prepare_new_column_family_announcement(qp.proxy(), get_cf_meta_data(qp.db()), ts);
+        m = co_await service::prepare_new_column_family_announcement(qp.proxy(), new_schema, ts);
     } catch (const exceptions::already_exists_exception& e) {
         if (!_if_not_exists) {
             co_return coroutine::exception(std::current_exception());
@@ -116,6 +122,12 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
     if (created && _properties && _properties->has_table_config_properties(qp.db().features())) {
         auto configs = _properties->get_config_updates(qp.db().features());
         std::erase_if(configs, [] (const auto& update) { return !update.second.has_value(); });
+        if (auto warning = co_await db::pitr::long_retention_warning(qp, configs)) {
+            warnings.push_back(std::move(*warning));
+        }
+        if (db::pitr::enables_continuous_backup(configs)) {
+            co_await db::pitr::check_allowed_on(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema);
+        }
         if (!configs.empty()) {
             m.push_back(db::schema_tables::make_scylla_table_configs_mutation(keyspace(), column_family(), configs, ts));
         }

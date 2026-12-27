@@ -36,6 +36,7 @@
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "db/schema_tables.hh"
+#include "db/pitr/pitr.hh"
 #include "cql3/untyped_result_set.hh"
 
 using namespace std::string_literals;
@@ -54,7 +55,8 @@ const sstring& cql3::statements::alter_keyspace_statement::keyspace() const {
 }
 
 future<> cql3::statements::alter_keyspace_statement::check_access(query_processor& qp, const service::client_state& state) const {
-    return state.has_keyspace_access(_name, auth::permission::ALTER);
+    co_await state.has_keyspace_access(_name, auth::permission::ALTER);
+    co_await db::pitr::check_permission(state, *_attrs);
 }
 
 static unsigned get_abs_rf_diff(const locator::replication_strategy_config_option& curr_rf, const locator::replication_strategy_config_option& new_rf) {
@@ -172,6 +174,9 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         auto ks = qp.db().find_keyspace(_name);
         const bool has_config_props = _attrs->has_keyspace_config_properties(qp.proxy().features());
         const bool has_legacy_props = _attrs->has_non_keyspace_config_properties(qp.proxy().features());
+        if (has_config_props && db::pitr::enables_continuous_backup(_attrs->get_keyspace_config_updates(qp.proxy().features()))) {
+            co_await db::pitr::check_location_for_enabling(qp);
+        }
 
         // A tablets replication-factor change completes through the deferred
         // topology-request path, whose payload (ks_prop_defs::flattened()) carries no

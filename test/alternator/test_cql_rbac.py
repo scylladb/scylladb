@@ -27,6 +27,7 @@ from .test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
 from .test_gsi import assert_index_query
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore, need_tablets_for_vector_search
 from .test_export import unknown_export_id
+from .test_pitr import pitr_location, HASH_ONLY_SCHEMA
 
 @contextmanager
 def new_dynamodb_streams(dynamodb, role, key):
@@ -920,6 +921,38 @@ def test_rbac_updatetimetolive(dynamodb, cql):
                 with temporary_grant(cql, 'ALTER', cql_table_name(table), role):
                     authorized(lambda: d.meta.client.update_time_to_live(TableName=table.name,
                         TimeToLiveSpecification={'AttributeName': 'dog', 'Enabled': True}))
+
+# Test that UpdateContinuousBackups requires the ALTER permission on the table,
+# similar to UpdateTable and UpdateTimeToLive, and that enabling continuous
+# backups or setting their recovery period also requires the MODIFY permission
+# on ALL OBJECT STORAGE. This lets an administrator allow a user to do anything
+# with a table except to back it up.
+def test_rbac_updatecontinuousbackups(dynamodb, cql, pitr_location):
+    with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        with new_role(cql) as (role, key):
+            with new_dynamodb(dynamodb, role, key) as d:
+                def update(**spec):
+                    d.meta.client.update_continuous_backups(TableName=table.name, PointInTimeRecoverySpecification=spec)
+                disable = lambda: update(PointInTimeRecoveryEnabled=False)
+                enable = lambda: update(PointInTimeRecoveryEnabled=True)
+                set_period = lambda: update(PointInTimeRecoveryEnabled=False, RecoveryPeriodInDays=7)
+                # Check that without any permission, nothing is allowed.
+                unauthorized(disable)
+                unauthorized(enable)
+                with temporary_grant(cql, 'ALTER', cql_table_name(table), role):
+                    # Check that ALTER is enough only for disabling. The
+                    # disable() shows that the grant has taken effect.
+                    authorized(disable)
+                    unauthorized(enable)
+                    unauthorized(set_period)
+                    # Check that with both permissions, everything is allowed.
+                    with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
+                        authorized(enable)
+                        authorized(set_period)
+                # Check that MODIFY on ALL OBJECT STORAGE is not enough.
+                with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
+                    unauthorized(enable)
+                    unauthorized(disable)
 
 # Test that ExportTableToPointInTime needs both the SELECT permission on the
 # table and the MODIFY permission on ALL OBJECT STORAGE.

@@ -20,6 +20,7 @@
 #include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
+#include "db/pitr/pitr.hh"
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
@@ -193,13 +194,22 @@ void alter_cluster_config_statement::validate(query_processor& qp, const service
 
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>>
 alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, service::query_state& state, const query_options&, service::group0_batch& mc) const {
-    validate_cluster_option(qp, _scope, _config_name, _value);
+    const auto& option = validate_cluster_option(qp, _scope, _config_name, _value);
     validate_scope_target_exists(qp, _scope, _dc_name, _rack_name, _node_uuid);
     if (_config_name == "object_storage_endpoints" && _value) {
         // A committed change reaches db::config in a refresh pass that runs after the group0
         // apply, so neither validate() nor the read barrier alone sees the last committed list.
         co_await qp.refresh_cluster_config();
         validate_object_storage_endpoints_update(qp, *_value);
+    }
+
+    if (option.name == db::cluster_config_registry::option_name::continuous_backup_enabled
+            && _value && db::cluster_config_registry::canonicalize_value(option, *_value) == "true") {
+        co_await db::pitr::check_location_for_enabling(qp);
+    } else if (option.name == db::cluster_config_registry::option_name::continuous_backup_location && _value) {
+        co_await db::pitr::check_new_location(qp, *_value);
+    } else if (option.name == "object_storage_endpoints") {
+        co_await db::pitr::check_new_endpoints(qp, _value);
     }
 
     mc.add_mutations(co_await make_mutations(qp, state, mc.write_timestamp()));
