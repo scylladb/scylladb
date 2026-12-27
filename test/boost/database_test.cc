@@ -990,6 +990,7 @@ SEASTAR_THREAD_TEST_CASE(test_auto_snapshot_ttl) {
         sc.start(std::ref(e.db()), std::ref(e.get_storage_proxy())
             , std::ref(e.qp())
             , std::ref(e.get_messaging_service())
+            , std::ref(e.gossiper())
             , std::ref(e.get_task_manager())
             , std::ref(e.get_sstorage_manager())
             , db::snapshot_ctl::config{}
@@ -1252,6 +1253,7 @@ SEASTAR_TEST_CASE(test_snapshot_ctl_details) {
         sc.start(std::ref(e.db()), std::ref(e.get_storage_proxy())
             , std::ref(e.qp())
             , std::ref(e.get_messaging_service())
+            , std::ref(e.gossiper())
             , std::ref(e.get_task_manager())
             , std::ref(e.get_sstorage_manager())
             , db::snapshot_ctl::config{}
@@ -1306,6 +1308,7 @@ SEASTAR_TEST_CASE(test_snapshot_ctl_true_snapshots_size) {
         sc.start(std::ref(e.db()), std::ref(e.get_storage_proxy())
             , std::ref(e.qp())
             , std::ref(e.get_messaging_service())
+            , std::ref(e.gossiper())
             , std::ref(e.get_task_manager())
             , std::ref(e.get_sstorage_manager())
             , db::snapshot_ctl::config{}
@@ -1350,6 +1353,7 @@ SEASTAR_TEST_CASE(test_snapshot_ctl_details_exception_handling) {
         sc.start(std::ref(e.db()), std::ref(e.get_storage_proxy())
             , std::ref(e.qp())
             , std::ref(e.get_messaging_service())
+            , std::ref(e.gossiper())
             , std::ref(e.get_task_manager())
             , std::ref(e.get_sstorage_manager())
             , db::snapshot_ctl::config{}

@@ -83,11 +83,13 @@ struct backup_manifest_info {
 };
 
 struct backup_location_info {
+    // Empty if the request gave none.
+    sstring datacenter;
     snapshot_dc_location location;
     utils::chunked_vector<backup_manifest_info> manifests;
 };
 
 future<std::vector<backup_location_info>>
-list_backups(sstables::storage_manager&, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<snapshot_dc_location> locations, abort_source* as = nullptr);
+list_backups(sstables::storage_manager&, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<std::pair<sstring, snapshot_dc_location>> locations, abort_source* as = nullptr);
 
 }

@@ -1073,14 +1073,16 @@ static auto ensure_array(const rjson::value& v, std::string_view elem) {
 };
 
 future<std::vector<db::snapshot::backup_location_info>>
-db::snapshot::list_backups(sstables::storage_manager& sstm, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<snapshot_dc_location> locations, abort_source* as) {
+db::snapshot::list_backups(sstables::storage_manager& sstm, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<std::pair<sstring, snapshot_dc_location>> locations, abort_source* as) {
     std::vector<backup_location_info> result;
 
-    co_await max_concurrent_for_each(locations, max_concurrent_listings, [&](this auto, const snapshot_dc_location& loc) -> future<> {
+    co_await max_concurrent_for_each(locations, max_concurrent_listings, [&](this auto, const std::pair<sstring, snapshot_dc_location>& dc_loc) -> future<> {
+        const auto& loc = dc_loc.second;
         auto client = sstm.get_endpoint_client(loc.endpoint);
         auto manifests = co_await list_manifests(*client, snapshot_name, ks_tables, loc, as);
 
         backup_location_info blinfo = {
+            .datacenter = dc_loc.first,
             .location = loc
         };
 
