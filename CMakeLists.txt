@@ -461,7 +461,7 @@ list(APPEND scylla_cxx_module_flags
 
 # C++20 modules: Boost libraries module.
 # Wraps Boost headers used by ScyllaDB, excluding Boost.Test
-# (which is macro-based and stays textual).
+# (which has its own module, boost.test).
 add_library(scylla-boostmodule STATIC)
 target_sources(scylla-boostmodule
   PUBLIC
@@ -677,6 +677,36 @@ endif()
 add_executable(patchelf
   tools/patchelf.cc)
 
+# C++20 modules: Boost.Test, for tests only, so that nothing else links the
+# test framework. Its macros go to a generated header, boost_test_macros.hh.
+add_library(scylla-boosttestmodule STATIC)
+target_sources(scylla-boosttestmodule
+  PUBLIC
+    FILE_SET CXX_MODULES FILES
+      modules/boost_test.cppm)
+target_link_libraries(scylla-boosttestmodule PUBLIC Boost::unit_test_framework)
+set_target_properties(scylla-boosttestmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
+list(APPEND scylla_testing_module_targets scylla-boosttestmodule)
+list(APPEND scylla_testing_module_flags
+  -fmodule-file=boost.test=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-boosttestmodule.dir/boost.test.pcm)
+set(boost_test_macros "${scylla_gen_build_dir}/boost_test_macros.hh")
+add_custom_command(
+  OUTPUT "${boost_test_macros}"
+  COMMAND "${CMAKE_SOURCE_DIR}/scripts/extract-module-macros.py"
+    --prefix BOOST_ --output "${boost_test_macros}" --depfile "${boost_test_macros}.d"
+    -- "${CMAKE_CXX_COMPILER}" -std=gnu++${CMAKE_CXX_STANDARD}
+    "$<LIST:TRANSFORM,$<TARGET_PROPERTY:scylla-boosttestmodule,COMPILE_DEFINITIONS>,PREPEND,-D>"
+    "$<$<CONFIG:Debug,Sanitize>:${Sanitizers_COMPILE_OPTIONS}>"
+    -x c++-module "${CMAKE_SOURCE_DIR}/modules/boost_test.cppm"
+  DEPENDS
+    modules/boost_test.cppm
+    scripts/extract-module-macros.py
+  DEPFILE "${boost_test_macros}.d"
+  COMMAND_EXPAND_LISTS
+  VERBATIM)
+add_custom_target(scylla-boost-test-macros DEPENDS "${boost_test_macros}")
+list(APPEND scylla_testing_module_dependencies scylla-boost-test-macros)
+
 # C++20 modules: point every Scylla target at every module BMI, as
 # configure.py does, rather than letting CMake scan Scylla's sources for
 # imports. Scanning would hand each importer a BMI rebuilt by a synthetic
@@ -698,7 +728,7 @@ add_executable(patchelf
 add_custom_target(scylla-cxx-modules)
 add_dependencies(scylla-cxx-modules ${scylla_cxx_module_targets} ${scylla_cxx_module_dependencies})
 add_custom_target(scylla-cxx-testing-modules)
-add_dependencies(scylla-cxx-testing-modules ${scylla_testing_module_dependencies})
+add_dependencies(scylla-cxx-testing-modules ${scylla_testing_module_targets} ${scylla_testing_module_dependencies})
 function(scylla_use_cxx_modules dir)
   get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
   foreach(target IN LISTS targets)
@@ -706,15 +736,17 @@ function(scylla_use_cxx_modules dir)
     if(NOT type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
       continue()
     endif()
-    if(target IN_LIST scylla_cxx_module_targets)
+    if(target IN_LIST scylla_cxx_module_targets OR target IN_LIST scylla_testing_module_targets)
       continue()
     endif()
     set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${scylla_cxx_module_targets})
     target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_cxx_module_flags}>")
     add_dependencies(${target} scylla-cxx-modules)
-    # Seastar's testing modules have their objects in the testing libraries,
-    # so only tests can import them.
+    # The testing modules need the testing libraries, so only tests can import
+    # them.
     if(dir MATCHES "^${PROJECT_SOURCE_DIR}/test(/|$)")
+      set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${scylla_testing_module_targets})
+      target_include_directories(${target} PRIVATE "${scylla_gen_build_dir}")
       target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_testing_module_flags}>")
       add_dependencies(${target} scylla-cxx-testing-modules)
     endif()
@@ -738,7 +770,7 @@ scylla_use_cxx_modules("${PROJECT_SOURCE_DIR}")
 # the same ones: abseil's containers, for example, have a different layout
 # under AddressSanitizer. This uses the variable because CMake fails to find the
 # Sanitizers:: targets here.
-foreach(target IN LISTS scylla_cxx_module_targets)
+foreach(target IN LISTS scylla_cxx_module_targets scylla_testing_module_targets)
   target_compile_options(${target} PRIVATE -Wno-error=unused-command-line-argument)
   target_compile_options(${target} PRIVATE
     "$<$<CONFIG:Debug,Sanitize>:${Sanitizers_COMPILE_OPTIONS}>")
