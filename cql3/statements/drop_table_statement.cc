@@ -67,6 +67,19 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, cql3::cql_w
     co_return std::make_tuple(std::move(ret), std::vector<sstring>());
 }
 
+future<::shared_ptr<messages::result_message>>
+drop_table_statement::execute(query_processor& qp, service::query_state& state, const query_options& options, std::optional<service::group0_guard> guard) const {
+    // Only a tablet table can be restored by the tablet-aware restore. Checked before the
+    // drop, which takes the table away.
+    auto t = qp.db().try_find_table(keyspace(), column_family());
+    const bool uses_tablets = t && t->uses_tablets();
+    auto result = co_await schema_altering_statement::execute(qp, state, options, std::move(guard));
+    if (uses_tablets) {
+        co_await reset_restore_progress(qp, state, keyspace(), {column_family()});
+    }
+    co_return result;
+}
+
 std::unique_ptr<cql3::statements::prepared_statement>
 drop_table_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
     return std::make_unique<prepared_statement>(audit_info(), make_shared<drop_table_statement>(*this));

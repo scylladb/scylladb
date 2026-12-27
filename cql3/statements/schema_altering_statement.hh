@@ -18,6 +18,9 @@
 
 #include <seastar/core/shared_ptr.hh>
 
+#include <utility>
+#include <vector>
+
 #include "service/raft/raft_group0_client.hh"
 
 class mutation;
@@ -52,6 +55,11 @@ protected:
 
     virtual future<::shared_ptr<messages::result_message>>
     execute(query_processor& qp, service::query_state& state, const query_options& options, std::optional<service::group0_guard> guard) const override;
+
+    // For a statement whose commit removed the data of the given tables of ks.
+    // Best effort: the statement already took effect, so a failure is only logged.
+    // A TRUNCATE of a table with the same name resets the progress too.
+    static future<> reset_restore_progress(query_processor& qp, service::query_state& state, sstring ks, std::vector<sstring> tables);
 
     virtual audit::statement_category category() const override;
 

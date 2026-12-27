@@ -1537,6 +1537,23 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
     if (!t) {
         throw replica::no_such_column_family(tid);
     }
+    // An entry with another table ID was written by a restore into a table of this name
+    // which was dropped since. The DROP cleared the marks on the node which executed it,
+    // but an attach of that restore still running on another node can have marked its
+    // sstable afterwards, so the marks of the table cannot be trusted: clear them again.
+    if (!entries.empty() && entries.front().table_id != tid) {
+        std::vector<std::pair<sstring, sstring>> dc_racks;
+        size_t num_token_owners;
+        {
+            auto tm = _db.local().get_token_metadata_ptr();
+            dc_racks = db::snapshot_table_helper::datacenter_racks(tm->get_topology());
+            num_token_owners = tm->count_normal_token_owners();
+        }
+        auto nr_reset = co_await sth.reset_restore_progress(keyspace, {table}, std::move(dc_racks), num_token_owners, nullptr);
+        llog.info("Table {}.{} was recreated since snapshot {} was last restored into it, reset the restore progress of {} snapshot sstables",
+                keyspace, table, snap_name, nr_reset);
+        entries.clear();
+    }
     schema_ptr original_schema;
     db::snapshot_table_entry table_entry;
     if (entries.empty()) {

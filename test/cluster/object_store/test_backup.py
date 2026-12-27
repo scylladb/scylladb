@@ -961,10 +961,12 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
         # is kept around to assert that the restore leaves it alone. The first destination table
         # declares a column on top of the backed up ones, which the sstables do not carry and
         # which therefore stays null.
-        async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}") as dst_ks:
-            async def create_dst_table(idx, cf):
+        dst_ks_opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}"
+        async with new_test_keyspace(manager, dst_ks_opts) as dst_ks:
+            async def create_dst_table(idx, cf, table_id=None):
                 extra_col = ', extra int' if idx == 0 else ''
-                await cql.run_async(f"CREATE TABLE {dst_ks}.{cf}_restored ( pk text primary key, value int{extra_col} );")
+                with_id = f' WITH ID = {table_id}' if table_id else ''
+                await cql.run_async(f"CREATE TABLE {dst_ks}.{cf}_restored ( pk text primary key, value int{extra_col} ){with_id};")
 
             await asyncio.gather(*(create_dst_table(i, cf) for i, cf in enumerate(tables)))
             for cf in tables:
@@ -1046,8 +1048,17 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
             if wipe:
                 # The first restore marked every sstable as downloaded. Once the data is gone,
                 # restoring the same snapshot again must download them again (SCYLLADB-4472).
-                for cf in tables:
-                    await cql.run_async(f"TRUNCATE {dst_ks}.{cf}_restored")
+                if wipe == 'recreate_keyspace':
+                    await cql.run_async(f"DROP KEYSPACE {dst_ks}")
+                    await cql.run_async(f"CREATE KEYSPACE {dst_ks} {dst_ks_opts}")
+                    await asyncio.gather(*(create_dst_table(i, cf) for i, cf in enumerate(tables)))
+                for idx, cf in enumerate(tables):
+                    if wipe == 'truncate':
+                        await cql.run_async(f"TRUNCATE {dst_ks}.{cf}_restored")
+                    elif wipe in ('recreate', 'recreate_with_same_id'):
+                        rows = await cql.run_async(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{dst_ks}' AND table_name = '{cf}_restored'")
+                        await cql.run_async(f"DROP TABLE {dst_ks}.{cf}_restored")
+                        await create_dst_table(idx, cf, rows[0].id if wipe == 'recreate_with_same_id' else None)
                     assert not await cql.run_async(f"SELECT pk FROM {dst_ks}.{cf}_restored;"), f'{dst_ks}.{cf}_restored is not empty after {wipe}'
 
                 await asyncio.gather(*(restore_table(i, cf) for i, cf in enumerate(tables)))
@@ -1062,12 +1073,17 @@ async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager
                 await wait_for(view_repopulated, time.time() + 60)
 
 
-@pytest.mark.parametrize("wipe", ["truncate"])
-async def test_restore_tablets_after_wipe(build_mode: str, manager: ScyllaClusterManager, object_storage, wipe):
-    '''Restore a table, wipe its data and restore the same snapshot again. The second restore
+@pytest.mark.parametrize("wipe, num_tables", [
+        ("truncate", 1),
+        ("recreate", 1),
+        ("recreate_with_same_id", 1),
+        ("recreate_keyspace", 2),  # one reset covers every table of the keyspace
+    ])
+async def test_restore_tablets_after_wipe(build_mode: str, manager: ScyllaClusterManager, object_storage, wipe, num_tables):
+    '''Restore tables, wipe their data and restore the same snapshot again. The second restore
     must not skip the sstables the first one marked as downloaded.'''
     await do_test_restore_tablets(build_mode, manager, object_storage, topo(rf=2, nodes=2, racks=2, dcs=1),
-                                  num_tables=1, num_restore_nodes=1, wipe=wipe)
+                                  num_tables=num_tables, num_restore_nodes=1, wipe=wipe)
 
 
 @pytest.mark.xfail(reason="download_tablet_sstables()'s attach_sstable() hardcodes "
@@ -2681,6 +2697,10 @@ async def test_drop_keyspace_during_tablet_restore(manager: ScyllaClusterManager
     that follows it - and each needs its own stream_in_progress() guard to join the
     handshake DROP makes through cf.await_pending_ops(). Unguarded, the directory is
     removed mid-flight and the node aborts on a missing sstable component.
+
+    Then restore the same snapshot into the recreated keyspace: it must restore every
+    sstable, although the attach paused on servers[1] marks its sstables as downloaded
+    after the node which executed the DROP cleared the marks (SCYLLADB-4472).
     """
     injection = {"download": "pause_download_sstable", "attach": "pause_attach_sstable"}[pause_at]
 
@@ -2705,10 +2725,13 @@ async def test_drop_keyspace_during_tablet_restore(manager: ScyllaClusterManager
     snap_name, sstables = await take_snapshot(ks, servers, manager, logger)
     await asyncio.gather(*(do_backup(s, snap_name, f'{s.server_id}/{snap_name}', ks, cf, object_storage, manager, logger) for s in servers))
 
+    async def create():
+        await cql.run_async(
+            f"CREATE KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}")
+        await cql.run_async(f"CREATE TABLE {ks}.{cf} (pk text PRIMARY KEY, value int) WITH tablets = {{'min_tablet_count': {tablet_count}, 'max_tablet_count': {tablet_count}}}")
+
     await cql.run_async(f"DROP KEYSPACE {ks}")
-    await cql.run_async(
-        f"CREATE KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}")
-    await cql.run_async(f"CREATE TABLE {ks}.{cf} (pk text PRIMARY KEY, value int) WITH tablets = {{'min_tablet_count': {tablet_count}, 'max_tablet_count': {tablet_count}}}")
+    await create()
 
     await manager.api.enable_injection(servers[1].ip_addr, injection, one_shot=True)
     server_log = await manager.server_open_log(servers[1].server_id)
@@ -2719,7 +2742,10 @@ async def test_drop_keyspace_during_tablet_restore(manager: ScyllaClusterManager
 
     await manager.api.wait_for_injection_enter(servers[1].ip_addr, injection)
 
-    drop_task = asyncio.ensure_future(cql.run_async(f"DROP KEYSPACE {ks}"))
+    # Executed on servers[0], which clears the marks without waiting for the attach paused
+    # on servers[1].
+    drop_cql = await manager.get_cql_exclusive(servers[0])
+    drop_task = asyncio.ensure_future(drop_cql.run_async(f"DROP KEYSPACE {ks}"))
     await server_log.wait_for(f"Dropping keyspace {ks}", from_mark=log_mark)
 
     # Checked before releasing: an unguarded drop truncates the table, and the released
@@ -2736,6 +2762,18 @@ async def test_drop_keyspace_during_tablet_restore(manager: ScyllaClusterManager
     status = await manager.api.wait_task(servers[0].ip_addr, tid)
     assert status['state'] == 'failed' and 'was dropped during restore' in status.get('error', ''), \
         f"Expected the restore to fail on the dropped table, got {status}"
+
+    await create()
+    # Without repair, which would copy a skipped sstable's keys from the other rack.
+    tid = await manager.api.restore_tablets(servers[0].ip_addr, ks, cf, snap_name, servers[0].datacenter, object_storage.address, object_storage.bucket_name, manifests,
+                                            repair='disabled')
+    status = await manager.api.wait_task(servers[0].ip_addr, tid)
+    assert status['state'] == 'done', f"Restore into the recreated table failed: {status}"
+    # A skipped sstable leaves its keys out of one node only, which a QUORUM read hides.
+    for s in servers:
+        keys = await collect_mutations(cql, s, manager, ks, cf)
+        missing = sorted(set(map(str, range(num_keys))) - keys.keys())
+        assert not missing, f"Keys {missing} missing on {s.ip_addr} after restoring into the recreated table"
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
