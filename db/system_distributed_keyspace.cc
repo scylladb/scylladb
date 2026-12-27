@@ -893,14 +893,15 @@ future<> snapshot_table_helper::update_sstable_download_status(sstring snapshot_
                                                                sstring rack,
                                                                sstables::sstable_id sstable_id,
                                                                dht::token start_token,
-                                                               is_downloaded downloaded) const {
+                                                               is_downloaded downloaded,
+                                                               size_t num_token_owners) const {
     static const sstring update_query = format("UPDATE {}.{} USING TTL {} SET downloaded = ? WHERE snapshot_name = ? AND \"keyspace\" = ? AND \"table\" = ? AND "
                                                "datacenter = ? AND rack = ? AND first_token = ? AND sstable_id = ?",
                                                system_distributed_keyspace::NAME,
                                                system_distributed_keyspace::SNAPSHOT_SSTABLES,
                                                snapshot_table_ttl_seconds);
     co_await _qp.execute_internal(update_query,
-                                  consistency_level::ONE,
+                                  quorum_if_many(num_token_owners),
                                   internal_distributed_query_state(),
                                   {downloaded == is_downloaded::yes ? true : false, snapshot_name, ks, table, dc, rack, dht::token::to_int64(start_token), sstable_id.uuid()},
                                   cql3::query_processor::cache_internal::no);

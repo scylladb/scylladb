@@ -950,6 +950,7 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
     auto s = _db.local().find_schema(tid.table);
     auto tablet_range = tmap.get_token_range(tid.tablet);
     const auto& topo = guard.get_token_metadata()->get_topology();
+    const auto num_token_owners = guard.get_token_metadata()->count_normal_token_owners();
     auto keyspace_name = s->ks_name();
     auto table_name = s->cf_name();
     auto datacenter = topo.get_datacenter();
@@ -1084,14 +1085,14 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
                 return init;
             });
 
-        co_await container().invoke_on_all([tid, &downloaded_ssts, snap_name = snapshot_name, keyspace_name, table_name, datacenter, rack] (auto& loader) -> future<> {
+        co_await container().invoke_on_all([tid, &downloaded_ssts, snap_name = snapshot_name, keyspace_name, table_name, datacenter, rack, num_token_owners] (auto& loader) -> future<> {
             auto shard_ssts = std::move(downloaded_ssts[this_shard_id()]);
             db::snapshot_table_helper sth(loader._sys_dist_ks.qp());
             auto& table = loader._db.local().find_column_family(tid.table);
             auto stream_guard = table.stream_in_progress();
             // After the guard on purpose: the test needs the DROP to meet a guarded attach.
             co_await utils::get_local_injector().inject("pause_attach_sstable", utils::wait_for_message(60s));
-            co_await max_concurrent_for_each(shard_ssts, 16, [&sth, &table, snap_name, keyspace_name, table_name, datacenter, rack](const auto& min_info) -> future<> {
+            co_await max_concurrent_for_each(shard_ssts, 16, [&sth, &table, snap_name, keyspace_name, table_name, datacenter, rack, num_token_owners](const auto& min_info) -> future<> {
                 sstables::shared_sstable attached_sst = co_await attach_downloaded_sstable(table, min_info, llog);
                 // Use the sstable_id of the backup sstable, not of the clone. A retried
                 // restore looks for this sstable_id to skip the sstables which are
@@ -1103,7 +1104,8 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
                                                             rack,
                                                             min_info.source_sid,
                                                             attached_sst->get_first_decorated_key().token(),
-                                                            db::is_downloaded::yes);
+                                                            db::is_downloaded::yes,
+                                                            num_token_owners);
             });
         });
     } catch (...) {

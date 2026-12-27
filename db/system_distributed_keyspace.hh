@@ -253,7 +253,8 @@ public:
                                             sstring rack,
                                             sstables::sstable_id sstable_id,
                                             dht::token start_token,
-                                            is_downloaded downloaded) const;
+                                            is_downloaded downloaded,
+                                            size_t num_token_owners) const;
 
     /* Clears the download status of every snapshot sstable of the given tables of ks, in every
      * snapshot which has a snapshot_tables row for the table, so the next restore downloads them
