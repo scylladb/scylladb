@@ -191,6 +191,37 @@ def test_alter_type_rename_used_in_partition_key(cql, test_keyspace):
             # Only the partition key's UDT is protected, not other UDTs of the table.
             cql.execute(f'ALTER TYPE {other} ADD zip int')
 
+# Check that changing a user type with ALTER TYPE doesn't change the order of a
+# clustering column of this type: a DESC column became ASC, so existing rows
+# were in the wrong order, and could be missed when looked up by their key.
+# The values are bound, because a literal of a user type didn't work for a DESC
+# column (#9215).
+# Reproduces SCYLLADB-6436.
+@pytest.mark.parametrize('change', ['ADD b int', 'RENAME a TO b'])
+@pytest.mark.parametrize('column_type', ['frozen<{}>', 'frozen<list<frozen<{}>>>'])
+def test_alter_type_of_desc_clustering_key(cql, test_keyspace, column_type, change):
+    with new_type(cql, test_keyspace, '(a int)') as typ:
+        with new_test_table(cql, test_keyspace, f'p int, c {column_type.format(typ)}, d int, PRIMARY KEY (p, c, d)',
+                'WITH CLUSTERING ORDER BY (c DESC, d ASC)') as table:
+            # The value of c which has i in the user type's first field
+            def c(i):
+                return [(i,)] if 'list' in column_type else (i,)
+            # Prepare the statements before ALTER TYPE, so the driver continues to
+            # accept values with one field.
+            insert = cql.prepare(f'INSERT INTO {table} (p, c, d) VALUES (0, ?, ?)')
+            select = cql.prepare(f'SELECT d FROM {table} WHERE p = 0 AND c = ?')
+            for i in [1, 3]:
+                cql.execute(insert, [c(i), i])
+            nodetool.flush(cql, table)
+            cql.execute(f'ALTER TYPE {typ} {change}')
+            assert 'CLUSTERING ORDER BY (c DESC, d ASC)' in cql.execute(f'DESC TABLE {table}').one().create_statement
+            for i in [2, 4]:
+                cql.execute(insert, [c(i), i])
+            assert [r.d for r in cql.execute(f'SELECT d FROM {table} WHERE p = 0')] == [4, 3, 2, 1]
+            assert [r.d for r in cql.execute(f'SELECT d FROM {table} WHERE p = 0 ORDER BY c ASC')] == [1, 2, 3, 4]
+            for i in [1, 2, 3, 4]:
+                assert [r.d for r in cql.execute(select, [c(i)])] == [i]
+
 # A UDT literal nested in a map, with an unknown (or misspelled) field or a field
 # of the wrong type, is rejected. Replaces dtest's udtencoding_test.py::test_udt (see SCYLLADB-1929).
 def test_udt_literal_invalid_field_in_map(cql, test_keyspace):

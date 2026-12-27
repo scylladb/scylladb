@@ -3694,7 +3694,8 @@ std::optional<data_type> abstract_type::update_user_type(const shared_ptr<const 
             return std::nullopt;
         }
         std::optional<data_type> operator()(const reversed_type_impl& r) {
-            return r.underlying_type()->update_user_type(updated);
+            auto t = r.underlying_type()->update_user_type(updated);
+            return t ? std::make_optional(reversed_type_impl::get_instance(std::move(*t))) : std::nullopt;
         }
         std::optional<data_type> operator()(const user_type_impl& u) { return update_user_type_aux(u, updated); }
         std::optional<data_type> operator()(const tuple_type_impl& t) { return update_user_type_aux(t, updated); }
