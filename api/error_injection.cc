@@ -22,6 +22,10 @@ namespace hf = httpd::error_injection_json;
 void set_error_injection(http_context& ctx, routes& r) {
 
     hf::enable_injection.set(r, [](std::unique_ptr<request> req) -> future<json::json_return_type> {
+        if constexpr (std::is_same_v<utils::error_injection_type, utils::error_injection<false>>) {
+            throw httpd::base_exception("Error injection is not enabled in this build", http::reply::status_type::not_implemented);
+        }
+
         sstring injection = req->get_path_param("injection");
         bool one_shot = get_query_param<bool>(*req, "one_shot");
 

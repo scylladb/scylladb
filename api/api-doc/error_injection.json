@@ -12,7 +12,7 @@
          "operations":[
             {
                "method":"POST",
-               "summary":"Activate an injection that triggers an error in code",
+               "summary":"Activate an injection that triggers an error in code. Fails in builds without error injection, such as release builds",
                "type":"void",
                "nickname":"enable_injection",
                "produces":[

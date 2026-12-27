@@ -8,7 +8,15 @@ import http.client
 
 import pytest
 
+from test.rest_api.rest_util import scylla_inject_error
+
 MAX_PARAMS_SIZE = 1024 * 1024
+
+@pytest.fixture
+def injection_supported(rest_api):
+    """Skip the test if the build doesn't support error injection."""
+    with scylla_inject_error(rest_api, "no_such_injection"):
+        pass
 
 def start_post(rest_api, transfer_header, body):
     """Send a request to enable an injection with the given part of a body, and return the connection."""
@@ -26,7 +34,7 @@ def start_post(rest_api, transfer_header, body):
 # all of it doesn't respond.
 # Reproduces SCYLLADB-7453.
 @pytest.mark.parametrize("chunked", [True, False])
-def test_injection_parameters_too_long(rest_api, chunked):
+def test_injection_parameters_too_long(rest_api, injection_supported, chunked):
     body = b"x" * (MAX_PARAMS_SIZE + 1)
     if chunked:
         conn = start_post(rest_api, ("Transfer-Encoding", "chunked"), b"%x\r\n" % len(body) + body)
@@ -40,7 +48,7 @@ def test_injection_parameters_too_long(rest_api, chunked):
         conn.close()
 
 # Test that parameters exactly at the limit are accepted.
-def test_injection_parameters_at_limit(rest_api):
+def test_injection_parameters_at_limit(rest_api, injection_supported):
     prefix, suffix = b'{"key": "', b'"}'
     body = prefix + b"x" * (MAX_PARAMS_SIZE - len(prefix) - len(suffix)) + suffix
     conn = start_post(rest_api, ("Content-Length", str(len(body))), body)
@@ -49,3 +57,27 @@ def test_injection_parameters_at_limit(rest_api):
     finally:
         conn.close()
         rest_api.send("DELETE", "v2/error_injection/injection/no_such_injection").raise_for_status()
+
+# Test that enabling an injection fails in a build which doesn't support it,
+# instead of succeeding without any effect.
+def test_enable_injection_reports_missing_support(rest_api):
+    path = "v2/error_injection/injection"
+    response = rest_api.send("POST", f"{path}/no_such_injection")
+    try:
+        enabled = rest_api.send("GET", path)
+        enabled.raise_for_status()
+        if "no_such_injection" in enabled.json():
+            assert response.status_code == 200
+            return
+        assert response.status_code == 501
+    finally:
+        rest_api.send("DELETE", f"{path}/no_such_injection").raise_for_status()
+
+    # The end of the body is never sent, so a server which reads it doesn't respond.
+    conn = start_post(rest_api, ("Content-Length", "2"), b"{")
+    try:
+        response = conn.getresponse()
+        assert response.status == 501
+        assert "not enabled in this build" in response.read().decode()
+    finally:
+        conn.close()
