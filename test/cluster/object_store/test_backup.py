@@ -912,7 +912,10 @@ async def test_restore_tablets_completions_do_not_collide(build_mode: str, manag
 
 async def do_test_restore_tablets(build_mode: str, manager: ScyllaClusterManager, object_storage, topology, num_tables, num_restore_nodes, with_views=False,
                                   repair=None):
-    servers, host_ids = await create_cluster(topology, manager, logger, object_storage)
+    # The restore splits the destination tables to the backup's tablet count, and the split
+    # finalizes only at the next tablet load stats refresh, every 60 s by default.
+    servers, host_ids = await create_cluster(topology, manager, logger, object_storage,
+                                             extra_config={'tablet_load_stats_refresh_interval_in_seconds': 1})
 
     cql = manager.get_cql()
 
