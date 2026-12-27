@@ -9,13 +9,15 @@
 #include "inet_address_vectors.hh"
 #include "seastarx.hh"
 
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 
 #include "locator/token_metadata.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/assert.hh"
 import std.compat;
+import seastar;
+import seastar.perf_testing;
 
 struct sort_by_proximity_topology {
     static constexpr size_t DCS = 1;

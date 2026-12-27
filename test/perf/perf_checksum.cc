@@ -10,7 +10,10 @@
 #include "test/lib/make_random_string.hh"
 #include "utils/gz/crc_combine.hh"
 
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
+
+import seastar;
+import seastar.perf_testing;
 
 struct crc_test {
     const sstring data = make_random_string(64*1024);

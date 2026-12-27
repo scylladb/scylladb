@@ -6,12 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 
 #include "test/lib/simple_schema.hh"
 #include "test/perf/perf.hh"
 
 #include "mutation/mutation_fragment.hh"
+
+import seastar;
+import seastar.perf_testing;
 
 namespace tests {
 

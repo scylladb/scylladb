@@ -192,6 +192,9 @@ else()
     list(APPEND scylla_cxx_module_flags
       -fmodule-file=seastar=${CMAKE_CURRENT_BINARY_DIR}/seastar/CMakeFiles/seastar.dir/seastar.pcm)
     list(APPEND scylla_cxx_module_dependencies seastar)
+    set(scylla_testing_module_flags
+      -fmodule-file=seastar.perf_testing=${CMAKE_CURRENT_BINARY_DIR}/seastar/CMakeFiles/seastar_perf_testing.dir/seastar.perf_testing.pcm)
+    set(scylla_testing_module_dependencies seastar_perf_testing)
 endif()
 
 set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
@@ -703,6 +706,8 @@ add_executable(patchelf
 # before.
 add_custom_target(scylla-cxx-modules)
 add_dependencies(scylla-cxx-modules ${scylla_cxx_module_targets} ${scylla_cxx_module_dependencies})
+add_custom_target(scylla-cxx-testing-modules)
+add_dependencies(scylla-cxx-testing-modules ${scylla_testing_module_dependencies})
 function(scylla_use_cxx_modules dir)
   get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
   foreach(target IN LISTS targets)
@@ -716,6 +721,12 @@ function(scylla_use_cxx_modules dir)
     set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${scylla_cxx_module_targets})
     target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_cxx_module_flags}>")
     add_dependencies(${target} scylla-cxx-modules)
+    # Seastar's testing modules have their objects in the testing libraries,
+    # so only tests can import them.
+    if(dir MATCHES "^${PROJECT_SOURCE_DIR}/test(/|$)")
+      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_testing_module_flags}>")
+      add_dependencies(${target} scylla-cxx-testing-modules)
+    endif()
   endforeach()
   get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
   foreach(subdir IN LISTS subdirs)
