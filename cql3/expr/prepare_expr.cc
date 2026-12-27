@@ -903,7 +903,9 @@ managed_bytes
 untyped_constant_parsed_value(const untyped_constant& uc, data_type validator)
 {
     try {
-        if (uc.partial_type == untyped_constant::type_class::hex && validator == bytes_type) {
+        // A DESC clustering column has a reversed type, so we need to look at
+        // its underlying type.
+        if (uc.partial_type == untyped_constant::type_class::hex && validator->underlying_type() == bytes_type) {
             auto v = utils::chunked_string_view(uc.raw_text);
             v.remove_prefix(2);
             return validator->from_string(v);
