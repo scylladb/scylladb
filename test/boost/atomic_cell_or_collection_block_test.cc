@@ -8,7 +8,7 @@
 
 import std.compat;
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 
@@ -17,6 +17,7 @@ import std.compat;
 #include "test/lib/random_utils.hh"
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using block = atomic_cell_or_collection_block;
 using builder = atomic_cell_or_collection_block_builder;

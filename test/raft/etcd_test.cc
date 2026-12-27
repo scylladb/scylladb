@@ -22,9 +22,10 @@
 
 // Port of etcd Raft implementation unit tests
 
-#define BOOST_TEST_MODULE raft
-
 #include "test/raft/helpers.hh"
+#include "test/lib/boost_test_main.hh"
+
+import boost.test;
 
 using namespace raft;
 

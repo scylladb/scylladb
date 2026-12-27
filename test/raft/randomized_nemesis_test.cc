@@ -9,7 +9,7 @@
 #include "raft/raft.hh"
 #include "utils/assert.hh"
 import seastar;
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 
@@ -29,6 +29,7 @@ import seastar;
 #include "test/raft/helpers.hh"
 import fmt;
 import seastar.testing;
+import boost.test;
 
 
 namespace std {

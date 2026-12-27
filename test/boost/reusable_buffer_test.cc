@@ -11,13 +11,14 @@
 
 #include "utils/assert.hh"
 #include "utils/reusable_buffer.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 import std.compat;
 import boost;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 SEASTAR_TEST_CASE(test_get_linearized_view) {
     auto test = [] (size_t n, utils::reusable_buffer<manual_clock>& buffer) {

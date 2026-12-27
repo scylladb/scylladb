@@ -5,7 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "exceptions/exceptions.hh"
 #include "mutation/canonical_mutation.hh"
@@ -47,6 +47,7 @@
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

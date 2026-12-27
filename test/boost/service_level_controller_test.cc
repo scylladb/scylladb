@@ -8,7 +8,7 @@
 
 
 import std.compat;
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "seastarx.hh"
 
@@ -25,6 +25,7 @@ import std.compat;
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 using namespace qos;
 struct add_op {
     sstring name;

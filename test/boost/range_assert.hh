@@ -8,8 +8,9 @@
 
 #pragma once
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 import std.compat;
+import boost.test;
 
 template <typename Iterator>
 class range_assert {

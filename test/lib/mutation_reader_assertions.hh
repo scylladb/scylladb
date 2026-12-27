@@ -9,11 +9,13 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "readers/mutation_reader.hh"
 #include "mutation_assertions.hh"
 #include "schema/schema.hh"
 #include "test/lib/log.hh"
+
+import boost.test;
 
 inline bool trim_range_tombstone(const schema& s, range_tombstone& rt, const query::clustering_row_ranges& ck_ranges) {
     if (ck_ranges.empty()) {

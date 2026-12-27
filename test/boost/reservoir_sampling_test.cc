@@ -8,12 +8,14 @@
 
 import fmt;
 import boost;
-#define BOOST_TEST_MODULE core
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 import std.compat;
 #include "utils/bit_cast.hh"
 #include "utils/reservoir_sampling.hh"
+
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(test_reservoir_sampling_probability) {
     // We sample K elements from the sequence 1..N.

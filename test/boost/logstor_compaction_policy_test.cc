@@ -11,7 +11,7 @@
 
 #include <seastar/testing/macros.hh>
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/compaction_policy.hh"
@@ -19,6 +19,7 @@
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace replica::logstor;
 

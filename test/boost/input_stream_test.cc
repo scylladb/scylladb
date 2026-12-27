@@ -6,13 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
 #include "utils/input_stream.hh"
 #include "bytes_ostream.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "test/lib/random_utils.hh"
+
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(test_empty_fragmented_stream) {
     bytes_ostream b;

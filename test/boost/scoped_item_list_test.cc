@@ -8,12 +8,14 @@
 
 // Unit tests for utils::scoped_item_list<T>
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
 import std.compat;
 
 #include "utils/scoped_item_list.hh"
+
+import boost.test;
 
 // A basic test for running a bunch of emplace() and then listing the items
 // with for_each_gently(). Also has a basic check of empty() and size().

@@ -6,15 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 import std.compat;
 #include "keys/keys.hh"
 #include "schema/schema_builder.hh"
 #include "mutation/range_tombstone_list.hh"
 #include "test/boost/range_tombstone_list_assertions.hh"
 #include "test/lib/log.hh"
+
+import boost.test;
 
 static thread_local schema_ptr s = schema_builder(1, "ks", "cf")
         .with_column("pk", int32_type, column_kind::partition_key)

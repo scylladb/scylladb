@@ -7,7 +7,7 @@
  */
 
 #include "utils/assert.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 import std.compat;
 
@@ -21,6 +21,7 @@ import std.compat;
 #include "utils/log.hh"
 
 import fmt;
+import boost.test;
 extern logging::logger testlog;
 
 using namespace locator;

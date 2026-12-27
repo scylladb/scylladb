@@ -11,7 +11,7 @@ import std.compat;
 #include "dht/token.hh"
 #include "sstables/generation_type.hh"
 import boost;
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstable_directory.hh"
@@ -32,6 +32,7 @@ import boost;
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 class distributed_loader_for_tests {
 public:
     static future<> process_sstable_dir(sharded<sstables::sstable_directory>& dir, sstable_directory::process_flags flags) {

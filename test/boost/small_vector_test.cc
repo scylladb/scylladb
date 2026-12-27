@@ -6,14 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE small_vector
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 import std.compat;
 
 #include "utils/small_vector.hh"
 
 import fmt;
+import boost.test;
 template<typename T, size_t N>
 void check_equivalent(const utils::small_vector<T, N>& a, const std::vector<T>& b) {
     BOOST_REQUIRE_EQUAL(a.size(), b.size());

@@ -8,7 +8,7 @@
 #pragma once
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "dht/i_partitioner.hh"
 #include "mutation/mutation.hh"
@@ -20,6 +20,7 @@
 #include "replica/logstor/write_buffer.hh"
 #include "schema/schema_builder.hh"
 import std.compat;
+import boost.test;
 
 // This header gives the records for the logstor unit tests: a key-value schema, its mutations and
 // records, the registry that the tests write the records through, and readers of the chunks that the

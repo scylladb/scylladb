@@ -9,7 +9,7 @@
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 
 #include "test/lib/tmpdir.hh"
@@ -23,6 +23,7 @@ import std.compat;
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 class expected_exception : public std::exception {
 public:
     virtual const char* what() const noexcept override {

@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 import std.compat;
 
@@ -22,6 +22,7 @@ import std.compat;
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace db;
 

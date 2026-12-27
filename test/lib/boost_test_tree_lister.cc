@@ -253,7 +253,7 @@ public:
     bool test_suite_start(const boost::unit_test::test_suite& ts) {
         // The suite is the master test suite, so let's ignore it
         // because it doesn't represent any actual test suite.
-        if (ts.p_parent_id == boost::unit_test::INV_TEST_UNIT_ID) {
+        if (ts.p_id == boost::unit_test::framework::master_test_suite().p_id) {
             SCYLLA_ASSERT(active_suites.empty());
             return true;
         }
@@ -267,7 +267,7 @@ public:
     void test_suite_finish(const boost::unit_test::test_suite& ts) {
         // The suite is the master test suite, so let's ignore it
         // because it doesn't represent any actual test suite.
-        if (ts.p_parent_id == boost::unit_test::INV_TEST_UNIT_ID) {
+        if (ts.p_id == boost::unit_test::framework::master_test_suite().p_id) {
             SCYLLA_ASSERT(active_suites.empty());
             return;
         }

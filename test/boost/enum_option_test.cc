@@ -7,13 +7,14 @@
  */
 import boost;
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 import std.compat;
 
 #include "utils/enum_option.hh"
+
+import boost.test;
 
 namespace po = boost::program_options;
 

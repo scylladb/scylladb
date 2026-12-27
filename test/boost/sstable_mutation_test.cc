@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "sstables/generation_type.hh"
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/macros.hh>
@@ -36,6 +36,7 @@
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 using namespace std::chrono_literals;

@@ -5,9 +5,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#define BOOST_TEST_MODULE raft
 #include "test/raft/helpers.hh"
 #include "service/raft/discovery.hh"
+#include "test/lib/boost_test_main.hh"
+
+import boost.test;
 
 using namespace raft;
 

@@ -7,11 +7,13 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
 #include "test/lib/simple_schema.hh"
 #include "keys/clustering_ranges_walker.hh"
+
+import boost.test;
 
 using namespace std::chrono_literals;
 

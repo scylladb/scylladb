@@ -8,7 +8,7 @@
 
 import std.compat;
 #include "test/lib/scylla_test_case.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 
 #include "utils/lister.hh"
@@ -22,6 +22,7 @@ import std.compat;
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 namespace fs = std::filesystem;

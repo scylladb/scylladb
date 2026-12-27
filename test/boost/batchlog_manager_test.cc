@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include <seastar/testing/macros.hh>
 #include "test/lib/cql_assertions.hh"
@@ -34,6 +34,7 @@
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

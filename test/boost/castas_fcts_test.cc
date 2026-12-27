@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "utils/big_decimal.hh"
 #include "exceptions/exceptions.hh"
@@ -21,6 +21,7 @@
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(castas_fcts_test)
 

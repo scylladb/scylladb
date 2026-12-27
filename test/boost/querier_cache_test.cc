@@ -17,7 +17,7 @@
 #include "test/lib/eventually.hh"
 #include "db/config.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 
 #include "readers/from_mutations.hh"
@@ -27,6 +27,7 @@ import fmt;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(querier_cache_test)
 

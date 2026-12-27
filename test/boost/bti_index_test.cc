@@ -13,7 +13,7 @@
 // BTI index reader operations on it, checking that the results
 // are consistent with a "reference" index on the same dataset.
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 #include "sstables/checksum_utils.hh"
@@ -37,6 +37,7 @@ import fmt;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 // Focused coverage for the BTI physical-payload packing primitives. These
 // are pure functions with no I/O, so a plain BOOST_AUTO_TEST_CASE suffices.

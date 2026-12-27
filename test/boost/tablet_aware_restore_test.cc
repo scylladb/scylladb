@@ -13,7 +13,7 @@ import std.compat;
 #include "test/lib/s3_fixture.hh"
 #include "utils/assert.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 
@@ -43,6 +43,7 @@ import std.compat;
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace std::string_literals;
 

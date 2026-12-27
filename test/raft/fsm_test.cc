@@ -7,10 +7,12 @@
  */
 
 #include "raft/raft.hh"
-#define BOOST_TEST_MODULE raft
 
 #include "raft/tracker.hh"
 #include "test/raft/helpers.hh"
+#include "test/lib/boost_test_main.hh"
+
+import boost.test;
 
 namespace raft {
 std::ostream& boost_test_print_type(std::ostream& os, const vote_result& v) {

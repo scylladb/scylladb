@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <ctime>
 #include "test/lib/scylla_test_case.hh"
 #include "utils/UUID_gen.hh"
 #include "types/types.hh"

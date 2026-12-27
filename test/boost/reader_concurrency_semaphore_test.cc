@@ -23,7 +23,7 @@
 
 #include <sys/stat.h>
 #include <seastar/testing/macros.hh>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "readers/empty.hh"
 #include "readers/from_mutations.hh"
 #include "replica/database.hh" // new_reader_base_cost is there :(
@@ -32,6 +32,7 @@
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

@@ -6,12 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE hyperloglog
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 import std.compat;
 import fmt;
 #include "sstables/hyperloglog.hh"
+
+import boost.test;
 
 namespace {
 

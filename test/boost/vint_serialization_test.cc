@@ -6,18 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
 #include "vint-serialization.hh"
 
 #include "bytes.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 import std.compat;
 
 #include <sys/mman.h>
 #include <unistd.h>
+
+import boost.test;
 
 namespace {
 

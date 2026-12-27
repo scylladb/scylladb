@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "replica/database.hh"
 #include "db/view/node_view_update_backlog.hh"
@@ -39,6 +39,7 @@
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(view_build_test)
 

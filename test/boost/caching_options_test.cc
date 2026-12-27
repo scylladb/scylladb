@@ -6,10 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "schema/caching_options.hh"
+
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(test_caching_options) {
     using string_map = std::map<sstring, sstring>;

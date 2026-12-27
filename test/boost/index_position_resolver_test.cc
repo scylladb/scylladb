@@ -6,11 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE index_position_resolver_test
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "sstables/mx/index_position_resolver.hh"
+
+import boost.test;
 
 using sstables::sstable_position;
 using sstables::mc::index_position_resolver;

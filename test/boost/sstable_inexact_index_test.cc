@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 #include "sstables/mx/reader.hh"
@@ -19,6 +19,7 @@
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 // Return the positions of all clustering key blocks (known to the index)
 // in the Data file.

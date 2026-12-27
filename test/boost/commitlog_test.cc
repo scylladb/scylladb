@@ -7,7 +7,8 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include <cerrno>
+#include "boost_test_macros.hh"
 
 
 
@@ -40,6 +41,7 @@ import fmt;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(commitlog_test)
 

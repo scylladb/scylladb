@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE partition_data
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 import std.compat;
 
@@ -15,6 +15,8 @@ import std.compat;
 #include "utils/disk-error-handler.hh"
 #include "mutation/atomic_cell.hh"
 #include "types/types.hh"
+
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(test_atomic_cell) {
     struct test_case {

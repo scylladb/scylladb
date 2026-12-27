@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include "raft/raft.hh"
 #include "raft/server.hh"
@@ -26,6 +26,7 @@ import fmt;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 // Test Raft library with declarative test definitions
 //

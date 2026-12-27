@@ -11,7 +11,7 @@
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
 #include "service/storage_service.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 
 
@@ -67,6 +67,7 @@ import fmt;
 import boost;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 
 BOOST_AUTO_TEST_SUITE(cql_query_test)

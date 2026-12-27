@@ -10,7 +10,7 @@
 #include "utils/gcp/gcp_credentials.hh"
 
 #include <sys/uio.h>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 
 #include "ent/encryption/symmetric_key.hh"
@@ -38,6 +38,7 @@ import boost;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;

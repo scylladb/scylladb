@@ -8,7 +8,7 @@
 
 
 import std.compat;
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "seastarx.hh"
 #include "test/lib/scylla_test_case.hh"
@@ -16,6 +16,7 @@ import std.compat;
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 SEASTAR_TEST_CASE(test_queue_ordering_random_ops) {
     struct env {

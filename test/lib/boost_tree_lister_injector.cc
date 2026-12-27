@@ -8,11 +8,10 @@
 
 #include "test/lib/boost_test_tree_lister.hh"
 
-#include <boost/test/framework.hpp>
-#include <boost/test/tree/traverse.hpp>
-#include <boost/test/unit_test_suite.hpp>
+#include "boost_test_macros.hh"
 
 import fmt;
+import boost.test;
 namespace {
 
 /// Traverse the test tree and collect information about

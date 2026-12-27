@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "schema/schema_builder.hh"
 #include "sstables/trie/bti_key_translation.hh"
 #include "test/lib/key_utils.hh"
@@ -25,6 +24,8 @@ import std.compat;
 #include "types/set.hh"
 #include "types/tuple.hh"
 #include "utils/rjson.hh"
+
+import boost.test;
  
 static std::vector<std::byte> linearize(comparable_bytes_iterator auto&& it) {
     auto result = std::vector<std::byte>(); 

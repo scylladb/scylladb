@@ -8,12 +8,14 @@
 
 import std.compat;
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 import fmt;
 #include "test/lib/scylla_test_case.hh"
 
 #include "mutation/position_range_utils.hh"
 #include "schema/schema_builder.hh"
+
+import boost.test;
 
 
 static schema_ptr make_schema() {

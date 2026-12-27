@@ -7,7 +7,7 @@
  */
 
 import std.compat;
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 
@@ -17,6 +17,7 @@ import std.compat;
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 future<> ping_shards() {
     if (this_smp_shard_count() == 1) {

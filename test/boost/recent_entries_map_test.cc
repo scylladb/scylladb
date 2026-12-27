@@ -6,12 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 import std.compat;
 
 #include "utils/recent_entries_map.hh"
 #include "utils/UUID.hh"
+
+import boost.test;
 
 // Utility struct to ensure that utils::recent_entries_map
 // prevents unnecessary copies of entries.

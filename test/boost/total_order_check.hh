@@ -9,8 +9,10 @@
 #pragma once
 
 import std.compat;
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/log.hh"
+
+import boost.test;
 
 template<typename Comparator, typename... T>
 class total_order_check {

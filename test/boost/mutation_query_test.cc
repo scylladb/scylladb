@@ -9,7 +9,7 @@
 
 #include "utils/assert.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "query/query-result-set.hh"
 #include "query/query-result-writer.hh"
 
@@ -32,6 +32,7 @@
 import fmt;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace std::literals::chrono_literals;
 

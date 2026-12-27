@@ -7,10 +7,11 @@
  */
 
 #include "raft/log_indexed_container.hh"
-#define BOOST_TEST_MODULE raft
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 import std.compat;
+import boost.test;
 
 using namespace raft;
 

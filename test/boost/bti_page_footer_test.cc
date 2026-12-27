@@ -11,7 +11,7 @@
 // table, and the raw data (row index headers and the Partitions.db trailer)
 // that is written around the footers.
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 #include "sstables/compress.hh"
@@ -33,6 +33,7 @@
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 using namespace sstables::trie;
 using sstables::sstable_position;

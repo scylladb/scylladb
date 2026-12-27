@@ -6,14 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "utils/top_k.hh"
 #include "test/lib/test_utils.hh"
 import std.compat;
 
 import fmt;
+import boost.test;
 //---------------------------------------------------------------------------------------------
 
 using top_k_t = utils::space_saving_top_k<unsigned>;

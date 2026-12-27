@@ -7,7 +7,7 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/macros.hh>
@@ -28,6 +28,7 @@
 
 import seastar;
 import seastar.testing;
+import boost.test;
 
 static schema_builder new_table() {
     return { this_smp_shard_count(), "some_keyspace", "some_table" };

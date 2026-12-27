@@ -24,7 +24,7 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/gcs_fixture.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include <seastar/testing/macros.hh>
 #include <seastar/testing/main.hh>
 #include "utils/io-wrappers.hh"
@@ -36,6 +36,7 @@ import cryptopp;
 import std.compat;
 import seastar;
 import seastar.testing;
+import boost.test;
 
 future<sstring> generate_file_hash(sstring filename) {
     auto f = co_await seastar::open_file_dma(filename, seastar::open_flags::ro);
