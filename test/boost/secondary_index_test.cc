@@ -2196,7 +2196,7 @@ SEASTAR_TEST_CASE(test_no_warnings_on_paged_index_query) {
 // allocations.
 //
 // The test is disabled in "sanitize" mode (ASAN interferes with memory allocations).
-#ifndef SEASTAR_ASAN_ENABLED
+#if !__has_feature(address_sanitizer)
 SEASTAR_TEST_CASE(test_large_allocations) {
     return do_with_cql_env([] (cql_test_env& e) -> future<> {
         co_await e.execute_cql("CREATE TABLE t (p int, c int, PRIMARY KEY (p, c));");

@@ -103,7 +103,7 @@ SEASTAR_TEST_CASE(test_occupancy) {
         region reg;
         auto& alloc = reg.allocator();
         auto* obj1 = alloc.construct<short>(42);
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
         // The descriptor fits in 2 bytes, but the value has to be
         // aligned to 8 bytes and we pad the end so that the next
         // descriptor is aligned.
@@ -113,7 +113,7 @@ SEASTAR_TEST_CASE(test_occupancy) {
 #endif
         auto* obj2 = alloc.construct<short>(42);
 
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 32);
 #else
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 8);
@@ -121,7 +121,7 @@ SEASTAR_TEST_CASE(test_occupancy) {
 
         alloc.destroy(obj1);
 
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 16);
 #else
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 4);

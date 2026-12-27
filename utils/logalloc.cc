@@ -41,7 +41,7 @@
 
 using namespace std::chrono_literals;
 
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
 #include <sanitizer/asan_interface.h>
 // For each aligned 8 byte segment, the algorithm used by address
 // sanitizer can represent any addressable prefix followed by a

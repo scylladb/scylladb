@@ -66,7 +66,7 @@ inline void uleb64_encode(char*& pos, uint32_t val, size_t encoded_size, Poison&
     poison(start, pos - start);
 }
 
-#if !defined(SEASTAR_ASAN_ENABLED)
+#if !__has_feature(address_sanitizer)
 inline void uleb64_express_encode_impl(char*& pos, uint64_t val, size_t size) noexcept {
     static_assert(uleb64_express_bits == 12);
 
@@ -162,7 +162,7 @@ inline uint32_t uleb64_gather_payload(uint64_t w) noexcept {
 template <typename Poison, typename Unpoison>
 requires std::is_invocable<Poison, const char*, size_t>::value && std::is_invocable<Unpoison, const char*, size_t>::value
 inline uint32_t uleb64_decode_forwards(const char*& pos, const char* readable_end, Poison&& poison, Unpoison&& unpoison) noexcept {
-#ifndef SEASTAR_ASAN_ENABLED
+#if !__has_feature(address_sanitizer)
     auto window_start = std::min(reinterpret_cast<uintptr_t>(pos), reinterpret_cast<uintptr_t>(readable_end) - sizeof(uint64_t));
     auto skipped_bytes = reinterpret_cast<uintptr_t>(pos) - window_start;
     // Bytes past readable_end are shifted in as zeros, so they contain no terminator.
@@ -195,7 +195,7 @@ inline uint32_t uleb64_decode_forwards(const char*& pos, const char* readable_en
 template <typename Poison, typename Unpoison>
 requires std::is_invocable<Poison, const char*, size_t>::value && std::is_invocable<Unpoison, const char*, size_t>::value
 inline uint32_t uleb64_decode_bacwards(const char*& pos, const char* readable_start, Poison&& poison, Unpoison&& unpoison) noexcept {
-#ifndef SEASTAR_ASAN_ENABLED
+#if !__has_feature(address_sanitizer)
     auto window_start = std::max(reinterpret_cast<uintptr_t>(pos) - sizeof(uint64_t), reinterpret_cast<uintptr_t>(readable_start));
     auto window_bytes = reinterpret_cast<uintptr_t>(pos) - window_start;
     // Align the byte before pos with the most significant byte; bytes from
