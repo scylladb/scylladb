@@ -550,3 +550,47 @@ def test_alter_clustering_key_allowed_type(cql, test_keyspace, scylla_only, old_
         cql.execute(f'ALTER TABLE {table} ALTER c TYPE {altered_type}')
         for i in range(n):
             assert list(cql.execute(f'SELECT p FROM {table} WHERE p = 0 AND c = {new_value(i)} BYPASS CACHE')) == [(0,)]
+
+# A vector of fixed-length elements, such as int, is serialized without the
+# elements' lengths, but in a vector of variable-length elements, such as
+# varint or blob, each element is preceded by its length. So although a varint
+# or a blob can read an int, a vector of them can't read a vector of ints.
+# Check that such a change is refused in a key column and in a regular column,
+# also when the vector is nested in another type. The values are read as JSON,
+# because a vector which the driver can't decode breaks its connection.
+# Reproduces SCYLLADB-7807.
+@pytest.mark.parametrize('new_element', ['varint', 'blob'])
+def test_alter_vector_to_variable_length_elements(cql, test_keyspace, scylla_only, new_element):
+    old, new = 'vector<int, 2>', f'vector<{new_element}, 2>'
+    with new_test_table(cql, test_keyspace, f'p {old}, c {old}, v {old}, l list<{old}>, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v, l) VALUES ([1, 2], [3, 4], [5, 6], [[7, 8]])')
+        for column, altered_type in [('v', new), ('l', f'list<{new}>'), ('p', new), ('c', new)]:
+            refused = alter_type_refused(cql, table, column, altered_type)
+            assert list(cql.execute(f'SELECT JSON p, c, v, l FROM {table}')) == [
+                ('{"p": [1, 2], "c": [3, 4], "v": [5, 6], "l": [[7, 8]]}',)]
+            assert refused
+
+# Same as the previous test, for changing a field of a user type with
+# ALTER TYPE. Reproduces SCYLLADB-7807.
+def test_alter_type_field_vector_to_variable_length_elements(cql, test_keyspace, scylla_only):
+    with new_type(cql, test_keyspace, '(a vector<int, 2>)') as typ:
+        with new_test_table(cql, test_keyspace, f'p int PRIMARY KEY, v frozen<{typ}>') as table:
+            cql.execute(f'INSERT INTO {table} (p, v) VALUES (0, {{a: [1, 2]}})')
+            try:
+                cql.execute(f'ALTER TYPE {typ} ALTER a TYPE vector<varint, 2>')
+                refused = False
+            except InvalidRequest:
+                refused = True
+            assert list(cql.execute(f'SELECT JSON v FROM {table}')) == [('{"v": {"a": [1, 2]}}',)]
+            assert refused
+
+# Check that the elements of a vector can be changed to a compatible type if
+# both types have the same fixed length, or both have a variable length.
+def test_alter_vector_allowed_type(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, a vector<bigint, 2>, b vector<ascii, 2>, c vector<varint, 2>') as table:
+        cql.execute(f"INSERT INTO {table} (p, a, b, c) VALUES (0, [1, 2], ['a', 'bc'], [1, 1000])")
+        cql.execute(f'ALTER TABLE {table} ALTER a TYPE vector<timestamp, 2>')
+        cql.execute(f'ALTER TABLE {table} ALTER b TYPE vector<text, 2>')
+        cql.execute(f'ALTER TABLE {table} ALTER c TYPE vector<blob, 2>')
+        assert list(cql.execute(f'SELECT b, c FROM {table}')) == [(['a', 'bc'], [b'\x01', b'\x03\xe8'])]
+        assert list(cql.execute(f'SELECT p FROM {table} WHERE a = [1, 2] ALLOW FILTERING')) == [(0,)]
