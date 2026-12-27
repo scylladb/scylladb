@@ -1539,6 +1539,17 @@ compaction::compaction_type_options::split tablet_storage_group_manager::split_c
 future<bool> tablet_storage_group_manager::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
     co_await utils::get_local_injector().inject("split_storage_groups_wait", utils::wait_for_message{std::chrono::minutes{5}}, false);
 
+    // In split mode, writes go only to the memtables of the split-ready groups. Tablets are split
+    // one at a time, which can take hours, so flush the memtables of all split-unready groups
+    // upfront. Otherwise they sit idle, wasting dirty memory and causing smaller flushes.
+    co_await for_each_storage_group_gently([] (storage_group& storage_group) -> future<> {
+        for (auto cg : storage_group.split_unready_groups()) {
+            if (auto holder = try_hold_gate(cg->async_gate())) {
+                co_await cg->flush_memtables();
+            }
+        }
+    });
+
     bool waits_for_streaming = false;
     co_await for_each_storage_group_gently([this, tablet_split_task_info, &waits_for_streaming] (storage_group& storage_group) {
         auto id = locator::tablet_id(storage_group.main_compaction_group()->group_id());
