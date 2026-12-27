@@ -84,6 +84,10 @@ class server : public peering_sharded_service<server> {
 
     ::shared_ptr<seastar::tls::server_credentials> _credentials;
 
+public:
+    /// Wait for every parse() future before calling stop(), and await stop()
+    /// before destruction. No parse() calls may begin after stop(). The worker
+    /// captures this object and must finish before its buffers are destroyed.
     class json_parser {
         static constexpr size_t yieldable_parsing_threshold = 16*KB;
         chunked_content _raw_document;
@@ -99,9 +103,11 @@ class server : public peering_sharded_service<server> {
         // Moving a chunked_content into parse() allows parse() to free each
         // chunk as soon as it is parsed, so when chunks are relatively small,
         // we don't need to store the sum of unparsed and parsed sizes.
-        future<rjson::value> parse(chunked_content&& content);
+        // The optional deadline bounds admission, not parsing already underway.
+        future<rjson::value> parse(chunked_content&& content, std::optional<db::timeout_clock::time_point> deadline = std::nullopt);
         future<> stop();
     };
+private:
     json_parser _json_parser;
 
     // The server maintains a list of ongoing requests, that are being handled

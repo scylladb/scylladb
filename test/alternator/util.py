@@ -16,6 +16,7 @@ import pytest
 from cassandra import InvalidRequest
 from contextlib import contextmanager
 from botocore import UNSIGNED
+from botocore.client import BaseClient
 from botocore.hooks import HierarchicalEmitter
 import boto3
 
@@ -236,6 +237,20 @@ def client_no_transform(client):
     finally:
         client.meta.events = old_events
 
+# Temporarily attach custom headers before each SDK call is signed.
+@contextmanager
+def request_custom_headers(client_or_resource, headers):
+    client = client_or_resource if isinstance(client_or_resource, BaseClient) else client_or_resource.meta.client
+    def add_headers(params, **kwargs):
+        params['headers'].update(headers)
+
+    event = f'before-call.{client.meta.service_model.service_id.hyphenize()}'
+    client.meta.events.register(event, add_headers)
+    try:
+        yield
+    finally:
+        client.meta.events.unregister(event, add_headers)
+
 def is_aws(dynamodb):
     try:
         # Let's try first if dynamodb represents a client object
@@ -264,17 +279,18 @@ def get_region(dynamodb):
 # and only in specific build modes (dev, debug, sanitize), so this function
 # will trigger a test to be skipped if it cannot be executed.
 @contextmanager
-def scylla_inject_error(rest_api, err, one_shot=False, parameters={}):
-    requests.post(f'{rest_api}/v2/error_injection/injection/{err}?one_shot={one_shot}', json=parameters)
-    response = requests.get(f'{rest_api}/v2/error_injection/injection')
-    print("Enabled error injections:", response.content.decode('utf-8'))
-    if response.content.decode('utf-8') == "[]":
-        skip_env("Error injection not enabled in Scylla - try compiling in dev/debug/sanitize mode")
+def scylla_inject_error(rest_api, err, one_shot=False, parameters={}, timeout=None):
     try:
+        # A failed enable response may still have enabled the injection.
+        requests.post(f'{rest_api}/v2/error_injection/injection/{err}?one_shot={one_shot}', json=parameters, timeout=timeout)
+        response = requests.get(f'{rest_api}/v2/error_injection/injection', timeout=timeout)
+        print("Enabled error injections:", response.content.decode('utf-8'))
+        if response.content.decode('utf-8') == "[]":
+            skip_env("Error injection not enabled in Scylla - try compiling in dev/debug/sanitize mode")
         yield
     finally:
         print("Disabling error injection", err)
-        requests.delete(f'{rest_api}/v2/error_injection/injection/{err}')
+        requests.delete(f'{rest_api}/v2/error_injection/injection/{err}', timeout=timeout)
 
 # Waits until the given error injection was entered `count` times. The enter
 # count is bumped before the injected code runs, so for a one-shot injection
@@ -291,6 +307,17 @@ def wait_for_injection_enter(rest_api, err, timeout=60, count=1):
 # Sends a message to a fiber paused on the given error injection, resuming it.
 def message_injection(rest_api, err):
     requests.post(f'{rest_api}/v2/error_injection/injection/{err}/message')
+# Returns how many times the named error injection was entered.
+def injection_enters(rest_api, name):
+    return requests.get(f'{rest_api}/v2/error_injection/injection/{name}/enters', timeout=5).json()
+
+# Holds every replica read of one table. Yields a function that counts the
+# held reads.
+@contextmanager
+def held_replica_reads(rest_api, table_name):
+    with (scylla_inject_error(rest_api, 'replica_query_wait_table_match', timeout=5),
+          scylla_inject_error(rest_api, 'replica_query_wait', parameters={'table': table_name}, timeout=5)):
+        yield lambda: injection_enters(rest_api, 'replica_query_wait_table_match')
 
 # Send a message to the Scylla log. E.g., we can write a message to the log
 # indicating that a test has started, which will make it easier to see which

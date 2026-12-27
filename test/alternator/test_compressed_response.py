@@ -22,7 +22,7 @@
 # Boto3 does not support automatic decompression of responses, so we implement
 # a context manager `client_response_decompression` that registers an event handler
 # to decompress responses before they are parsed by Boto3.
-# Another event handler (controlled by `request_custom_headers`) 
+# Another event handler (controlled by `request_custom_headers`)
 # is used to add the "Accept-Encoding" header to requests.
 
 import gzip
@@ -32,7 +32,7 @@ import string
 import pytest
 from contextlib import contextmanager
 
-from .util import random_string, is_aws
+from .util import request_custom_headers, random_string, is_aws
 from test.alternator.util import scylla_config_temporary
 import urllib3
 from botocore.exceptions import ClientError
@@ -48,14 +48,6 @@ def register_event_handler(dynamodb, event_name, handler):
         yield
     finally:
         dynamodb.meta.client.meta.events.unregister(event_name, handler)
-
-# Register the event handler to add custom headers before the request is signed
-@contextmanager
-def request_custom_headers(dynamodb, headers : dict[str, str]):
-    def add_request_custom_headers(params, **kwargs):
-        params['headers'].update(headers)
-    with register_event_handler(dynamodb, 'before-call', add_request_custom_headers):
-        yield
 
 # Enable decompressing responses before parsing
 # It also adds some info about compression to the response dict

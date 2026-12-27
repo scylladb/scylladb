@@ -16,6 +16,7 @@ from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
 
 from test.alternator.util import is_aws, scylla_config_temporary, unique_table_name, create_test_table, new_test_table, random_string, full_scan, freeze, get_table_arn, list_tables, get_region, manual_request
+from test.alternator.util import request_custom_headers, held_replica_reads
 from test.pylib.skip_types import skip_env
 
 TAGS = []
@@ -104,6 +105,81 @@ def create_stream_test_table(dynamodb, StreamViewType=None, Tags=None):
                     time.sleep(5)
                     continue;
                 raise
+
+# Both PutItem and BatchWriteItem must bound the CDC preimage read by the
+# request deadline. One image-stream table covers their shared preimage path.
+def test_stream_write_request_timeout(scylla_only, dynamodb, rest_api):
+    with create_stream_test_table(dynamodb, 'OLD_IMAGE') as table:
+        table.put_item(Item={'p': 'timeout', 'c': 'row', 'v': 'old'})
+        item = {'p': 'timeout', 'c': 'row', 'v': 'new'}
+        for batch in [False, True]:
+            if batch:
+                write = lambda: table.meta.client.batch_write_item(
+                    RequestItems={table.name: [{'PutRequest': {'Item': item}}]})
+            else:
+                write = lambda: table.put_item(Item=item)
+            with held_replica_reads(rest_api, table.name) as held_reads:
+                start = time.monotonic()
+                with request_custom_headers(table, {'X-Scylla-Timeout': '100ms'}):
+                    with pytest.raises(ClientError, match='InternalServerError.*([Tt]imeout|timed out)'):
+                        write()
+                assert time.monotonic() - start < 5
+                assert held_reads() > 0
+            assert table.get_item(Key={'p': 'timeout', 'c': 'row'}, ConsistentRead=True)['Item']['v'] == 'old'
+
+
+# ListStreams, DescribeStream and GetShardIterator validate X-Scylla-Timeout
+# but ignore valid values. GetRecords instead applies a valid zero deadline.
+def test_stream_control_request_timeout_scope(scylla_only, dynamodb, dynamodbstreams):
+    with create_stream_test_table(dynamodb, 'KEYS_ONLY') as table:
+        arn, _ = wait_for_active_stream(dynamodbstreams, table)
+        shard = dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']['Shards'][0]['ShardId']
+        operations = [
+            lambda: dynamodbstreams.list_streams(TableName=table.name),
+            lambda: dynamodbstreams.describe_stream(StreamArn=arn),
+            lambda: dynamodbstreams.get_shard_iterator(StreamArn=arn, ShardId=shard, ShardIteratorType='LATEST'),
+        ]
+        iterator = dynamodbstreams.get_shard_iterator(StreamArn=arn, ShardId=shard,
+            ShardIteratorType='LATEST')['ShardIterator']
+        for timeout in ['0ms', 'garbage']:
+            with request_custom_headers(dynamodbstreams, {'X-Scylla-Timeout': timeout}):
+                for operation in operations:
+                    if timeout == 'garbage':
+                        with pytest.raises(ClientError, match='ValidationException'):
+                            operation()
+                    else:
+                        operation()
+                error = 'ValidationException' if timeout == 'garbage' else 'InternalServerError.*timed out before execution'
+                with pytest.raises(ClientError, match=error):
+                    dynamodbstreams.get_records(ShardIterator=iterator)
+
+
+@pytest.mark.parametrize('held', ['metadata', 'log'])
+def test_get_records_request_timeout(scylla_only, dynamodb, dynamodbstreams, rest_api, held):
+    # GetRecords bounds both the log read and, after an empty log read, the
+    # read of the current CDC generation by the request deadline (#31652).
+    with create_stream_test_table(dynamodb, 'KEYS_ONLY') as table:
+        arn, _ = wait_for_active_stream(dynamodbstreams, table)
+        shard = dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']['Shards'][0]['ShardId']
+        iterator = dynamodbstreams.get_shard_iterator(StreamArn=arn, ShardId=shard,
+            ShardIteratorType='LATEST')['ShardIterator']
+        if held == 'log':
+            held_table = table.name + '_scylla_cdc_log'
+        else:
+            held_table = 'cdc_generation_timestamps' if running_using_vnodes() else 'cdc_timestamps'
+        with held_replica_reads(rest_api, held_table) as held_reads:
+            start = time.monotonic()
+            with request_custom_headers(dynamodbstreams, {'X-Scylla-Timeout': '1s'}):
+                with pytest.raises(ClientError, match='InternalServerError.*([Tt]imeout|timed out)'):
+                    dynamodbstreams.get_records(ShardIterator=iterator)
+            assert time.monotonic() - start < 5
+            assert held_reads() > 0
+        # GetRecords still works after the held read, without a header and
+        # with the largest header.
+        assert dynamodbstreams.get_records(ShardIterator=iterator)['Records'] == []
+        with request_custom_headers(dynamodbstreams, {'X-Scylla-Timeout': '4294967295ms'}):
+            assert dynamodbstreams.get_records(ShardIterator=iterator)['Records'] == []
+
 
 def wait_for_active_stream(dynamodbstreams, table, timeout=60):
     exp = time.time() + timeout

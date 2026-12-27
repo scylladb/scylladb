@@ -1080,7 +1080,7 @@ future<> query_processor::for_each_cql_result(
         if (state.deadline != db::no_timeout) {
             set_deadline_query_state(state);
         }
-        auto msg = co_await execute_paged_internal(state);
+        auto msg = co_await coroutine::try_future(execute_paged_internal(state));
         for (auto& row : *msg) {
             if ((co_await f(row)) == stop_iteration::yes) {
                 co_return;
@@ -1093,7 +1093,7 @@ future<::shared_ptr<untyped_result_set>>
 query_processor::execute_paged_internal(internal_query_state& state) {
     state.p->statement->validate(*this, service::client_state::for_internal_calls());
     ::shared_ptr<cql_transport::messages::result_message> msg =
-      co_await state.p->statement->execute(*this, *state.qs, *state.opts, std::nullopt);
+      co_await coroutine::try_future(state.p->statement->execute(*this, *state.qs, *state.opts, std::nullopt));
 
     class visitor : public result_message::visitor_base {
         internal_query_state& _state;
@@ -1439,7 +1439,7 @@ future<> query_processor::query_internal(
         db::timeout_clock::time_point deadline,
         noncopyable_function<future<stop_iteration>(const cql3::untyped_result_set_row&)> f) {
     auto query_state = create_paged_state(query_string, cl, values, page_size, std::nullopt, deadline);
-    co_return co_await for_each_cql_result(query_state, std::move(f));
+    co_return co_await coroutine::try_future(for_each_cql_result(query_state, std::move(f)));
 }
 
 future<> query_processor::query_internal(

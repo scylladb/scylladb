@@ -19,19 +19,42 @@
 #include "cdc/generation.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
+#include "alternator/server.hh"
 #include "dht/token-sharding.hh"
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
 #include "schema/schema_builder.hh"
 #include "types/types.hh"
+#include <array>
+#include <cstdio>
+#include <cstdlib>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/timer.hh>
 
 namespace alternator {
     const cdc::stream_id& find_parent_shard_in_previous_generation(db_clock::time_point prev_timestamp, const utils::chunked_vector<cdc::stream_id>& prev_streams, const cdc::stream_id& child);
     extern const sstring SPURIOUS_RANGE_KEY_ADDED_TO_GSI_AND_USER_DIDNT_SPECIFY_RANGE_KEY_TAG_KEY;
     extern const sstring NUMBER_OF_USER_SPECIFIED_GSI_RANGE_KEYS_TAG_KEY;
+}
+
+// A shard hop must carry the HTTP deadline rather than restarting the timeout
+// or slicing it away when the base service::client_state is reconstructed.
+BOOST_AUTO_TEST_CASE(test_request_deadline_survives_shard_snapshot) {
+    alternator::client_state state(service::client_state::internal_tag{});
+    BOOST_REQUIRE(!state.request_deadline());
+    BOOST_CHECK(!state.request_deadline_passed());
+    auto deadline = db::timeout_clock::now() + std::chrono::seconds(5);
+    state.set_request_deadline(deadline);
+    BOOST_CHECK(state.move_to_other_shard().get().request_deadline() == deadline);
+    BOOST_CHECK(state.mark_request_timeout_reported());
+    BOOST_CHECK(!state.mark_request_timeout_reported());
+    BOOST_CHECK(!state.move_to_other_shard().get().mark_request_timeout_reported());
+    alternator::client_state zero(service::client_state::internal_tag{});
+    zero.set_request_deadline(db::timeout_clock::now());
+    BOOST_CHECK(zero.request_deadline_passed());
 }
 
 // Builds a schema_ptr simulating a GSI with an irrelevant to the user
@@ -279,6 +302,176 @@ static Chunks split_into_one_byte_buffers(std::string_view s) {
         chunks.emplace_back(&c, 1);
     }
     return chunks;
+}
+
+// Force the worker path with many buffers, not merely a large byte count.
+static rjson::chunked_content parser_worker_document(std::string_view suffix = "{}") {
+    return split_into_one_byte_buffers<rjson::chunked_content>(std::string(16 * 1024, ' ') + std::string(suffix));
+}
+
+// All owned parses must settle before stop and destruction, even if test setup
+// throws. The watchdog is a test-process failure bound, not cancellation: an
+// untimed admission regression cannot safely return with a live parse detached.
+class parser_test_fixture {
+    promise<> _entered;
+    promise<> _release;
+    future<> _released = _release.get_future();
+    thread_context* _caller = thread_impl::get();
+    char _space = ' ';
+    bool _released_worker = false;
+    bool _finished = false;
+    std::array<std::optional<future<rjson::value>>, 4> _parses;
+    size_t _next = 0;
+    timer<> _watchdog{[] {
+        std::fputs("JSON parser fixture did not finish within 30 seconds\n", stderr);
+        std::abort();
+    }};
+    // Construct last and destroy first: the worker may reference fixture state.
+    alternator::server::json_parser _parser;
+public:
+    parser_test_fixture() {
+        _watchdog.arm(std::chrono::steady_clock::now() + std::chrono::seconds(30));
+    }
+
+    ~parser_test_fixture() {
+        finish();
+        for (auto& parse : _parses) {
+            if (parse && parse->available()) {
+                parse->ignore_ready_future();
+            }
+        }
+    }
+
+    void hold_worker(rjson::chunked_content& document) {
+        document.front() = temporary_buffer<char>(&_space, 1, make_deleter([this] {
+            _entered.set_value();
+            // Setup failure may destroy the document on the caller or reactor.
+            // Only the parser's separate Seastar thread may block here.
+            if (auto* current = thread_impl::get(); current && current != _caller) {
+                _released.get();
+            }
+        }));
+    }
+
+    future<rjson::value>& parse(rjson::chunked_content document,
+            std::optional<db::timeout_clock::time_point> deadline = {}) {
+        auto& result = _parses.at(_next++);
+        result.emplace(futurize_invoke([&] {
+            return _parser.parse(std::move(document), deadline);
+        }));
+        return *result;
+    }
+
+    void wait_for_worker() {
+        _entered.get_future().get();
+    }
+
+    void finish() {
+        if (_finished) {
+            return;
+        }
+        if (!_released_worker) {
+            _release.set_value();
+            _released_worker = true;
+        }
+        for (auto& parse : _parses) {
+            if (parse) {
+                parse->wait();
+            }
+        }
+        _parser.stop().get();
+        _finished = true;
+        _watchdog.cancel();
+    }
+};
+
+// Regresses the parser-admission deadline gap in #31652.
+// An expired queued document must finish before the active parse is released,
+// without being parsed. A malformed document distinguishes timeout from parsing.
+SEASTAR_THREAD_TEST_CASE(test_json_parser_admission_deadline) {
+    auto document = parser_worker_document();
+    auto expired_document = parser_worker_document("not JSON");
+    auto queued_document = parser_worker_document();
+    parser_test_fixture fixture;
+    fixture.hold_worker(document);
+    // The held active request is untimed, so a slow Debug build cannot expire
+    // it before the worker takes ownership of the blocking buffer.
+    auto& active = fixture.parse(std::move(document));
+    fixture.wait_for_worker();
+
+    auto deadline = db::timeout_clock::now() + std::chrono::milliseconds(20);
+    auto& expired = fixture.parse(std::move(expired_document), deadline);
+    auto& queued = fixture.parse(std::move(queued_document), db::timeout_clock::now() + std::chrono::seconds(5));
+    promise<> elapsed;
+    timer<db::timeout_clock> after_deadline([&] { elapsed.set_value(); });
+    after_deadline.arm(deadline + std::chrono::milliseconds(1));
+    elapsed.get_future().get();
+    const bool expired_while_held = expired.available();
+    const bool active_still_held = !active.available();
+    const bool queued_still_held = !queued.available();
+
+    fixture.finish();
+    BOOST_CHECK(expired_while_held);
+    BOOST_CHECK(active_still_held);
+    BOOST_CHECK(queued_still_held);
+    BOOST_CHECK_THROW(expired.get(), semaphore_timed_out);
+    BOOST_CHECK(active.get().IsObject());
+    BOOST_CHECK(queued.get().IsObject());
+}
+
+// Preserve genuinely contended untimed admission. A failure to return its
+// permit is bounded by the fixture watchdog without detaching the parse.
+SEASTAR_THREAD_TEST_CASE(test_json_parser_untimed_queued_admission) {
+    auto document = parser_worker_document();
+    auto queued_document = parser_worker_document();
+    parser_test_fixture fixture;
+    fixture.hold_worker(document);
+    auto& active = fixture.parse(std::move(document));
+    fixture.wait_for_worker();
+    auto& queued = fixture.parse(std::move(queued_document));
+    const bool queued_while_held = !queued.available();
+    fixture.finish();
+    BOOST_CHECK(queued_while_held);
+    BOOST_CHECK(active.get().IsObject());
+    BOOST_CHECK(queued.get().IsObject());
+}
+
+// Exceptional setup must release the held worker, settle both owned parses,
+// and await stop before the original exception reaches the caller.
+SEASTAR_THREAD_TEST_CASE(test_json_parser_setup_failure_cleanup) {
+    BOOST_CHECK_THROW([] {
+        auto document = parser_worker_document();
+        auto queued_document = parser_worker_document();
+        parser_test_fixture fixture;
+        fixture.hold_worker(document);
+        fixture.parse(std::move(document));
+        fixture.wait_for_worker();
+        fixture.parse(std::move(queued_document));
+        throw std::bad_alloc();
+    }(), std::bad_alloc);
+}
+
+// An immediately available permit must not admit an already expired document.
+// Both timeout and parse failure must release it for the next document.
+SEASTAR_THREAD_TEST_CASE(test_json_parser_expiry_and_error_release) {
+    auto untimed_document = parser_worker_document();
+    auto expired_document = parser_worker_document("not JSON");
+    auto malformed_document = parser_worker_document("not JSON");
+    auto valid_document = parser_worker_document();
+    parser_test_fixture fixture;
+    auto& untimed = fixture.parse(std::move(untimed_document));
+    untimed.wait();
+    auto& expired = fixture.parse(std::move(expired_document), db::timeout_clock::now());
+    expired.wait();
+    auto& malformed = fixture.parse(std::move(malformed_document), db::timeout_clock::now() + std::chrono::seconds(5));
+    malformed.wait();
+    auto& valid = fixture.parse(std::move(valid_document), db::timeout_clock::now() + std::chrono::seconds(5));
+    valid.wait();
+    fixture.finish();
+    BOOST_CHECK(untimed.get().IsObject());
+    BOOST_CHECK_THROW(expired.get(), semaphore_timed_out);
+    BOOST_CHECK_THROW(malformed.get(), rjson::error);
+    BOOST_CHECK(valid.get().IsObject());
 }
 
 // Test that rjson::parse() and rjson::parse_yieldable() of the content split
