@@ -2498,8 +2498,7 @@ auto fmt::formatter<locator::tablet_map>::format(const locator::tablet_map& r, f
     }
     out = fmt::format_to(out, "{{");
     bool first = true;
-    locator::tablet_id tid = r.first_tablet();
-    for (auto&& tablet : r._tablets) {
+    for (auto&& [tid, tablet] : std::views::zip(r.tablet_ids(), r._tablets)) {
         if (!first) {
             out = fmt::format_to(out, ",");
         }
@@ -2525,7 +2524,6 @@ auto fmt::formatter<locator::tablet_map>::format(const locator::tablet_map& r, f
                     r.resize_decision().type_name(), raft_resize.new_gids);
         }
         first = false;
-        tid = *r.next_tablet(tid);
     }
     return fmt::format_to(out, "}}");
 }
