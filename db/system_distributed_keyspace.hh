@@ -23,6 +23,12 @@
 
 #include <optional>
 #include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace seastar {
+class abort_source;
+}
 
 namespace cql3 {
 class query_processor;
@@ -44,6 +50,10 @@ struct storage_options;
 
 namespace replica {
     class table;
+}
+
+namespace locator {
+    class topology;
 }
 
 namespace db {
@@ -244,6 +254,18 @@ public:
                                             sstables::sstable_id sstable_id,
                                             dht::token start_token,
                                             is_downloaded downloaded) const;
+
+    /* Clears the download status of every snapshot sstable of the given tables of ks, in every
+     * snapshot which has a snapshot_tables row for the table, so the next restore downloads them
+     * again. Must be called when the data of the tables goes away (truncate, drop): a restore skips
+     * the sstables marked as downloaded. snapshot_tables is scanned once, whatever the number of
+     * tables. Uses QUORUM, or ONE in a single-node cluster, where QUORUM of system_distributed is
+     * never reachable. Returns the number of cleared rows. Checks as, if given, before each
+     * snapshot_sstables partition it reads. */
+    future<size_t> reset_restore_progress(sstring ks, std::vector<sstring> tables, std::vector<std::pair<sstring, sstring>> dc_racks,
+                                          size_t num_token_owners, seastar::abort_source* as) const;
+
+    static std::vector<std::pair<sstring, sstring>> datacenter_racks(const locator::topology&);
 
     future<snapshot_remote_location_entry> get_snapshot_remote_location(sstring snapshot_name, sstring datacenter, db::consistency_level cl = db::consistency_level::QUORUM) const;
 

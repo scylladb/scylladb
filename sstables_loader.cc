@@ -1347,12 +1347,7 @@ class tablet_restore_progress {
         // older versions of the token metadata, so holding one during a slow read
         // would block the topology coordinator - which also has to finish the
         // restore that we are tracking.
-        std::vector<std::pair<sstring, sstring>> dc_racks;
-        for (const auto& [dc, racks] : _db.get_token_metadata().get_topology().get_datacenter_racks()) {
-            for (const auto& rack : racks | std::views::keys) {
-                dc_racks.emplace_back(dc, rack);
-            }
-        }
+        auto dc_racks = db::snapshot_table_helper::datacenter_racks(_db.get_token_metadata().get_topology());
 
         db::snapshot_table_helper sth(_sys_dist_ks.qp());
         tasks::task_manager::task::progress progress = {};
