@@ -77,6 +77,28 @@ We recommend upgrading the Monitoring Stack to the latest version.
   OAuth token server (the ``token_uri`` in the service-account credentials) must
   support TLS 1.3. Their TLS settings cannot be overridden.
 
+**Check the Names Your Applications Create**
+
+|NEW_VERSION| limits the names of new service levels, roles, users, user-defined
+types and their fields, functions, aggregates and columns. Statements which add other
+names, including ``ALTER TABLE`` and ``ALTER TYPE`` with ``ADD`` or ``RENAME``, fail with
+an ``InvalidRequest`` error, and the limits can't be turned off.
+Existing objects with other names aren't checked and stay usable.
+
+* All these names can be up to 192 bytes long.
+* A service level name can have only ASCII letters, digits, and underscores, and
+  can't end with an underscore.
+* The other names can't have ASCII control characters, and the names of roles, users,
+  functions and aggregates can't have a ``/`` either.
+
+Before upgrading, change applications and scripts which create other names.
+
+A schema backup which has such names can't be restored as is, even if you take it after
+the upgrade. See :doc:`DESCRIBE SCHEMA </cql/describe-schema>` before you take a backup:
+for some columns, the data must be copied to a new table first. Replace roles which have
+a ``/`` in their name: while permissions are granted on such a role, the schema can't be
+backed up with ``DESC SCHEMA WITH INTERNALS``.
+
 **Check Feature Updates**
 
 See the ScyllaDB Release Notes for the latest updates. The Release Notes are published 
