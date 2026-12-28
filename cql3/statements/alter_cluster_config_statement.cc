@@ -18,6 +18,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
@@ -89,6 +90,17 @@ void validate_object_storage_endpoints_in_use(query_processor& qp, const std::op
                     "Keyspace '{}' uses the object storage endpoint '{}' of type '{}', which is not in the new list",
                     metadata->name(), storage->endpoint, storage->type));
         }
+    }
+}
+
+// The coordinator checks against its own list, which before the first override is its scylla.yaml
+// list.
+void validate_object_storage_endpoints_update(query_processor& qp, const sstring& value) {
+    try {
+        db::object_storage_endpoint_param::check_update(qp.db().get_config().object_storage_endpoints(),
+                db::object_storage_endpoint_param::parse_list(value));
+    } catch (const std::invalid_argument& e) {
+        throw exceptions::invalid_request_exception(fmt::format("Invalid value for cluster config 'object_storage_endpoints': {}", e.what()));
     }
 }
 
@@ -183,6 +195,12 @@ future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_wa
 alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, service::query_state& state, const query_options&, service::group0_batch& mc) const {
     validate_cluster_option(qp, _scope, _config_name, _value);
     validate_scope_target_exists(qp, _scope, _dc_name, _rack_name, _node_uuid);
+    if (_config_name == "object_storage_endpoints" && _value) {
+        // A committed change reaches db::config in a refresh pass that runs after the group0
+        // apply, so neither validate() nor the read barrier alone sees the last committed list.
+        co_await qp.refresh_cluster_config();
+        validate_object_storage_endpoints_update(qp, *_value);
+    }
 
     mc.add_mutations(co_await make_mutations(qp, state, mc.write_timestamp()));
 

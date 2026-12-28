@@ -29,7 +29,6 @@ public:
      * The core of the credential provider interface. Override this method to control how credentials are retrieved.
      */
     [[nodiscard]] seastar::future<s3::aws_credentials> get_aws_credentials();
-    void invalidate_credentials();
     [[nodiscard]] virtual const char* get_name() const = 0;
 
 protected:

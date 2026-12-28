@@ -336,7 +336,9 @@ using namespace rest;
 
 class utils::gcp::storage::client::impl {
     std::string _endpoint;
-    std::optional<google_credentials> _credentials;
+    // Shared so that a refresh suspended in authorize() keeps the credentials it started with
+    // when update_credentials() replaces them.
+    lw_shared_ptr<google_credentials> _credentials;
     seastar::semaphore _unlimited;
     seastar::semaphore& _limits;
     seastar::http::client _client;
@@ -378,7 +380,7 @@ public:
         return {.read = _read_bytes, .written = _write_bytes};
     }
     void register_metrics(utils::object_storage_metrics_labels);
-    void unregister_metrics();
+    void update_credentials(std::optional<google_credentials>);
     future<> close();
 };
 
@@ -563,15 +565,15 @@ public:
 };
 
 future<> storage::client::impl::authorize(request_wrapper& req, const std::string& scope) {
-    if (_credentials) {
-        co_await _credentials->refresh(scope, &storage_scope_implies, _certs);
-        req.add_header(utils::gcp::AUTHORIZATION, format_bearer(_credentials->token));
+    if (auto credentials = _credentials) {
+        co_await credentials->refresh(scope, &storage_scope_implies, _certs);
+        req.add_header(utils::gcp::AUTHORIZATION, format_bearer(credentials->token));
     }
 }
 
 utils::gcp::storage::client::impl::impl(const utils::http::url_info& url, std::optional<google_credentials> c, seastar::semaphore* memory, shared_ptr<seastar::tls::certificate_credentials> certs)
     : _endpoint(url.host)
-    , _credentials(std::move(c))
+    , _credentials(c ? make_lw_shared<google_credentials>(std::move(*c)) : nullptr)
     , _unlimited(std::numeric_limits<ssize_t>::max())
     , _limits(memory ? *memory : _unlimited)
     , _client(std::make_unique<utils::http::dns_connection_factory>(url.host, url.port, url.is_https(), gcp_storage, certs), 100, seastar::http::client::retry_requests::yes)
@@ -761,8 +763,8 @@ void utils::gcp::storage::client::impl::register_metrics(utils::object_storage_m
     _metrics.emplace(_client, std::move(labels));
 }
 
-void utils::gcp::storage::client::impl::unregister_metrics() {
-    _metrics.reset();
+void utils::gcp::storage::client::impl::update_credentials(std::optional<google_credentials> c) {
+    _credentials = c ? make_lw_shared<google_credentials>(std::move(*c)) : nullptr;
 }
 
 future<> utils::gcp::storage::client::impl::close() {
@@ -1924,8 +1926,8 @@ void utils::gcp::storage::client::register_metrics(utils::object_storage_metrics
     _impl->register_metrics(std::move(labels));
 }
 
-void utils::gcp::storage::client::unregister_metrics() {
-    _impl->unregister_metrics();
+void utils::gcp::storage::client::update_credentials(std::optional<google_credentials> c) {
+    _impl->update_credentials(std::move(c));
 }
 
 future<> utils::gcp::storage::client::close() {

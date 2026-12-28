@@ -26,6 +26,7 @@
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
+#include "utils/error_injection.hh"
 #include "utils/on_internal_error.hh"
 
 namespace db {
@@ -88,6 +89,10 @@ cluster_config_manager::config_change_listener::config_change_listener(cluster_c
 }
 
 void cluster_config_manager::config_change_listener::on_cluster_config_change() {
+    // Lets a test hold a node's config behind the committed one.
+    if (utils::get_local_injector().is_enabled("cluster_config_skip_change_refresh")) {
+        return;
+    }
     // Purely synchronous: record the request and wake the refresh fiber. No future is
     // created here, so there is no detached continuation that could outlive the manager -
     // the fiber that does the actual work is joined by stop().

@@ -85,6 +85,11 @@ future<bool> query_processor::ongoing_rf_change(const service::group0_guard& gua
     return remote().first.get().ss.ongoing_rf_change(guard, std::move(ks));
 }
 
+future<> query_processor::refresh_cluster_config() {
+    auto [remote_, holder] = remote();
+    co_await remote_.get().ss.refresh_cluster_config();
+}
+
 static service::query_state query_state_for_internal_call() {
     return {service::client_state::for_internal_calls(), empty_service_permit()};
 }
