@@ -24,6 +24,7 @@
 #include "utils/to_string.hh"
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"
+#include "utils/error_injection.hh"
 
 static logger gcp_cred_log("gcp_credentials");
 
@@ -321,10 +322,13 @@ static future<utils::gcp::access_token>
 get_access_token(google_credentials& creds, const scopes_type& scope, shared_ptr<tls::certificate_credentials> certs) {
     co_return co_await std::visit(overloaded_functor {
         [&](const unresolved_credentials& c) -> future<access_token> {
-            if (std::holds_alternative<std::string>(c.src)) {
-                creds = co_await google_credentials::from_file(std::get<std::string>(c.src));
-            } else {
-                creds = co_await google_credentials::get_default_credentials();
+            auto resolved = co_await (std::holds_alternative<std::string>(c.src)
+                ? google_credentials::from_file(std::get<std::string>(c.src))
+                : google_credentials::get_default_credentials());
+            // A concurrent refresh may have resolved them already and be suspended
+            // inside them; replacing them would free what it still uses.
+            if (std::holds_alternative<unresolved_credentials>(creds.credentials)) {
+                creds = std::move(resolved);
             }
             co_return co_await get_access_token(creds, scope, certs);
         },
@@ -379,6 +383,10 @@ get_access_token(google_credentials& creds, const scopes_type& scope, shared_ptr
             rjson::add(json_body, "lifetime", "3600s");
 
             co_await c.source_credentials->refresh(CLOUD_PLATFORM_SCOPE, certs);
+
+            utils::get_local_injector().inject("gcp_impersonation_fail_iam_request", [] {
+                throw std::runtime_error("injected IAM request failure");
+            });
 
             auto endpoint = c.iam_endpoint_override.empty()
                 ? fmt::format("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{}:generateAccessToken", c.target_principal)
