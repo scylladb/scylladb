@@ -969,7 +969,7 @@ public:
         : _t(t)
         , _my_host_id(erm.get_token_metadata().get_my_id())
         , _tablet_map(&erm.get_token_metadata().tablets().get_tablet_map(schema()->id()))
-        , _merge_completion_fiber(merge_completion_fiber())
+        , _merge_completion_fiber(make_ready_future<>())
         , _merge_fiber_barrier(format("[table {}.{}] merge_fiber_barrier", _t.schema()->ks_name(), _t.schema()->cf_name()))
     {
         storage_group_map ret;
@@ -988,6 +988,10 @@ public:
             ret[tid.value()] = allocate_storage_group(tmap, tid, std::move(range));
         }
         _storage_groups = std::move(ret);
+    }
+
+    void start() override {
+        _merge_completion_fiber = merge_completion_fiber();
     }
 
     future<> stop() override {
@@ -2374,6 +2378,7 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
 
 void
 table::start() {
+    _sg_manager->start();
     start_compaction();
     if (_schema->memtable_flush_period() > 0) {
         _flush_timer.arm(std::chrono::milliseconds(_schema->memtable_flush_period()));
