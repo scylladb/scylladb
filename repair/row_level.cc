@@ -198,6 +198,9 @@ public:
 using sink_source_for_get_full_row_hashes = sink_source_for_repair<repair_stream_cmd, repair_hash_with_cmd>;
 using sink_source_for_get_row_diff = sink_source_for_repair<repair_hash_with_cmd, repair_row_on_wire_with_cmd>;
 using sink_source_for_put_row_diff = sink_source_for_repair<repair_row_on_wire_with_cmd, repair_stream_cmd>;
+using sink_source_for_get_full_row_hashes_batched = sink_source_for_repair<repair_stream_cmd, repair_hash_with_cmd_batch>;
+using sink_source_for_get_row_diff_batched = sink_source_for_repair<repair_hash_with_cmd_batch, repair_row_on_wire_with_cmd_batch>;
+using sink_source_for_put_row_diff_batched = sink_source_for_repair<repair_row_on_wire_with_cmd_batch, repair_stream_cmd>;
 
 struct row_level_repair_metrics {
     seastar::metrics::metric_groups _metrics;
@@ -278,25 +281,144 @@ static future<> send_rows(rpc::sink<repair_row_on_wire_with_cmd>& sink, repair_r
     }
 }
 
+// Takes up to hash_batch_max_count hashes from [it, end), advancing it.
+static std::vector<uint64_t> take_hash_batch(repair_hash_set::const_iterator& it, repair_hash_set::const_iterator end, size_t remaining) {
+    std::vector<uint64_t> batch;
+    batch.reserve(std::min(remaining, hash_batch_max_count));
+    while (it != end && batch.size() < hash_batch_max_count) {
+        batch.push_back(it->hash);
+        ++it;
+    }
+    return batch;
+}
+
+// Groups hashes via take_hash_batch, the same helper send_hashes uses, so the tests
+// cover the wire path's grouping without an rpc::sink.
+future<std::vector<std::vector<uint64_t>>> batch_hashes_for_wire(const repair_hash_set& hashes) {
+    std::vector<std::vector<uint64_t>> batches;
+    size_t remaining = hashes.size();
+    for (auto it = hashes.begin(); it != hashes.end();) {
+        batches.push_back(take_hash_batch(it, hashes.end(), remaining));
+        remaining -= batches.back().size();
+        co_await coroutine::maybe_yield();
+    }
+    co_return batches;
+}
+
+static bool take_hashes(repair_hash_with_cmd_batch& frame, repair_hash_set& hashes) {
+    if (frame.cmd != repair_stream_cmd::hash_data_batch) {
+        return false;
+    }
+    rlogger.trace("take_hashes: batch of {} hashes", frame.hashes.size());
+    for (uint64_t h : frame.hashes) {
+        hashes.insert(repair_hash(h));
+    }
+    return true;
+}
+
+static bool take_rows(repair_row_on_wire_with_cmd_batch& frame, repair_rows_on_wire& rows) {
+    if (frame.cmd != repair_stream_cmd::row_data_batch) {
+        return false;
+    }
+    rows.splice(rows.end(), frame.rows);
+    return true;
+}
+
+// Sends hashes to sink grouped into hash_batch_max_count-sized repair_stream_cmd::hash_data_batch
+// frames, building one batch at a time. Caller still sends its own end_of_current_hash_set sentinel.
+static future<> send_hashes(rpc::sink<repair_hash_with_cmd_batch>& sink, const repair_hash_set& hashes) {
+    size_t remaining = hashes.size();
+    for (auto it = hashes.begin(); it != hashes.end();) {
+        auto batch = take_hash_batch(it, hashes.end(), remaining);
+        remaining -= batch.size();
+        rlogger.trace("send_hashes: batch of {} hashes", batch.size());
+        co_await sink(repair_hash_with_cmd_batch{repair_stream_cmd::hash_data_batch, std::move(batch)});
+    }
+}
+
+static size_t estimated_wire_size(const repair_row_on_wire& row) {
+    size_t size = row.get_key().representation().size();
+    for (const frozen_mutation_fragment& mf : row.get_mutation_fragments()) {
+        size += mf.representation().size();
+    }
+    return size;
+}
+
+// Pops one count/bytes-capped group off the front of `rows`; shared by
+// batch_rows_for_wire (tests) and send_rows.
+static future<std::list<repair_row_on_wire>> next_row_batch(repair_rows_on_wire& rows) {
+    std::list<repair_row_on_wire> batch;
+    size_t batch_bytes = 0;
+    while (!rows.empty()) {
+        size_t row_bytes = estimated_wire_size(rows.front());
+        // Stop before adding, not after, so a batch never grows past the caps - except a
+        // single row already over row_batch_max_bytes on its own, which still gets sent.
+        if (!batch.empty() && (batch.size() >= row_batch_max_count || batch_bytes + row_bytes > row_batch_max_bytes)) {
+            break;
+        }
+        batch_bytes += row_bytes;
+        // splice: transfers the list node, no allocation and no moved-from husk left in rows.
+        batch.splice(batch.end(), rows, rows.begin());
+        co_await coroutine::maybe_yield();
+    }
+    co_return batch;
+}
+
+// Splits rows into batches via next_row_batch, preserving iteration order and consuming
+// `rows` — kept separate from send_rows so the grouping math is unit-testable
+// without an rpc::sink.
+future<std::vector<std::list<repair_row_on_wire>>> batch_rows_for_wire(repair_rows_on_wire& rows) {
+    std::vector<std::list<repair_row_on_wire>> batches;
+    while (!rows.empty()) {
+        batches.push_back(co_await next_row_batch(rows));
+    }
+    co_return batches;
+}
+
+// Sends rows as row_data_batch frames, one batch at a time. sink() doesn't consume `cmd`,
+// so it is cleared gently to avoid a synchronous free.
+static future<> send_rows(rpc::sink<repair_row_on_wire_with_cmd_batch>& sink, repair_rows_on_wire& rows) {
+    while (!rows.empty()) {
+        auto batch = co_await next_row_batch(rows);
+        rlogger.trace("send_rows: batch of {} rows", batch.size());
+        auto cmd = repair_row_on_wire_with_cmd_batch{repair_stream_cmd::row_data_batch, std::move(batch)};
+        std::exception_ptr ep;
+        try {
+            co_await sink(cmd);
+        } catch (...) {
+            ep = std::current_exception();
+        }
+        co_await utils::clear_gently(cmd.rows);
+        if (ep) {
+            // clear the not-yet-batched remainder gently, not synchronously on unwind
+            co_await utils::clear_gently(rows);
+            std::rethrow_exception(ep);
+        }
+    }
+}
+
 static const std::vector<row_level_diff_detect_algorithm>& suportted_diff_detect_algorithms() {
     static std::vector<row_level_diff_detect_algorithm> _algorithms = {
         row_level_diff_detect_algorithm::send_full_set,
         row_level_diff_detect_algorithm::send_full_set_rpc_stream,
+        row_level_diff_detect_algorithm::send_full_set_rpc_stream_batched,
     };
     return _algorithms;
 };
 
-static row_level_diff_detect_algorithm get_common_diff_detect_algorithm(netw::messaging_service& ms, const host_id_vector_replica_set& nodes) {
-    std::vector<std::vector<row_level_diff_detect_algorithm>> nodes_algorithms(nodes.size());
-    parallel_for_each(std::views::iota(size_t(0), nodes.size()), coroutine::lambda([&] (size_t idx) -> future<> {
-        std::vector<row_level_diff_detect_algorithm> algorithms = co_await ser::repair_rpc_verbs::send_repair_get_diff_algorithms(&ms, nodes[idx]);
-        std::sort(algorithms.begin(), algorithms.end());
-        nodes_algorithms[idx] = std::move(algorithms);
-        rlogger.trace("Got node_algorithms={}, from node={}", nodes_algorithms[idx], nodes[idx]);
-    })).get();
+// select_diff_detect_algorithm() picks the last common algorithm, sorted by enum value.
+static_assert(row_level_diff_detect_algorithm::send_full_set < row_level_diff_detect_algorithm::send_full_set_rpc_stream
+        && row_level_diff_detect_algorithm::send_full_set_rpc_stream < row_level_diff_detect_algorithm::send_full_set_rpc_stream_batched,
+        "row_level_diff_detect_algorithm must be declared in increasing priority");
 
+// Pure selection logic behind get_common_diff_detect_algorithm: picks the best common
+// algorithm given each peer's advertised list and whether batching is allowed. Exposed
+// for unit testing the vnode/tablet gating (allow_batched).
+row_level_diff_detect_algorithm select_diff_detect_algorithm(
+        std::vector<std::vector<row_level_diff_detect_algorithm>> nodes_algorithms, bool allow_batched) {
     auto common_algorithms = suportted_diff_detect_algorithms();
     for (auto& algorithms : nodes_algorithms) {
+        std::sort(algorithms.begin(), algorithms.end());
         std::sort(common_algorithms.begin(), common_algorithms.end());
         std::vector<row_level_diff_detect_algorithm> results;
         std::set_intersection(algorithms.begin(), algorithms.end(),
@@ -304,12 +426,29 @@ static row_level_diff_detect_algorithm get_common_diff_detect_algorithm(netw::me
                 std::back_inserter(results));
         common_algorithms = std::move(results);
     }
+    if (!allow_batched) {
+        common_algorithms.erase(std::remove(common_algorithms.begin(), common_algorithms.end(),
+                row_level_diff_detect_algorithm::send_full_set_rpc_stream_batched), common_algorithms.end());
+    }
+    // Logged unconditionally, before the throw below, so a negotiation failure still
+    // reports what each peer advertised.
     rlogger.trace("peer_algorithms={}, local_algorithms={}, common_diff_detect_algorithms={}",
             nodes_algorithms, suportted_diff_detect_algorithms(), common_algorithms);
     if (common_algorithms.empty()) {
         throw std::runtime_error("Can not find row level repair diff detect algorithm");
     }
     return common_algorithms.back();
+}
+
+// allow_batched gates send_full_set_rpc_stream_batched on the local table
+// being a tablet table (uses_tablets()) — vnode repair must never select it.
+static row_level_diff_detect_algorithm get_common_diff_detect_algorithm(netw::messaging_service& ms, const host_id_vector_replica_set& nodes, bool allow_batched) {
+    std::vector<std::vector<row_level_diff_detect_algorithm>> nodes_algorithms(nodes.size());
+    parallel_for_each(std::views::iota(size_t(0), nodes.size()), coroutine::lambda([&] (size_t idx) -> future<> {
+        nodes_algorithms[idx] = co_await ser::repair_rpc_verbs::send_repair_get_diff_algorithms(&ms, nodes[idx]);
+        rlogger.trace("Got node_algorithms={}, from node={}", nodes_algorithms[idx], nodes[idx]);
+    })).get();
+    return select_diff_detect_algorithm(nodes_algorithms, allow_batched);
 }
 
 static bool is_rpc_stream_supported(row_level_diff_detect_algorithm algo) {
@@ -1137,6 +1276,9 @@ private:
     sink_source_for_get_full_row_hashes _sink_source_for_get_full_row_hashes;
     sink_source_for_get_row_diff _sink_source_for_get_row_diff;
     sink_source_for_put_row_diff _sink_source_for_put_row_diff;
+    sink_source_for_get_full_row_hashes_batched _sink_source_for_get_full_row_hashes_batched;
+    sink_source_for_get_row_diff_batched _sink_source_for_get_row_diff_batched;
+    sink_source_for_put_row_diff_batched _sink_source_for_put_row_diff_batched;
     tracker_link_type _tracker_link;
     row_level_repair* _row_level_repair_ptr;
     std::vector<repair_node_state> _all_node_states;
@@ -1238,6 +1380,9 @@ public:
     bool use_start_with_estimate() const {
         return _is_tablet && _db.local().features().repair_start_with_estimate;
     }
+    bool use_batched_stream() const {
+        return _is_tablet && _algo == row_level_diff_detect_algorithm::send_full_set_rpc_stream_batched;
+    }
 
 public:
     // master constructor
@@ -1305,6 +1450,24 @@ public:
                         auto dst_cpu_id = dst_cpu_id_opt.value_or(repair_unspecified_shard);
                         rlogger.debug("put_row_diff: repair_meta_id={} dst_cpu_id={}", repair_meta_id, dst_cpu_id);
                         return rs.get_messaging().make_sink_and_source_for_repair_put_row_diff_with_rpc_stream(repair_meta_id, dst_cpu_id, addr);
+                })
+            , _sink_source_for_get_full_row_hashes_batched(_repair_meta_id, _nr_peer_nodes,
+                    [&rs] (uint32_t repair_meta_id, std::optional<shard_id> dst_cpu_id_opt, locator::host_id addr) {
+                        auto dst_cpu_id = dst_cpu_id_opt.value_or(repair_unspecified_shard);
+                        rlogger.debug("get_full_row_hashes_batched: repair_meta_id={} dst_cpu_id={}", repair_meta_id, dst_cpu_id);
+                        return rs.get_messaging().make_sink_and_source_for_repair_get_full_row_hashes_with_rpc_stream_batched(repair_meta_id, dst_cpu_id, addr);
+                })
+            , _sink_source_for_get_row_diff_batched(_repair_meta_id, _nr_peer_nodes,
+                    [&rs] (uint32_t repair_meta_id, std::optional<shard_id> dst_cpu_id_opt, locator::host_id addr) {
+                        auto dst_cpu_id = dst_cpu_id_opt.value_or(repair_unspecified_shard);
+                        rlogger.debug("get_row_diff_batched: repair_meta_id={} dst_cpu_id={}", repair_meta_id, dst_cpu_id);
+                        return rs.get_messaging().make_sink_and_source_for_repair_get_row_diff_with_rpc_stream_batched(repair_meta_id, dst_cpu_id, addr);
+                })
+            , _sink_source_for_put_row_diff_batched(_repair_meta_id, _nr_peer_nodes,
+                    [&rs] (uint32_t repair_meta_id, std::optional<shard_id> dst_cpu_id_opt, locator::host_id addr) {
+                        auto dst_cpu_id = dst_cpu_id_opt.value_or(repair_unspecified_shard);
+                        rlogger.debug("put_row_diff_batched: repair_meta_id={} dst_cpu_id={}", repair_meta_id, dst_cpu_id);
+                        return rs.get_messaging().make_sink_and_source_for_repair_put_row_diff_with_rpc_stream_batched(repair_meta_id, dst_cpu_id, addr);
                 })
             , _row_level_repair_ptr(row_level_repair_ptr)
             , _repair_hasher(_seed, _schema)
@@ -1391,9 +1554,12 @@ public:
         auto f1 = _sink_source_for_get_full_row_hashes.close();
         auto f2 = _sink_source_for_get_row_diff.close();
         auto f3 = _sink_source_for_put_row_diff.close();
+        auto f4 = _sink_source_for_get_full_row_hashes_batched.close();
+        auto f5 = _sink_source_for_get_row_diff_batched.close();
+        auto f6 = _sink_source_for_put_row_diff_batched.close();
         rlogger.debug("repair_meta::stop");
         // move to background.  waited on via _stopped->get_future.
-        when_all_succeed(std::move(gate_future), std::move(f1), std::move(f2), std::move(f3)).discard_result().finally([this] {
+        when_all_succeed(std::move(gate_future), std::move(f1), std::move(f2), std::move(f3), std::move(f4), std::move(f5), std::move(f6)).discard_result().finally([this] {
             return _repair_writer->wait_for_writer_done().finally([this] {
                 return close().then([this] {
                     return clear_gently();
@@ -2490,7 +2656,11 @@ public:
             co_return co_await get_full_row_hashes_handler();
         }
         auto current_hashes = make_lw_shared<repair_hash_set>();
-        co_await get_full_row_hashes_with_rpc_stream(_sink_source_for_get_full_row_hashes, current_hashes, remote_node, node_idx, dst_cpu_id);
+        if (use_batched_stream()) {
+            co_await get_full_row_hashes_with_rpc_stream(_sink_source_for_get_full_row_hashes_batched, current_hashes, remote_node, node_idx, dst_cpu_id);
+        } else {
+            co_await get_full_row_hashes_with_rpc_stream(_sink_source_for_get_full_row_hashes, current_hashes, remote_node, node_idx, dst_cpu_id);
+        }
         stats().rx_hashes_nr += current_hashes->size();
         _metrics.rx_hashes_nr += current_hashes->size();
         co_return std::move(*current_hashes);
@@ -2836,7 +3006,11 @@ public:
                 _metrics.tx_hashes_nr += set_diff.size();
             }
             stats().rpc_call_nr++;
-            get_row_diff_with_rpc_stream(_sink_source_for_get_row_diff, std::move(set_diff), needs_all_rows, update_hash_set, remote_node, node_idx, dst_cpu_id);
+            if (use_batched_stream()) {
+                get_row_diff_with_rpc_stream(_sink_source_for_get_row_diff_batched, std::move(set_diff), needs_all_rows, update_hash_set, remote_node, node_idx, dst_cpu_id);
+            } else {
+                get_row_diff_with_rpc_stream(_sink_source_for_get_row_diff, std::move(set_diff), needs_all_rows, update_hash_set, remote_node, node_idx, dst_cpu_id);
+            }
         }
     }
 
@@ -2994,7 +3168,11 @@ public:
 
         repair_rows_on_wire rows = co_await to_repair_rows_on_wire(std::move(row_diff));
 
-        co_await put_row_diff_with_rpc_stream(_sink_source_for_put_row_diff, std::move(rows), remote_node, node_idx, dst_cpu_id);
+        if (use_batched_stream()) {
+            co_await put_row_diff_with_rpc_stream(_sink_source_for_put_row_diff_batched, std::move(rows), remote_node, node_idx, dst_cpu_id);
+        } else {
+            co_await put_row_diff_with_rpc_stream(_sink_source_for_put_row_diff, std::move(rows), remote_node, node_idx, dst_cpu_id);
+        }
     }
 
     // RPC handler
@@ -3690,6 +3868,42 @@ future<> repair_service::init_ms_handlers() {
         });
         return make_ready_future<rpc::sink<repair_hash_with_cmd>>(sink);
     });
+    ms.register_repair_get_row_diff_with_rpc_stream_batched([this, &ms] (const rpc::client_info& cinfo, uint64_t repair_meta_id, rpc::source<repair_hash_with_cmd_batch> source, rpc::optional<shard_id> dst_cpu_id_opt) {
+        auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
+        auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+        auto sink = ms.make_sink_for_repair_get_row_diff_with_rpc_stream_batched(source);
+        // Start a new fiber.
+        auto shard = get_dst_shard_id(src_cpu_id, dst_cpu_id_opt);
+        (void)repair_get_row_diff_with_rpc_stream_handler(container(), from, src_cpu_id, shard, repair_meta_id, sink, source).handle_exception(
+                [from, repair_meta_id, sink, source] (std::exception_ptr ep) {
+            rlogger.warn("Failed to process get_row_diff_with_rpc_stream_handler_batched from={}, repair_meta_id={}: {}", from, repair_meta_id, ep);
+        });
+        return make_ready_future<rpc::sink<repair_row_on_wire_with_cmd_batch>>(sink);
+    });
+    ms.register_repair_put_row_diff_with_rpc_stream_batched([this, &ms] (const rpc::client_info& cinfo, uint64_t repair_meta_id, rpc::source<repair_row_on_wire_with_cmd_batch> source, rpc::optional<shard_id> dst_cpu_id_opt) {
+        auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
+        auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+        auto sink = ms.make_sink_for_repair_put_row_diff_with_rpc_stream_batched(source);
+        // Start a new fiber.
+        auto shard = get_dst_shard_id(src_cpu_id, dst_cpu_id_opt);
+        (void)repair_put_row_diff_with_rpc_stream_handler(container(), from, src_cpu_id, shard, repair_meta_id, sink, source).handle_exception(
+                [from, repair_meta_id, sink, source] (std::exception_ptr ep) {
+            rlogger.warn("Failed to process put_row_diff_with_rpc_stream_handler_batched from={}, repair_meta_id={}: {}", from, repair_meta_id, ep);
+        });
+        return make_ready_future<rpc::sink<repair_stream_cmd>>(sink);
+    });
+    ms.register_repair_get_full_row_hashes_with_rpc_stream_batched([this, &ms] (const rpc::client_info& cinfo, uint64_t repair_meta_id, rpc::source<repair_stream_cmd> source, rpc::optional<shard_id> dst_cpu_id_opt) {
+        auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
+        auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+        auto sink = ms.make_sink_for_repair_get_full_row_hashes_with_rpc_stream_batched(source);
+        // Start a new fiber.
+        auto shard = get_dst_shard_id(src_cpu_id, dst_cpu_id_opt);
+        (void)repair_get_full_row_hashes_with_rpc_stream_handler(container(), from, src_cpu_id, shard, repair_meta_id, sink, source).handle_exception(
+                [from, repair_meta_id, sink, source] (std::exception_ptr ep) {
+            rlogger.warn("Failed to process get_full_row_hashes_with_rpc_stream_handler_batched from={}, repair_meta_id={}: {}", from, repair_meta_id, ep);
+        });
+        return make_ready_future<rpc::sink<repair_hash_with_cmd_batch>>(sink);
+    });
     ser::repair_rpc_verbs::register_repair_get_full_row_hashes(&ms, [this] (const rpc::client_info& cinfo, uint32_t repair_meta_id, rpc::optional<shard_id> dst_cpu_id_opt) {
         auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
         auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
@@ -3886,6 +4100,9 @@ future<> repair_service::uninit_ms_handlers() {
         ms.unregister_repair_get_row_diff_with_rpc_stream(),
         ms.unregister_repair_put_row_diff_with_rpc_stream(),
         ms.unregister_repair_get_full_row_hashes_with_rpc_stream(),
+        ms.unregister_repair_get_row_diff_with_rpc_stream_batched(),
+        ms.unregister_repair_put_row_diff_with_rpc_stream_batched(),
+        ms.unregister_repair_get_full_row_hashes_with_rpc_stream_batched(),
         ser::repair_rpc_verbs::unregister(&ms)
         ).discard_result();
 }
@@ -4440,7 +4657,7 @@ public:
         return seastar::async([this] {
             _rstate.check_in_abort_or_shutdown();
             auto repair_meta_id = _rstate.rs.get_next_repair_meta_id().get();
-            auto algorithm = get_common_diff_detect_algorithm(_rstate.messaging.local(), _all_live_peer_nodes);
+            auto algorithm = get_common_diff_detect_algorithm(_rstate.messaging.local(), _all_live_peer_nodes, _is_tablet);
             auto max_row_buf_size = get_max_row_buf_size(algorithm);
             auto& cf = _rstate.db.local().find_column_family(_table_id);
             auto& sharder = cf.get_effective_replication_map()->get_sharder(*(cf.schema()));

@@ -282,6 +282,35 @@ rows repair master sent.
 - repair_stream_cmd::error
 Notifies an error has happened on the follower.
 
+### 4) Batched frames
+
+Tables with tablets use the verbs REPAIR_GET_FULL_ROW_HASHES_WITH_RPC_STREAM_BATCHED,
+REPAIR_GET_ROW_DIFF_WITH_RPC_STREAM_BATCHED and REPAIR_PUT_ROW_DIFF_WITH_RPC_STREAM_BATCHED
+if all the nodes that take part in the repair support them. The nodes tell this in their
+answer to REPAIR_GET_DIFF_ALGORITHMS, as `send_full_set_rpc_stream_batched`. Otherwise,
+and for tables with vnodes, the verbs above are used.
+
+The batched verbs work as the ones above, but a frame holds many hashes or rows:
+
+```
+struct repair_hash_with_cmd_batch {
+    repair_stream_cmd cmd;
+    std::vector<uint64_t> hashes;
+};
+
+struct repair_row_on_wire_with_cmd_batch {
+    repair_stream_cmd cmd;
+    std::list<repair_row_on_wire> rows;
+};
+```
+
+- repair_stream_cmd::hash_data_batch
+Replaces hash_data. The frame holds up to 1024 hashes.
+
+- repair_stream_cmd::row_data_batch
+Replaces row_data. The frame holds up to 32 rows and up to about 8 KiB. A larger row is
+sent alone.
+
 ## Repair of logstor tables
 
 Logstor tables (see `docs/dev/logstor.md`) are repaired with the same wire
