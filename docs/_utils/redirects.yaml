@@ -259,3 +259,6 @@
 
 # Rename the CDC Stream Generations page
 /stable/features/cdc/cdc-stream-generations.html: /stable/features/cdc/cdc-stream-changes.html
+
+# Rename the page about the trie-based SSTable index
+/stable/architecture/sstable/sstable3/sstable-ms-index.html: /stable/architecture/sstable/sstable3/sstable-trie-index.html
