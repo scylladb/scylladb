@@ -63,16 +63,24 @@ raft::log_entry_ptr make_dummy_entry(raft::term_t term, raft::index_t idx) {
     return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = raft::log_entry::dummy{}});
 }
 
-raft::log_entry_ptr make_command_entry_sized(raft::term_t term, raft::index_t idx, size_t payload_size) {
+// A valid command for tests that never apply it. It has to be a real raft_command, because
+// storing an entry reads the trace info out of it. `tag` tells the commands apart.
+raft::command make_command(int64_t tag) {
     raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::resize_marker{
+                    .kind = service::strong_consistency::resize_marker_kind::start_resize, .timestamp = tag}});
+    return cmd;
+}
+
+raft::log_entry_ptr make_command_entry_sized(raft::term_t term, raft::index_t idx, size_t payload_size) {
+    auto cmd = make_command(idx.value());
     ser::serialize(cmd, bytes(payload_size, 'x'));
     return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
 }
 
 raft::log_entry_ptr make_command_entry(raft::term_t term, raft::index_t idx) {
-    raft::command cmd;
-    ser::serialize(cmd, 123);
-    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = make_command(idx.value())});
 }
 
 // A LeaseGuard-stamped entry. The bounds are deliberately not whole
