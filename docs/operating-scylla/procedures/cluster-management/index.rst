@@ -22,6 +22,7 @@ Cluster Management Procedures
    Add a Decommissioned Node Back to a ScyllaDB Cluster <revoke-decommission>
    Remove a Seed Node from Seed List <remove-seed>
    Update Topology Strategy From Simple to Network <update-topology-strategy-from-simple-to-network>
+   Safely Increase the Replication Factor <rf-increase>
    Safely Shutdown Your Cluster <safe-shutdown>
    Safely Restart Your Cluster <safe-start>
    repair-based-node-operation
@@ -97,6 +98,7 @@ Cluster Management Procedures
 
 
   * :doc:`Update Topology Strategy From Simple to Network </operating-scylla/procedures/cluster-management/update-topology-strategy-from-simple-to-network>`
+  * :doc:`How to Safely Increase the Replication Factor </operating-scylla/procedures/cluster-management/rf-increase>`
   * Some of these procedures are also covered in the `MMS course <https://university.scylladb.com/courses/the-mutant-monitoring-system-training-course/>`_ and in the `ScyllaDB Operations course <https://university.scylladb.com/courses/scylla-operations>`_ on ScyllaDB University
 
 .. panel-box::

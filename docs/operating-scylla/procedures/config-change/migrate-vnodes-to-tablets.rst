@@ -75,7 +75,7 @@ Keyspace and table configuration
   if ``dc1`` has three racks and ``dc2`` has two racks. An
   :doc:`arbiter datacenter </operating-scylla/procedures/cluster-management/arbiter-dc>`,
   which contains only zero-token nodes, must have RF=0. To change the
-  replication factor, see :doc:`How to Safely Increase the Replication Factor </kb/rf-increase>`.
+  replication factor, see :doc:`How to Safely Increase the Replication Factor </operating-scylla/procedures/cluster-management/rf-increase>`.
   If the keyspace has materialized views or secondary indexes, or the
   ``rf_rack_valid_keyspaces`` option is enabled, the migration refuses to
   start unless the keyspace is RF-rack-valid. Migration with the

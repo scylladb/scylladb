@@ -202,7 +202,7 @@ Yes, but it will require running a full repair (or cleanup) to change the replic
 - :ref:`Alter <alter-keyspace-statement>` the replication factor for desired keyspace (using cqlsh for instance).
 - If you're reducing the replication factor, run ``nodetool cleanup <updated Keyspace>`` on the keyspace you modified to remove surplus replicated data.
   Cleanup runs on a per-node basis.
-- If you're increasing the replication factor, refer to :doc:`How to Safely Increase the RF </kb/rf-increase>`
+- If you're increasing the replication factor, refer to :doc:`How to Safely Increase the RF </operating-scylla/procedures/cluster-management/rf-increase>`
 - Note that you need to provide the keyspace name. If you do not, the cleanup or repair operation runs on all keyspaces for the specific node.
 
 .. _faq-best-scenario-node-multi-availability-zone:
