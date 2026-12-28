@@ -503,6 +503,24 @@ def test_desc_schema(cql, test_keyspace, random_seed):
             for tbl_row in tbls:
                 assert f"CREATE TABLE {maybe_quote(tbl_row.keyspace_name)}.{maybe_quote(tbl_row.table_name)}"
 
+# Test that `DESC SCHEMA WITH INTERNALS` describes the config options stored at
+# a scope in the order in which they are registered, not in alphabetical order.
+# An option can need only options that are registered before it, so this order
+# lets the output be replayed. auto_repair_threshold_size_fraction is registered
+# before auto_repair_threshold_min_size_in_bytes. Neither needs the other: they
+# are used here because their alphabetical order is the opposite, and because
+# they can be set on the test's own keyspace, without changing the
+# configuration of the whole cluster.
+# The test is `scylla_only` because Cassandra doesn't have these options.
+def test_desc_schema_config_options_in_registration_order(cql, scylla_only):
+    with new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        cql.execute(f'ALTER KEYSPACE {ks} WITH auto_repair_threshold_min_size_in_bytes = 1000')
+        cql.execute(f'ALTER KEYSPACE {ks} WITH auto_repair_threshold_size_fraction = 0.5')
+        rows = [row.create_statement for row in cql.execute('DESC SCHEMA WITH INTERNALS')
+                if row.type == 'keyspace_config' and row.keyspace_name == ks]
+        assert rows == [f'ALTER KEYSPACE {ks} WITH auto_repair_threshold_size_fraction = 0.5;\n'
+                        f'ALTER KEYSPACE {ks} WITH auto_repair_threshold_min_size_in_bytes = 1000;']
+
 # Test that `DESC CLUSTER` contains token ranges to endpoints map
 # The test is `scylla_only` because there is no `system.token_ring` table in Cassandra
 @pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)

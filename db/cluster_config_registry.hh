@@ -172,6 +172,9 @@ struct option {
     }
 };
 
+// The registered options, in registration order. DESCRIBE SCHEMA describes the options stored
+// at a scope in this order, one statement for each, and its output must be replayable. So if
+// setting an option requires another one to be set, the other one must be registered first.
 std::span<const option> options();
 // The registered option called `name`, or nullptr. Whether the cluster supports it is the
 // caller's check (is_supported()), not this function's.
