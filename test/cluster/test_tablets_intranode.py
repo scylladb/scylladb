@@ -22,7 +22,7 @@ import threading
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_intranode_migration(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -61,7 +61,7 @@ async def test_intranode_migration(manager: ScyllaClusterManager, storage_config
             assert r.c == r.pk
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_during_intranode_migration(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     cmdline = [
         '--logger-log-level', 'tablets=trace',
@@ -115,7 +115,7 @@ async def test_crash_during_intranode_migration(manager: ScyllaClusterManager, s
             assert r.c == r.pk
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cross_shard_migration(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
     Test scenario where writes are concurrently made with migration, where

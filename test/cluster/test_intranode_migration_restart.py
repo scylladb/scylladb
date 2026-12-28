@@ -140,7 +140,7 @@ async def do_test_restart_after_intranode_streaming_acked(manager: ScyllaCluster
 
 
 @pytest.mark.parametrize("commit_while_down", [True, False])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restart_after_intranode_streaming_acked(manager: ScyllaClusterManager, storage_config: FeatureConfig, commit_while_down: bool):
     """
     Local and object storage clone the sstables in different ways: by hard links,
@@ -150,7 +150,7 @@ async def test_restart_after_intranode_streaming_acked(manager: ScyllaClusterMan
 
 
 @pytest.mark.parametrize("commit_while_down", [True, False])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restart_after_intranode_streaming_acked_logstor(manager: ScyllaClusterManager, commit_while_down: bool):
     """
     A logstor table migrates by file streaming, into files the pending shard

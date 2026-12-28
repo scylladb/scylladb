@@ -54,7 +54,7 @@ async def endpoint_states(manager: ScyllaClusterManager, node_ip: str) -> dict[s
     }
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.asyncio
 async def test_gossiper_coalescing_does_not_lose_application_states(manager: ScyllaClusterManager) -> None:
     # gossip=debug so we can confirm the coalescing path was actually taken.
@@ -119,7 +119,7 @@ async def test_gossiper_coalescing_does_not_lose_application_states(manager: Scy
                     + "; ".join(await behind()))
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.asyncio
 async def test_gossiper_torn_merge_is_not_applied(manager: ScyllaClusterManager) -> None:
     """

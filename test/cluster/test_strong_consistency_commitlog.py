@@ -322,7 +322,7 @@ async def test_crash_recovery_after_flush(manager: ScyllaClusterManager):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_unapplied_entry_survives_aborted_apply(manager: ScyllaClusterManager):
     """
     Verify that a committed raft entry whose application is aborted is recovered
@@ -383,7 +383,7 @@ async def test_unapplied_entry_survives_aborted_apply(manager: ScyllaClusterMana
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncated_copies_are_dropped_on_replay(manager: ScyllaClusterManager):
     """A leader change makes raft truncate the uncommitted end of the old leader's
     log and store the new leader's entries at the same indexes. The commitlog is
@@ -658,7 +658,7 @@ async def test_migrated_group_is_not_resurrected_on_replay(manager: ScyllaCluste
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replay_after_a_crash_between_the_teardown_and_the_cleanup(manager: ScyllaClusterManager):
     """A migration stops the leaving replica from hosting the group when the cleanup
     stage is published, and the teardown then drops its segment references and
@@ -756,7 +756,7 @@ async def test_replay_after_a_crash_between_the_teardown_and_the_cleanup(manager
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
     """A recycled segment keeps its old contents past the point the new writer
     reached, and those sectors carry valid checksums and the previous segment's id.
@@ -812,7 +812,7 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_fragmented_raft_batch_survives_crash(manager: ScyllaClusterManager):
     """A raft batch can be larger than half a commitlog segment, the most one
     unfragmented entry holds. The commitlog then writes it as fragments over

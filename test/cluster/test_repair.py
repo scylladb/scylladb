@@ -40,7 +40,7 @@ async def get_injection_params(manager, node_ip, injection):
         return {}
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_enable_compacting_data_for_streaming_and_repair_live_update(manager):
     """
     Check that enable_compacting_data_for_streaming_and_repair is live_update.
@@ -80,7 +80,7 @@ async def test_enable_compacting_data_for_streaming_and_repair_live_update(manag
     assert (await get_injection_params(manager, node1.ip_addr, "maybe_compact_for_streaming"))["compaction_enabled"] == "true"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_for_streaming_and_repair(manager):
     """
     Check that:
@@ -155,7 +155,7 @@ async def test_tombstone_gc_for_streaming_and_repair(manager):
             "compaction_enabled": "true", "compaction_can_gc": "false"}
     check_nodes_have_data(True, True)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_succeeds_with_unitialized_bm(manager):
     # The failed tablet repair is retried only on the next load-stats refresh.
     cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1}
@@ -221,15 +221,15 @@ async def do_batchlog_flush_in_repair(manager, cache_time_in_ms):
 
     logger.debug(f"Repair nr_repairs={nr_repairs} cache_time_in_ms={cache_time_in_ms} total_repair_duration={total_repair_duration}")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_batchlog_flush_in_repair_with_cache(manager):
     await do_batchlog_flush_in_repair(manager, 5000);
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_batchlog_flush_in_repair_without_cache(manager):
     await do_batchlog_flush_in_repair(manager, 0);
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_flush_gives_up_on_silent_replica(manager):
     """A flush request that the replica never answers does not hold its
     caller forever. The request is held on the replica where none of its
@@ -265,7 +265,7 @@ async def test_repair_flush_gives_up_on_silent_replica(manager):
     await manager.api.message_injection(node2.ip_addr, injection)
     await manager.api.disable_injection(node1.ip_addr, margin_injection)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_flush_queued_request(manager):
     """A flush request queued behind an earlier one reuses the earlier flush
     when it started after the request arrived, and gives up on the replica
@@ -310,7 +310,7 @@ async def test_repair_flush_queued_request(manager):
     await manager.api.message_injection(node2.ip_addr, injection)
     await first
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_batchlog_flush_bounded_when_replay_is_stuck(manager):
     """
     Check that the batchlog flush a repair asks for gives up at the request's
@@ -394,7 +394,7 @@ async def test_repair_batchlog_flush_bounded_when_replay_is_stuck(manager):
         for node in (node1, node2):
             await manager.api.disable_injection(node.ip_addr, "storage_proxy_write_response_pause")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_keyspace_drop_during_data_sync_repair(manager):
     cfg = {
         'tablets_mode_for_new_keyspaces': 'disabled',
@@ -453,7 +453,7 @@ async def test_vnode_keyspace_describe_ring(manager: ScyllaClusterManager):
             assert natural_endpoints == ring_endpoints, f"natural_endpoint mismatch describe_ring for {key=} {token=} {natural_endpoints=} {ring_endpoints=}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_timtestamp_difference(manager):
     cmdline = [ "--smp", "1", "--logger-log-level", "api=trace", "--hinted-handoff-enabled", "0" ]
     node1, node2 = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
@@ -1022,7 +1022,7 @@ async def test_repair_history_not_recorded_for_range_spanning_replica_sets(manag
                 f"but it was recorded on {sorted(recorded_on)}")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_data_resurrection_from_repair_range_spanning_replica_sets(manager: ScyllaClusterManager):
     """End-to-end reproducer for the customer's data resurrection.
 
@@ -1209,7 +1209,7 @@ async def test_repair_history_not_recorded_with_ignore_nodes(manager: ScyllaClus
         assert not any(down.values()), f"a repair with a down node recorded repair history: {down}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_topology_barrier_aborts_vnode_repair_pinning_stale_versions(manager: ManagerClient):
     """Verify that a topology barrier is not blocked behind a long-running
     user-requested vnode repair.
@@ -1266,7 +1266,7 @@ async def test_topology_barrier_aborts_vnode_repair_pinning_stale_versions(manag
     assert status == "FAILED"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_barrier_does_not_abort_vnode_repair(manager: ManagerClient):
     """Verify that a tablet migration barrier does not abort a running
     user-requested vnode repair.
@@ -1374,7 +1374,7 @@ async def test_repair_rejects_invalid_ranges_parallelism(manager):
         assert status == "SUCCESSFUL"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize('stopped', ['master', 'follower'])
 async def test_shutdown_during_repair_write(manager: ScyllaClusterManager, storage_config: FeatureConfig, stopped: str):
     """

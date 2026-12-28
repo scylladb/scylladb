@@ -9,7 +9,7 @@ import pytest
 
 logger = logging.getLogger(__name__)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_table_during_streaming_receiver_side(manager: ScyllaClusterManager):
     servers = [await manager.server_add(config={
         'error_injections_at_startup': ['stream_mutation_fragments_table_dropped'],
@@ -21,7 +21,7 @@ async def test_drop_table_during_streaming_receiver_side(manager: ScyllaClusterM
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.STRONG_CONSISTENCY, FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_table_during_flush(manager: ScyllaClusterManager, feature_config: FeatureConfig):
     servers = [await manager.server_add(config=feature_config.get_cluster_cfg({})) for _ in range(2)]
 
@@ -39,7 +39,7 @@ async def test_drop_table_during_flush(manager: ScyllaClusterManager, feature_co
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.STRONG_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_table_during_load_and_stream(manager: ScyllaClusterManager, feature_config: FeatureConfig):
     """Verify that dropping a table while load_and_stream is in progress
     does not crash.  The stream_in_progress() phaser guard acquired in

@@ -15,7 +15,7 @@ import time
 
 logger = logging.getLogger(__name__)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_data_resurrection_after_cleanup(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = [

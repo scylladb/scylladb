@@ -102,31 +102,31 @@ async def run_test_cache_tombstone_gc(manager: ScyllaClusterManager, statement_p
         check_data(host3, [])
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cache_tombstone_gc_partition_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 100, 999)", "DELETE FROM {ks}.tbl WHERE pk = 0")])
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cache_tombstone_gc_row_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 100, 999)", "DELETE FROM {ks}.tbl WHERE pk = 0 AND ck = 100")])
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cache_tombstone_gc_range_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 100, 999)", "DELETE FROM {ks}.tbl WHERE pk = 0 AND ck > 0 AND ck < 1000")])
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cache_tombstone_gc_cell_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [("UPDATE {ks}.tbl SET v = 999 WHERE pk = 0 AND ck = 100", "DELETE v FROM {ks}.tbl WHERE pk = 0 AND ck = 100")])
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cache_tombstone_gc_cell_tombstone_and_row_tombstone(manager: ScyllaClusterManager):
     await run_test_cache_tombstone_gc(manager,
                                       [
@@ -238,7 +238,7 @@ async def test_major_compaction_without_flush_keeps_tombstone_over_memtable_row(
             assert list(res) == [], f"row was resurrected on {host.address}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_major_compaction_with_flush_collects_tombstone_over_later_memtable_row(manager: ScyllaClusterManager):
     """A major compaction that flushed may collect the tombstone, even with an older row in the memtable.
 
@@ -282,7 +282,7 @@ async def test_major_compaction_with_flush_collects_tombstone_over_later_memtabl
                     f"tombstone was not collected on {host.address} by a major compaction that flushed"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_major_compaction_with_flush_keeps_tombstone_made_gc_eligible_after_flush(manager: ScyllaClusterManager):
     """A repair completing mid-major must not let the major collect a tombstone over a memtable row.
 

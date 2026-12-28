@@ -37,7 +37,7 @@ from test.pylib.util import wait_for
 
 logger = logging.getLogger(__name__)
 
-pytestmark = pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+pytestmark = pytest.mark.requires_error_injection
 
 CLOCK_OFFSET_US = 3600 * 1_000_000
 CLOCK_OFFSET = 'sc_leader_timestamp_offset_us'

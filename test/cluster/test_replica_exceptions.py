@@ -82,7 +82,7 @@ async def _test_impl(
     cpp_exceptions = get_metric_count(metrics_after, CPP_EXCEPTIONS_METRIC_NAME) - get_metric_count(metrics_before, CPP_EXCEPTIONS_METRIC_NAME)
     assert cpp_exceptions <= measurement.cpp_exception_threshold
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replica_do_apply_rate_limit_no_cpp_exceptions(manager: ScyllaClusterManager):
     measurement = (m := Measurement())._replace(
         metric_name = "scylla_database_total_writes_rate_limited",
@@ -104,7 +104,7 @@ async def test_replica_do_apply_rate_limit_no_cpp_exceptions(manager: ScyllaClus
         injection=injection
     )
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replica_query_rate_limit_no_cpp_exceptions(manager: ScyllaClusterManager):
     measurement = (m := Measurement())._replace(
         metric_name = "scylla_database_total_reads_rate_limited",
@@ -126,7 +126,7 @@ async def test_replica_query_rate_limit_no_cpp_exceptions(manager: ScyllaCluster
         injection=injection
     )
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replica_writes_apply_counter_update_timeout(manager: ScyllaClusterManager):
     measurement = (m := Measurement())._replace(
         cpp_exception_threshold = 20 + m.run_count * 10,
@@ -149,7 +149,7 @@ async def test_replica_writes_apply_counter_update_timeout(manager: ScyllaCluste
         injection=injection
     )
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replica_writes_do_apply_counter_update_timeout(manager: ScyllaClusterManager):
     config = { "counter_write_request_timeout_in_ms": 50 }
 
@@ -174,7 +174,7 @@ async def test_replica_writes_do_apply_counter_update_timeout(manager: ScyllaClu
         injection=injection
     )
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replica_database_apply_timeout(manager: ScyllaClusterManager):
     measurement = (m := Measurement())._replace(
         cpp_exception_threshold = 20 + m.run_count * 10,

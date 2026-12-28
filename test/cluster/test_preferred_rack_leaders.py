@@ -136,7 +136,7 @@ async def test_preferred_rack_leadership_returns_after_restart(manager: ScyllaCl
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_preferred_rack_regains_leadership(manager: ScyllaClusterManager):
     """A group which elected another replica while the preferred-rack one was up and unable
     to win must hand the leadership back to it once it can."""
@@ -345,7 +345,7 @@ async def test_preferred_rack_alter_with_multi_rf_change(manager: ScyllaClusterM
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_preferred_rack_alter_rejected_during_rf_change(manager: ScyllaClusterManager):
     """preferred_rack can't be altered while an RF change of the keyspace is pending."""
     servers = [await manager.server_add(config=CONFIG, cmdline=CMDLINE,
@@ -374,7 +374,7 @@ async def test_preferred_rack_alter_rejected_during_rf_change(manager: ScyllaClu
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_preferred_leaders_ping_pong_is_stopped(manager: ScyllaClusterManager):
     """Two replicas which prefer each other hand the leadership back and forth. After a
     few rounds one of them withdraws its preferred leaders and keeps the leadership until

@@ -26,7 +26,7 @@ LOGSTOR_TRUNCATE_NOT_IMPLEMENTED = pytest.mark.skip_bug(
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
                                                            FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY.with_marks(LOGSTOR_TRUNCATE_NOT_IMPLEMENTED)))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_while_migration(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                         storage_config: FeatureConfig):
 
@@ -83,7 +83,7 @@ async def get_raft_leader_and_log(manager: ScyllaClusterManager, servers):
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
                                                            FeatureConfigurations.STRONG_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_with_concurrent_drop(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                              storage_config: FeatureConfig):
 
@@ -142,7 +142,7 @@ async def test_truncate_with_concurrent_drop(manager: ScyllaClusterManager, feat
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
                                                            FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY.with_marks(LOGSTOR_TRUNCATE_NOT_IMPLEMENTED),
                                                            FeatureConfigurations.STRONG_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_while_node_restart(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                            storage_config: FeatureConfig):
 
@@ -195,7 +195,7 @@ async def test_truncate_while_node_restart(manager: ScyllaClusterManager, featur
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
                                                            FeatureConfigurations.STRONG_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_with_coordinator_crash(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                                storage_config: FeatureConfig):
 
@@ -246,7 +246,7 @@ async def test_truncate_with_coordinator_crash(manager: ScyllaClusterManager, fe
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
                                                            FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY.with_marks(LOGSTOR_TRUNCATE_NOT_IMPLEMENTED)))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_while_truncate_already_waiting(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                                        storage_config: FeatureConfig):
 
@@ -300,7 +300,7 @@ async def test_truncate_while_truncate_already_waiting(manager: ScyllaClusterMan
 # Reproduces https://github.com/scylladb/scylladb/issues/23771.
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
                                                            FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY.with_marks(LOGSTOR_TRUNCATE_NOT_IMPLEMENTED)))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replay_position_check_during_truncate(manager, feature_config: FeatureConfig,
                                                      storage_config: FeatureConfig):
     logger.info("Bootstrapping cluster")
@@ -340,7 +340,7 @@ async def test_replay_position_check_during_truncate(manager, feature_config: Fe
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
                                                            FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY.with_marks(LOGSTOR_TRUNCATE_NOT_IMPLEMENTED)))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_parallel_truncate(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                  storage_config: FeatureConfig):
 
@@ -389,7 +389,7 @@ async def test_parallel_truncate(manager: ScyllaClusterManager, feature_config: 
         assert await count_rows(cql, feature_config,
                                 query_template="SELECT COUNT(*) FROM {ks}.{table}", ks=ks, table='test1', keys=keys, partition_key='pk') == 0
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_emitted_during_truncate(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """Tests that truncation handles new compaction groups introduced by tablet
     split after compaction was already disabled on existing groups.
@@ -467,7 +467,7 @@ async def test_split_emitted_during_truncate(manager: ScyllaClusterManager, stor
         await wait_for(finished_splitting, time.time() + 120)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_by_stale_coordinator_with_foreign_session(manager: ScyllaClusterManager):
     """A coordinator which loses leadership while parked in handle_topology_ordered_op()
     must not truncate under a session it does not own.
@@ -714,7 +714,7 @@ async def test_truncate_waits_for_down_view_replica_host(manager: ScyllaClusterM
 
 
 @pytest.mark.parametrize("join_exit", ["zero_token_node", "join_not_accepted"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_waits_for_migration_preempted_by_join(manager: ScyllaClusterManager, join_exit: str,
                                                              scale_timeout: callable):
     """

@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 # In the test, we create a table and perform a write to it a couple of times
 # Each time, we check that a view update backlog on some shard increased
 # due to the write.
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_view_backlog_increased_after_write(manager: ScyllaClusterManager) -> None:
     node_count = 2
     # Use a higher smp to make it more likely that the writes go to a different shard than the coordinator.
@@ -52,7 +52,7 @@ async def test_view_backlog_increased_after_write(manager: ScyllaClusterManager)
 # This test reproduces issues #18461 and #18783
 # In the test, we create a table and perform a write to it that fills the view update backlog.
 # After a gossip round is performed, the following write should succeed.
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_gossip_same_backlog(manager: ScyllaClusterManager) -> None:
     node_count = 2
     servers = await manager.servers_add(node_count, config={'error_injections_at_startup': ['view_update_limit', 'update_backlog_immediately'], 'tablets_mode_for_new_keyspaces': 'enabled'})
@@ -95,7 +95,7 @@ async def test_gossip_same_backlog(manager: ScyllaClusterManager) -> None:
 # Finally, calculate ratios between the measured delays - the ratios should be
 # the same as ratios of the view_flow_control_delay_limit_in_ms parameter
 # that was set during the measurement.
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_configurable_mv_control_flow_delay(manager: ScyllaClusterManager) -> None:
     node_count = 2
     servers = await manager.servers_add(node_count,

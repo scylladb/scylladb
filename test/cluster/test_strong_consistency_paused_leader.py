@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 DROP_APPEND_ENTRIES = "raft_drop_incoming_append_entries_for_specified_group"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_paused_leader_uncommitted_write_resubmitted(manager: ScyllaClusterManager):
     """Check that a write left uncommitted in a paused leader's log is neither lost nor applied
     twice once the leader is resumed, and that every replica ends up with the same history.

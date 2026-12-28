@@ -14,7 +14,7 @@ from test.pylib.rest_client import read_barrier
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_load_stats_on_coordinator_failover(manager: ScyllaClusterManager):
     cfg = {
         'data_file_capacity': 7000000,
@@ -84,7 +84,7 @@ async def test_load_stats_on_coordinator_failover(manager: ScyllaClusterManager)
             break
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_load_stats_refresh_during_shutdown(manager: ScyllaClusterManager):
     """Verify that _tablet_load_stats_refresh is properly joined during
     topology coordinator shutdown, even when a schema change notification

@@ -17,7 +17,7 @@ from test.cluster.util import disable_schema_agreement_wait, parse_replication_o
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_alter_dropped_tablets_keyspace(manager: ScyllaClusterManager) -> None:
     config = {
         'tablets_mode_for_new_keyspaces': 'enabled'
@@ -67,7 +67,7 @@ async def test_alter_dropped_tablets_keyspace(manager: ScyllaClusterManager) -> 
                                          fr"data_dictionary::no_such_keyspace \(Can't find a keyspace {ks}\)")
     assert not matches
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_alter_tablets_keyspace_concurrent_modification(manager: ScyllaClusterManager) -> None:
     config = {
         'tablets_mode_for_new_keyspaces': 'enabled'

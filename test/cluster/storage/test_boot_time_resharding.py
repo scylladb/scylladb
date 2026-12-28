@@ -99,7 +99,7 @@ async def test_boot_fails_on_critical_disk_before_resharding(manager: ScyllaClus
                                        expected_error="Startup failed: .*populating keyspace.*critical disk utilization")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_boot_fails_when_resharding_is_drained(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     """
     Test that a node fails to start, with an error, if out-of-space
@@ -162,7 +162,7 @@ async def test_boot_fails_when_resharding_is_drained(manager: ScyllaClusterManag
         assert result[0].count == rows
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_boot_fails_when_resharding_is_aborted(manager: ScyllaClusterManager) -> None:
     """
     Test that a node fails to start, with an error, if a user aborts

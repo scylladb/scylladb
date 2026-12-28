@@ -122,7 +122,7 @@ async def start_cluster(manager: ScyllaClusterManager, storage_config: FeatureCo
 KEYSPACE_OPTS = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_streamed_sstables_are_compacted_only_when_streaming_completes(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
     The pending replica of a migrating tablet leaves the sstables it receives alone while the
@@ -154,7 +154,7 @@ async def test_streamed_sstables_are_compacted_only_when_streaming_completes(man
         await assert_all_rows(manager, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_sstables_of_failed_streaming_attempt_are_released_by_the_retry(manager: ScyllaClusterManager):
     """
     When streaming a tablet fails and the coordinator retries it, the sstables which the failed
@@ -189,7 +189,7 @@ async def test_sstables_of_failed_streaming_attempt_are_released_by_the_retry(ma
         await assert_all_rows(manager, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_failed_streaming_attempt_waits_for_sstables_being_added(manager: ScyllaClusterManager):
     """
     A streaming attempt which fails while the pending replica is still adding one of its
@@ -236,7 +236,7 @@ async def test_failed_streaming_attempt_waits_for_sstables_being_added(manager: 
         await assert_all_rows(manager, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_streamed_sstables_are_deleted_when_migration_is_rolled_back(manager: ScyllaClusterManager):
     """
     When streaming a tablet fails and the migration is rolled back, the sstables which were
@@ -271,7 +271,7 @@ async def test_streamed_sstables_are_deleted_when_migration_is_rolled_back(manag
         await assert_all_rows(manager, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_waits_for_streaming_to_complete(manager: ScyllaClusterManager):
     """
     When a split of the table is requested while one of its tablets is being streamed in, the
@@ -341,7 +341,7 @@ async def write_large_and_small_runs(manager: ScyllaClusterManager, src: ServerI
     return sizes
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_is_acked_while_tablet_is_streamed_in_split_mode(manager: ScyllaClusterManager):
     """
     A tablet which starts streaming into a replica after the split of its table started doesn't
@@ -423,7 +423,7 @@ async def test_split_is_acked_while_tablet_is_streamed_in_split_mode(manager: Sc
         await assert_all_rows(manager, ks, rows)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_fragments_of_sstable_runs_are_not_compacted_while_streamed(manager: ScyllaClusterManager):
     """
     The tablet holds a large sstable run of several fragments and a small single-sstable run,
@@ -459,7 +459,7 @@ async def test_fragments_of_sstable_runs_are_not_compacted_while_streamed(manage
         await assert_all_rows(manager, ks, 1750)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_table_dropped_while_streamed_sstables_are_held_back(manager: ScyllaClusterManager):
     """
     The table is dropped once all of the tablet's sstables were streamed, while the pending
@@ -495,7 +495,7 @@ async def test_table_dropped_while_streamed_sstables_are_held_back(manager: Scyl
         assert rows[0].c == 1
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_fragments_of_sstable_runs_are_not_compacted_by_intranode_migration(manager: ScyllaClusterManager):
     """
     Intra-node migration clones the sstables of the tablet into the pending shard and adds

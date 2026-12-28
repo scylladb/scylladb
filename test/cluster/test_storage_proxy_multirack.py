@@ -198,7 +198,7 @@ async def test_lwt_remote_paxos_handlers_are_traced(manager: ScyllaClusterManage
                                         exclude_source=coordinator.ip_addr)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_batch_writes_aborted_on_graceful_stop(manager: ScyllaClusterManager) -> None:
     """A graceful stop of a node while writes of its batchlog replay are still
     in flight: the batchlog manager drain must abort them

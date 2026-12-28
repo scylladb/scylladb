@@ -35,7 +35,7 @@ async def disable_injection_on(manager, error_name, servers):
     await asyncio.gather(*errs)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_merge_simple(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -186,7 +186,7 @@ async def test_tablet_merge_simple(manager: ScyllaClusterManager, storage_config
         await check()
 
 # Multiple cycles of split and merge, with topology changes in parallel and RF > 1.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: ScyllaClusterManager,
                                                                        storage_config: FeatureConfig):
     logger.info("Bootstrapping cluster")
@@ -340,7 +340,7 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
             await check()
 
 @pytest.mark.parametrize("racks", [2, 3])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_merge_cross_rack_migrations(manager: ScyllaClusterManager, racks, storage_config: FeatureConfig, scale_timeout):
     cmdline = ['--target-tablet-size-in-bytes', '30000',]
     config = {'tablet_load_stats_refresh_interval_in_seconds': 1}
@@ -393,7 +393,7 @@ async def test_tablet_merge_cross_rack_migrations(manager: ScyllaClusterManager,
     await wait_for(finished_merging, time.time() + scale_timeout(120))
 
 # Reproduces #23284
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_split_merge_with_many_tables(build_mode: str, manager: ScyllaClusterManager, scale_timeout,
                                                    storage_config: FeatureConfig, racks = 2):
     cmdline = ['--smp', '4', '-m', '2G', '--target-tablet-size-in-bytes', '30000', '--max-task-backlog', '200', '--logger-log-level', 'load_balancer=debug']
@@ -469,7 +469,7 @@ async def test_tablet_split_merge_with_many_tables(build_mode: str, manager: Scy
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_missing_data(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                             storage_config: FeatureConfig):
 
@@ -541,7 +541,7 @@ async def test_missing_data(manager: ScyllaClusterManager, feature_config: Featu
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_merge_with_drop(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                storage_config: FeatureConfig):
 
@@ -614,7 +614,7 @@ async def test_merge_with_drop(manager: ScyllaClusterManager, feature_config: Fe
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_background_merge_deadlock(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                          storage_config: FeatureConfig):
     """
@@ -693,7 +693,7 @@ async def test_background_merge_deadlock(manager: ScyllaClusterManager, feature_
     await manager.server_stop(servers[0].server_id, convict=False)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_gc_sstable_release_during_tablet_merge(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
     Reproducer for the "Unable to remove input SSTable ... origin=garbage_collection"
@@ -853,7 +853,7 @@ async def merge_tablets(manager: ScyllaClusterManager, server: ServerInfo, ks: s
     assert await get_tablet_count(manager, server, ks, 'test') == 1
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_ics_splices_runs_after_merge(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
     Each of two sibling tablets holds a single ICS run, so after they're merged, the merged

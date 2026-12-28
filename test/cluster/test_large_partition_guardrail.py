@@ -31,7 +31,7 @@ async def _make_oversized_partition(cql, tbl, pk, num_rows, value_size_bytes):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_large_data_guardrails_rolling_upgrade(manager: ScyllaClusterManager):
     """Verify that large_data_guardrails_enabled is properly gated by the
     LARGE_DATA_GUARDRAILS cluster feature during a simulated rolling upgrade:
@@ -107,7 +107,7 @@ async def test_large_data_guardrails_rolling_upgrade(manager: ScyllaClusterManag
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_repair_skips_large_data_guardrails(manager: ScyllaClusterManager):
     """Read repair must bypass large-data guardrails.
 

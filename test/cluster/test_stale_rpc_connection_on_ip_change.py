@@ -57,7 +57,7 @@ class BlackholeServer:
             await srv.wait_closed()
         logger.info(f"Blackhole server on {self.ip} stopped")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.asyncio
 async def test_stale_client_id_evicted(manager: ScyllaClusterManager):
     """Tests the case where a stale CLIENT_ID (old IP, low generation) is

@@ -109,7 +109,7 @@ async def test_lwt(manager: ScyllaClusterManager, storage_config: FeatureConfig)
     await manager.get_cql().run_async(f"DROP KEYSPACE \"{ks}\"")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_during_migration(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     # Scenario:
     # 1. A cluster with three nodes, a table with one tablet and RF=2
@@ -212,7 +212,7 @@ async def test_lwt_during_migration(manager: ScyllaClusterManager, storage_confi
         assert row.c == 2
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_state_is_preserved_on_tablet_migration(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     # Scenario:
     # 1. Cells c1 and c2 of some partition are not set.
@@ -306,7 +306,7 @@ async def test_lwt_state_is_preserved_on_tablet_migration(manager: ScyllaCluster
         assert row.c2 is None
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_no_lwt_with_tablets_feature(manager: ScyllaClusterManager):
     config = {
         'error_injections_at_startup': [
@@ -336,7 +336,7 @@ async def test_no_lwt_with_tablets_feature(manager: ScyllaClusterManager):
         assert res[0].val == 0
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_state_is_preserved_on_tablet_rebuild(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     # Scenario:
     # 1. A cluster with 3 nodes, rf=3.
@@ -424,7 +424,7 @@ async def test_lwt_state_is_preserved_on_tablet_rebuild(manager: ScyllaClusterMa
         assert row.c == 1
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_concurrent_base_table_recreation(manager: ScyllaClusterManager):
     # The test checks that the node doesn't crash when the base table is recreated
     # during LWT execution. A no_such_column_family exception is thrown, and the LWT
@@ -466,7 +466,7 @@ async def test_lwt_concurrent_base_table_recreation(manager: ScyllaClusterManage
             await lwt_task
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_base_table_dropped_while_waiting_for_cas_lock(manager: ScyllaClusterManager):
     # Reproduces SCYLLADB-6302. An LWT that waited for the coordinator's lock on its key
     # while the table was dropped read the freed table once it got the lock.
@@ -507,7 +507,7 @@ async def test_lwt_base_table_dropped_while_waiting_for_cas_lock(manager: Scylla
 
 
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='aarch64/debug is unpredictably slow', platform_key='aarch64')
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_timeout_while_creating_paxos_state_table(manager: ScyllaClusterManager, build_mode,
                                                             storage_config: FeatureConfig):
     timeout = 10000 if build_mode in DEBUG_MODES else 2000 if build_mode == SANITIZE_MODE else 1000
@@ -708,7 +708,7 @@ async def test_lwt_coordinator_shard(manager: ScyllaClusterManager, storage_conf
 
 
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='dev is enought: the test checks non-critical functionality')
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_error_message_for_timeout_due_to_write_uncertainty(manager: ScyllaClusterManager,
                                                                   storage_config: FeatureConfig):
     # LWT can sometimes return WriteTimeout when it is uncertain whether the transaction
@@ -772,7 +772,7 @@ async def test_error_message_for_timeout_due_to_write_uncertainty(manager: Scyll
 
 
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='dev is enought')
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_no_uncertainty_for_reads(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     # This test verifies that LWT reads do not produce 'uncertainty' timeouts.
     #
@@ -865,7 +865,7 @@ async def test_lwts_for_special_tables(manager: ScyllaClusterManager, storage_co
             await cql.run_async(SimpleStatement(f"SELECT * FROM {ks}.test_scylla_cdc_log WHERE \"cdc$stream_id\"=0xAB", consistency_level=ConsistencyLevel.SERIAL))
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_shutdown(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
     This is a regression test for #26355:
@@ -988,20 +988,20 @@ async def stop_during_held_paxos_write(manager: ScyllaClusterManager, storage_co
         assert [(r.pk, r.v) for r in rows] == [(1, 2)]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_shutdown_during_coordinator_prune(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """The coordinator's background prune writes locally without a write-response handler."""
     await stop_during_held_paxos_write(manager, storage_config, 'paxos_state_prune_wait', coordinator_idx=0)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_lwt_shutdown_during_replica_learn(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """A PAXOS_LEARN from a remote coordinator keeps running after stop_transport()."""
     await stop_during_held_paxos_write(manager, storage_config, 'paxos_state_learn_after_mutate', coordinator_idx=1)
 
 
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='dev is enough')
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablets_merge_waits_for_lwt(manager: ScyllaClusterManager, scale_timeout, storage_config: FeatureConfig):
     """
     This is a regression test for #26437 and SCYLLADB-1524:
@@ -1099,7 +1099,7 @@ async def test_tablets_merge_waits_for_lwt(manager: ScyllaClusterManager, scale_
         await lwt
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_column_mapping_migrated_with_tablet(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """Reproducer for CUSTOMER-509: after tablet migration, the destination node
     must hold column mappings for schema versions referenced in the migrated
@@ -1280,7 +1280,7 @@ async def test_column_mapping_migrated_with_tablet(manager: ScyllaClusterManager
 
 
 @pytest.mark.parametrize("tablets", [True, False], ids=["tablets", "vnodes"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_paxos_state_survives_crash(manager: ScyllaClusterManager, tablets: bool):
     # A replica must not acknowledge a paxos promise or accept before it is
     # durable in the commitlog: a replica that forgets them after a crash can

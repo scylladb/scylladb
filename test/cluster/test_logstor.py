@@ -85,7 +85,7 @@ async def test_parallel_big_writes(manager: ScyllaClusterManager):
             assert rows[0].pk == i
             assert rows[0].v == f"{i}-{large_value}"
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_write_failure_retires_active_segment(manager: ScyllaClusterManager):
     """
     A failed segment write breaks the segment's append semaphore, so the segment must be
@@ -149,7 +149,7 @@ async def test_write_failure_retires_active_segment(manager: ScyllaClusterManage
             assert len(rows) == 1, f"Key {pk} not found after recovery"
             assert rows[0].v == expected_v, f"Key {pk} has wrong value after recovery"
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("fail_separator_flush", [False, True], ids=["normal", "fail_separator_flush"])
 async def test_recovery_basic(manager: ScyllaClusterManager, fail_separator_flush: bool):
     """
@@ -1113,7 +1113,7 @@ async def test_drop_table(manager: ScyllaClusterManager):
             assert len(rows) == 1, f"Expected 1 row for key {i} in test2 after all operations, but got {len(rows)}"
             assert rows[0].v == value, f"Expected value of size {value_size} for key {i} in test2 after all operations, but got {len(rows[0].v)}"
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("operation", ["drop", pytest.param("truncate", marks=pytest.mark.skip_bug(
     link="https://scylladb.atlassian.net/browse/SCYLLADB-5484",
     reason="logstor truncate is not implemented yet"))])
@@ -1435,7 +1435,7 @@ async def test_recovery_after_tablet_migration(manager: ScyllaClusterManager):
         matches = await server_log.grep(r"Recovery complete: .*, (\d+) dropped records", from_mark=log_mark)
         assert sum(int(m.group(1)) for _, m in matches) >= nrows
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_with_compaction(manager: ScyllaClusterManager):
     """
     Test that tablet migration is correct when compaction runs concurrently on the source.
@@ -1609,7 +1609,7 @@ async def test_tablet_migration_sends_live_records(manager: ScyllaClusterManager
         assert int(dst_metrics.get("scylla_logstor_sm_stream_records_superseded") or 0) == 0
         await check_values(cql, ks, nkeys, f"3_{value}")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_retries_a_failed_record_stream(manager: ScyllaClusterManager):
     """
     Test that a record stream that fails after the destination wrote a segment leaves no extra live
@@ -1654,7 +1654,7 @@ async def test_tablet_migration_retries_a_failed_record_stream(manager: ScyllaCl
         assert await owned_live_record_bytes(manager, dst) == live_bytes
         await check_values(cql, ks, nkeys, f"1_{value}")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_roll_back_erases_the_streamed_records(manager: ScyllaClusterManager):
     """
     Test that a tablet migration that is rolled back leaves no records of the tablet on the
@@ -1770,7 +1770,7 @@ async def finish_split(manager: ScyllaClusterManager, servers, src, dst, ks: str
     await dst_log.wait_for(f"Detected tablet split for table {ks}.test", from_mark=mark, timeout=60)
     assert await get_tablet_count(manager, dst, ks, 'test') == 2
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_into_a_tablet_in_split_mode(manager: ScyllaClusterManager):
     """
     Test that a tablet migration packs the records into few segments when the tablet on the
@@ -1814,7 +1814,7 @@ async def test_tablet_migration_into_a_tablet_in_split_mode(manager: ScyllaClust
         await finish_split(manager, servers, src, dst, ks)
         await check_values(cql, ks, nkeys, f"0_{value}")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_runs_on_the_source_during_a_record_stream(manager: ScyllaClusterManager):
     """
     Test that the source of a migration can split a tablet while the record stream of the tablet is

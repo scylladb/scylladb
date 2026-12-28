@@ -226,7 +226,7 @@ async def test_service_level_cache_after_restart(manager: ScyllaClusterManager):
     result = await cql.run_async("SELECT workload_type FROM system.service_levels_v2")
     assert len(result) == 2 and result[0].workload_type == 'batch' and result[1].workload_type == 'batch'
 
-@pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')
+@pytest.mark.requires_error_injection
 async def test_shares_check(manager: ScyllaClusterManager):
     srv = await manager.server_add(config={
         "error_injections_at_startup": [
@@ -254,7 +254,7 @@ async def test_shares_check(manager: ScyllaClusterManager):
     await cql.run_async(f"CREATE SERVICE LEVEL {sl2} WITH shares=500")
     await cql.run_async(f"ALTER SERVICE LEVEL {sl1} WITH shares=100")
 
-@pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')
+@pytest.mark.requires_error_injection
 async def test_service_levels_over_limit(manager: ScyllaClusterManager):
     srv = await manager.server_add(config={**auth_config,
         "error_injections_at_startup": ['allow_service_level_over_limit']
@@ -317,7 +317,7 @@ async def test_service_level_metric_name_change(manager: ScyllaClusterManager) -
     await wait_for_token_ring_and_group0_consistency(manager, time.time() + 30)
 
 # Reproduces scylladb/scylladb#24792.
-@pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')
+@pytest.mark.requires_error_injection
 async def test_reload_service_levels_after_auth_service_is_stopped(manager: ScyllaClusterManager):
     config = {**auth_config, "error_injections_at_startup": ["reload_service_level_cache_after_auth_service_is_stopped"]}
     s1 = await manager.server_add(config=config)
@@ -645,7 +645,7 @@ async def test_anonymous_user(manager: ScyllaClusterManager) -> None:
     # system.clients may briefly still report the old group.
     await wait_for(anonymous_connection_uses_sl_default, time.time() + 60)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_per_service_level_cql_requests_serving(manager: ScyllaClusterManager) -> None:
     """Test that the per-service-level cql_requests_serving metric correctly
     reflects the number of in-flight CQL requests for each service level.
@@ -763,7 +763,7 @@ async def test_per_service_level_cql_requests_serving(manager: ScyllaClusterMana
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_per_service_level_cql_request_latency_histogram(manager: ScyllaClusterManager) -> None:
     """Test that the per-service-level cql_request_latency_histogram metric
     records transport-level request latencies for each service level.
@@ -962,7 +962,7 @@ async def write_while_replica_adds_service_level(manager: ScyllaClusterManager, 
 # A view update must not run in a service level's scheduling group on a shard that doesn't know
 # that service level yet, while the replica still adds it after CREATE SERVICE LEVEL.
 # Reproduces SCYLLADB-5523.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_view_update_while_service_level_is_created(manager: ScyllaClusterManager) -> None:
     servers, hosts, receiving_shard, replica_shard = await setup_view_writes_forwarded_by_replica(manager, 2)
     coordinator, replica = servers
@@ -982,7 +982,7 @@ async def test_view_update_while_service_level_is_created(manager: ScyllaCluster
 # Same as above, but the replica doesn't know the service level yet and creates it itself for an
 # incoming RPC connection, as on a restarting node that hasn't loaded its service levels.
 # Reproduces SCYLLADB-5523.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_view_update_while_rpc_connection_creates_service_level(manager: ScyllaClusterManager) -> None:
     servers, hosts, receiving_shard, replica_shard = await setup_view_writes_forwarded_by_replica(manager, 3)
     coordinator, other, replica = servers

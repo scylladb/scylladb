@@ -15,7 +15,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_create_tablet_table_replayed_from_group0_log_on_restart(manager: ScyllaClusterManager) -> None:
     """Reproducer for SCYLLADB-5012.
 

@@ -134,7 +134,7 @@ async def test_tablet_snapshot_matches_live_topology(manager: ScyllaClusterManag
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.tier2
 async def test_tablet_snapshot_taken_after_replace_before_rebuild(manager: ScyllaClusterManager):
     """

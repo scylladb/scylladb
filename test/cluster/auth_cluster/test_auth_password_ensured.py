@@ -28,7 +28,7 @@ async def repeat_if_host_unavailable(f):
 Test CQL is served only after superuser default password is created.
 After CQL is served, user is properily authenticated as superuser (not annonymous user)
 """
-@pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')
+@pytest.mark.requires_error_injection
 async def test_auth_password_ensured(manager: ScyllaClusterManager) -> None:
     config = {
         **auth_config,
