@@ -93,6 +93,9 @@ public:
 // ones.
 //
 // Otherwise this may break IDL's backward compatibility.
+//
+// The set is also stored in the raft entries of strongly consistent writes. A node cannot
+// apply an entry with an item it does not know, so a new item needs a cluster feature.
 enum class trace_state_props {
     write_on_close, primary, log_slow_query, full_tracing, ignore_events
 };

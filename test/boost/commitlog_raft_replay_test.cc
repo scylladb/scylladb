@@ -1635,6 +1635,42 @@ raft::log_entry_ptr make_truncate_entry(raft::term_t term, raft::index_t idx, ut
             .term = term, .idx = idx, .data = std::move(cmd)});
 }
 
+// read_trace_info() walks the serialized form of raft_command by hand, so it has to follow
+// any change of the layout.
+SEASTAR_TEST_CASE(test_read_trace_info_of_a_serialized_command) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v text)").get();
+        const auto schema = env.local_db().find_schema("ks", "t");
+        // Large enough for the serialized command to take several fragments.
+        mutation m(schema, partition_key::from_single_value(*schema, int32_type->decompose(1)));
+        m.set_clustered_cell(clustering_key::make_empty(), to_bytes("v"), data_value(sstring(300000, 'x')), 1);
+
+        const auto serialize = [] (service::strong_consistency::raft_command command) {
+            raft::command cmd;
+            ser::serialize(cmd, command);
+            return cmd;
+        };
+        using service::strong_consistency::detail::read_trace_info;
+
+        tracing::trace_state_props_set props;
+        props.set(tracing::trace_state_props::full_tracing);
+        const tracing::trace_info info(utils::UUID_gen::get_time_UUID(), tracing::trace_type::QUERY, true, props,
+                1, 2, tracing::span_id(3), 4);
+        const auto traced = read_trace_info(serialize({.change = service::strong_consistency::write_mutation{
+                .trace_info = info, .mutation = freeze(m)}}));
+        BOOST_REQUIRE(traced);
+        BOOST_REQUIRE_EQUAL(traced->session_id, info.session_id);
+        BOOST_REQUIRE_EQUAL(traced->state_props.mask(), info.state_props.mask());
+        BOOST_REQUIRE_EQUAL(traced->parent_id.get_id(), 3u);
+        BOOST_REQUIRE_EQUAL(traced->start_ts_us, 4u);
+
+        BOOST_REQUIRE(!read_trace_info(serialize({.change = service::strong_consistency::write_mutation{
+                .mutation = freeze(m)}})));
+        BOOST_REQUIRE(!read_trace_info(serialize({.change = service::strong_consistency::truncate_command{
+                .truncated_at = 1, .request_id = utils::UUID_gen::get_time_UUID()}})));
+    });
+}
+
 // Gives this shard a group to replay: the group's row in system.raft_groups, which
 // replay requires of a hosted group, and a single-tablet map for `table` whose only
 // replica is this shard, which is what makes the shard host the group. A table has one

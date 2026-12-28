@@ -12,11 +12,13 @@
 #include "mutation/frozen_mutation.hh"
 #include "mutation/timestamp.hh"
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include <variant>
 #include "locator/tablets.hh"
 #include "db/commitlog/replay_position.hh"
 #include "mutation/mutation.hh"
+#include "tracing/tracing_fwd.hh"
 #include "utils/loading_cache.hh"
 #include "utils/estimated_histogram.hh"
 #include "utils/UUID.hh"
@@ -42,6 +44,8 @@ struct state_machine_stats {
 
 // A write to the table of the tablet this Raft group serves.
 struct write_mutation {
+    // The tracing session of the request that made this write, if it is traced.
+    std::optional<tracing::trace_info> trace_info;
     frozen_mutation mutation;
 };
 
@@ -158,6 +162,10 @@ public:
 namespace detail {
 // The log entry must contain a raft::command in its data variant.
 raft_command deserialize_raft_command(const raft::log_entry_ptr& entry);
+
+// Returns write_mutation::trace_info of a serialized raft_command, or nullopt if the
+// command is not a write. Does not read the bytes of the mutation.
+std::optional<tracing::trace_info> read_trace_info(const raft::command& cmd);
 } // namespace detail
 } // namespace service::strong_consistency
 

@@ -397,6 +397,21 @@ raft_command deserialize_raft_command(const raft::log_entry_ptr& entry) {
     return ser::deserialize(is, std::type_identity<raft_command>());
 }
 
+std::optional<tracing::trace_info> read_trace_info(const raft::command& cmd) {
+    // The serialized form is the size of raft_command, the index of the alternative that
+    // `change` holds, the size of that alternative, and then its first field.
+    constexpr uint8_t write_index = 1;
+    static_assert(std::is_same_v<std::variant_alternative_t<write_index, decltype(raft_command::change)>, write_mutation>);
+
+    auto in = ser::as_input_stream(cmd);
+    ser::deserialize(in, std::type_identity<ser::size_type>());
+    if (ser::deserialize(in, std::type_identity<uint8_t>()) != write_index) {
+        return std::nullopt;
+    }
+    ser::deserialize(in, std::type_identity<ser::size_type>());
+    return ser::deserialize(in, std::type_identity<std::optional<tracing::trace_info>>());
+}
+
 } // namespace detail
 }; // namespace service::strong_consistency
 

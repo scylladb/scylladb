@@ -7,6 +7,7 @@
  */
 
 #include "idl/frozen_mutation.idl.hh"
+#include "idl/tracing.idl.hh"
 #include "idl/uuid.idl.hh"
 #include "mutation/timestamp.hh"
 
@@ -14,6 +15,8 @@ namespace service {
 namespace strong_consistency {
 
 struct write_mutation {
+    // Has to stay the first field: detail::read_trace_info() reads only that one.
+    std::optional<tracing::trace_info> trace_info;
     frozen_mutation mutation;
 };
 

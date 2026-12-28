@@ -532,6 +532,24 @@ coordinator::coordinator(groups_manager& groups_manager, replica::database& db, 
 {
 }
 
+// Leaves the trace info out if the command would exceed `max_size` because of it: tracing
+// must not fail a write.
+static raft::command serialize_write(write_mutation write, size_t max_size, const tracing::trace_state_ptr& trace_state) {
+    raft_command command{.change = std::move(write)};
+    raft::command result;
+    ser::serialize(result, command);
+    auto& trace_info = std::get<write_mutation>(command.change).trace_info;
+    if (trace_info && result.size() > max_size) {
+        trace_info.reset();
+        result = raft::command();
+        ser::serialize(result, command);
+        if (result.size() <= max_size) {
+            tracing::trace(trace_state, "The raft command has no room for the trace info, so the replicas will not add events");
+        }
+    }
+    return result;
+}
+
 auto coordinator::mutate(schema_ptr schema,
         const dht::token& token,
         db::consistency_level cl,
@@ -763,13 +781,13 @@ auto coordinator::mutate(schema_ptr schema,
         // still wins on the cells they share. Such a history is not
         // linearizable.
         write_mutation write {
+            .trace_info = tracing::make_trace_info(trace_state),
             .mutation{mutation_gen(ts_with_term->timestamp)}
         };
         logger.trace("mutate(): add_entry({}), {}",
             write.mutation.pretty_printer(schema), state_fmt);
 
-        raft::command raft_cmd;
-        ser::serialize(raft_cmd, raft_command{.change = std::move(write)});
+        raft::command raft_cmd = serialize_write(std::move(write), server->server().max_command_size(), trace_state);
         tracing::trace(trace_state, "Adding an entry of {} bytes to raft group {} in term {} with timestamp {}",
             raft_cmd.size(), replicas->group_id(), ts_with_term->term, ts_with_term->timestamp);
 

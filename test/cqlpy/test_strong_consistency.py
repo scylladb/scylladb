@@ -819,6 +819,26 @@ def test_oversized_write_on_sc_table(cql, sc_keyspace):
         assert [r.v for r in cql.execute(f"SELECT v FROM {table} WHERE pk = 3")] == [b'y' * (90 * 1024)]
 
 
+def test_traced_write_at_size_limit_on_sc_table(cql, sc_keyspace):
+    """
+    The largest write that a strongly consistent table accepts is also
+    accepted when it is traced, although the trace info is sent to the
+    replicas in the same size-limited raft command (SCYLLADB-7859).
+    """
+    with new_test_table(cql, sc_keyspace, "pk int PRIMARY KEY, v blob") as table:
+        insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (1, ?)")
+        too_large = 200 * 1024
+        with pytest.raises(InvalidRequest, match="exceeds the limit") as e:
+            cql.execute(insert, [b'x' * too_large])
+        m = re.search(r"write of (\d+) bytes exceeds the limit of (\d+) bytes", str(e.value))
+        largest = too_large - (int(m.group(1)) - int(m.group(2)))
+
+        with pytest.raises(InvalidRequest, match="exceeds the limit"):
+            cql.execute(insert, [b'x' * (largest + 1)])
+        cql.execute(insert, [b'x' * largest], trace=True)
+        assert [r.v for r in cql.execute(f"SELECT v FROM {table} WHERE pk = 1")] == [b'x' * largest]
+
+
 def test_unconfirmed_commit_is_write_failure(cql, sc_keyspace):
     """
     A write whose commit Raft can't confirm fails with WRITE_FAILURE rather
