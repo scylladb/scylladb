@@ -476,6 +476,17 @@ class config_value_context:
     def __exit__(self, exc_type, exc_value, exc_traceback):
         self._cql.execute(self._update, (self._original_value, self._key), host=self._host)
 
+# Set a cluster config option at the CLUSTER scope (see docs/cql/cluster-config.rst)
+# while the context is active, and remove the stored value when it ends. This
+# assumes that no value was stored at the CLUSTER scope before.
+@contextmanager
+def cluster_config_context(cql, name, value):
+    cql.execute(f'ALTER CLUSTER WITH {name} = {value}')
+    try:
+        yield
+    finally:
+        cql.execute(f'ALTER CLUSTER WITH {name} = NULL')
+
 class ScyllaMetrics:
     def __init__(self, lines):
         self._lines = lines
