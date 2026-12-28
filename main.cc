@@ -2656,6 +2656,10 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             });
 
             if (cfg->maintenance_mode()) {
+                // The tracing tables can't be written in this mode. Without this, sessions would
+                // be created and their records kept in memory until the shutdown.
+                tracing.invoke_on_all(&tracing::tracing::shutdown).get();
+
                 // Notify maintenance auth service that maintenance mode is starting
                 maintenance_auth_service.invoke_on_all([](auth::service& svc) {
                     auth::set_maintenance_mode(svc);
@@ -2898,10 +2902,15 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             });
 
             checkpoint(stop_signal, "starting tracing");
-            tracing.invoke_on_all(&tracing::tracing::start, std::ref(qp), std::ref(mm)).get();
+            // Registered before start(), because start() can fail with trace writes in progress.
             auto stop_tracing = defer_verbose_shutdown("tracing", [&tracing] {
                 tracing.invoke_on_all(&tracing::tracing::shutdown).get();
             });
+            // Shard 0 creates the tables. The other shards write to them as soon as they start.
+            tracing.local().start(qp.local(), mm.local()).get();
+            tracing.invoke_on_others([&qp, &mm] (tracing::tracing& t) {
+                return t.start(qp.local(), mm.local());
+            }).get();
 
             startlog.info("SSTable data integrity checker is {}.",
                     cfg->enable_sstable_data_integrity_check() ? "enabled" : "disabled");
