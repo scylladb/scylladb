@@ -8699,4 +8699,45 @@ SEASTAR_TEST_CASE(test_failed_attach_does_not_unlink_sstable_moved_across_sets) 
     });
 }
 
+// Test that an sstable upgrade which skips sstables with all the current
+// features (nodetool upgradesstables --sstable-feature) rewrites only the
+// sstables which lack some of the features the node writes, and that the
+// rewritten sstables have all of them.
+SEASTAR_TEST_CASE(sstable_upgrade_outdated_features_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto make_mutation = [&] (uint32_t n) {
+            mutation m(s, ss.make_pkey(n));
+            ss.add_row(m, ss.make_ckey("ck"), "v");
+            return m;
+        };
+
+        // Sstables written by older Scylla versions lack CorrectLastPiBlockWidth.
+        env.manager().set_correct_pi_block_width(false);
+        auto outdated = make_sstable_containing(env.make_sstable(s), {make_mutation(0)}).get();
+        env.manager().set_correct_pi_block_width(true);
+        auto current = make_sstable_containing(env.make_sstable(s), {make_mutation(1)}).get();
+        BOOST_REQUIRE(!outdated->has_all_features(outdated->get_version()));
+        BOOST_REQUIRE(current->has_all_features(current->get_version()));
+
+        auto cf = env.make_table_for_tests(s);
+        auto close_cf = deferred_stop(cf);
+        cf->start();
+        cf->add_sstable_and_update_cache(outdated).get();
+        cf->add_sstable_and_update_cache(current).get();
+
+        cf->get_compaction_manager().perform_sstable_upgrade(nullptr, cf.as_compaction_group_view(),
+                compaction::sstable_upgrade_filter{.outdated_features = true}, tasks::make_empty_task_info()).get();
+
+        auto sstables = cf->get_sstables();
+        BOOST_REQUIRE_EQUAL(sstables->size(), 2);
+        BOOST_REQUIRE(sstables->contains(current));
+        BOOST_REQUIRE(!sstables->contains(outdated));
+        for (const auto& sst : *sstables) {
+            BOOST_REQUIRE(sst->has_all_features(sst->get_version()));
+        }
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

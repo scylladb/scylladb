@@ -4105,6 +4105,17 @@ void toppartitions_operation(scylla_rest_client& client, const bpo::variables_ma
 }
 
 void upgradesstables_operation(scylla_rest_client& client, const bpo::variables_map& vm) {
+    const bool include_all = vm.contains("include-all-sstables");
+    bool outdated_sstable_version = vm.contains("sstable-version");
+    bool outdated_schema_version = vm.contains("schema-version");
+    bool outdated_features = vm.contains("sstable-feature");
+    if (include_all && (outdated_sstable_version || outdated_schema_version || outdated_features)) {
+        throw std::invalid_argument("--include-all-sstables cannot be combined with --sstable-version, --schema-version or --sstable-feature");
+    }
+    if (!outdated_sstable_version && !outdated_schema_version && !outdated_features) {
+        outdated_sstable_version = outdated_schema_version = outdated_features = true;
+    }
+
     const auto [keyspace, tables] = parse_keyspace_and_tables(client, vm, false);
 
     std::vector<sstring> keyspaces;
@@ -4116,8 +4127,16 @@ void upgradesstables_operation(scylla_rest_client& client, const bpo::variables_
 
     std::unordered_map<sstring, sstring> params;
 
-    if (!vm.contains("include-all-sstables")) {
-        params["exclude_current_version"] = "true";
+    if (!include_all) {
+        if (outdated_sstable_version) {
+            params["include_outdated_sstable_version"] = "true";
+        }
+        if (outdated_schema_version) {
+            params["include_outdated_schema_version"] = "true";
+        }
+        if (outdated_features) {
+            params["include_outdated_features"] = "true";
+        }
     }
 
     if (!tables.empty()) {
@@ -5734,13 +5753,29 @@ fmt::format(R"(
 Run this command if you want to force-apply changes that are relevant to sstables, like changing the compression settings, or enabling EAR (enterprise only).
 Can also be used to upgrade all sstables to the latest sstable version.
 
+By default, sstables which are outdated in any of the following respects are rewritten:
+* --sstable-version: sstables on an older sstable version than the one the node writes;
+* --schema-version: sstables written with a different schema version than the table's current one;
+* --sstable-feature: sstables lacking some of the sstable features the node writes. Features are set for bug fixes,
+  so these sstables were written by an older ScyllaDB version, which had these bugs.
+Use any combination of these flags to only rewrite sstables which are outdated in the selected respects.
+
+Any schema change (ALTER TABLE, or altering a user-defined type the table uses) changes the schema version, even ones
+which don't affect the content of sstables, like changing the table's comment. Sstables written by ScyllaDB versions
+older than 2025.4 don't record their schema version, these are always considered to have an outdated schema version.
+Changes made outside the table's schema (node configuration, compression dictionaries, encryption key rotation)
+don't make sstables outdated: use --include-all-sstables to rewrite all sstables in this case.
+
 Note that this command is not needed for changes described above to take effect. They take effect gradually as new sstables are written and old ones are compacted.
 This command should be used when it is desired that such changes take effect right away.
 
 For more information, see: {}
 )", doc_link("operating-scylla/nodetool-commands/upgradesstables.html")),
                 {
-                    typed_option<>("include-all-sstables,a", "Include all sstables, even those already on the current version"),
+                    typed_option<>("include-all-sstables,a", "Include all sstables, even those which are not outdated"),
+                    typed_option<>("sstable-version", "Rewrite sstables on an older sstable version than the one the node writes"),
+                    typed_option<>("schema-version", "Rewrite sstables written with a different schema version than the table's current one"),
+                    typed_option<>("sstable-feature", "Rewrite sstables lacking some of the sstable features the node writes"),
                     typed_option<unsigned>("jobs,j", "Number of sstables to upgrade simultanously (unused)"),
                 },
                 {
