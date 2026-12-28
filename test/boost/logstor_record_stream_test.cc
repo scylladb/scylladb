@@ -1547,11 +1547,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_records_of_segments_th
     write_segment(env.ls, group, schema, first);
     write_segment(env.ls, group, schema, overwritten);
     write_segment(env.ls, group, schema, second);
-    setup_guard.reset();
 
     auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
     BOOST_REQUIRE(source);
+    // Compaction of the group stays disabled until the merge is done, as in a tablet merge, which
+    // stops the group first. A compaction that ran across the merge would then free its input
+    // segments from the group's set, which no longer owns them, and abort.
     merge_target.logstor_segments().merge(group.logstor_segments()).get();
+    setup_guard.reset();
 
     const auto sent = timestamps_in(read_all(*source));
     for (const auto timestamp : timestamps_of({overwritten, second})) {
