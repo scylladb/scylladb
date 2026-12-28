@@ -9,7 +9,7 @@ import random
 import time
 from pathlib import Path
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import new_test_keyspace
+from test.cluster.util import create_new_test_keyspace, new_test_keyspace
 from cassandra import ConsistencyLevel, WriteFailure, WriteTimeout
 from cassandra.query import SimpleStatement
 from cassandra.protocol import ConfigurationException, ServerError
@@ -1360,6 +1360,122 @@ async def test_tablet_merge_waits_for_a_failing_separator_flush(manager: ScyllaC
             rows = await cql.run_async(f"SELECT v FROM {ks}.test WHERE pk = {pk}")
             assert len(rows) == 1, f"Key {pk} not found after the merge"
             assert rows[0].v == v
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_shutdown_during_tablet_merge_with_logstor_compaction(manager: ScyllaClusterManager):
+    """
+    Test that a node shuts down cleanly when a tablet merge commits during the shutdown and a
+    logstor compaction of a merged tablet runs.
+    Reproduces SCYLLADB-7828.
+
+    The merge completion fiber stops each merging group, which waits for the compaction of the
+    group, and then moves the segments of the group to the main group. When the shutdown is the
+    first to stop the group, the stop by the fiber must wait for the stop by the shutdown.
+    Otherwise the fiber moves the segments while the compaction still runs. The compaction then
+    removes its input segments from a set that no longer owns them, and the node aborts with
+    "unlinking a segment from a set that is not its owner".
+
+    Two waits usually keep the shutdown from the merging groups until the fiber is done, so the
+    test needs a merge that avoids both:
+    - The shutdown waits for the barrier that the topology coordinator sends after the merge, and
+      the barrier waits for the fiber. The coordinator does not send the barrier if the shutdown
+      aborts it first.
+    - The stop of the main group waits for the compaction guard of the fiber. The guard holds
+      nothing if the merge commits after the compaction manager stopped, which is at the start of
+      the shutdown.
+
+    This test:
+    1. Starts a merge of two tablets, and pauses the coordinator before it commits the merge
+    2. Pauses a compaction of the second tablet before it frees its input segments
+    3. Starts the shutdown, and pauses it before it stops group0
+    4. Lets the merge commit, and pauses the coordinator before the barrier and the fiber in the
+       stop of the first merging group
+    5. Lets the shutdown continue until it stops the second merging group
+    6. Lets the fiber continue to the second merging group, and then lets the compaction continue
+    7. Verifies that the shutdown succeeds, and that all data is there after a restart
+    """
+    before_commit_wait = 'tablet_resize_finalization_post_barrier'
+    before_barrier_wait = 'tablet_resize_load_stats_before_install'
+    group_stop_wait = 'compaction_group_stop_wait'
+    compaction_wait = 'logstor_compaction_wait_before_remove_segments'
+    drain_wait = 'storage_service_drain_wait'
+
+    cmdline = [
+        '--logger-log-level', 'table=debug',
+        '--logger-log-level', 'logstor=trace',
+        '--logger-log-level', 'debug_error_injection=debug',
+        '--smp=1',
+    ]
+    server = await manager.server_add(cmdline=cmdline, config={'tablet_load_stats_refresh_interval_in_seconds': 1})
+    cql = manager.get_cql()
+    log = await manager.server_open_log(server.server_id)
+    await manager.disable_tablet_balancing()
+
+    # The keyspace is not dropped at the end, because the node is down if the test fails.
+    ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor' AND tablets = {{'min_tablet_count': 2}}")
+    assert await get_tablet_count(manager, server, ks, 'test') == 2
+    # Automatic compaction is off, so that only the compaction that the test pauses runs.
+    await manager.api.disable_autocompaction(server.ip_addr, ks, 'test')
+
+    expected = {pk: 0 for pk in range(20)}
+    await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, {v})") for pk, v in expected.items()])
+    await manager.api.keyspace_flush(server.ip_addr, ks, 'test')
+
+    # Overwrite the keys of the second tablet, so that it has a dead segment. The first tablet has
+    # nothing to compact.
+    rows = await cql.run_async(f"SELECT pk, token(pk) AS t FROM {ks}.test")
+    second_tablet_keys = [row.pk for row in rows if row.t >= 0]
+    assert 0 < len(second_tablet_keys) < len(expected)
+    for pk in second_tablet_keys:
+        expected[pk] = 1
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, 1)")
+    await manager.api.keyspace_flush(server.ip_addr, ks, 'test')
+
+    await manager.api.enable_injection(server.ip_addr, before_commit_wait, one_shot=True)
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 1}}")
+    await manager.enable_tablet_balancing()
+    await manager.api.wait_for_injection_enter(server.ip_addr, before_commit_wait)
+
+    await manager.api.enable_injection(server.ip_addr, compaction_wait, one_shot=True)
+    await manager.api.logstor_compaction(server.ip_addr)
+    await manager.api.wait_for_injection_enter(server.ip_addr, compaction_wait)
+
+    mark = await log.mark()
+    await manager.api.enable_injection(server.ip_addr, drain_wait, one_shot=True)
+    stop_task = asyncio.create_task(manager.server_stop_gracefully(server.server_id))
+    await manager.api.wait_for_injection_enter(server.ip_addr, drain_wait)
+
+    await manager.api.enable_injection(server.ip_addr, before_barrier_wait, one_shot=True)
+    await manager.api.enable_injection(server.ip_addr, group_stop_wait, one_shot=True)
+    await manager.api.message_injection(server.ip_addr, before_commit_wait)
+    await manager.api.wait_for_injection_enter(server.ip_addr, before_barrier_wait)
+    await manager.api.wait_for_injection_enter(server.ip_addr, group_stop_wait)
+
+    await manager.api.message_injection(server.ip_addr, drain_wait)
+    # After the shutdown aborts the group0 operations, the coordinator cannot start the barrier.
+    await log.wait_for("raft_state_monitor_fiber aborted", from_mark=mark, timeout=60)
+    await manager.api.message_injection(server.ip_addr, before_barrier_wait)
+    # The shutdown stops the main group and then the second merging group. The first merging group
+    # is in the stop of the fiber already.
+    for _ in range(2):
+        mark, _ = await log.wait_for(f"Stopping compaction group of table={ks}.test .* due to table removal", from_mark=mark, timeout=60)
+
+    await manager.api.message_injection(server.ip_addr, group_stop_wait)
+    # The fiber must not complete the merge while the compaction is paused, so a correct node gets
+    # to the timeout.
+    try:
+        await log.wait_for(f"Merge compaction groups for table={ks}.test .* finished", from_mark=mark, timeout=3)
+        logger.info("The merge completed while the compaction of a merging group is paused")
+    except TimeoutError:
+        pass
+    await manager.api.message_injection(server.ip_addr, compaction_wait)
+    await stop_task
+
+    await manager.server_start(server.server_id)
+    cql, _ = await manager.get_ready_cql([server])
+    rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test")
+    assert {row.pk: row.v for row in rows} == expected
 
 async def test_tablet_migration(manager: ScyllaClusterManager):
     """

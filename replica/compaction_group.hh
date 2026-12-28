@@ -9,6 +9,7 @@
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/rwlock.hh>
+#include <seastar/core/shared_future.hh>
 
 #include "database_fwd.hh"
 #include "replica/compaction_group_fwd.hh"
@@ -88,6 +89,8 @@ class compaction_group : public compaction::compaction_backlog_source {
     seastar::condition_variable _staging_done_condition;
     // Gates async operations confined to a single group.
     seastar::named_gate _async_gate;
+    // Resolved when the stop of the group ends, also if the stop fails.
+    seastar::shared_promise<> _stop_done;
     // Gates flushes.
     seastar::named_gate _flush_gate;
     // Gates sstable being added to the group.
@@ -186,8 +189,11 @@ public:
 
     // Stops all activity in the group, synchronizes with in-flight writes, before
     // flushing memtable(s), so all data can be found in the SSTable set.
+    // If another stop is in progress, waits for that stop to end. Only the first caller gets the
+    // failure of the stop.
     future<> stop(sstring reason) noexcept;
 
+    // Returns true from the start of the stop, so the stop can still be in progress.
     bool stopped() const noexcept;
 
     bool uses_logstor() const noexcept {

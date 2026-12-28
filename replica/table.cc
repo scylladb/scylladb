@@ -4050,8 +4050,12 @@ compaction_group::~compaction_group() {
 
 future<> compaction_group::stop(sstring reason) noexcept {
     if (stopped()) {
+        // A tablet merge moves the sstables and the segments of the group after the stop, so
+        // the compactions must have ended also when the table stopped the group first.
+        co_await _stop_done.get_shared_future();
         co_return;
     }
+    auto stop_done = defer([this] () noexcept { _stop_done.set_value(); });
     // Mark the gate closed before stopping compactions, and only wait for it to drain
     // below. Same reasoning as in storage_group::stop(): table-wide iterations hold this
     // gate across a *sequence* of per-view operations (see
@@ -4059,6 +4063,8 @@ future<> compaction_group::stop(sstring reason) noexcept {
     // this group is being stopped, aborting the currently registered task merely lets
     // them start a new one for the next view, and the gate never drains.
     auto closed_gate_fut = _async_gate.close();
+    tlogger.debug("Stopping compaction group of table={}.{} group_id={} range={} due to {}",
+            schema()->ks_name(), schema()->cf_name(), group_id(), token_range(), reason);
     for (auto view : all_views()) {
         co_await _t._compaction_manager.stop_ongoing_compactions(reason, view);
     }
@@ -4089,7 +4095,7 @@ future<> compaction_group::stop(sstring reason) noexcept {
     // Checked again: the table can be marked dropped while the flush above retries a
     // failure, e.g. in a stop by a tablet merge. The flush gives up once the table is
     // stopped, and only this stop can clear the group: the table's own stop of the group
-    // returns at once, because the group's gate is already closed.
+    // only waits for this one, because the group's gate is already closed.
     if (drop_memtables()) {
         // A flush holds the flush gate while it reads the memtable it writes out, so with
         // the gate closed none is reading a memtable that is cleared here.
