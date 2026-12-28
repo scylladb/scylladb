@@ -129,9 +129,9 @@ Search term syntax
 ~~~~~~~~~~~~~~~~~~
 
 The search term is a query, not plain text. Some characters, such as ``'``,
-``"``, ``:``, ``~``, ``*``, ``^``, ``+``, ``-`` and parentheses, have a special
-meaning. Ordinary text, especially user input, may then be rejected or match
-unexpected rows.
+``"``, ``:``, ``~``, ``*``, ``^``, ``+``, ``-``, ``/``, ``<``, ``>``, brackets
+and parentheses, have a special meaning. Ordinary text, especially user input,
+may then be rejected or match unexpected rows.
 
 Words separated by whitespace are combined with ``OR``: a row that contains any
 of them matches. The operators ``AND``, ``OR`` and ``NOT`` combine words, and
@@ -164,6 +164,43 @@ Inside a CQL string literal, a single quote is written as ``''``::
 A phrase of several words needs token positions, which the index stores by
 default. On an index created with ``'positions': 'false'``, such a phrase is
 rejected.
+
+A regular expression is written between slashes. It must match a whole word:
+``/fo.*/`` matches *fox* and *foxes*, but not *info*::
+
+    SELECT * FROM ks.t
+        WHERE BM25(v, '/fo.*/') > 0
+        ORDER BY BM25(v, '/fo.*/')
+        LIMIT 10;
+
+A regular expression is compared with the words produced by the analyzer, and is
+not analyzed itself. The default analyzer changes words to lower case, so
+``/Fo.*/`` matches nothing. The ``english`` analyzer also reduces words to their
+stems, so there ``/run/`` matches *running*, but ``/running/`` does not.
+
+The anchors ``^`` and ``$`` and lazy operators such as ``*?`` are not supported.
+A search term can have at most 3 regular expressions, each at most 1000 bytes
+long. Regular expressions that are too complex, alone or together, are rejected.
+
+A range matches the words between two bounds. A square bracket includes the
+bound and a curly bracket excludes it: ``[bear TO dog]`` matches *bear*, *cat*
+and *dog*, while ``{bear TO dog}`` matches only *cat*. A ``*`` in place of one
+bound leaves that side open: ``[bear TO *]`` can also be written ``>=bear``, and
+``>``, ``<=`` and ``<`` work in the same way. Words are compared as text, so
+*dog* is not in ``[b TO d]``, and *10* is in ``[1 TO 2]``.
+
+A set matches any of the listed words: ``IN [fox dog]`` matches the rows that
+contain *fox* or *dog*. The words are separated by whitespace.
+
+The bounds of a range and the words of a set are analyzed, and each must be a
+single word. A stop word that the analyzer removes is rejected: with the default
+analyzer, ``[a TO d]`` is not accepted. ``TO`` and ``IN`` are recognized only in
+upper case. An upper-case ``IN`` without a set after it is rejected, as in
+``MADE IN CHINA``.
+
+Regular expressions, ranges and sets can be combined with words and operators,
+for example ``/fo.*/ NOT IN [cat dog]``. Each of them adds the same score to
+every row it matches, so on its own it does not rank the rows by relevance.
 
 .. _fulltext-highlighting:
 
