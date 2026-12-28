@@ -19,6 +19,8 @@
 
 module;
 
+#include "import_std.hh"
+
 #include <json/json.h>
 
 export module jsoncpp;

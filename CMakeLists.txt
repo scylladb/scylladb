@@ -377,6 +377,20 @@ if(_std_module_src STREQUAL "")
 endif()
 message(STATUS "Found std module source: ${_std_module_src}")
 
+# Wrapper modules include this header first. It imports std, and keeps the
+# library's headers from including the standard library's, so that the module
+# doesn't bring another copy of the standard library's declarations to its
+# importers. It is written now rather than by the build, so that no target has
+# to be made to wait for it.
+set(import_std_header "${scylla_gen_build_dir}/import_std.hh")
+execute_process(
+  COMMAND "${CMAKE_SOURCE_DIR}/scripts/generate-import-std-header.py"
+    --output "${import_std_header}" "${_std_module_src}"
+    -- "${CMAKE_CXX_COMPILER}" -std=gnu++${CMAKE_CXX_STANDARD}
+  COMMAND_ERROR_IS_FATAL ANY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${_std_module_src}" "${CMAKE_SOURCE_DIR}/scripts/generate-import-std-header.py")
+
 # Consume fmt via `import fmt;` (Seastar_IMPORT_FMT). Seastar keeps this off its
 # target INTERFACE so its own targets stay textual, so define it here for
 # Scylla's own targets (created below; fmt/seastar/abseil were added earlier and
@@ -411,37 +425,46 @@ list(APPEND scylla_cxx_module_flags
   -fmodule-file=std=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-stdmodule.dir/std.pcm
   -fmodule-file=std.compat=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-stdmodule.dir/std.compat.pcm)
 
+# Build a module from modules/<source>, which imports std through
+# import_std_header.
+#
+# Don't let CMake scan it: it would make the module import a BMI of std from a
+# synthetic target, while the module's importers use the one that
+# scylla-stdmodule's own compile emits (see below), and clang crashes when it
+# reads both. So this isn't in a CXX_MODULES file set, and passes the module
+# flags itself.
+function(add_wrapper_module target module source)
+  add_library(${target} STATIC modules/${source})
+  set_target_properties(${target} PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+  target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR} ${scylla_gen_build_dir})
+  target_compile_options(${target} PRIVATE
+    -fmodule-file=std=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-stdmodule.dir/std.pcm
+    "SHELL:-x c++-module"
+    -fmodule-output=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${target}.dir/${module}.pcm)
+  target_link_libraries(${target} PUBLIC scylla-stdmodule)
+  # Linking a static library doesn't make compiles wait for it, so depend on
+  # the library file, which is built after std.pcm.
+  set_source_files_properties(modules/${source} PROPERTIES
+    OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/libscylla-stdmodule.a)
+endfunction()
+
 # C++20 modules: abseil containers module.
 # Wraps the three absl/container headers used by ScyllaDB.
-add_library(scylla-abseilmodule STATIC)
-target_sources(scylla-abseilmodule
-  PUBLIC
-    FILE_SET CXX_MODULES FILES
-      modules/abseil.cppm)
-target_link_libraries(scylla-abseilmodule PUBLIC scylla-stdmodule absl::headers)
-set_target_properties(scylla-abseilmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
+add_wrapper_module(scylla-abseilmodule abseil abseil.cppm)
+target_link_libraries(scylla-abseilmodule PUBLIC absl::headers)
 list(APPEND scylla_cxx_module_targets scylla-abseilmodule)
 list(APPEND scylla_cxx_module_flags
   -fmodule-file=abseil=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-abseilmodule.dir/abseil.pcm)
 
-# C++20 modules: wrappers for third-party libraries whose headers include
-# the standard library textually; like abseil, they keep those includes in
-# their global module fragment. modules/<name>.cppm exports <name>.
+# C++20 modules: other third-party libraries. modules/<name>.cppm exports
+# <name>.
 set(scylla_wrapper_modules rapidjson jsoncpp yaml_cpp jwt_cpp cryptopp xxhash)
 foreach(name IN LISTS scylla_wrapper_modules)
-  add_library(scylla-${name}module STATIC)
-  target_sources(scylla-${name}module
-    PUBLIC
-      FILE_SET CXX_MODULES FILES
-        modules/${name}.cppm)
-  # rapidjson.cppm includes utils/rjson_config.hh.
-  target_include_directories(scylla-${name}module PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(scylla-${name}module PUBLIC scylla-stdmodule)
+  add_wrapper_module(scylla-${name}module ${name} ${name}.cppm)
   if(name STREQUAL "rapidjson")
     # Conan provides rapidjson's headers.
     target_link_libraries(scylla-${name}module PRIVATE rapidjson)
   endif()
-  set_target_properties(scylla-${name}module PROPERTIES CXX_SCAN_FOR_MODULES ON)
   list(APPEND scylla_wrapper_module_targets scylla-${name}module)
   list(APPEND scylla_cxx_module_targets scylla-${name}module)
   list(APPEND scylla_cxx_module_flags
@@ -479,17 +502,12 @@ list(APPEND scylla_cxx_module_flags
 # C++20 modules: Boost libraries module.
 # Wraps Boost headers used by ScyllaDB, excluding Boost.Test
 # (which has its own module, boost.test).
-add_library(scylla-boostmodule STATIC)
-target_sources(scylla-boostmodule
-  PUBLIC
-    FILE_SET CXX_MODULES FILES
-      modules/boost.cppm)
+add_wrapper_module(scylla-boostmodule boost boost.cppm)
 # Boost::regex only for compiling: every Scylla target links the module
 # libraries, and linking libboost_regex (and ICU) is left to the targets that
 # use Boost.Regex, as in configure.py, which links patchelf with the module
 # objects but without libboost_regex.
-target_link_libraries(scylla-boostmodule PUBLIC scylla-stdmodule Boost::boost $<COMPILE_ONLY:Boost::regex>)
-set_target_properties(scylla-boostmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
+target_link_libraries(scylla-boostmodule PUBLIC Boost::boost $<COMPILE_ONLY:Boost::regex>)
 list(APPEND scylla_cxx_module_targets scylla-boostmodule)
 list(APPEND scylla_cxx_module_flags
   -fmodule-file=boost=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-boostmodule.dir/boost.pcm)
@@ -696,13 +714,8 @@ add_executable(patchelf
 
 # C++20 modules: Boost.Test, for tests only, so that nothing else links the
 # test framework. Its macros go to a generated header, boost_test_macros.hh.
-add_library(scylla-boosttestmodule STATIC)
-target_sources(scylla-boosttestmodule
-  PUBLIC
-    FILE_SET CXX_MODULES FILES
-      modules/boost_test.cppm)
+add_wrapper_module(scylla-boosttestmodule boost.test boost_test.cppm)
 target_link_libraries(scylla-boosttestmodule PUBLIC Boost::unit_test_framework)
-set_target_properties(scylla-boosttestmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
 list(APPEND scylla_testing_module_targets scylla-boosttestmodule)
 list(APPEND scylla_testing_module_flags
   -fmodule-file=boost.test=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-boosttestmodule.dir/boost.test.pcm)
@@ -714,8 +727,10 @@ add_custom_command(
     -- "${CMAKE_CXX_COMPILER}" -std=gnu++${CMAKE_CXX_STANDARD}
     "$<LIST:TRANSFORM,$<TARGET_PROPERTY:scylla-boosttestmodule,COMPILE_DEFINITIONS>,PREPEND,-D>"
     "$<$<CONFIG:Debug,Sanitize>:${Sanitizers_COMPILE_OPTIONS}>"
+    "-I${scylla_gen_build_dir}"
     -x c++-module "${CMAKE_SOURCE_DIR}/modules/boost_test.cppm"
   DEPENDS
+    "${import_std_header}"
     modules/boost_test.cppm
     scripts/extract-module-macros.py
   DEPFILE "${boost_test_macros}.d"

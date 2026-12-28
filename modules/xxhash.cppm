@@ -20,6 +20,8 @@
 
 module;
 
+#include "import_std.hh"
+
 #undef XXH_PRIVATE_API
 #define XXH_STATIC_LINKING_ONLY
 #include <xxhash.h>

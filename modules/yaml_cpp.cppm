@@ -19,6 +19,8 @@
 
 module;
 
+#include "import_std.hh"
+
 #include <yaml-cpp/yaml.h>
 
 export module yaml_cpp;

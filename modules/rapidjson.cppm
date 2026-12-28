@@ -20,6 +20,8 @@
 
 module;
 
+#include "import_std.hh"
+
 // Unlike the other third-party wrappers, this one includes a Scylla header:
 // rapidjson is configured by macros that must be defined before its headers
 // are included, and they have to be the same ones rjson.cc sees. That header
