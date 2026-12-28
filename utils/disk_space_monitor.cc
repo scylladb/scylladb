@@ -26,7 +26,7 @@ namespace utils {
 disk_space_monitor::disk_space_monitor(abort_source& as, std::filesystem::path data_dir, config cfg)
     : _as_sub(as.subscribe([this] () noexcept {
         _as.request_abort();
-        _poll_cv.broadcast();
+        _poll_cv.notify();
     }))
     , _signal_barrier("disk_space_monitor::signal_barrier")
     , _data_dir(std::move(data_dir))
@@ -85,7 +85,7 @@ future<> disk_space_monitor::start() {
 
 future<> disk_space_monitor::stop() noexcept {
     _as.request_abort();
-    _poll_cv.broadcast();
+    _poll_cv.notify();
     co_await _signal_barrier.advance_and_await();
     co_await std::exchange(_poller_fut, make_ready_future());
 }
@@ -118,9 +118,9 @@ future<> disk_space_monitor::poll() {
             auto passed = clock_type::now() - now;
             auto interval = get_polling_interval();
             if (interval > passed) {
-                seastar::timer<clock_type> timer([this] { _poll_cv.broadcast(); });
+                seastar::timer<clock_type> timer([this] { _poll_cv.notify(); });
                 timer.arm(interval - passed);
-                co_await _poll_cv.wait();
+                co_await _poll_cv.when([this] { return _as.abort_requested(); });
             }
         }
     } catch (const sleep_aborted&) {
@@ -131,7 +131,7 @@ future<> disk_space_monitor::poll() {
 }
 
 void disk_space_monitor::trigger_poll() noexcept {
-    _poll_cv.broadcast();
+    _poll_cv.notify();
 }
 
 future<std::filesystem::space_info> disk_space_monitor::get_filesystem_space() {

@@ -19,7 +19,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/lowres_clock.hh>
 #include <seastar/util/optimized_optional.hh>
-#include <seastar/core/condition-variable.hh>
+#include "utils/notifier.hh"
 
 #include "seastarx.hh"
 #include "utils/updateable_value.hh"
@@ -107,7 +107,7 @@ private:
     abort_source _as;
     optimized_optional<abort_source::subscription> _as_sub;
     future<> _poller_fut = make_ready_future();
-    condition_variable _poll_cv;
+    utils::notifier _poll_cv;
     utils::phased_barrier _signal_barrier;
     signal_type _signal_source;
     std::filesystem::space_info _space_info;

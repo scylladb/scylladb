@@ -8,13 +8,13 @@
 
 #pragma once
 
-#include <seastar/core/condition-variable.hh>
 #include <seastar/core/preempt.hh>
 #include <seastar/rpc/rpc_types.hh>
 #include <utility>
 #include "utils/refcounted.hh"
 #include "utils/updateable_value.hh"
 #include "utils/enum_option.hh"
+#include "utils/notifier.hh"
 #include "shared_dict.hh"
 
 namespace netw {
@@ -137,7 +137,7 @@ struct control_protocol {
     uint64_t _sender_protocol_epoch = 0;
     uint64_t _receiver_protocol_epoch = 0;
 
-    // To send a control frame to the peer, we set one of these flags and signal _needs_progress.
+    // To send a control frame to the peer, we set one of these flags and notify _needs_progress.
     // This will cause at least one RPC message to be sent promptly. We prepend our frame to
     // the next RPC message.
 
@@ -158,18 +158,12 @@ struct control_protocol {
     compression_algorithm _sender_committed_algo = compression_algorithm::type::RAW;
     compression_algorithm_set _algos = compression_algorithm_set::singleton(compression_algorithm::type::RAW);
 
-    // When signalled, an empty message will be sent over this connection soon.
+    // When notified, an empty message will be sent over this connection soon.
     // Used to guarantee progress of algorithm negotiations.
-    condition_variable& _needs_progress;
-    // Set with each signal of _needs_progress, by request_progress(), so that the fiber
-    // that sends the empty messages doesn't miss a signal that comes while it is sending one.
-    bool _progress_requested = false;
-public:
-    control_protocol(condition_variable&);
+    utils::notifier& _needs_progress;
     void request_progress() noexcept;
-    // Waits until request_progress() is called, or returns at once if it was called
-    // since the previous wait. Used by the fiber that sends the empty messages.
-    future<> wait_for_progress_request();
+public:
+    control_protocol(utils::notifier&);
     // These functions handle the control (negotiation) protocol.
     std::optional<control_protocol_frame> produce_control_header();
     void consume_control_header(control_protocol_frame);
@@ -202,7 +196,7 @@ private:
     control_protocol _control;
 
     // Used by _control to send its messages to other side of the connection.
-    condition_variable _needs_progress;
+    utils::notifier _needs_progress;
     std::function<future<>()> _send_empty_frame;
     future<> _progress_fiber;
 
