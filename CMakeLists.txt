@@ -180,7 +180,45 @@ else()
     # and xxHash below, and point Seastar's module at that installation
     # through c-ares_ROOT.
     find_conan_c_ares()
+    # Have Seastar's sources, including its modules, import our fmt module (see
+    # scylla-fmtmodule below) rather than include fmt's headers, so that
+    # Seastar's modules don't bring further copies of the declarations of fmt
+    # and of the standard library to their importers. The stamp is an empty
+    # header that is touched whenever the modules change: the build tracks
+    # headers, but not modules that CMake doesn't know the source of. Should
+    # be consistent with configure_seastar() in configure.py.
+    get_target_property(_bundled_fmt_version fmt VERSION)
+    string(REPLACE "." ";" _fmt_version_components "${_bundled_fmt_version}")
+    list(GET _fmt_version_components 0 _fmt_version_major)
+    list(GET _fmt_version_components 1 _fmt_version_minor)
+    list(GET _fmt_version_components 2 _fmt_version_patch)
+    math(EXPR _fmt_version_int
+      "${_fmt_version_major} * 10000 + ${_fmt_version_minor} * 100 + ${_fmt_version_patch}")
+    set(seastar_imports_stamp ${CMAKE_BINARY_DIR}/seastar-imports-stamp.hh)
+    # CMake also scans Seastar's modules for targets of its own making, which
+    # can't be made to wait for the stamp, so have one from the start.
+    if(NOT EXISTS ${seastar_imports_stamp})
+      file(TOUCH ${seastar_imports_stamp})
+    endif()
+    set(Seastar_CXX_FLAGS
+      -DSEASTAR_IMPORT_FMT
+      -DSEASTAR_FMT_VERSION=${_fmt_version_int}
+      "SHELL:-include ${seastar_imports_stamp}"
+      -fmodule-file=std=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-stdmodule.dir/std.pcm
+      -fmodule-file=fmt=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-fmtmodule.dir/fmt.pcm
+      CACHE STRING "" FORCE)
     add_subdirectory(seastar)
+    add_custom_command(
+      OUTPUT ${seastar_imports_stamp}
+      COMMAND ${CMAKE_COMMAND} -E touch ${seastar_imports_stamp}
+      DEPENDS scylla-stdmodule scylla-fmtmodule)
+    add_custom_target(scylla-seastar-imports DEPENDS ${seastar_imports_stamp})
+    foreach(target seastar seastar_testing seastar_perf_testing)
+      add_dependencies(${target} scylla-seastar-imports)
+    endforeach()
+    # Importing a module references its initializer, so iotune needs the
+    # module's object. Scylla's targets all link it.
+    target_link_libraries(app_iotune PRIVATE scylla-fmtmodule)
     # Seastar_MODULE: the seastar library's own compile of src/seastar.cppm
     # emits the seastar BMI; point Scylla's targets at it, as configure.py
     # does (see scylla_cxx_module_flags below).
@@ -348,13 +386,6 @@ message(STATUS "Found std module source: ${_std_module_src}")
 # FMT_ATTACH_TO_GLOBAL_MODULE, which is inert outside fmt's module; configure.py
 # gets the same three from seastar.pc.
 if(scylla_import_fmt)
-  get_target_property(_bundled_fmt_version fmt VERSION)
-  string(REPLACE "." ";" _fmt_version_components "${_bundled_fmt_version}")
-  list(GET _fmt_version_components 0 _fmt_version_major)
-  list(GET _fmt_version_components 1 _fmt_version_minor)
-  list(GET _fmt_version_components 2 _fmt_version_patch)
-  math(EXPR _fmt_version_int
-    "${_fmt_version_major} * 10000 + ${_fmt_version_minor} * 100 + ${_fmt_version_patch}")
   add_compile_definitions(SEASTAR_IMPORT_FMT SEASTAR_FMT_VERSION=${_fmt_version_int} FMT_ATTACH_TO_GLOBAL_MODULE)
 endif()
 
