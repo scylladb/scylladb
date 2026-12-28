@@ -927,6 +927,36 @@ async def test_write_is_traced_on_all_replicas(manager: ScyllaClusterManager):
                         "The mutation was applied to the memtable")})
 
 
+async def test_write_is_traced_during_commitlog_replay(manager: ScyllaClusterManager):
+    """
+    Verify that a traced write which a node finds in its commitlog after a crash adds the
+    replay to the trace. Replay runs before the node can write to system_traces, so this
+    also covers keeping the events until it can. Reproduces SCYLLADB-7859.
+    """
+    server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
+    (cql, _) = await manager.get_ready_cql([server])
+
+    ks_opts = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+               " AND tablets = {'initial': 1} AND consistency = 'global'")
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        async with new_test_table(manager, ks, "pk int PRIMARY KEY, v int") as table:
+            first_write = await asyncio.to_thread(cql.execute, f"INSERT INTO {table} (pk, v) VALUES (0, 0)", trace=True)
+            last_write = await asyncio.to_thread(cql.execute, f"INSERT INTO {table} (pk, v) VALUES (0, 1)", trace=True)
+
+            await manager.server_stop(server.server_id, convict=False)
+            await manager.server_start(server.server_id)
+            (cql, _) = await manager.get_ready_cql([server])
+
+            # Only a later entry in the commitlog says that a write was committed.
+            # CL=ALL would need two nodes, because system_traces has RF=2.
+            await wait_for_trace_events(cql, first_write.response_future.get_query_trace_ids()[0],
+                                        {(server.ip_addr, "Commitlog replay: the mutation was applied to the memtable")},
+                                        consistency_level=ConsistencyLevel.ONE)
+            await wait_for_trace_events(cql, last_write.response_future.get_query_trace_ids()[0],
+                                        {(server.ip_addr, "is not known to be committed, returning it to the raft log")},
+                                        consistency_level=ConsistencyLevel.ONE)
+
+
 async def test_forward_cql_cache_invalidation(manager: ScyllaClusterManager):
     """
     Test that cql forwarding works after invalidation of prepared statement cache on schema changes.

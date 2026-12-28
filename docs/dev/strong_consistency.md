@@ -1179,7 +1179,8 @@ the request's `tracing::trace_info` into the Raft command (`write_mutation::trac
 and each replica joins that session when it:
 
 - writes the entry to the commitlog, in `raft_commitlog::store_log_entries()`;
-- applies the entry, in `state_machine::apply()`.
+- applies the entry, in `state_machine::apply()`;
+- finds the entry in the commitlog after a restart, in `raft_replay_consumer`.
 
 The client gets its reply when the entry is committed, so the events of the apply, and
 those of a slow follower, can appear after the request's row in `system_traces.sessions`.

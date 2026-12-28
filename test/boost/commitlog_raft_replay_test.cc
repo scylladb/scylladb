@@ -26,6 +26,7 @@
 #include "db/commitlog/commitlog_entry.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/cql_test_env.hh"
+#include "test/lib/eventually.hh"
 #include "test/lib/cql_assertions.hh"
 #include "replica/database.hh"
 #include "db/config.hh"
@@ -54,6 +55,8 @@
 #include "mutation/mutation.hh"
 #include "tracing/trace_state.hh"
 #include "tracing/tracing.hh"
+#include "transport/messages/result_message.hh"
+#include "cql3/result_set.hh"
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 
@@ -2577,6 +2580,48 @@ SEASTAR_TEST_CASE(test_replay_a_later_batch_replaces_the_buffered_entries) {
         BOOST_REQUIRE_EQUAL(recovered_log({
                 {committed, dummies(1, 5, 7)},
                 {committed, dummies(1, 5, 7)}}), "1:5,1:6,1:7");
+    }, sc_replay_config());
+}
+
+// Test: a traced write that replay drops, because a later batch replaced its entry, says so
+// in its trace. Reproduces SCYLLADB-7859.
+SEASTAR_TEST_CASE(test_replay_traces_a_replaced_write) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& tracing = tracing::tracing::tracing_instance();
+        tracing.start(sstring("trace_keyspace_helper")).get();
+        auto stop_tracing = defer([&tracing] noexcept { tracing.stop().get(); });
+
+        env.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY)").get();
+        const auto schema = env.local_db().find_schema("ks", "t");
+        const auto table = table_id(utils::UUID_gen::get_time_UUID());
+        const auto gid = make_group_id();
+        seed_hosted_group(env, table, gid, raft::index_t(4), raft::term_t(1));
+
+        tracing::trace_state_props_set props;
+        props.set(tracing::trace_state_props::full_tracing);
+        const tracing::trace_info info(utils::UUID_gen::get_time_UUID(), tracing::trace_type::QUERY, false, props,
+                0, 60, tracing::span_id(1), 0);
+        raft::command cmd;
+        ser::serialize(cmd, service::strong_consistency::raft_command{.change = service::strong_consistency::write_mutation{
+                .trace_info = info,
+                .mutation = freeze(mutation(schema, partition_key::from_single_value(*schema, int32_type->decompose(1))))}});
+        const auto traced_write = make_lw_shared<raft::log_entry>(raft::log_entry{
+                .term = raft::term_t(1), .idx = raft::index_t(5), .data = std::move(cmd)});
+
+        // No header says that 5 was committed, and the batch of term 2 replaces it.
+        const auto data = replay_pass(env, gid, {
+                {raft::index_t(4), {traced_write}},
+                {raft::index_t(4), dummies(2, 5, 5)}});
+        BOOST_REQUIRE_EQUAL(log_shape(data.entries), "2:5");
+
+        tracing.invoke_on_all(&tracing::tracing::start, std::ref(env.qp()), std::ref(env.migration_manager())).get();
+        const auto query = format("SELECT activity FROM system_traces.events WHERE session_id = {} AND activity = "
+                "'Commitlog replay: raft entry 5 of group {}, term 1, was replaced by a later batch, dropping it' ALLOW FILTERING",
+                info.session_id, gid);
+        BOOST_REQUIRE(eventually_true([&] {
+            const auto rows = dynamic_pointer_cast<cql_transport::messages::result_message::rows>(env.execute_cql(query).get());
+            return rows && rows->rs().result_set().rows().size() == 1;
+        }));
     }, sc_replay_config());
 }
 
