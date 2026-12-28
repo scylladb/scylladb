@@ -47,6 +47,16 @@ actual disk sizes of the tablets located on the nodes. It will then issue
 tablet migrations which migrate tablets from nodes with higher to nodes
 with lower disk utilization, equalizing the load.
 
+This describes the default ``size-based`` balancing algorithm. With
+``tablet_load_balancer_algorithm`` set to ``pressure``, and ``enforce_rack_list``
+enabled, the balancer instead spreads the tablets of each table evenly over the
+shards of each rack, in proportion to their disk capacity. It moves tablets to
+balance bytes only when a node's disk utilization leaves a tolerance around the
+rack's mean, or rises above a safety threshold. This keeps small or heavily
+used tables from crowding a few shards, and avoids migrations caused by small
+changes in disk usage. See the ``tablet_load_balancer_*`` options in
+:doc:`Configuring a Cluster with CQL </cql/cluster-config>`.
+
 As a table grows, each tablet can split into two, creating a new tablet.
 The load balancer can migrate the split halves independently to different nodes
 or shards.
