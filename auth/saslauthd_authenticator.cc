@@ -11,11 +11,11 @@
 #include "auth/saslauthd_authenticator.hh"
 
 #include <algorithm>
-#include <fmt/chrono.h>
 #include <limits>
+#include <fmt/chrono.h>
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/lowres_clock.hh>
-#include <seastar/core/reactor.hh>
+#include <seastar/core/seastar.hh>
 #include <seastar/core/temporary_buffer.hh>
 #include <seastar/core/timer.hh>
 #include <seastar/net/api.hh>
@@ -109,8 +109,7 @@ future<bool> authenticate_with_saslauthd(sstring saslauthd_socket_path, const sa
                 exceptions::authentication_exception(format("saslauthd credentials are longer than {} bytes", max_size)));
     }
     socket_address addr((unix_domain_addr(saslauthd_socket_path)));
-    // TODO: switch to seastar::connect() when it supports Unix domain sockets.
-    return engine().net().connect(addr).then([creds = std::move(creds), timeout, as] (connected_socket s) {
+    return seastar::connect(addr).then([creds = std::move(creds), timeout, as] (connected_socket s) {
         // A client can send more logins while one waits, and shutdown waits for all of them.
         // Not an authentication error: drivers may stop reconnecting after one.
         if (as && as->abort_requested()) {
