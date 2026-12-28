@@ -155,6 +155,8 @@ private:
         shared_future<> completion{make_ready_future<>()};
         abort_source as;
         int compaction_disabled_counter{0};
+        // Set if only disable_compaction() aborted the compaction, so the group remains.
+        bool aborted_to_disable{false};
 
         bool running() const noexcept {
             return !completion.available();
@@ -266,6 +268,7 @@ future<> compaction_manager_impl::stop() {
     _driver.request_stop();
 
     for (auto& [cg, state] : _groups) {
+        state->aborted_to_disable = false;
         state->as.request_abort();
     }
     co_await coroutine::parallel_for_each(_groups, [] (auto& entry) -> future<> {
@@ -1684,9 +1687,16 @@ future<> compaction_manager_impl::submit_group_compaction(logstor_group& cg, std
         }
 
         state->as = {};
+        state->aborted_to_disable = false;
         state->completion = shared_future(with_scheduling_group(sg, [state, op = std::move(op)] {
             return op(*state);
-        }).handle_exception([this] (std::exception_ptr ep) {
+        }).handle_exception([this, state] (std::exception_ptr ep) {
+            if (state->as.abort_requested() && try_catch<abort_requested_exception>(ep)) {
+                logstor_logger.debug("logstor compaction was stopped");
+                // The tablet split monitor retries a split on any error but abort_requested_exception.
+                return make_exception_future<>(state->aborted_to_disable
+                        ? std::make_exception_ptr(std::runtime_error("logstor compaction was stopped")) : std::move(ep));
+            }
             ++_stats.failures;
             logstor_logger.warn("logstor compaction failed: {}", ep);
             return make_exception_future<>(std::move(ep));
@@ -1742,6 +1752,7 @@ future<> compaction_manager_impl::remove(logstor_group& cg) {
 
     _sm.update_group_count(_groups.size());
 
+    state->aborted_to_disable = false;
     state->as.request_abort();
     auto f = co_await coroutine::as_future(state->completion.get_future());
     f.ignore_ready_future();
@@ -1757,9 +1768,19 @@ future<compaction_reenabler> compaction_manager_impl::disable_compaction(logstor
 
     auto reenabler = hold_compaction_disabled(cg, *state);
 
-    // Wait for any ongoing compaction to finish before disabling
-    auto f = co_await coroutine::as_future(state->completion.get_future());
-    f.ignore_ready_future();
+    // The group can be removed during the wait, so `state` is not valid after it.
+    auto completion = state->completion;
+    while (!completion.available()) {
+        auto f = co_await coroutine::as_future(completion.get_future(lowres_clock::now() + std::chrono::seconds(1)));
+        f.ignore_ready_future();
+        // On a full disk, a split waits for the segments that a record stream holds until the stream ends,
+        // and other compactions then wait for the split.
+        state = find_group_state(cg);
+        if (state && !completion.available() && !state->as.abort_requested() && _sm.available_segment_count() == 0) {
+            state->aborted_to_disable = true;
+            state->as.request_abort();
+        }
+    }
 
     co_return reenabler;
 }
@@ -2110,7 +2131,14 @@ future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutati
     // the src and target groups both share the table index
     auto& index = src.logstor_index();
 
-    while (!src_segments.empty() && !as.abort_requested()) {
+    while (!src_segments.empty()) {
+        co_await utils::get_local_injector().inject("logstor_split_compaction_wait", utils::wait_for_message(std::chrono::seconds{60}));
+
+        // An aborted split must not report success, because it left segments in `src`.
+        if (as.abort_requested()) {
+            co_await coroutine::return_exception(abort_requested_exception());
+        }
+
         // Collect candidate IDs without yielding to avoid iterator invalidation.
         std::vector<log_segment_id> candidates;
         candidates.reserve(batch_size);
