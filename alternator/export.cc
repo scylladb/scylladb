@@ -62,6 +62,7 @@
 #include <utility>
 #include <vector>
 #include <zlib.h>
+#include "service/features.hh"
 
 namespace alternator {
 
@@ -1330,7 +1331,7 @@ seastar::future<> export_scan_table(
     // for internal groups (ours included), so read the config directly. Read per pager, so
     // live config updates apply.
     auto tombstone_limit = [&proxy] {
-        return proxy.features().empty_replica_pages
+        return proxy.features()[service::features::empty_replica_pages]
                 ? query::tombstone_limit(proxy.local_db().get_config().query_tombstone_page_limit())
                 : query::tombstone_limit::max;
     };

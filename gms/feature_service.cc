@@ -7,10 +7,10 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/smp.hh>
-#include "db/schema_features.hh"
 #include "utils/log.hh"
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
+#include "gms/features.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/system_keyspace.hh"
 #include <boost/algorithm/string/classification.hpp>
@@ -37,21 +37,61 @@ bool is_test_only_feature_enabled() {
             || is_test_only_feature_deprecated();
 }
 
-feature_service::feature_service(feature_config cfg) : _config(cfg) {
+bool feature_service::assign_definition_indexes(std::span<feature_definition* const> definitions) {
+    // Check the whole list before assigning anything, so that if this fails,
+    // a retry reports the same error.
+    std::unordered_set<const feature_definition*> seen;
+    for (const feature_definition* f : definitions) {
+        if (!seen.insert(f).second) {
+            on_internal_error(logger, fmt::format("cluster feature {} is listed twice", f->name()));
+        }
+    }
+    for (size_t i = 0; i < definitions.size(); ++i) {
+        definitions[i]->_index = i;
+    }
+    return true;
+}
+
+void feature_service::on_unlisted_feature(const feature_definition& f) {
+    on_internal_error(logger, fmt::format("cluster feature {} is missing from the \"all\" list in its component's features.hh", f.name()));
+}
+
+feature_service::feature_service(feature_config cfg, std::span<feature_definition* const> definitions) : _config(cfg) {
+    // Once per process, before the first feature_service (on any shard) can be used.
+    [[maybe_unused]] static const bool indexes_assigned = assign_definition_indexes(definitions);
+    const auto n = definitions.size();
+    _defined_features.reserve(n);
+    _defined_feature_enabled.resize(n);
+    _defined_feature_listeners.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const feature_definition* f = definitions[i];
+        // The indexes were assigned from the first feature_service's list.
+        if (f->index() != i) {
+            on_internal_error(logger, fmt::format("cluster feature {} has index {} instead of {}: "
+                    "feature_services were given different lists", f->name(), f->index(), i));
+        }
+        auto& feat = _defined_features.emplace_back(f->name());
+        register_feature(feat);
+        _defined_feature_listeners.push_back(feat.when_enabled([this, i] {
+            _defined_feature_enabled[i] = true;
+        }));
+    }
+
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
     initialize_suppressed_features_set();
 #endif
 
     if (is_test_only_feature_deprecated()) {
         // Assume it's enabled
-        test_only_feature.enable();
-        unregister_feature(test_only_feature);
+        auto& f = _defined_features[checked_index(features::test_only_feature)];
+        f.enable();
+        unregister_feature(f);
     }
 
     for (const auto& opt : db::cluster_config_registry::options()) {
         add_cluster_config_option_feature(opt.name);
     }
-    // A retired name must not be reused by a live option or a declared feature, or the
+    // A retired name must not be reused by a live option or a defined feature, or the
     // feature would stand for two different things.
     for (const std::string_view name : db::cluster_config_registry::retired_feature_names()) {
         SCYLLA_ASSERT(!_registered_features.contains(sstring(name)));
@@ -63,7 +103,7 @@ feature& feature_service::add_cluster_config_option_feature(std::string_view opt
         return it->second.get();
     }
     const auto name = db::cluster_config_registry::feature_name(option_name);
-    // A clash with a declared feature would alias two unrelated things.
+    // A clash with a defined feature would alias two unrelated things.
     SCYLLA_ASSERT(!_registered_features.contains(name));
     auto& f = add_feature(name);
     _cluster_config_option_features.emplace(option_name, f);
@@ -79,7 +119,8 @@ feature& feature_service::add_feature(const sstring& name) {
     if (const auto it = _registered_features.find(name); it != _registered_features.end()) {
         return it->second.get();
     }
-    const auto [it, inserted] = _dynamic_features.try_emplace(name, *this, std::string_view(name));
+    const auto [it, inserted] = _dynamic_features.try_emplace(name, std::string_view(name));
+    register_feature(it->second);
     return it->second;
 }
 
@@ -155,7 +196,7 @@ std::set<std::string_view> feature_service::supported_feature_set() const {
     }
 
     if (is_test_only_feature_deprecated()) {
-        features.insert(test_only_feature.name());
+        features.insert(gms::features::test_only_feature.name());
     }
 
     for (auto& [name, f_ref] : _registered_features) {
@@ -179,27 +220,9 @@ const std::unordered_map<sstring, std::reference_wrapper<feature>>& feature_serv
     return _registered_features;
 }
 
-feature::feature(feature_service& service, std::string_view name, bool enabled)
-        : _service(&service)
-        , _name(name)
+feature::feature(std::string_view name, bool enabled)
+        : _name(name)
         , _enabled(enabled) {
-    _service->register_feature(*this);
-}
-
-feature::~feature() {
-    if (_service) {
-        _service->unregister_feature(*this);
-    }
-}
-
-feature& feature::operator=(feature&& other) {
-    _service->unregister_feature(*this);
-    _service = std::exchange(other._service, nullptr);
-    _name = other._name;
-    _enabled = other._enabled;
-    _s = std::move(other._s);
-    _service->register_feature(*this);
-    return *this;
 }
 
 void feature::enable() {
@@ -210,22 +233,6 @@ void feature::enable() {
         _enabled = true;
         _s();
     }
-}
-
-db::schema_features feature_service::cluster_schema_features() const {
-    db::schema_features f;
-    f.set<db::schema_feature::DIGEST_INSENSITIVE_TO_EXPIRY>();
-    f.set<db::schema_feature::COMPUTED_COLUMNS>();
-    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>(keyspace_storage_options);
-    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>(tablets);
-    f.set_if<db::schema_feature::SCYLLA_AGGREGATES>(aggregate_storage_options);
-    f.set_if<db::schema_feature::TABLE_DIGEST_INSENSITIVE_TO_EXPIRY>(table_digest_insensitive_to_expiry);
-    f.set<db::schema_feature::GROUP0_SCHEMA_VERSIONING>();
-    f.set<db::schema_feature::IN_MEMORY_TABLES>();
-    f.set_if<db::schema_feature::TABLET_OPTIONS>(bool(tablet_options));
-    f.set_if<db::schema_feature::KEYSPACE_MULTI_RF_CHANGE>(bool(keyspace_multi_rf_change));
-    f.set_if<db::schema_feature::CLUSTER_CONFIG_TABLES>(bool(cluster_config));
-    return f;
 }
 
 std::set<sstring> feature_service::to_feature_set(sstring features_string) {

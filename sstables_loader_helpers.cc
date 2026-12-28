@@ -18,6 +18,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
 #include "dht/auto_refreshing_sharder.hh"
+#include "replica/features.hh"
 
 future<std::vector<std::vector<minimal_sst_info>>> download_sstables(replica::table& table, const std::vector<sstables::shared_sstable>& sstables, std::string_view backup_id, logging::logger& logger) {
     std::vector<std::vector<minimal_sst_info>> downloaded(this_smp_shard_count());
@@ -29,7 +30,7 @@ future<std::vector<std::vector<minimal_sst_info>>> download_sstables(replica::ta
     const sstables::clone_from_cfg cfg{
         // Sharing the components of a backup sstable needs a backup reference to hold them.
         // Without a backup id there is no such reference, so there is nothing to share with.
-        .may_use_reference_sharing = !backup_id.empty() && sst_manager.get_features().sstable_reference_sharing,
+        .may_use_reference_sharing = !backup_id.empty() && sst_manager.get_features()[replica::features::sstable_reference_sharing],
         .backup_id = backup_id,
         .schema = table.schema(),
         .table_storage_handle = table.get_table_storage(),

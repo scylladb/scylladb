@@ -151,6 +151,7 @@
 #include "tools/utils.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
+#include "sstables/features.hh"
 
 
 namespace fs = std::filesystem;
@@ -940,7 +941,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // * Needs to be done after the initialization of the configurables
             //   because this particular initializer depends on `db::extensions::is_extension_internal_keyspace()`.
             register_compression_initializer(*cfg, [&feature_service] {
-                return bool(feature_service.local().sstable_compression_dicts);
+                return bool(feature_service.local()[sstables::features::sstable_compression_dicts]);
             });
 
             // Register the default speculative_retry value for user tables.
@@ -1031,7 +1032,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "starting feature service");
             debug::the_feature_service = &feature_service;
-            feature_service.start(fcfg).get();
+            feature_service.start(fcfg, all_cluster_features()).get();
             // FIXME storage_proxy holds a reference on it and is not yet stopped.
             // also the proxy leaves range_slice_read_executor-s hanging around
             // and willing to find out if the cluster_supports_digest_multipartition_reads
@@ -1977,7 +1978,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     _mn.unregister_listener(this).get();
                 }
                 void on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type) override {
-                    if (_feat.sstable_compression_dicts) {
+                    if (_feat[sstables::features::sstable_compression_dicts]) {
                         mutations.push_back(db::system_keyspace::get_delete_dict_mutation(fmt::format("sstables/{}", s.id()), api::max_timestamp));
                     }
                 }
@@ -2855,7 +2856,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // Semantic validation of sstable compression parameters from config.
             // Adding here (i.e., after `join_cluster`) to ensure that the
             // required SSTABLE_COMPRESSION_DICTS cluster feature has been negotiated.
-            const auto dicts_feature_enabled = bool(feature_service.local().sstable_compression_dicts);
+            const auto dicts_feature_enabled = bool(feature_service.local()[sstables::features::sstable_compression_dicts]);
 
             try {
                 cfg->get_sstable_compression_user_table_options(dicts_feature_enabled).validate(

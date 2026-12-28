@@ -4282,7 +4282,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_hit_survives_allocation_
 // since the reversed schema of a table comes from it.
 struct schema_registry_init {
     std::unique_ptr<db::config> config = std::make_unique<db::config>();
-    gms::feature_service fs{{get_disabled_features_from_db_config(*config)}};
+    gms::feature_service fs{{get_disabled_features_from_db_config(*config)}, all_cluster_features()};
     schema_registry_init() {
         local_schema_registry().init(db::schema_ctxt(config->extensions(), config->murmur3_partitioner_ignore_msb_bits(),
                 std::make_shared<data_dictionary::dummy_user_types_storage>(), fs),

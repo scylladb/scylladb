@@ -87,6 +87,11 @@
 #include "cql3/column_specification.hh"
 #include "types/types.hh"
 #include "mutation/async_utils.hh"
+#include "cql3/features.hh"
+#include "db/features.hh"
+#include "locator/features.hh"
+#include "service/features.hh"
+#include "sstables/features.hh"
 
 using namespace db;
 using namespace std::chrono_literals;
@@ -211,7 +216,7 @@ static future<> save_system_schema_to_keyspace(cql3::query_processor& qp, const 
             deletion_timestamp), { ksm->name() }, cql3::query_processor::cache_internal::yes).discard_result();
     });
     {
-        auto mvec  = make_create_keyspace_mutations(qp.db().features().cluster_schema_features(), ksm, system_keyspace::schema_creation_timestamp(), true);
+        auto mvec  = make_create_keyspace_mutations(cluster_schema_features(qp.db().features()), ksm, system_keyspace::schema_creation_timestamp(), true);
         co_await qp.proxy().mutate_locally(std::move(mvec), tracing::trace_state_ptr());
     }
 }
@@ -2039,7 +2044,7 @@ static void make_update_indices_mutations(
         make_drop_table_or_view_mutations(views(), view, timestamp, mutations);
 
         auto ksm = db.find_keyspace(old_table->ks_name()).metadata();
-        if (sp.features().view_building_coordinator && ksm->uses_tablets()) {
+        if (sp.features()[service::features::view_building_coordinator] && ksm->uses_tablets()) {
             auto& sys_ks = sp.system_keyspace();
             auto& vb_state_machine = sp.view_building_state_machine();
             auto base_id = old_table->id();
@@ -2956,6 +2961,22 @@ utils::chunked_vector<mutation> make_drop_view_mutations(lw_shared_ptr<keyspace_
 data_type parse_type(sstring str)
 {
     return db::marshal::type_parser::parse(str);
+}
+
+schema_features cluster_schema_features(const gms::feature_service& features) {
+    db::schema_features f;
+    f.set<db::schema_feature::DIGEST_INSENSITIVE_TO_EXPIRY>();
+    f.set<db::schema_feature::COMPUTED_COLUMNS>();
+    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>(features[sstables::features::keyspace_storage_options]);
+    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>(features[locator::features::tablets]);
+    f.set_if<db::schema_feature::SCYLLA_AGGREGATES>(features[db::features::aggregate_storage_options]);
+    f.set_if<db::schema_feature::TABLE_DIGEST_INSENSITIVE_TO_EXPIRY>(features[db::features::table_digest_insensitive_to_expiry]);
+    f.set<db::schema_feature::GROUP0_SCHEMA_VERSIONING>();
+    f.set<db::schema_feature::IN_MEMORY_TABLES>();
+    f.set_if<db::schema_feature::TABLET_OPTIONS>(features[cql3::features::tablet_options]);
+    f.set_if<db::schema_feature::KEYSPACE_MULTI_RF_CHANGE>(features[service::features::keyspace_multi_rf_change]);
+    f.set_if<db::schema_feature::CLUSTER_CONFIG_TABLES>(features[db::features::cluster_config]);
+    return f;
 }
 
 std::vector<schema_ptr> all_tables(schema_features features) {

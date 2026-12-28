@@ -5,6 +5,7 @@
 #include <seastar/core/coroutine.hh>
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
+#include "service/features.hh"
 
 dictionary_service::dictionary_service(
     netw::dict_sampler& ds,
@@ -31,7 +32,7 @@ dictionary_service::dictionary_service(
         netw::dict_trainer_logger.debug("dictionary_service: _when_observer triggered");
         maybe_toggle_dict_training();
     }))
-    , _feature_observer(fs.compression_dicts.when_enabled([
+    , _feature_observer(fs.get(service::features::compression_dicts).when_enabled([
         rpc_dict_training_min_time_seconds = std::move(cfg.rpc_dict_training_min_time_seconds),
         rpc_dict_training_min_bytes = std::move(cfg.rpc_dict_training_min_bytes),
         &alien_worker,

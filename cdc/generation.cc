@@ -35,6 +35,7 @@
 #include "gms/feature_service.hh"
 #include "service/migration_listener.hh"
 #include "service/raft/group0_state_machine.hh"
+#include "alternator/features.hh"
 
 extern logging::logger cdc_log;
 
@@ -784,7 +785,7 @@ future<> generation_service::garbage_collect_cdc_streams(utils::chunked_vector<c
 
 future<utils::chunked_vector<canonical_mutation>> generation_service::maybe_finalize_pending_stream_enables(const locator::token_metadata& tm, api::timestamp_type ts) {
     utils::chunked_vector<canonical_mutation> muts;
-    const bool tablet_merge_block_feature = _db.features().cdc_block_tablet_merges_for_alternator_streams;
+    const bool tablet_merge_block_feature = _db.features()[alternator::features::cdc_block_tablet_merges_for_alternator_streams];
 
     if (tablet_merge_block_feature && utils::get_local_injector().enter("delay_cdc_stream_finalization")) {
         co_return std::move(muts);

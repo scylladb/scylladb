@@ -32,6 +32,7 @@
 #include "gms/feature_service.hh"
 #include "view_info.hh"
 #include "mutation/async_utils.hh"
+#include "db/features.hh"
 
 BOOST_AUTO_TEST_SUITE(schema_registry_test)
 
@@ -51,7 +52,7 @@ struct dummy_init {
     gms::feature_service fs;
     dummy_init()
             : config(std::make_unique<db::config>())
-            , fs({get_disabled_features_from_db_config(*config)}) {
+            , fs({get_disabled_features_from_db_config(*config)}, all_cluster_features()) {
         local_schema_registry().init(db::schema_ctxt(config->extensions(), config->murmur3_partitioner_ignore_msb_bits(),
                                                      std::make_shared<data_dictionary::dummy_user_types_storage>(), fs),
                                      std::chrono::seconds(config->schema_registry_grace_period()));
@@ -100,13 +101,13 @@ SEASTAR_THREAD_TEST_CASE(test_cluster_config_feature_is_supported) {
 SEASTAR_THREAD_TEST_CASE(test_cluster_config_registry_enabled_follows_feature_gate) {
     dummy_init dummy;
 
-    dummy.fs.cluster_config.enable();
+    dummy.fs.enable(db::features::cluster_config);
 
     BOOST_REQUIRE(db::cluster_config_registry::enabled(dummy.fs));
 
     gms::feature_config cfg;
     cfg.disabled_features.emplace("CLUSTER_CONFIG");
-    gms::feature_service fs(cfg);
+    gms::feature_service fs(cfg, all_cluster_features());
 
     BOOST_REQUIRE(!db::cluster_config_registry::enabled(fs));
 }
@@ -130,7 +131,7 @@ SEASTAR_THREAD_TEST_CASE(test_cluster_config_registry_options_are_advertised_as_
     // add_feature() hands out the existing feature for a name already registered,
     // declared or created.
     BOOST_REQUIRE(&dummy.fs.add_feature(name) == &dummy.fs.registered_features().at(name).get());
-    BOOST_REQUIRE(&dummy.fs.add_feature("CLUSTER_CONFIG") == &dummy.fs.cluster_config);
+    BOOST_REQUIRE(&dummy.fs.add_feature("CLUSTER_CONFIG") == &dummy.fs.get(db::features::cluster_config));
     auto& created = dummy.fs.add_feature("TEST_CREATED_FEATURE");
     BOOST_REQUIRE(&dummy.fs.add_feature("TEST_CREATED_FEATURE") == &created);
     BOOST_REQUIRE(dummy.fs.supported_feature_set().contains("TEST_CREATED_FEATURE"));
@@ -233,7 +234,7 @@ SEASTAR_THREAD_TEST_CASE(test_cluster_config_registry_is_supported_needs_base_an
     auto& option_feature = dummy.fs.registered_features().at(ccr::feature_name(auto_repair_enabled->name)).get();
 
     BOOST_REQUIRE(!ccr::is_supported(*auto_repair_enabled, dummy.fs));
-    dummy.fs.cluster_config.enable();
+    dummy.fs.enable(db::features::cluster_config);
     BOOST_REQUIRE(!ccr::is_supported(*auto_repair_enabled, dummy.fs));
     option_feature.enable();
     BOOST_REQUIRE(ccr::is_supported(*auto_repair_enabled, dummy.fs));
@@ -241,7 +242,7 @@ SEASTAR_THREAD_TEST_CASE(test_cluster_config_registry_is_supported_needs_base_an
     // The option's feature alone is not enough without the base feature.
     gms::feature_config cfg;
     cfg.disabled_features.emplace("CLUSTER_CONFIG");
-    gms::feature_service fs(cfg);
+    gms::feature_service fs(cfg, all_cluster_features());
     fs.registered_features().at(ccr::feature_name(auto_repair_enabled->name)).get().enable();
     BOOST_REQUIRE(!ccr::is_supported(*auto_repair_enabled, fs));
 }

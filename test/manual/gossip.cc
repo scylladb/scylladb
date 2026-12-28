@@ -91,7 +91,7 @@ int main(int ac, char ** av) {
 
             gms::feature_config cfg;
             cfg.disabled_features = get_disabled_features_from_db_config(db::config());
-            feature_service.start(cfg).get();
+            feature_service.start(cfg, all_cluster_features()).get();
 
             gossip_address_map.start().get();
 

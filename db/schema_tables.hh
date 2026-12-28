@@ -225,6 +225,10 @@ using namespace v3;
 // Replication of schema between nodes with different version is inhibited.
 extern const sstring version;
 
+// The schema features that the whole cluster supports, by the cluster
+// features that `features` knows are enabled.
+schema_features cluster_schema_features(const gms::feature_service& features);
+
 // Returns schema_ptrs for all schema tables supported by given schema_features.
 std::vector<schema_ptr> all_tables(schema_features);
 

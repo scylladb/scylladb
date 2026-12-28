@@ -81,6 +81,8 @@
 #include "locator/tablets.hh"
 #include "gms/feature_service.hh"
 #include "db/hints/sync_point.hh"
+#include "repair/features.hh"
+#include "replica/features.hh"
 
 using namespace std::chrono_literals;
 
@@ -2351,7 +2353,7 @@ private:
         _metrics.tx_row_nr += row_list.size();
         _metrics.tx_row_bytes += row_bytes;
         fragments_limiter limiter(_schema->ks_name(), _schema->cf_name());
-        auto msg_split_feature = bool(_db.local().features().repair_msg_split);
+        auto msg_split_feature = bool(_db.local().features()[repair::features::repair_msg_split]);
         while (!row_list.empty()) {
             repair_row r = std::move(row_list.front());
             row_list.pop_front();
@@ -4368,10 +4370,10 @@ public:
             // A tablet rebuild repairs only the unrepaired data of the remaining replicas: the
             // last incremental repair already synced the repaired data on all replicas.
             auto& features = _rstate.db.local().features();
-            bool enable_incremental_repair = features.tablet_incremental_repair && _is_tablet &&
+            bool enable_incremental_repair = features[replica::features::tablet_incremental_repair] && _is_tablet &&
                                              _rstate.sched_info.sched_by_scheduler &&
                                              (_rstate.sched_info.for_tablet_rebuild
-                                                ? bool(features.tablet_rebuild_incremental_repair)
+                                                ? bool(features[repair::features::tablet_rebuild_incremental_repair])
                                                 : _rstate.sched_info.incremental_mode != locator::tablet_repair_incremental_mode::disabled) &&
                                              !s->logstor_enabled();
             if (enable_incremental_repair) {
@@ -4993,7 +4995,7 @@ future<std::optional<repair_task_progress>> repair_service::get_tablet_repair_ta
     utils::chunked_vector<tablet_token_range> requested_tablets;
     utils::chunked_vector<tablet_token_range> finished_tablets;
     table_id tid;
-    if (!_db.local().features().tablet_repair_tasks_table) {
+    if (!_db.local().features()[repair::features::tablet_repair_tasks_table]) {
         co_return std::nullopt;
     }
     co_await _sys_ks.local().get_repair_task(task_uuid, [&tid, &requested_tablets, &finished_tablets] (const db::system_keyspace::repair_task_entry& entry) -> future<> {

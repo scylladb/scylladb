@@ -34,6 +34,7 @@
 #include "utils/logalloc.hh"
 #include "utils/on_internal_error.hh"
 #include "utils/overloaded_functor.hh"
+#include "db/features.hh"
 
 namespace db::cluster_config_registry {
 
@@ -560,7 +561,7 @@ std::span<const std::string_view> retired_feature_names() {
 }
 
 bool enabled(const gms::feature_service& features) {
-    return features.cluster_config;
+    return features[features::cluster_config];
 }
 
 bool is_supported(const option& opt, const gms::feature_service& features) {

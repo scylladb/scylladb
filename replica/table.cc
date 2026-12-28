@@ -81,6 +81,7 @@
 #include "readers/compacting.hh"
 #include "replica/schema_describe_helper.hh"
 #include "repair/incremental.hh"
+#include "replica/features.hh"
 
 namespace replica {
 
@@ -1973,7 +1974,7 @@ table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed) {
     // otherwise components of sstables in the set might be unlinked from the filesystem
     // by compaction while we are waiting for the lock.
     auto deletion_guard = co_await get_sstable_list_permit();
-    const bool may_use_reference_sharing = _sstables_manager.get_features().sstable_reference_sharing;
+    const bool may_use_reference_sharing = _sstables_manager.get_features()[features::sstable_reference_sharing];
     co_await sg.make_sstable_set()->for_each_sstable_gently([&] (const sstables::shared_sstable& sst) -> future<> {
         ret.push_back(co_await sst->clone(calculate_generation_for_new_table(), leave_unsealed, may_use_reference_sharing));
     });
@@ -4244,7 +4245,7 @@ locator::combined_load_stats tablet_storage_group_manager::table_load_stats(bool
 
     locator::tablet_load_stats tablet_stats;
     locator::tablet_unrepaired_load_stats tablet_unrepaired_stats;
-    report_unrepaired_sizes = report_unrepaired_sizes && _t.get_sstables_manager().get_features().tablet_unrepaired_load_stats;
+    report_unrepaired_sizes = report_unrepaired_sizes && _t.get_sstables_manager().get_features()[features::tablet_unrepaired_load_stats];
 
     for_each_storage_group([&] (size_t id, storage_group& sg) {
         auto tid = locator::tablet_id(id);

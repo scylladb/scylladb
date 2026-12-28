@@ -60,6 +60,8 @@
 #include "idl/node_ops.dist.hh"
 #include "utils/user_provided_param.hh"
 #include "utils/labels.hh"
+#include "db/features.hh"
+#include "repair/features.hh"
 
 using namespace std::chrono_literals;
 
@@ -194,7 +196,7 @@ partition_tables_for_small_table_optimization(repair_service& rs, replica::datab
     // the repair_get_table_size RPC verb, so it is only used when the whole
     // cluster supports it. Until then, user tables fall back to the regular
     // ranged repair (the always optimized small system keyspaces are unaffected).
-    bool size_probe_supported = db.features().small_table_optimization_size_probe;
+    bool size_probe_supported = db.features()[repair::features::small_table_optimization_size_probe];
 
     // Whether the small table optimization applies to the whole keyspace
     // regardless of size (the always optimized small system keyspaces). This is
@@ -505,7 +507,7 @@ future<repair_service::flush_hints_result> repair_service::flush_hints(repair_un
     auto uuid = id.uuid();
     flush_hints_result res;
     bool needs_flush_before_repair = false;
-    if (db.features().tombstone_gc_options) {
+    if (db.features()[db::features::tombstone_gc_options]) {
         for (auto& table: cfs) {
             if (const auto* cf = find_column_family_if_exists(db, keyspace, table)) {
                 needs_flush_before_repair |= repair_needs_hints_batchlog_flush(*cf->schema());
