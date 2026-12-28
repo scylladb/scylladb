@@ -174,9 +174,24 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         auto ks = qp.db().find_keyspace(_name);
         const bool has_config_props = _attrs->has_keyspace_config_properties(qp.proxy().features());
         const bool has_legacy_props = _attrs->has_non_keyspace_config_properties(qp.proxy().features());
-        if (has_config_props && db::pitr::enables_continuous_backup(_attrs->get_keyspace_config_updates(qp.proxy().features()))) {
+        std::vector<sstring> warnings;
+        const bool enables_pitr = has_config_props && db::pitr::enables_continuous_backup(_attrs->get_keyspace_config_updates(qp.proxy().features()));
+        if (enables_pitr) {
             co_await db::pitr::check_location_for_enabling(qp);
         }
+        if (has_config_props) {
+            if (auto warning = co_await db::pitr::long_retention_warning(qp,
+                        _attrs->get_keyspace_config_updates(qp.proxy().features()) | std::ranges::to<std::map>())) {
+                warnings.push_back(std::move(*warning));
+            }
+        }
+        auto warn_skipped_by_pitr = [&] (const data_dictionary::keyspace_metadata& new_ks_md) {
+            if (enables_pitr) {
+                if (auto warning = db::pitr::skipped_tables_warning(new_ks_md, ks.metadata()->cf_meta_data())) {
+                    warnings.push_back(std::move(*warning));
+                }
+            }
+        };
 
         // A tablets replication-factor change completes through the deferred
         // topology-request path, whose payload (ks_prop_defs::flattened()) carries no
@@ -218,11 +233,12 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
 
             auto updated_ks_md = data_dictionary::keyspace_metadata::new_keyspace(*ks.metadata());
             updated_ks_md->set_config_options(std::move(updated_keyspace_configs));
+            warn_skipped_by_pitr(*updated_ks_md);
             mc.add_mutations(service::prepare_keyspace_update_announcement(qp.db().real_database(), updated_ks_md, mc.write_timestamp()), "CQL alter keyspace");
 
             co_return std::make_tuple(
                     ::make_shared<event::schema_change>(event::schema_change::change_type::UPDATED, target_type, _name),
-                    cql3::cql_warnings_vec{});
+                    std::move(warnings));
         }
 
         auto ks_md = ks.metadata();
@@ -230,8 +246,8 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         const auto& topo = tmptr->get_topology();
         const auto& feat = qp.proxy().features();
         auto ks_md_update = _attrs->as_ks_metadata_update(ks_md, *tmptr, feat, qp.db().get_config());
+        warn_skipped_by_pitr(*ks_md_update);
         utils::chunked_vector<mutation> muts;
-        std::vector<sstring> warnings;
 
         auto ts = mc.write_timestamp();
         auto global_request_id = mc.new_group0_state_id();

@@ -117,7 +117,10 @@ refreshed later):
 * At TABLE scope, it is rejected for a table that can't have PITR:
   `db::pitr::check_allowed_on()`.
 * At KEYSPACE or CLUSTER scope, it applies only to the tables that can have
-  PITR.
+  PITR. The statement returns a CQL warning that lists the tables it skips
+  (`db::pitr::skipped_tables_warning()`). Internal keyspaces, and tables that
+  Scylla created to serve another table (views, indexes, CDC logs and `$paxos`
+  tables), are not listed.
 
 Setting `false`, or removing an option with `= null`, is never refused.
 

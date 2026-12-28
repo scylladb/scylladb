@@ -507,6 +507,7 @@ node's own value on every node it applies to:
        not a counter table, a table with the ``logstor`` storage engine, a materialized view, an index, a
        CDC log table or a ``$paxos`` table of lightweight transactions. Setting ``true`` at ``TABLE``
        scope for any other table is rejected; a ``KEYSPACE`` or ``CLUSTER`` value skips such tables.
+       The statement then returns a warning that lists them (except views, indexes, CDC log tables and ``$paxos`` tables).
        Setting ``true`` at any scope is rejected while ``continuous_backup_location`` is unset. A
        table created with the DynamoDB API stores ``false`` at ``TABLE`` scope, so it is backed up only
        once ``UpdateContinuousBackups`` enables it.

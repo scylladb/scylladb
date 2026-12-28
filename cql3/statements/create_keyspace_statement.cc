@@ -123,6 +123,9 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
         }
         if (_attrs->has_keyspace_config_properties(feat) && db::pitr::enables_continuous_backup(_attrs->get_keyspace_config_updates(feat))) {
             co_await db::pitr::check_location_for_enabling(qp);
+            if (auto warning = db::pitr::skipped_tables_warning(*ksm, {})) {
+                warnings.push_back(std::move(*warning));
+            }
         }
         // If the new keyspace uses tablets, as long as there are features
         // which aren't supported by tablets we want to warn the user that

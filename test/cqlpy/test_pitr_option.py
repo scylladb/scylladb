@@ -280,6 +280,47 @@ def test_unsupported_tables_skipped(cql, location):
             assert cluster_configs(cql)['continuous_backup_enabled'] == 'true'
 
 
+# Check that continuous_backup_enabled = true at KEYSPACE or CLUSTER scope
+# returns a warning that names the tables that can't have PITR, except the
+# tables that Scylla created to serve another table.
+def test_unsupported_tables_warning(cql, location):
+    with new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                           "AND tablets = {'enabled': false}") as ks:
+        warnings = warnings_of(cql.execute(f'ALTER KEYSPACE {ks} WITH continuous_backup_enabled = true'))
+        assert any('tablets' in w and ks in w for w in warnings)
+        new_ks = unique_name()
+        try:
+            warnings = warnings_of(cql.execute(f"CREATE KEYSPACE {new_ks} WITH replication = "
+                "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'enabled': false} AND continuous_backup_enabled = true"))
+            assert any('tablets' in w and new_ks in w for w in warnings)
+        finally:
+            cql.execute(f'DROP KEYSPACE IF EXISTS {new_ks}')
+    with new_tablets_keyspace(cql) as ks:
+        with new_test_table(cql, ks, 'p int PRIMARY KEY, c counter') as counters, \
+                new_test_table(cql, ks, 'p int PRIMARY KEY', "WITH cdc = {'enabled': true}") as table:
+            # A lightweight transaction creates the table that holds its state.
+            cql.execute(f'INSERT INTO {table} (p) VALUES (1) IF NOT EXISTS')
+            name = table.split('.')[1]
+            tables = {row.table_name for row in cql.execute(f"SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}'")}
+            assert {name, f'{name}_scylla_cdc_log', f'{name}$paxos'} <= tables
+            warnings = warnings_of(cql.execute(f'ALTER KEYSPACE {ks} WITH continuous_backup_enabled = true'))
+            assert any(counters in w and 'counter' in w for w in warnings)
+            assert not any(table in w for w in warnings)
+            # The cluster may have other unsupported tables, and only the first
+            # ones are listed, so counters might not be.
+            warnings = warnings_of(cql.execute('ALTER CLUSTER WITH continuous_backup_enabled = true'))
+            assert any("table(s) that don't support it" in w for w in warnings)
+            assert not any(table in w for w in warnings)
+        # Check that the warning is about the keyspace as the statement leaves
+        # it, when the same statement changes what its tables support.
+        with new_test_table(cql, ks, 'p int PRIMARY KEY'):
+            warnings = warnings_of(cql.execute(f'ALTER KEYSPACE {ks} WITH durable_writes = false AND continuous_backup_enabled = true'))
+            assert any('durable_writes' in w and ks in w for w in warnings)
+            warnings = warnings_of(cql.execute(f'ALTER KEYSPACE {ks} WITH durable_writes = true AND continuous_backup_enabled = true'))
+            assert not any('ontinuous backup' in w for w in warnings)
+
+
 # Check that enabling continuous backup, or setting its retention, for a table
 # or a keyspace needs the MODIFY permission on ALL OBJECT STORAGE in addition
 # to the permission to create or alter the table or keyspace, and that

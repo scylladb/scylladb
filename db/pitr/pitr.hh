@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <seastar/core/future.hh>
@@ -26,6 +27,7 @@
 #include "seastarx.hh"
 
 namespace data_dictionary {
+class database;
 class keyspace_metadata;
 }
 
@@ -70,6 +72,17 @@ std::string canonical_location_json(std::string_view json);
 // keyspace and `s` its schema; a table that is being created doesn't have to
 // exist yet.
 std::optional<sstring> unsupported_reason(const data_dictionary::keyspace_metadata& ks, const schema& s);
+
+// A warning for a statement that sets continuous_backup_enabled = true at
+// CLUSTER scope: which tables don't support PITR and so are skipped. Tables of
+// internal keyspaces, and tables that serve another table (views, indexes, CDC
+// logs and the state of lightweight transactions), are not mentioned. nullopt
+// if there are none.
+std::optional<sstring> skipped_tables_warning(const data_dictionary::database& db);
+// The same, at KEYSPACE scope. `ks` is the keyspace as the statement leaves it,
+// because the statement may also change what its tables support, and `tables`
+// are its existing tables.
+std::optional<sstring> skipped_tables_warning(const data_dictionary::keyspace_metadata& ks, const std::unordered_map<sstring, schema_ptr>& tables);
 
 // Throws exceptions::configuration_exception if PITR cannot be enabled because
 // continuous_backup_location is unset (`location_value` is its stored value, if

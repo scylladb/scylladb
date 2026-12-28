@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 #include <seastar/core/coroutine.hh>
 
 #include "auth/permission.hh"
@@ -165,6 +166,61 @@ void check_location_for_enabling(const std::vector<db::object_storage_endpoint_p
                 "Continuous backup cannot be enabled: continuous_backup_location names the endpoint '{}', "
                 "which is not in object_storage_endpoints", loc.endpoint));
     }
+}
+
+// Whether Scylla created the table to serve another table: a view or an index,
+// a CDC log, or the state of lightweight transactions.
+static bool is_auxiliary_table(const schema& s) {
+    return s.is_view() || cdc::is_log_schema(s) || service::paxos::paxos_store::try_get_base_table(s.cf_name());
+}
+
+static void add_skipped_tables(std::vector<sstring>& skipped, const data_dictionary::keyspace_metadata& ks,
+        const std::unordered_map<sstring, schema_ptr>& tables) {
+    for (const auto& [name, s] : tables) {
+        // Auxiliary tables are never backed up, so listing them would only be
+        // noise.
+        if (is_auxiliary_table(*s)) {
+            continue;
+        }
+        if (auto reason = unsupported_reason(ks, *s)) {
+            skipped.push_back(fmt::format("{}.{} ({})", s->ks_name(), s->cf_name(), *reason));
+        }
+    }
+}
+
+static std::optional<sstring> format_skipped_tables(std::vector<sstring> skipped) {
+    // Enough to show what is skipped without flooding the client.
+    constexpr size_t max_listed = 10;
+    if (skipped.empty()) {
+        return std::nullopt;
+    }
+    // Sorted, so that the same tables are listed every time.
+    std::ranges::sort(skipped);
+    const auto count = skipped.size();
+    skipped.resize(std::min(count, max_listed));
+    return fmt::format("Continuous backup does not apply to {} table(s) that don't support it{}: {}",
+            count, count > max_listed ? fmt::format(", the first {} of which are", max_listed) : "",
+            fmt::join(skipped, ", "));
+}
+
+std::optional<sstring> skipped_tables_warning(const data_dictionary::database& dd) {
+    std::vector<sstring> skipped;
+    for (const auto& ks : dd.get_keyspaces()) {
+        const auto metadata = ks.metadata();
+        if (!is_internal_keyspace(metadata->name())) {
+            add_skipped_tables(skipped, *metadata, metadata->cf_meta_data());
+        }
+    }
+    return format_skipped_tables(std::move(skipped));
+}
+
+std::optional<sstring> skipped_tables_warning(const data_dictionary::keyspace_metadata& ks, const std::unordered_map<sstring, schema_ptr>& tables) {
+    if (auto reason = keyspace_unsupported_reason(ks)) {
+        return fmt::format("Continuous backup does not apply to the tables of keyspace {}: {}", ks.name(), *reason);
+    }
+    std::vector<sstring> skipped;
+    add_skipped_tables(skipped, ks, tables);
+    return format_skipped_tables(std::move(skipped));
 }
 
 static future<std::map<sstring, sstring>> read_cluster_configs(cql3::query_processor& qp) {
