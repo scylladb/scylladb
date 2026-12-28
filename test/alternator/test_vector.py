@@ -26,7 +26,7 @@ import boto3.dynamodb.types
 import botocore
 
 from test.pylib.skip_types import skip_env
-from .util import random_string, new_test_table, unique_table_name, scylla_config_read, scylla_config_write, scylla_config_temporary, client_no_transform, is_aws, manual_request, metrics, check_increases_operation, check_table_increases_operation, get_metrics, get_metric, check_increases_metric_exact
+from .util import random_string, new_test_table, unique_table_name, scylla_config_read, scylla_config_write, client_no_transform, is_aws, manual_request, metrics, check_increases_operation, check_table_increases_operation, get_metrics, get_metric, check_increases_metric_exact
 from .test_streams import wait_for_status_active, wait_for_active_stream, list_shards, fetch_more
 
 
@@ -4651,8 +4651,8 @@ FILTER_TEST_VALUES = {
 # Test how an attribute defined as INLINE_FILTER in the SearchSchema can then
 # be used in SearchVectors searches in SearchConditionExpression to filter
 # the results. This SearchConditionExpression is optional - the same index
-# can be searched with or without filtering. Only the "=" operator is
-# supported for the SearchConditionExpression.
+# can be searched with or without filtering. This test uses only the "="
+# operator; other operators are tested separately.
 # This is checked for all three types (S, N and B) allowed for a SearchSchema
 # attribute, to verify that filtering actually works for all of them, not
 # just that they can be declared and written (which is checked separately by
@@ -4715,14 +4715,6 @@ def test_searchvectors_inline_filter(dynamodb, needs_vector_store, attribute_typ
             SearchConditionExpression='x = :val',
             ExpressionAttributeValues={':val': x3})
         assert result['SearchResults'] == []
-        # Only the "=" operator is supported in SearchConditionExpression -
-        # other operators (e.g. "<>") are rejected with a ValidationException:
-        with pytest.raises(ClientError, match='ValidationException'):
-            client.search_vectors(
-                TableName=table.name, IndexName='vind',
-                SearchVector=[1, 0, 0], TopK=2,
-                SearchConditionExpression='x <> :val',
-                ExpressionAttributeValues={':val': x1})
 
 # Test how an attribute defined as HASH in the SearchSchema can then be used
 # in SearchVectors searches in SearchConditionExpression to filter the
@@ -5594,262 +5586,6 @@ def test_searchvectors_searchschema_type_verification(dynamodb, needs_vector_sto
                 SearchConditionExpression='x = :x AND y = :y',
                 ExpressionAttributeValues={':x': x, ':y': 'dog'})
 
-# Test that NOT in a SearchConditionExpression is rejected. The DynamoDB API
-# doesn't allow it (only AND and equality are allowed), and our vector store
-# implementation also doesn't implement this operator.
-# Note that the SearchConditionExpression below is wrong in a second way: It
-# uses attribute p which is *not* in table_vs's SearchSchema (as we checked in
-# test_searchvectors_key_is_not_searchschema, the base table's key attributes
-# are not automatically usable in SearchConditionExpression). But both
-# DynamoDB and Alternator check for bad operators in the expression before
-# checking that the individual attribute names are valid, so we expect to see
-# the error about "invalid operator".
-def test_searchconditionexpression_rejects_not(table_vs):
-    with pytest.raises(ClientError, match=r'ValidationException.*([Ii]nvalid|\bNOT\b)'):
-        table_vs.meta.client.search_vectors(
-            TableName=table_vs.name, IndexName='vind',
-            SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression='NOT p = :p',
-            ExpressionAttributeValues={':p': 'x'},
-        )
-
-# Test that OR in a SearchConditionExpression is rejected. The DynamoDB API
-# doesn't allow it (only AND and equality are allowed), and our vector store
-# implementation also doesn't implement this operator.
-def test_searchconditionexpression_rejects_or(table_vs):
-    with pytest.raises(ClientError, match=r'ValidationException.*([Ii]nvalid|\bOR\b)'):
-        table_vs.meta.client.search_vectors(
-            TableName=table_vs.name, IndexName='vind',
-            SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression='p = :p1 OR p = :p2',
-            ExpressionAttributeValues={':p1': 'x', ':p2': 'y'},
-        )
-
-# Test that <> in a SearchConditionExpression is rejected. The DynamoDB API
-# doesn't allow it (only AND and equality are allowed), and our vector store
-# implementation also doesn't implement this operator.
-def test_searchconditionexpression_rejects_neq(table_vs):
-    with pytest.raises(ClientError, match='(?i)ValidationException.*comparator'):
-        table_vs.meta.client.search_vectors(
-            TableName=table_vs.name, IndexName='vind',
-            SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression='p <> :p1',
-            ExpressionAttributeValues={':p1': 'x'},
-        )
-
-# Test that a boolean function call (e.g., attribute_exists()) in a
-# SearchConditionExpression is rejected. The DynamoDB API doesn't allow it
-# (only AND and equality are allowed), and our vector store implementation
-# also doesn't implement this operator.
-def test_searchconditionexpression_rejects_function(table_vs):
-    with pytest.raises(ClientError, match='(?i)ValidationException.*(operator|comparator)'):
-        table_vs.meta.client.search_vectors(
-            TableName=table_vs.name, IndexName='vind',
-            SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression='attribute_exists(p)',
-        )
-
-# Test that using a nested attribute path (e.g. "m.a", referring to nested
-# attribute "a" of a top-level Map attribute "m") in a SearchConditionExpression
-# pre-filter is rejected with a ValidationException. Only top-level attribute
-# names are supported, and in any case a SearchSchema attribute m can't be a map.
-# The nested path "m.a" in SearchConditionExpression is rejected outright,
-# before even checking whether "m" is declared in SearchSchema - so it's
-# rejected with a complaint about nested path, though table_vs's index has no
-# SearchSchema at all.
-def test_searchconditionexpression_rejects_nested_path(table_vs):
-    with pytest.raises(ClientError, match='(?i)ValidationException.*nested'):
-        table_vs.meta.client.search_vectors(
-            TableName=table_vs.name, IndexName='vind',
-            SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression='m.a = :val',
-            ExpressionAttributeValues={':val': 'foo'})
-
-# A comparison in a SearchConditionExpression must have an attribute on one
-# side and a constant on the other: neither two attributes nor two constants
-# are allowed. This has nothing to do with which operator is used, so we check
-# it here with "=", the only operator both DynamoDB and Alternator allow.
-def test_searchconditionexpression_comparison_exactly_one_attribute(table_vs):
-    with pytest.raises(ClientError, match='ValidationException.*SearchConditionExpression'):
-        table_vs.meta.client.search_vectors(
-            TableName=table_vs.name, IndexName='vind',
-            SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression='p = c')
-    with pytest.raises(ClientError, match='ValidationException.*SearchConditionExpression'):
-        table_vs.meta.client.search_vectors(
-            TableName=table_vs.name, IndexName='vind',
-            SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression=':a = :b',
-            ExpressionAttributeValues={':a': 'x', ':b': 'y'})
-
-# Our vector store can support the operators =, <, <=, >, >=, IN and BETWEEN
-# for INLINE_FILTER, but only = for HASH filtering. However, the DynamoDB
-# API decided to allow only = for both HASH and INLINE_FILTERING, so we want
-# to enforce the same in Alternator as well.
-# In the future we can consider allowing other operators for INLINE_FILTER, as
-# an Alternator-only extension.
-def test_searchconditionexpression_only_eq(dynamodb, needs_vector_store):
-    with new_test_table(dynamodb,
-            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
-            AttributeDefinitions=[
-                {'AttributeName': 'p', 'AttributeType': 'S'},
-                {'AttributeName': 'x', 'AttributeType': 'S'},
-                {'AttributeName': 'y', 'AttributeType': 'N'},
-            ],
-            VectorIndexes=[{
-                'IndexName': 'vind',
-                'VectorAttribute': {'AttributeName': 'v'},
-                'Dimensions': 3,
-                'DistanceFunction': 'COSINE',
-                'Projection': {'ProjectionType': 'ALL'},
-                'SearchSchema': [
-                    {'AttributeName': 'x', 'SearchSchemaElementType': 'HASH'},
-                    {'AttributeName': 'y', 'SearchSchemaElementType': 'INLINE_FILTER'},
-                ],
-            }]) as table:
-        wait_for_vector_index_active(table, 'vind')
-        client = table.meta.client
-        p = random_string()
-        x = random_string()
-        y = Decimal('5')
-        table.put_item(Item={'p': p, 'v': [1, 0, 0], 'x': x, 'y': y})
-        # Wait until the item is indexed, using an equality-only
-        # SearchConditionExpression - proving that '=' works before we try the
-        # disallowed comparison operators below.
-        wait_for_search_vectors(client,
-            condition=lambda result: result.get('SearchResults'),
-            message='Timed out waiting for item to be indexed',
-            TableName=table.name, IndexName='vind', SearchVector=[1, 0, 0], TopK=1,
-            SearchConditionExpression='x = :x AND y = :y',
-            ExpressionAttributeValues={':x': x, ':y': y})
-        # 'x' is the HASH element. The DynamoDB API only allows "=" for it,
-        # so "<" must be rejected with a ValidationException:
-        with pytest.raises(ClientError, match='ValidationException.*comparator'):
-            client.search_vectors(
-                TableName=table.name, IndexName='vind',
-                SearchVector=[1, 0, 0], TopK=1,
-                SearchConditionExpression='x < :x',
-                ExpressionAttributeValues={':x': x})
-        for op in ['<', '<=', '>', '>=']:
-            # 'y' is an INLINE_FILTER element. Alternator's vector store
-            # engine could technically evaluate op for it, but the DynamoDB
-            # API only allows "=" here too, so it must still be rejected.
-            with pytest.raises(ClientError, match='ValidationException.*comparator'):
-                client.search_vectors(
-                    TableName=table.name, IndexName='vind',
-                    SearchVector=[1, 0, 0], TopK=1,
-                    SearchConditionExpression=f'x = :x AND y {op} :y',
-                    ExpressionAttributeValues={':x': x, ':y': y})
-        # Check that IN and BETWEEN are also rejected:
-        with pytest.raises(ClientError, match='ValidationException.*(operator|comparator)'):
-            client.search_vectors(
-                TableName=table.name, IndexName='vind',
-                SearchVector=[1, 0, 0], TopK=1,
-                SearchConditionExpression='x = :x AND y IN (:y)',
-                ExpressionAttributeValues={':x': x, ':y': y})
-        with pytest.raises(ClientError, match='ValidationException.*(operator|comparator)'):
-            client.search_vectors(
-                TableName=table.name, IndexName='vind',
-                SearchVector=[1, 0, 0], TopK=1,
-                SearchConditionExpression='x = :x AND y BETWEEN :y1 AND :y2',
-                ExpressionAttributeValues={':x': x, ':y1': Decimal('0'), ':y2': Decimal('10')})
-
-# Alternator's alternator_vector_search_extra_operators configuration option
-# lifts the equality-only restriction checked by the test above, and lets
-# SearchConditionExpression use <, <=, >, >=, IN and BETWEEN on the vector
-# index's INLINE_FILTER attributes. DynamoDB doesn't support these operators,
-# but one document https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/VectorSearchWorkingWith.html
-# suggests it may be added in the future, and just not *yet* available:
-#    "The equality operator (=) is supported in SearchConditionExpression for
-#     both vector index partition key and inline filter attributes. Comparison,
-#     range, and set-membership operators (<>, <, <=, >, >=, IN) are not yet
-#     available."
-# So this Alternator-only test enables that configration option, and check
-# that these comparison operators work as expected.
-# The SearchSchema's HASH attribute stays equality-only even with the option
-# enabled, because it partitions the vector index.
-def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store, scylla_only):
-    with scylla_config_temporary(dynamodb, 'alternator_vector_search_extra_operators', 'true'), \
-            new_test_table(dynamodb,
-            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
-            AttributeDefinitions=[
-                {'AttributeName': 'p', 'AttributeType': 'S'},
-                {'AttributeName': 'h', 'AttributeType': 'S'},
-                {'AttributeName': 'x', 'AttributeType': 'S'},
-                {'AttributeName': 'n', 'AttributeType': 'N'}],
-            VectorIndexes=[{
-                'IndexName': 'vind',
-                'VectorAttribute': {'AttributeName': 'v'},
-                'Dimensions': 3,
-                'DistanceFunction': 'COSINE',
-                'Projection': {'ProjectionType': 'KEYS_ONLY'},
-                'SearchSchema': [
-                    {'AttributeName': 'h', 'SearchSchemaElementType': 'HASH'},
-                    {'AttributeName': 'x', 'SearchSchemaElementType': 'INLINE_FILTER'},
-                    {'AttributeName': 'n', 'SearchSchemaElementType': 'INLINE_FILTER'},
-                ],
-            }]) as table:
-        client = table.meta.client
-        h = random_string()
-        # The n=3 and n=4 items are the nearest to the query vector [0, 0, 1],
-        # so a filter keeping only n=1 and n=2 can return them with TopK=2 only
-        # if it is applied *before* the ANN search - which is what these
-        # operators ask the vector store to do.
-        for n, x, vec in [(1, 'a', [1, 0, 0]), (2, 'b', [0.9, 0, 0]),
-                          (3, 'c', [0, 0, 1]), (4, 'd', [0, 0.1, 1])]:
-            table.put_item(Item={'p': random_string(), 'h': h, 'x': x, 'n': n,
-                                 'v': [Decimal(str(e)) for e in vec]})
-        query_vector = [Decimal(0), Decimal(0), Decimal(1)]
-        got_n = lambda result: {int(r['Item']['n']) for r in result.get('SearchResults', [])}
-        # Wait for the items to be indexed, using an equality-only filter
-        # which works regardless of this option.
-        wait_for_search_vectors(client,
-            condition=lambda result: got_n(result) == {3, 4},
-            message='Timed out waiting for items to be indexed',
-            TableName=table.name, IndexName='vind', SearchVector=query_vector, TopK=2,
-            SearchConditionExpression='h = :h',
-            ExpressionAttributeValues={':h': h})
-        for expression, values, expected in [
-                ('h = :h AND n BETWEEN :lo AND :hi', {':lo': 1, ':hi': 2}, {1, 2}),
-                ('h = :h AND x IN (:x1, :x2)', {':x1': 'a', ':x2': 'b'}, {1, 2}),
-                ('h = :h AND x < :x', {':x': 'c'}, {1, 2}),
-                # the same, with the constant on the left-hand side:
-                ('h = :h AND :x > x', {':x': 'c'}, {1, 2}),
-                ('h = :h AND n <= :n', {':n': 2}, {1, 2}),
-                ('h = :h AND n >= :n', {':n': 3}, {3, 4}),
-                ('h = :h AND n > :n', {':n': 2}, {3, 4}),
-                ]:
-            result = client.search_vectors(TableName=table.name, IndexName='vind',
-                SearchVector=query_vector, TopK=2,
-                SearchConditionExpression=expression,
-                ExpressionAttributeValues={':h': h} | values)
-            assert got_n(result) == expected, expression
-        # But the SearchSchema's HASH attribute remains equality-only:
-        with pytest.raises(ClientError, match='ValidationException.*HASH'):
-            client.search_vectors(TableName=table.name, IndexName='vind',
-                SearchVector=query_vector, TopK=2,
-                SearchConditionExpression='h < :h',
-                ExpressionAttributeValues={':h': h})
-        # A comparison must have an attribute on one side and a constant
-        # on the other, IN's first operand must be the attribute rather
-        # than a value, and BETWEEN's two bounds must both be constants:
-        for expression, values, expected_error in [
-                ('h = :h AND x < n', {}, 'must compare an attribute to a constant'),
-                ('h = :h AND :x1 < :x2', {':x1': 'a', ':x2': 'b'},
-                 'must compare an attribute to a constant'),
-                ('h = :h AND :x IN (:x1, :x2)', {':x': 'a', ':x1': 'a', ':x2': 'b'},
-                 'IN must have an attribute'),
-                ('h = :h AND n BETWEEN :lo AND n', {':lo': 1},
-                 'BETWEEN must have an attribute'),
-                ('h = :h AND :lo BETWEEN n AND :hi', {':lo': 1, ':hi': 2},
-                 'BETWEEN must have an attribute'),
-                ]:
-            with pytest.raises(ClientError, match=f'ValidationException.*{expected_error}'):
-                client.search_vectors(TableName=table.name, IndexName='vind',
-                    SearchVector=query_vector, TopK=2,
-                    SearchConditionExpression=expression,
-                    ExpressionAttributeValues={':h': h} | values)
-
 # Check that SearchConditionExpression's INLINE_FILTER is, approximately (and
 # accurately for small tables such as this), "pre-filtering": The filter
 # is applied by the vector store before ANN, so the result "approximately"
@@ -5904,49 +5640,6 @@ def test_inline_filter_is_approximately_prefilter(dynamodb, needs_vector_store):
             # will contain not just the key attributes p and c, but also the
             # SearchSchema attribute x.
             assert item == {'p': 'p_keep', 'c': 'c_keep', 'x': 'x_keep'}
-
-# Test SearchConditionExpression pre-filter with a numeric sort key value that
-# cannot be represented exactly as a 64-bit double.
-# 2^53 + 1 = 9007199254740993 is the classic example: as a double it rounds to
-# 9007199254740992 (= 2^53). If the pre-filter RHS were converted through double,
-# the equality condition 'c = 9007199254740993' would silently become
-# 'c = 9007199254740992', which matches the wrong item (c_drop) and the ANN
-# search would return c_drop (the nearest vector) rather than c_keep.
-# By keeping the value as a decimal string the comparison is exact.
-def test_inline_filter_number_big_decimal(dynamodb, needs_vector_store):
-    with new_test_table(dynamodb,
-            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'},
-                       {'AttributeName': 'c', 'KeyType': 'RANGE'}],
-            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'},
-                                   {'AttributeName': 'c', 'AttributeType': 'N'}],
-            VectorIndexes=[{
-                'IndexName': 'vind',
-                'VectorAttribute': {'AttributeName': 'v'},
-                'Dimensions': 3,
-                'DistanceFunction': 'COSINE',
-                'Projection': {'ProjectionType': 'KEYS_ONLY'},
-                'SearchSchema': [
-                    {'AttributeName': 'p', 'SearchSchemaElementType': 'INLINE_FILTER'},
-                    {'AttributeName': 'c', 'SearchSchemaElementType': 'INLINE_FILTER'},
-                ],
-            }]) as table:
-        p = random_string()
-        c_drop = Decimal('9007199254740992')  # 2^53, representable as double, nearest to query
-        c_keep = Decimal('9007199254740993')  # 2^53+1, NOT representable as double (rounds to c_drop)
-        table.put_item(Item={'p': p, 'c': c_drop, 'v': Vector([0, 0, 1])})  # nearest to query
-        table.put_item(Item={'p': p, 'c': c_keep, 'v': Vector([1, 0, 0])})  # farther from query
-        wait_for_vector_index_active(table, 'vind')
-        client = table.meta.client
-        # Pre-filter c = c_keep. If the value were converted through double it
-        # would become c_drop's value (9007199254740992), and ANN would return
-        # c_drop (the nearest item) instead of c_keep.
-        result = wait_for_search_vectors(client,
-            condition=lambda result: len(result.get('SearchResults', [])) == 1,
-            message='Timed out waiting for exactly one result',
-            TableName=table.name, IndexName='vind', SearchVector=[0, 0, 1], TopK=1,
-            SearchConditionExpression='p = :p AND c = :c',
-            ExpressionAttributeValues={':p': p, ':c': c_keep})
-        assert result['SearchResults'][0]['Item']['c'] == c_keep
 
 # Attributes that SearchSchema defines as HASH or INLINE_FILTER must be made
 # available to the vector search engine, so it is natural to think that these
@@ -8605,10 +8298,11 @@ def test_searchvectors_filter_expression(dynamodb_with_alternator_extensions, ne
             expected = keep_ps if base_read else set()
             assert {e['Item']['p'] for e in result['SearchResults']} == expected
 
-# SearchVector's SearchConditionExpression only allows a very limited subset
-# of expression, and in particular only the "=" operator allowed. Here we
-# check that in contrast, FilterExpression allows more general expressions,
-# the same ones that Query's and Scan's FilterExpression allows.
+# SearchVector's SearchConditionExpression only allows a limited subset of
+# expressions, and only on the attributes listed in the vector index's
+# SearchSchema. Here we check that in contrast, FilterExpression allows more
+# general expressions, the same ones that Query's and Scan's FilterExpression
+# allows.
 def test_searchvectors_filterexpression_general_expressions(dynamodb_with_alternator_extensions, needs_vector_store):
     with new_test_table(dynamodb_with_alternator_extensions,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
@@ -8632,8 +8326,9 @@ def test_searchvectors_filterexpression_general_expressions(dynamodb_with_altern
             message='Timed out waiting for all items to be indexed',
             TableName=table.name, IndexName='vind',
             SearchVector=[1, 0, 0], TopK=3)
-        # ">" is not one of the operators SearchConditionExpression allows,
-        # but FilterExpression allows it.
+        # SearchConditionExpression can only filter on SearchSchema attributes
+        # (this index has none), but FilterExpression can filter on any
+        # attribute, and with any operator, such as ">".
         result = client.search_vectors(
             TableName=table.name, IndexName='vind',
             SearchVector=[1, 0, 0], TopK=3,
@@ -8641,8 +8336,7 @@ def test_searchvectors_filterexpression_general_expressions(dynamodb_with_altern
             ExpressionAttributeValues={':val': 1},
         )
         assert {e['Item']['p'] for e in result['SearchResults']} == {p2, p3}
-        # OR is rejected by SearchConditionExpression (which only allows
-        # AND-connected conditions), but FilterExpression allows it.
+        # FilterExpression also allows OR.
         result = client.search_vectors(
             TableName=table.name, IndexName='vind',
             SearchVector=[1, 0, 0], TopK=3,
@@ -8650,8 +8344,7 @@ def test_searchvectors_filterexpression_general_expressions(dynamodb_with_altern
             ExpressionAttributeValues={':a': 1, ':c': 3},
         )
         assert {e['Item']['p'] for e in result['SearchResults']} == {p1, p3}
-        # BETWEEN is also not one of the operators SearchConditionExpression
-        # allows, but FilterExpression allows it.
+        # FilterExpression also allows BETWEEN.
         result = client.search_vectors(
             TableName=table.name, IndexName='vind',
             SearchVector=[1, 0, 0], TopK=3,
