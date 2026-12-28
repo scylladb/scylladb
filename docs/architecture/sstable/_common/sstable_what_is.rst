@@ -19,7 +19,7 @@ SSTable Version Support
    * - SSTable Version
      - ScyllaDB Version
    * - 3.x ('mu')
-     - 2026.4 and above
+     - 2027.1 and above
    * - 3.x ('mt')
      - 2026.2 and above
    * - 3.x ('ms')
