@@ -310,23 +310,89 @@ All tests in pytest suites consist of test-cases -- top-level functions
 starting with test_ -- and thus support the `path/to/test_file.py::casename`
 selection described in the Usage section.
 
+A `conftest.py` can set `pytestmark` for every test under its directory.
+pytest itself ignores a `pytestmark` there; `test.py` applies it. A mark
+closer to the test wins: one on the test, its class, its module, or a
+`conftest.py` deeper in the tree.
+
 ## Sharing servers
 
 Since there can be many pytests in a single directory (e.g. cqlpy)
 `test.py` runs them in parallel in several `pytest-xdist` workers,
-each with its own servers. Within a worker, a cluster is created per
-test file and shared by all its test cases, to save on setup/teardown
-steps. While this speeds up execution, sharing servers complicates debugging
-if a test fails.
+each with its own servers.
+
+A test asks for its servers with the `use_cluster` marker. The marker
+takes a `ClusterSpec` subclass (see `test/pylib/cluster_spec.py`), which
+builds the cluster. Its `scope` says how long the cluster lives. The
+tests in that scope that ask for the same `ClusterSpec` share one
+cluster, which saves setup and teardown steps. `test/cluster_specs.py`
+has the `ClusterSpec`s that the tests of any suite can ask for.
+
+`test/conftest.py` sets `SharedNode` in its `pytestmark`, so it is the
+default for every test. The suites `cqlpy`, `alternator`, `rest_api` and
+`cql` use it: a worker keeps one server while it runs tests of the same
+suite and build mode, from one test file to the next. This is nothing
+new: the `run` scripts of cqlpy and alternator run all test files
+against one server. `scylla_gdb` asks for `OneNode` in its
+`conftest.py`: one server for each test file.
+
+While this speeds up execution, sharing servers complicates debugging if
+a test fails.
 
 Specifically, you should avoid leaving global artifacts in your test, even
-if it fails. Typically, you could use a built-in `keyspace()` fixture
-to create a randomly named keyspace.
+if it fails. Typically, you could use the built-in `test_keyspace` fixture
+to get a randomly named keyspace, and `config_value_context()` to change
+a live-updatable config option.
 
-At start and end of each test, `test.py` performs a number of sanity checks
-of the used server:
-- it should be up and running,
-- it should not contain non-system keyspaces.
+After each test, `test.py` asks the test's `ClusterSpec` whether its
+server can serve the next test (`reusable_after_test()`). In these
+suites a server serves the next test for as long as it runs, after a
+failed test too, as under the `run` scripts. If the server is down, the
+next test gets a new one. If the test that left it down also failed,
+`test.py` skips the tests of the test file that are left for that
+server, and the next test file gets the new one.
+
+After each test file of these suites, `test.py` also puts back what the
+tests of the file left changed, and warns about it on the last test of
+the file:
+- it drops the keyspaces that the tests left behind,
+- it writes back the values of `system.config` that the tests changed.
+
+If it cannot, or if the server has a new `system*` keyspace, the last
+test of the file fails and the next file gets a new server. The
+`ClusterSpec` does this in its `recycle()`. Its `recycle_after` says how
+often `test.py` calls it: after each test file by default.
+
+A test that changes the server in a way that breaks other tests and
+can't be undone asks for a server of its own:
+
+```python
+from test.cluster_specs import OwnNode, use_cluster
+
+@use_cluster(OwnNode)
+def test_enable_disable_binary(cql, test_keyspace):
+    ...
+```
+
+The tests of cqlpy that take the `clock` fixture move the server's
+clocks. They share a second server among themselves: a hook in
+`test/cqlpy/conftest.py` gives them `ClockNode`. No test is known to
+break after one that moved the clocks; the second server is a safety
+net.
+
+So that a shared cluster is not stopped for one test and booted again
+after it, `test.py` runs the tests that can share a cluster in a row.
+The first of them in a suite and build mode keeps its place, and the
+others move up to run right after it. So the tests of a file do not
+always run in the order of the file, or next to each other. In a run
+with several build modes, the tests of a suite run one build mode after
+another.
+
+When a test gets a new server in the middle of a test file, as a test
+with a server of its own does, `test.py` tears down the module-scoped
+fixtures of the file before the old server stops, and the next test sets
+them up again. So a module-scoped fixture can run more than once for a
+test file.
 
 ### Debugging a pytest.
 

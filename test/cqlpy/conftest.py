@@ -21,6 +21,7 @@ import tempfile
 import time
 import random
 
+from test.cluster_specs import ClockNode, use_cluster
 from test.pylib.skip_types import skip_env
 from test.pylib.connect_options import add_host_option, add_cql_connection_options, add_s3_options
 from test.pylib.scylla_cluster import ScyllaCluster
@@ -30,6 +31,16 @@ from ..conftest import dynamic_scope
 from .vector_store_mock import VectorStoreMock
 
 print(f"Driver name {DRIVER_NAME}, version {DRIVER_VERSION}")
+
+
+# Under test.py the tests that move the server's clocks share a server apart
+# from the suite's other tests. This is a safety net: no test is known to
+# break after one that moved the clocks, but a new test or a change in the
+# server may bring one. The comment on Clock in util.py says what a jump
+# leaves behind.
+def pytest_itemcollected(item):
+    if "clock" in getattr(item, "fixturenames", ()):
+        item.add_marker(use_cluster(ClockNode))
 
 
 # By default, tests run against a CQL server (Scylla or Cassandra) listening
@@ -46,6 +57,10 @@ def pytest_addoption(parser):
 async def host(request, scylla_cluster: ScyllaCluster | None) -> str:
     if scylla_cluster is None:
         return request.config.getoption("--host")
+
+    # test.py sets this fixture up again for each test file, on a server that runs.
+    # Clear the flag that skips the tests after a crash, or it would skip the rest of the worker's tests.
+    cql_test_connection.scylla_crashed = False
     return scylla_cluster.endpoint()
 
 

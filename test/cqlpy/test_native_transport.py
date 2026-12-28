@@ -6,6 +6,7 @@ import pytest
 import time
 from . import nodetool
 from .util import new_test_table
+from test.cluster_specs import OwnNode, use_cluster
 from cassandra.cluster import NoHostAvailable
 from cassandra.query import SimpleStatement, BatchStatement, BatchType
 
@@ -14,6 +15,9 @@ from cassandra.query import SimpleStatement, BatchStatement, BatchType
 # work again, and that "nodetool statusbinary" reports whether it is running.
 # The statusbinary checks were translated from scylla-dtest's
 # nodetool_additional_test.py::TestNodetool::test_binary.
+# Under test.py, the test gets a server of its own: while the CQL server is
+# disabled, the sessions of the tests after it could not connect.
+@use_cluster(OwnNode)
 def test_enable_disable_binary(cql, test_keyspace):
     schema = 'k text, v text, primary key (k)'
     with new_test_table(cql, test_keyspace, schema) as table:

@@ -24,7 +24,6 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONFTEST = textwrap.dedent("""\
     import logging
     import pathlib
-    from types import SimpleNamespace
 
     import pytest
 
@@ -54,10 +53,15 @@ CONFTEST = textwrap.dedent("""\
         parser.addoption("--extra-scylla-cmdline-options", default="")
         parser.addoption("--gather-metrics", action="store_true")
 
+    class Suite:
+        cfg = {}
+
+    SUITE = Suite()
+
     def pytest_collection_modifyitems(items):
         for item in items:
             item.stash[BUILD_MODE] = "dev"
-            item.parent.stash[TEST_SUITE] = SimpleNamespace(cfg={})
+            item.stash[TEST_SUITE] = item.parent.stash[TEST_SUITE] = SUITE
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(item):

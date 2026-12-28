@@ -8,8 +8,12 @@ import subprocess
 
 import pytest
 
+from test.cluster_specs import OneNode, use_cluster
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_server import ScyllaServer
+
+# A server for each test file, not the one that the tests of other suites share.
+pytestmark = use_cluster(OneNode)
 
 
 @pytest.fixture(scope="module")

@@ -77,9 +77,13 @@ def local_process_id(ip, port):
         dir = f'/proc/{proc}/fd/'
         try:
             for fd in os.listdir(dir):
-                if os.readlink(dir + fd) == target:
-                    # Found the process!
-                    return proc
+                try:
+                    if os.readlink(dir + fd) == target:
+                        # Found the process!
+                        return proc
+                except OSError:
+                    # The process closed this file descriptor meanwhile.
+                    pass
         except:
             # Ignore errors. We can't check processes we don't own.
             pass
