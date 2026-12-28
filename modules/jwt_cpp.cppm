@@ -19,6 +19,8 @@
 
 module;
 
+#include "import_std.hh"
+
 // Use cpp-jwt's bundled nlohmann/json rather than a system one.
 #define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
 #include <jwt/jwt.hpp>

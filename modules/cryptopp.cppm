@@ -19,6 +19,8 @@
 
 module;
 
+#include "import_std.hh"
+
 // MD5 is only available in the Weak namespace.
 #define CRYPTOPP_ENABLE_NAMESPACE_WEAK 1
 #include <cryptopp/md5.h>

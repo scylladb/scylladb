@@ -20,6 +20,8 @@
 
 module;
 
+#include "import_std.hh"
+
 #include <boost/test/unit_test.hpp>
 #include <boost/test/data/test_case.hpp>
 #include <boost/test/framework.hpp>

@@ -3271,6 +3271,12 @@ def write_build_file(f,
               command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {module_sanitizer_flags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags -x c++-module -fmodule-output=$pcm -c -o $out $in
               description = CXX-MODULE $out
               depfile = $out.d
+            # Write the header that has wrapper modules import std.
+            rule generate_import_std_header.{mode}
+              command = scripts/generate-import-std-header.py --output $out --depfile $out.d $in -- $cxx {module_sanitizer_flags} $cxxflags_{mode} $cxxflags
+              description = GEN $out
+              depfile = $out.d
+              restat = 1
             # Write a header with the macros of a module's headers. The flags must
             # match those of cxx_build_module.
             rule extract_module_macros.{mode}
@@ -3373,7 +3379,7 @@ def write_build_file(f,
             """Make a module, built by an edge written elsewhere, available to all compiles."""
             library_modules[name] = {'pcm': pcm, 'obj': obj, 'imports': list(imports)}
 
-        def build_library_module(name, src, imports=(), obj_cxxflags=None):
+        def build_library_module(name, src, imports=(), obj_cxxflags=None, implicit=()):
             """Build a module's BMI and object file, and make it available to all compiles.
 
             Both come from a single step, using -fmodule-output. The primary
@@ -3390,7 +3396,7 @@ def write_build_file(f,
                     needed.append(imported)
                     pending.extend(library_modules[imported]['imports'])
             needed_pcms = ' '.join(library_modules[m]['pcm'] for m in needed)
-            f.write(f'build {base}.o | {base}.pcm: cxx_build_module.{mode} {src} | {needed_pcms} {profile_dep}\n')
+            f.write(f'build {base}.o | {base}.pcm: cxx_build_module.{mode} {src} | {needed_pcms} {profile_dep} {" ".join(implicit)}\n')
             f.write(f'  pcm = {base}.pcm\n')
             f.write('  module_flags = ' + ' '.join(f'-fmodule-file={m}={library_modules[m]["pcm"]}' for m in needed) + '\n')
             if obj_cxxflags:
@@ -3408,15 +3414,22 @@ def write_build_file(f,
         build_library_module('std.compat', os.path.join(os.path.dirname(std_module_src), 'std.compat.cc'),
                              imports=['std'], obj_cxxflags='-Wno-reserved-module-identifier')
 
-        # abseil module — uses textual standard library includes in GMF.
-        build_library_module('abseil', 'modules/abseil.cppm')
+        # Wrapper modules include this header first. It imports std, and keeps the
+        # library's headers from including the standard library's, so that the
+        # module doesn't bring another copy of the standard library's declarations
+        # to its importers.
+        import_std_header = f'$builddir/{mode}/gen/import_std.hh'
+        f.write(f'build {import_std_header}: generate_import_std_header.{mode} {std_module_src} | scripts/generate-import-std-header.py {profile_dep}\n')
 
-        # Wrapper modules for third-party libraries whose headers include the
-        # standard library textually; like abseil, they keep those includes
-        # in their global module fragment. modules/<name>.cppm exports <name>.
+        def build_wrapper_module(name, src):
+            build_library_module(name, src, imports=['std'], implicit=[import_std_header])
+
+        build_wrapper_module('abseil', 'modules/abseil.cppm')
+
+        # Other third-party libraries. modules/<name>.cppm exports <name>.
         wrapper_modules = ['rapidjson', 'jsoncpp', 'yaml_cpp', 'jwt_cpp', 'cryptopp', 'xxhash']
         for name in wrapper_modules:
-            build_library_module(name, f'modules/{name}.cppm')
+            build_wrapper_module(name, f'modules/{name}.cppm')
 
         # fmt module — fmt's own module source, which imports std when
         # FMT_IMPORT_STD is defined, so it doesn't bring a second copy of the
@@ -3429,7 +3442,7 @@ def write_build_file(f,
 
         # boost module — wraps Boost libraries (excluding Boost.Test, which has
         # its own module, boost.test).
-        build_library_module('boost', 'modules/boost.cppm')
+        build_wrapper_module('boost', 'modules/boost.cppm')
 
         # seastar module — built by Seastar's own CMake (Seastar_MODULE=ON in
         # configure_seastar()), which puts its object into libseastar.
@@ -3447,9 +3460,9 @@ def write_build_file(f,
         # boost.test module — separate from the boost module, so that only tests
         # link the test framework. Its macros go to a generated header.
         boost_test_module_src = 'modules/boost_test.cppm'
-        build_library_module('boost.test', boost_test_module_src)
+        build_wrapper_module('boost.test', boost_test_module_src)
         boost_test_macros = f'$builddir/{mode}/gen/boost_test_macros.hh'
-        f.write(f'build {boost_test_macros}: extract_module_macros.{mode} {boost_test_module_src} | scripts/extract-module-macros.py {profile_dep}\n')
+        f.write(f'build {boost_test_macros}: extract_module_macros.{mode} {boost_test_module_src} | scripts/extract-module-macros.py {import_std_header} {profile_dep}\n')
         f.write('  prefix = BOOST_\n')
 
         # The map that module-collate.py works from: for each module, its BMI

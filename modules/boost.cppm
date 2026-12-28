@@ -14,6 +14,8 @@
 
 module;
 
+#include "import_std.hh"
+
 // algorithm
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -643,3 +645,21 @@ export namespace boost {
 }
 
 using ::operator new;
+
+// Importers can use a specialization of a standard template only if it is
+// declared here: as std comes from its own module, nothing else in this one
+// refers to it. A missing numeric_limits would go unnoticed, as the unspecialized
+// template says that everything is zero.
+namespace std {
+    template <typename T>
+    struct hash<boost::intrusive_ptr<T>>;
+
+    template <typename Block, typename AllocatorOrContainer>
+    struct hash<boost::dynamic_bitset<Block, AllocatorOrContainer>>;
+
+    template <std::size_t MinBits, std::size_t MaxBits, boost::multiprecision::cpp_integer_type SignType, boost::multiprecision::cpp_int_check_type Checked, class Allocator, boost::multiprecision::expression_template_option ExpressionTemplates>
+    class numeric_limits<boost::multiprecision::number<boost::multiprecision::cpp_int_backend<MinBits, MaxBits, SignType, Checked, Allocator>, ExpressionTemplates>>;
+
+    template <class IntBackend, boost::multiprecision::expression_template_option ExpressionTemplates>
+    class numeric_limits<boost::multiprecision::number<boost::multiprecision::rational_adaptor<IntBackend>, ExpressionTemplates>>;
+}
