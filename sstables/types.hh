@@ -22,6 +22,7 @@
 #include "sstables/key.hh"
 #include "sstables/file_writer.hh"
 #include "db/commitlog/replay_position.hh"
+#include <optional>
 #include <vector>
 #include <unordered_map>
 #include <type_traits>
@@ -879,6 +880,16 @@ inline int32_t adjusted_local_deletion_time(gc_clock::time_point local_deletion_
     capped = true;
     return static_cast<int32_t>(max_deletion_time);
 }
+
+struct snapshot_details {
+    int64_t total;
+    int64_t live;
+    // Taken from the snapshot manifest. Disengaged when the manifest
+    // does not record them, e.g. for snapshots taken by older versions.
+    std::optional<gc_clock::time_point> created_at;
+    // Engaged only for snapshots that were taken with a ttl.
+    std::optional<gc_clock::time_point> expires_at;
+};
 
 struct statistics {
     disk_array<uint32_t, std::pair<metadata_type, uint32_t>> offsets; // ordered by metadata_type
