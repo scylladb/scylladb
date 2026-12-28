@@ -14,12 +14,20 @@ cores competing for the same data.
 SSTable Format Variants
 ------------------------
 
-ScyllaDB 3.x SSTables come in three format variants, selected via the ``sstable_format``
+ScyllaDB 3.x SSTables come in several format variants, selected via the ``sstable_format``
 parameter in ``scylla.yaml``:
 
+``mu``
+  Extends ``mt`` with physical index positions.
+  For details, see :doc:`SSTable mu Format (Physical Index Positions) <sstable-mu-format>`.
+
+``mt``
+  Uses a trie-based SSTable index. Set in the default ``scylla.yaml`` since ScyllaDB 2026.2.
+  For details, see :doc:`SSTable Trie-Based Index (ms/mt/mu format) <sstable-trie-index>`.
+
 ``ms``
-  Introduces a trie-based SSTable index.
-  For details, see :doc:`SSTable ms Index (Trie-Based) <sstable-ms-index>`.
+  An earlier format with a trie-based index, superseded by ``mt``.
+  If the ``sstable_format`` parameter is set to ``ms``, ``mt`` files are written.
 
 ``me``
   The baseline 3.x format, default from ScyllaDB 2022.2 through 2026.1.
@@ -28,8 +36,8 @@ parameter in ``scylla.yaml``:
   An earlier 3.x variant. Only used when upgrading from an existing ``md`` cluster.
   The ``sstable_format`` parameter is ignored if set to ``md``.
 
-Existing SSTables are not rewritten automatically when upgrading to 2026.2.
-They are upgraded to the ``ms`` format on the next compaction.
+Existing SSTables are not rewritten automatically when ScyllaDB is upgraded or when
+``sstable_format`` is changed. They are rewritten in the selected format on the next compaction.
 
 .. include:: /rst_include/architecture-index.rst
 

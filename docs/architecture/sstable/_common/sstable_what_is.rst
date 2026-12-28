@@ -21,7 +21,7 @@ SSTable Version Support
    * - 3.x ('mu')
      - 2026.4 and above
    * - 3.x ('mt')
-     - 2026.2 and above
+     - 2026.1 and above
    * - 3.x ('ms')
      - 2025.4 and above
    * - 3.x (``me``)
@@ -45,9 +45,9 @@ SSTable Version Support
   supported for reads, which is essential for restoring clusters from existing
   backups.
 
-The ms Format: Trie-Based SSTable Index
------------------------------------------
+Trie-Based SSTable Index
+------------------------
 
-The ``ms`` format introduces a *trie-based* SSTable index.
+The ``ms``, ``mt`` and ``mu`` formats use a *trie-based* SSTable index.
 
-For a detailed description of the trie index format, see :doc:`SSTable ms Index </architecture/sstable/sstable3/sstable-ms-index>`.
+For a detailed description of the trie index format, see :doc:`SSTable Trie-Based Index </architecture/sstable/sstable3/sstable-trie-index>`.
