@@ -45,7 +45,7 @@ from cassandra.connection import UnixSocketEndPoint
 from cassandra.policies import ExponentialReconnectionPolicy  # type: ignore
 from cassandra.policies import WhiteListRoundRobinPolicy  # type: ignore
 
-from test import TOP_SRC_DIR, TEST_DIR, asan_options, ubsan_options
+from test import ALL_MODES, TOP_SRC_DIR, TEST_DIR, asan_options, path_to, ubsan_options
 from test.pylib.driver_utils import control_connection_query_fallback_options, safe_driver_shutdown, safe_shutting_down
 from test.pylib.internal_types import ServerNum, IPAddress, HostID, ServerInfo, ServerUpState
 from test.pylib.rest_client import ScyllaRESTAPIClient, HTTPError
@@ -200,7 +200,7 @@ EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS = ('udf', 'views-with-tablets')
 # or None for a built one and for an executable which doesn't tell.
 @functools.cache
 def _prebuilt_scylla_version(path: str) -> tuple[int, int] | None:
-    if pathlib.Path(path).resolve().is_relative_to(pathlib.Path(TOP_SRC_DIR).resolve()):
+    if pathlib.Path(path).resolve() in [pathlib.Path(path_to(mode, 'scylla')).resolve() for mode in ALL_MODES]:
         return None
     try:
         out = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=60, check=True).stdout
