@@ -71,12 +71,6 @@ namespace cdc {
     class metadata;
 }
 
-namespace gms {
-
-class gossiper;
-
-}
-
 class schema_builder;
 
 
@@ -100,7 +94,6 @@ struct create_table_params {
 };
 
 class executor : public peering_sharded_service<executor> {
-    gms::gossiper& _gossiper;
     sstables::dictionary_service& _dicts;
     service::storage_proxy& _proxy;
     service::migration_manager& _mm;
@@ -150,8 +143,7 @@ public:
     static constexpr auto KEYSPACE_NAME_PREFIX = "alternator_";
     static constexpr std::string_view INTERNAL_TABLE_PREFIX = ".scylla.alternator.";
 
-    executor(gms::gossiper& gossiper,
-             service::storage_proxy& proxy,
+    executor(service::storage_proxy& proxy,
              sstables::dictionary_service& dicts,
              service::migration_manager& mm,
              db::system_distributed_keyspace& sdks,

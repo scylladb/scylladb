@@ -1012,7 +1012,6 @@ public:
         _as.start().get();
         _dicts.start(std::ref(_as), std::ref(e.db()), std::ref(e.get_messaging_service()), std::ref(e.get_system_keyspace()), std::ref(e.get_feature_service()), std::ref(_dict_trainer)).get();
         _exec.start(
-            std::ref(e.gossiper()),
             std::ref(e.get_storage_proxy()),
             std::ref(_dicts),
             std::ref(e.migration_manager()),

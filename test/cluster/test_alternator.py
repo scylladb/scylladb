@@ -31,7 +31,7 @@ import threading
 import random
 import re
 
-from test.cluster.util import get_replication, FeatureConfig
+from test.cluster.util import get_replication, get_replica_count, FeatureConfig, ensure_group0_leader_on
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
 from test.pylib.rest_client import inject_error
@@ -2249,3 +2249,98 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+
+def create_table_with_or_without_tablets(alternator, tablets):
+    table = alternator.create_table(
+        TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        Tags=[{'Key': 'system:initial_tablets', 'Value': '0' if tablets else 'none'}],
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'N'}])
+    table.meta.client.get_waiter('table_exists').wait(TableName=table.name)
+    return table
+
+def replica_counts(manager, table):
+    repl = get_replication(manager.get_cql(), f'alternator_{table.name}')
+    return {dc: get_replica_count(rf) for dc, rf in repl.items() if dc != 'class'}
+
+@pytest.mark.parametrize('rf_rack_valid_keyspaces', [False, True], ids=['numeric', 'rack_list'])
+async def test_alternator_default_rf_per_dc(manager: ScyllaClusterManager, rf_rack_valid_keyspaces):
+    """Verify that CreateTable gives each DC an RF of 3, or the largest RF
+       that the DC can hold if that is less than 3, and that the table works.
+       We set up two DCs:
+       - DC1 has 2 nodes on one rack, and a zero-token node on another rack.
+       - DC2 has 3 nodes on 3 different racks.
+       DC1 can hold one replica per rack (with tablets and rack validation)
+       or one replica per node (otherwise), and the zero-token node doesn't
+       count.
+    """
+    config = alternator_config | {'rf_rack_valid_keyspaces': rf_rack_valid_keyspaces}
+    servers = await manager.servers_add(5, config=config, property_file=[
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc2', 'rack': 'rack1'},
+        {'dc': 'dc2', 'rack': 'rack2'},
+        {'dc': 'dc2', 'rack': 'rack3'},
+    ])
+    await manager.server_add(config=config | {'join_ring': False},
+        property_file={'dc': 'dc1', 'rack': 'rack2'})
+
+    alternator = get_alternator(servers[0].ip_addr)
+
+    # Check the RF of a table with vnodes: one replica per node.
+    table = create_table_with_or_without_tablets(alternator, tablets=False)
+    assert replica_counts(manager, table) == {'dc1': 2, 'dc2': 3}
+    table.delete()
+
+    table = create_table_with_or_without_tablets(alternator, tablets=True)
+    try:
+        # Check the RF of a table with tablets: one replica per rack with rack
+        # validation, one replica per node without it.
+        assert replica_counts(manager, table) == {'dc1': 1 if rf_rack_valid_keyspaces else 2, 'dc2': 3}
+
+        # Try to read and write a bunch of different partitions to verify that
+        # the cluster is working correctly.
+        N = 100
+        with table.batch_writer() as batch:
+            for i in range(N):
+                batch.put_item(Item={'p': i, 'val': f'value{i}'})
+
+        # Read back every row and verify the value
+        for i in range(N):
+            response = table.get_item(Key={'p': i}, ConsistentRead=True)
+            assert 'Item' in response
+            assert response['Item']['val'] == f'value{i}'
+    finally:
+        table.delete()
+
+@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+async def test_alternator_rf_ignores_draining_rack(manager: ScyllaClusterManager):
+    """While the only node of a rack waits for its decommission, CreateTable
+       does not count that rack: the table gets RF=2 on the two other racks.
+    """
+    servers = await manager.servers_add(3, config=alternator_config, property_file=[
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc1', 'rack': 'rack2'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+    ])
+    await ensure_group0_leader_on(manager, servers[0])
+    pause = 'topology_coordinator_pause_before_processing_backlog'
+    await manager.api.enable_injection(servers[0].ip_addr, pause, one_shot=True)
+    decommission = asyncio.create_task(manager.decommission_node(servers[2].server_id))
+    await manager.api.wait_for_injection_enter(servers[0].ip_addr, pause)
+    try:
+        # The coordinator can pause before the decommission request is
+        # queued. The node starts draining only when its request is queued,
+        # so wait for that.
+        async def decommission_queued():
+            tasks = await manager.api.get_tasks(servers[0].ip_addr, 'node_ops')
+            return True if any(t['type'] == 'decommission' for t in tasks) else None
+        await wait_for(decommission_queued, time.time() + 60)
+        table = create_table_with_or_without_tablets(get_alternator(servers[0].ip_addr), tablets=True)
+        repl = get_replication(manager.get_cql(), f'alternator_{table.name}')
+        assert sorted(repl['dc1']) == ['rack1', 'rack2']
+    finally:
+        await manager.api.message_injection(servers[0].ip_addr, pause)
+        await decommission
