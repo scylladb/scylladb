@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import pathlib
 import subprocess
@@ -27,12 +28,15 @@ def _ensure_running_under_uv() -> None:
     since the last run, so bumping a pin there takes effect immediately,
     with no toolchain image rebuild required.
 
-    The venv lives under build/test-dependencies, keyed by the ABI of the
-    interpreter `uv` will actually run it with (per test/pyproject.toml's
-    requires-python, not necessarily the interpreter currently running this
-    function), so `rm -rf build` wipes it along with everything else, and
-    different checkouts (potentially on different Python versions) never
-    share (or clobber) each other's packages.
+    The venv lives under build/test-dependencies, keyed by the ABI and the
+    installation prefix of the interpreter `uv` will actually run it with
+    (the version the test project asks for, not necessarily the interpreter
+    currently running this function), so `rm -rf build` wipes it along with
+    everything else, and different checkouts (potentially on different Python
+    versions) never share (or clobber) each other's packages. Keying by the
+    prefix too keeps two interpreters of the same version apart -- e.g. a
+    uv-managed one and a distribution build of the same release -- instead of
+    uv reusing whichever one created the venv first.
 
     Set DISABLE_VENV=1 to skip all of this and run test.py directly under
     whatever Python/environment invoked it -- e.g. to use a specific
@@ -54,15 +58,27 @@ def _ensure_running_under_uv() -> None:
     # way instead of failing later on a missing relative path.
     os.chdir(top_src_dir)
     os.environ["UV_PROJECT"] = str(top_src_dir / "test")
-    # Ask uv which interpreter it will use to satisfy test/pyproject.toml's
-    # requires-python, rather than assuming it matches the one running this
-    # function -- they can differ, e.g. the system's default "python3" is
-    # older than what the project requires and uv fetches/uses a newer one.
-    resolved_python = subprocess.check_output(["uv", "python", "find"], text=True).strip()
-    soabi = subprocess.check_output(
-        [resolved_python, "-c", "import sysconfig; print(sysconfig.get_config_var('SOABI'))"],
-        text=True).strip()
-    venv_dir = top_src_dir / "build" / "test-dependencies" / soabi
+    # Ask uv which interpreter satisfies the test project's Python version
+    # (test/.python-version, if present, else requires-python in
+    # test/pyproject.toml), rather than assuming it is the one running this
+    # function -- they can differ, e.g. the host's "python3" is newer than the
+    # version the project asks for. --system makes uv skip virtual
+    # environments, so a stray test/.venv cannot answer instead.
+    # `uv python find` never downloads, so if no matching interpreter exists
+    # yet, install one (as `uv run` would) and ask again.
+    find_python = ["uv", "python", "find", "--system"]
+    try:
+        resolved_python = subprocess.check_output(find_python, text=True, cwd=top_src_dir / "test",
+                                                  stderr=subprocess.DEVNULL).strip()
+    except subprocess.CalledProcessError:
+        subprocess.check_call(["uv", "python", "install"], cwd=top_src_dir / "test")
+        resolved_python = subprocess.check_output(find_python, text=True, cwd=top_src_dir / "test").strip()
+    soabi, base_prefix = subprocess.check_output(
+        [resolved_python, "-c",
+         "import os, sys, sysconfig; print(sysconfig.get_config_var('SOABI')); print(os.path.realpath(sys.base_prefix))"],
+        text=True).splitlines()
+    prefix_digest = hashlib.sha256(base_prefix.encode()).hexdigest()[:12]
+    venv_dir = top_src_dir / "build" / "test-dependencies" / f"{soabi}-{prefix_digest}"
 
     os.environ["DISABLE_VENV"] = "1"
     os.environ["UV_PROJECT_ENVIRONMENT"] = str(venv_dir)
