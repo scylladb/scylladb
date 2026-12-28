@@ -368,7 +368,7 @@ get_set_intersection_function(data_dictionary::database db,
 
     auto known_set_types = known_arg_types
         | std::views::transform([] (const data_type& arg_type) {
-            return dynamic_pointer_cast<const set_type_impl>(arg_type);
+            return dynamic_pointer_cast<const set_type_impl>(arg_type->underlying_type());
         })
         | std::ranges::to<std::vector>();
 
