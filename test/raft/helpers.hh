@@ -13,6 +13,7 @@
 #pragma once
 
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include <boost/test/unit_test.hpp>
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
@@ -96,7 +97,7 @@ public:
         SCYLLA_ASSERT(is_leader());
         return bool(leader_state().stepdown);
     }
-    ssize_t log_limiter_available() const {
+    utils::signed_size_t log_limiter_available() const {
         return leader_state().log_limiter_semaphore->available_units();
     }
 };

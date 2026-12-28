@@ -13,6 +13,7 @@
 #include <limits>
 #include <seastar/core/bitops.hh>
 #include "seastarx.hh"
+#include "utils/signed_size.hh"
 
 namespace bi = boost::intrusive;
 
@@ -135,7 +136,7 @@ private:
     };
 
     std::array<bucket, opts.number_of_buckets()> _buckets;
-    ssize_t _watermark = -1;
+    utils::signed_size_t _watermark = -1;
 public:
     template <bool IsConst>
     class hist_iterator {
@@ -150,7 +151,7 @@ public:
         using iterator_type = std::conditional_t<IsConst, typename bucket::const_iterator, typename bucket::iterator>;
 
         hist_type& _h;
-        ssize_t _b;
+        utils::signed_size_t _b;
         iterator_type _it;
     public:
         struct end_tag {};
@@ -224,7 +225,7 @@ public:
         auto b = opts.bucket_of(traits::hist_key(v));
         traits::cache_bucket(v, b);
         _buckets[b].push_front(v);
-        _watermark = std::max(ssize_t(b), _watermark);
+        _watermark = std::max(utils::signed_size_t(b), _watermark);
     }
     // Adjusts the histogram when the specified element becomes larger.
     void adjust_up(T& v) {
@@ -233,7 +234,7 @@ public:
         if (nb != b) {
             traits::cache_bucket(v, nb);
             _buckets[nb].splice(_buckets[nb].begin(), _buckets[b], _buckets[b].iterator_to(v));
-            _watermark = std::max(ssize_t(nb), _watermark);
+            _watermark = std::max(utils::signed_size_t(nb), _watermark);
         }
     }
     // Removes the specified element from the histogram.

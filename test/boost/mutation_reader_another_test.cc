@@ -26,6 +26,7 @@
 #include "db/row_cache.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/to_string.hh"
 
 #include "test/lib/simple_schema.hh"
@@ -45,7 +46,7 @@
 
 struct mock_consumer {
     struct result {
-        ssize_t _depth;
+        utils::signed_size_t _depth;
         size_t _consume_new_partition_call_count = 0;
         size_t _consume_tombstone_call_count = 0;
         size_t _consume_end_of_partition_call_count = 0;

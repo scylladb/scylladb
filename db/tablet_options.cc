@@ -105,8 +105,8 @@ std::map<sstring, sstring> tablet_options::to_map() const {
 }
 
 void tablet_options::validate(const map_type& map, const gms::feature_service& features) {
-    std::optional<ssize_t> min_tablets;
-    std::optional<ssize_t> max_tablets;
+    std::optional<utils::signed_size_t> min_tablets;
+    std::optional<utils::signed_size_t> max_tablets;
     bool pow2_count = features.arbitrary_tablet_boundaries ? default_pow2_count : true;
 
     for (auto& [key, value_str] : map) {

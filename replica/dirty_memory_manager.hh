@@ -18,6 +18,7 @@
 #include "db/timeout_clock.hh"
 #include "replica/database_fwd.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/logalloc.hh"
 
 class test_region_group;
@@ -184,14 +185,14 @@ private:
         return _cfg.real_hard_limit;
     }
 public:
-    void update_real(ssize_t delta);
+    void update_real(utils::signed_size_t delta);
 
     size_t real_memory_used() const noexcept {
         return _real_total_memory;
     }
 
 private:
-    bool do_update_real_and_check_relief(ssize_t delta);
+    bool do_update_real_and_check_relief(utils::signed_size_t delta);
 
 public:
     bool under_unspooled_pressure() const noexcept {
@@ -266,7 +267,7 @@ public:
     size_t unspooled_memory_used() const noexcept {
         return _unspooled_total_memory;
     }
-    void update_unspooled(ssize_t delta);
+    void update_unspooled(utils::signed_size_t delta);
 
     void update_limits(size_t unspooled_hard_limit, size_t unspooled_soft_limit, size_t real_hard_limit);
 

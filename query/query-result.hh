@@ -10,6 +10,7 @@
 
 #include "bytes_ostream.hh"
 #include "utils/digest_algorithm.hh"
+#include "utils/signed_size.hh"
 #include "query-request.hh"
 #include "keys/full_position.hh"
 #include <optional>
@@ -53,7 +54,7 @@ public:
     result_memory_limiter(const result_memory_limiter&) = delete;
     result_memory_limiter(result_memory_limiter&&) = delete;
 
-    ssize_t total_used_memory() const {
+    utils::signed_size_t total_used_memory() const {
         return _maximum_total_result_memory - _memory_limiter.available_units();
     }
 

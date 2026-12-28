@@ -40,6 +40,7 @@
 
 #include "replica/database.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/lister.hh"
 #include "utils/rjson.hh"
 #include "partition_slice_builder.hh"
@@ -1764,7 +1765,7 @@ SEASTAR_THREAD_TEST_CASE(per_service_level_reader_concurrency_semaphore_test) {
                 // We allow for a small delta of up to num_service_levels. This allows an off-by-one for each semaphore,
                 // the remainder being added to one of the semaphores.
                 // We make sure this didn't leak/create memory by checking the total below.
-                const auto delta = std::abs(ssize_t((index_to_weight(j) * total_memory) / expected_total_weight) - sem.available_resources().memory);
+                const auto delta = std::abs(utils::signed_size_t((index_to_weight(j) * total_memory) / expected_total_weight) - sem.available_resources().memory);
                 BOOST_REQUIRE_LE(delta, num_service_levels);
                 total_distributed_memory += sem.available_resources().memory;
             }

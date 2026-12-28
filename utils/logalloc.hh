@@ -15,6 +15,7 @@
 #include "allocation_strategy.hh"
 #include "seastarx.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/entangled.hh"
 #include "utils/memory_limit_reached.hh"
 #include "utils/abstract_formatter.hh"
@@ -49,9 +50,9 @@ public:
     virtual void add(region* r) = 0;
     virtual void del(region* r) = 0;
     virtual void moved(region* old_address, region* new_address) = 0;
-    virtual void increase_usage(region* r, ssize_t delta) = 0;
+    virtual void increase_usage(region* r, utils::signed_size_t delta) = 0;
     virtual void decrease_evictable_usage(region* r) = 0;
-    virtual void decrease_usage(region* r, ssize_t delta) = 0;
+    virtual void decrease_usage(region* r, utils::signed_size_t delta) = 0;
 };
 
 // Controller for all LSA regions. There's one per shard.

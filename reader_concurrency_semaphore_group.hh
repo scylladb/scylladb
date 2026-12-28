@@ -12,6 +12,7 @@
 #include <optional>
 #include "reader_concurrency_semaphore.hh"
 #include "utils/serialized_action.hh"
+#include "utils/signed_size.hh"
 #include "utils/assert.hh"
 
 // The reader_concurrency_semaphore_group is a group of semaphores that shares a common pool of memory.
@@ -36,7 +37,7 @@ class reader_concurrency_semaphore_group {
 
     struct weighted_reader_concurrency_semaphore {
         size_t weight;
-        ssize_t memory_share;
+        utils::signed_size_t memory_share;
         reader_concurrency_semaphore sem;
         weighted_reader_concurrency_semaphore(size_t shares, int count, sstring name, size_t max_queue_length,
                 utils::updateable_value<uint32_t> serialize_limit_multiplier,

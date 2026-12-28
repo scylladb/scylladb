@@ -21,6 +21,7 @@
 #include "replica/logstor/segment_types.hh"
 #include "types/user.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/hash.hh"
 #include "cell_locking.hh"
 #include "db_clock.hh"
@@ -415,7 +416,7 @@ using column_family_stats = table_stats;
 
 class database_sstable_write_monitor;
 
-extern const ssize_t new_reader_base_cost;
+extern const utils::signed_size_t new_reader_base_cost;
 
 struct table_stats {
     /** Number of times flush has resulted in the memtable being switched out. */

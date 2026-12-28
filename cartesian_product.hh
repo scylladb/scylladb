@@ -10,7 +10,7 @@
 #pragma once
 
 #include <vector>
-#include <sys/types.h>
+#include "utils/signed_size.hh"
 
 // Single-pass range over cartesian product of vectors.
 
@@ -56,7 +56,7 @@ public:
         void operator++() {
             ++_pos;
 
-            for (ssize_t i = _iterators.size() - 1; i >= 0; --i) {
+            for (utils::signed_size_t i = _iterators.size() - 1; i >= 0; --i) {
                 ++_iterators[i];
                 if (_iterators[i] != (*_vec_of_vecs)[i].end()) {
                     return;

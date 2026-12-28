@@ -49,6 +49,7 @@
 #include "db/config.hh"
 #include "db/extensions.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/crc.hh"
 #include "utils/runtime.hh"
 #include "utils/flush_queue.hh"
@@ -1793,7 +1794,7 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
 
     std::vector<std::pair<sseg_ptr, uint64_t>> maybe_clear;
 
-    SCYLLA_ASSERT(_request_controller.available_units() <= ssize_t(max_request_controller_units()));
+    SCYLLA_ASSERT(_request_controller.available_units() <= utils::signed_size_t(max_request_controller_units()));
     auto fut = get_units(_request_controller, max_request_controller_units(), timeout);
     if (_request_controller.waiters()) {
         totals.requests_blocked_memory++;
@@ -2107,7 +2108,7 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
     permit.return_all();
     // #20633 cannot guarantee controller avail is now full, since we could have had waiters when doing
     // return all -> now will be less avail
-    SCYLLA_ASSERT(nw > 0 || _request_controller.available_units() == (avail + ssize_t(max_request_controller_units())));
+    SCYLLA_ASSERT(nw > 0 || _request_controller.available_units() == (avail + utils::signed_size_t(max_request_controller_units())));
 
     if (!failed) {
         // Only now, not after each part: this write waits for IO between its parts,

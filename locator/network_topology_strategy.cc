@@ -98,7 +98,7 @@ class natural_endpoints_tracker {
 
         /** Number of replicas left to fill from this DC. */
         size_t _rf_left;
-        ssize_t _acceptable_rack_repeats;
+        int _acceptable_rack_repeats;
 
         data_center_endpoints(size_t rf, size_t rack_count, size_t node_count, host_id_set& endpoints, endpoint_dc_rack_set& racks)
             : _endpoints(endpoints)
@@ -107,7 +107,7 @@ class natural_endpoints_tracker {
             , _rf_left(std::min(rf, node_count))
             // If there aren't enough racks in this DC to fill the RF, we'll still use at least one node from each rack,
             // and the difference is to be filled by the first encountered nodes.
-            , _acceptable_rack_repeats(rf - rack_count)
+            , _acceptable_rack_repeats(int(rf) - int(rack_count))
         {}
 
         /**

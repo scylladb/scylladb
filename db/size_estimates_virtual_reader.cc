@@ -351,7 +351,7 @@ size_estimates_mutation_reader::estimates_for_current_keyspace() const {
             };
             auto first = std::ranges::partition_point(*table_ranges, [&] (const token_range& r) { return row_pos_less(r, pr.start()); });
             auto last = std::partition_point(first, table_ranges->end(), [&] (const token_range& r) { return row_pos_less(r, pr.end()); });
-            for (ssize_t i = 0, n = last - first; i < n; ++i) {
+            for (ptrdiff_t i = 0, n = last - first; i < n; ++i) {
                 const auto& r = reversed ? *(last - 1 - i) : *(first + i);
                 co_await coroutine::maybe_yield();
                 estimates.push_back(co_await estimate(_db, s->id(), s, r));

@@ -21,7 +21,7 @@ public:
     public:
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type = ValueType;
-        using difference_type = ssize_t;
+        using difference_type = ptrdiff_t;
         using pointer = ValueType*;
         using reference = ValueType&;
     public:
@@ -55,7 +55,7 @@ public:
     public:
         using iterator_category = std::forward_iterator_tag;
         using value_type = ValueType;
-        using difference_type = ssize_t;
+        using difference_type = ptrdiff_t;
         using pointer = ValueType*;
         using reference = ValueType&;
     public:
