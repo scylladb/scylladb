@@ -538,6 +538,14 @@ private:
     compaction::compaction_strategy _compaction_strategy;
     logstor::logstor* _logstor = nullptr;
     std::unique_ptr<logstor::primary_index> _logstor_index;
+    // Operations like truncate, flush, query, etc, may depend on a column family being alive to
+    // complete.  Some of them have their own gate already (like flush), used in specialized wait
+    // logic. That is particularly useful if there is a particular
+    // order in which we need to close those gates. For all the others operations that don't have
+    // such needs, we have this generic _async_gate, which all potentially asynchronous operations
+    // have to get.  It will be closed by stop().
+    // Precedes _sg_manager, which may use it during its construction.
+    seastar::named_gate _async_gate;
     // The storage_group_manager manages either a single storage_group for vnodes or per-tablet storage_group for tablets.
     // It contains and manages both the compaction_groups list and the storage_groups vector.
     std::unique_ptr<storage_group_manager> _sg_manager;
@@ -603,14 +611,6 @@ private:
     // may not have information for some node, since it fills
     // in dynamically
     std::unordered_map<locator::host_id, cache_hit_rate> _cluster_cache_hit_rates;
-
-    // Operations like truncate, flush, query, etc, may depend on a column family being alive to
-    // complete.  Some of them have their own gate already (like flush), used in specialized wait
-    // logic. That is particularly useful if there is a particular
-    // order in which we need to close those gates. For all the others operations that don't have
-    // such needs, we have this generic _async_gate, which all potentially asynchronous operations
-    // have to get.  It will be closed by stop().
-    seastar::named_gate _async_gate;
 
     double _cached_percentile = -1;
     lowres_clock::time_point _percentile_cache_timestamp;
