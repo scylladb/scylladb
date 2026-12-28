@@ -243,6 +243,41 @@ struct row_level_repair_metrics {
 
 static thread_local row_level_repair_metrics _metrics;
 
+// The row-level streams are templates over their hash and row frames. These overloads are what differs between the frames.
+
+// Adds the hashes of a data frame to `hashes`. Returns false for other frames.
+static bool take_hashes(repair_hash_with_cmd& frame, repair_hash_set& hashes) {
+    if (frame.cmd != repair_stream_cmd::hash_data) {
+        return false;
+    }
+    rlogger.trace("take_hashes: hash={}", frame.hash);
+    hashes.insert(frame.hash);
+    return true;
+}
+
+// Moves the rows of a data frame to the end of `rows`. Returns false for other frames.
+static bool take_rows(repair_row_on_wire_with_cmd& frame, repair_rows_on_wire& rows) {
+    if (frame.cmd != repair_stream_cmd::row_data) {
+        return false;
+    }
+    rows.push_back(std::move(frame.row));
+    return true;
+}
+
+static future<> send_hashes(rpc::sink<repair_hash_with_cmd>& sink, const repair_hash_set& hashes) {
+    for (const repair_hash& hash : hashes) {
+        co_await sink(repair_hash_with_cmd{repair_stream_cmd::hash_data, hash});
+    }
+}
+
+static future<> send_rows(rpc::sink<repair_row_on_wire_with_cmd>& sink, repair_rows_on_wire& rows) {
+    for (repair_row_on_wire& row : rows) {
+        auto cmd = repair_row_on_wire_with_cmd{repair_stream_cmd::row_data, std::move(row)};
+        co_await sink(cmd);
+        co_await cmd.row.clear_gently();
+    }
+}
+
 static const std::vector<row_level_diff_detect_algorithm>& suportted_diff_detect_algorithms() {
     static std::vector<row_level_diff_detect_algorithm> _algorithms = {
         row_level_diff_detect_algorithm::send_full_set,
@@ -2395,17 +2430,20 @@ public:
     }
 
 private:
+    template <typename HashFrame>
     future<> get_full_row_hashes_source_op(
+            sink_source_for_repair<repair_stream_cmd, HashFrame>& streams,
             lw_shared_ptr<repair_hash_set> current_hashes,
             locator::host_id remote_node,
             unsigned node_idx,
-            rpc::source<repair_hash_with_cmd>& source) {
-        while (std::optional<std::tuple<repair_hash_with_cmd>> hash_cmd_opt = co_await source()) {
-            repair_hash_with_cmd hash_cmd = std::get<0>(hash_cmd_opt.value());
-            rlogger.trace("get_full_row_hashes: Got repair_hash_with_cmd from peer={}, hash={}, cmd={}", remote_node, hash_cmd.hash, int(hash_cmd.cmd));
-            if (hash_cmd.cmd == repair_stream_cmd::hash_data) {
-                current_hashes->insert(hash_cmd.hash);
-            } else if (hash_cmd.cmd == repair_stream_cmd::end_of_current_hash_set) {
+            rpc::source<HashFrame>& source) {
+        while (std::optional<std::tuple<HashFrame>> hash_cmd_opt = co_await source()) {
+            HashFrame& hash_cmd = std::get<0>(hash_cmd_opt.value());
+            rlogger.trace("get_full_row_hashes: Got hash frame from peer={}, cmd={}", remote_node, int(hash_cmd.cmd));
+            if (take_hashes(hash_cmd, *current_hashes)) {
+                continue;
+            }
+            if (hash_cmd.cmd == repair_stream_cmd::end_of_current_hash_set) {
                 co_return;
             } else if (hash_cmd.cmd == repair_stream_cmd::error) {
                 throw std::runtime_error("get_full_row_hashes: Peer failed to process");
@@ -2413,7 +2451,7 @@ private:
                 throw std::runtime_error("get_full_row_hashes: Got unexpected repair_stream_cmd");
             }
         }
-        _sink_source_for_get_full_row_hashes.mark_source_closed(node_idx);
+        streams.mark_source_closed(node_idx);
         throw std::runtime_error("get_full_row_hashes: Got unexpected end of stream");
     }
 
@@ -2431,6 +2469,20 @@ private:
         }
     }
 
+    template <typename HashFrame>
+    future<> get_full_row_hashes_with_rpc_stream(
+            sink_source_for_repair<repair_stream_cmd, HashFrame>& streams,
+            lw_shared_ptr<repair_hash_set> current_hashes,
+            locator::host_id remote_node,
+            unsigned node_idx,
+            shard_id dst_cpu_id) {
+        auto [sink, source] = co_await streams.get_sink_source(remote_node, node_idx, dst_cpu_id);
+        co_await coroutine::all(
+            [&] { return get_full_row_hashes_source_op(streams, current_hashes, remote_node, node_idx, source.get()); },
+            [&] { return get_full_row_hashes_sink_op(sink); }
+        );
+    }
+
 public:
     future<repair_hash_set>
     get_full_row_hashes_with_rpc_stream(locator::host_id remote_node, unsigned node_idx, shard_id dst_cpu_id) {
@@ -2438,11 +2490,7 @@ public:
             co_return co_await get_full_row_hashes_handler();
         }
         auto current_hashes = make_lw_shared<repair_hash_set>();
-        auto [sink, source] = co_await _sink_source_for_get_full_row_hashes.get_sink_source(remote_node, node_idx, dst_cpu_id);
-        co_await coroutine::all(
-            [&] { return get_full_row_hashes_source_op(current_hashes, remote_node, node_idx, source); },
-            [&] { return get_full_row_hashes_sink_op(sink); }
-        );
+        co_await get_full_row_hashes_with_rpc_stream(_sink_source_for_get_full_row_hashes, current_hashes, remote_node, node_idx, dst_cpu_id);
         stats().rx_hashes_nr += current_hashes->size();
         _metrics.rx_hashes_nr += current_hashes->size();
         co_return std::move(*current_hashes);
@@ -2673,23 +2721,23 @@ public:
 
 private:
     // Must run inside a seastar thread
+    template <typename HashFrame, typename RowFrame>
     void get_row_diff_source_op(
+            sink_source_for_repair<HashFrame, RowFrame>& streams,
             update_peer_row_hash_sets update_hash_set,
             locator::host_id remote_node,
             unsigned node_idx,
-            rpc::sink<repair_hash_with_cmd>& sink,
-            rpc::source<repair_row_on_wire_with_cmd>& source) {
+            rpc::source<RowFrame>& source) {
         repair_rows_on_wire current_rows;
         for (;;) {
-            std::optional<std::tuple<repair_row_on_wire_with_cmd>> row_opt = source().get();
+            std::optional<std::tuple<RowFrame>> row_opt = source().get();
             if (row_opt) {
                 if (inject_rpc_stream_error) {
                     throw std::runtime_error("get_row_diff: Inject sender error in source loop");
                 }
-                auto row = std::move(std::get<0>(row_opt.value()));
-                if (row.cmd == repair_stream_cmd::row_data) {
+                RowFrame& row = std::get<0>(row_opt.value());
+                if (take_rows(row, current_rows)) {
                     rlogger.trace("get_row_diff: Got repair_row_on_wire with data");
-                    current_rows.push_back(std::move(row.row));
                 } else if (row.cmd == repair_stream_cmd::end_of_current_rows) {
                     rlogger.trace("get_row_diff: Got repair_row_on_wire with nullopt");
                     apply_rows_on_master_in_thread(std::move(current_rows), remote_node, update_working_row_buf::yes, update_hash_set, node_idx);
@@ -2700,16 +2748,17 @@ private:
                     throw std::runtime_error("get_row_diff: Got unexpected repair_stream_cmd");
                 }
             } else {
-                _sink_source_for_get_row_diff.mark_source_closed(node_idx);
+                streams.mark_source_closed(node_idx);
                 throw std::runtime_error("get_row_diff: Got unexpected end of stream");
             }
         }
     }
 
+    template <typename HashFrame>
     future<> get_row_diff_sink_op(
             repair_hash_set set_diff,
             needs_all_rows_t needs_all_rows,
-            rpc::sink<repair_hash_with_cmd>& sink,
+            rpc::sink<HashFrame>& sink,
             locator::host_id remote_node) {
         std::exception_ptr ep;
         try {
@@ -2718,20 +2767,51 @@ private:
             }
             if (needs_all_rows) {
                 rlogger.trace("get_row_diff: request with repair_stream_cmd::needs_all_rows");
-                co_await sink(repair_hash_with_cmd{repair_stream_cmd::needs_all_rows, repair_hash()});
+                co_await sink(HashFrame{repair_stream_cmd::needs_all_rows, {}});
                 co_await sink.flush();
                 co_return;
             }
-            for (const repair_hash& hash : set_diff) {
-                co_await sink(repair_hash_with_cmd{repair_stream_cmd::hash_data, hash});
-            }
-            co_await sink(repair_hash_with_cmd{repair_stream_cmd::end_of_current_hash_set, repair_hash()});
+            co_await send_hashes(sink, set_diff);
+            co_await sink(HashFrame{repair_stream_cmd::end_of_current_hash_set, {}});
             co_await sink.flush();
         } catch (...) {
             ep = std::current_exception();
         }
         if (ep) {
             co_await sink.close();
+            std::rethrow_exception(ep);
+        }
+    }
+
+    // Must run inside a seastar thread
+    template <typename HashFrame, typename RowFrame>
+    void get_row_diff_with_rpc_stream(
+            sink_source_for_repair<HashFrame, RowFrame>& streams,
+            repair_hash_set set_diff,
+            needs_all_rows_t needs_all_rows,
+            update_peer_row_hash_sets update_hash_set,
+            locator::host_id remote_node,
+            unsigned node_idx,
+            shard_id dst_cpu_id) {
+        auto f = streams.get_sink_source(remote_node, node_idx, dst_cpu_id).get();
+        rpc::sink<HashFrame>& sink = std::get<0>(f);
+        rpc::source<RowFrame>& source = std::get<1>(f);
+        auto sink_op = get_row_diff_sink_op(std::move(set_diff), needs_all_rows, sink, remote_node);
+        // Always wait for sink_op: an abandoned future loses its exception and may outlive repair_meta.
+        std::exception_ptr ep;
+        try {
+            get_row_diff_source_op(streams, update_hash_set, remote_node, node_idx, source);
+        } catch (...) {
+            ep = std::current_exception();
+        }
+        try {
+            sink_op.get();
+        } catch (...) {
+            if (!ep) {
+                ep = std::current_exception();
+            }
+        }
+        if (ep) {
             std::rethrow_exception(ep);
         }
     }
@@ -2756,27 +2836,7 @@ public:
                 _metrics.tx_hashes_nr += set_diff.size();
             }
             stats().rpc_call_nr++;
-            auto f = _sink_source_for_get_row_diff.get_sink_source(remote_node, node_idx, dst_cpu_id).get();
-            rpc::sink<repair_hash_with_cmd>& sink = std::get<0>(f);
-            rpc::source<repair_row_on_wire_with_cmd>& source = std::get<1>(f);
-            auto sink_op = get_row_diff_sink_op(std::move(set_diff), needs_all_rows, sink, remote_node);
-            // Always wait for sink_op: an abandoned future loses its exception and may outlive repair_meta.
-            std::exception_ptr ep;
-            try {
-                get_row_diff_source_op(update_hash_set, remote_node, node_idx, sink, source);
-            } catch (...) {
-                ep = std::current_exception();
-            }
-            try {
-                sink_op.get();
-            } catch (...) {
-                if (!ep) {
-                    ep = std::current_exception();
-                }
-            }
-            if (ep) {
-                std::rethrow_exception(ep);
-            }
+            get_row_diff_with_rpc_stream(_sink_source_for_get_row_diff, std::move(set_diff), needs_all_rows, update_hash_set, remote_node, node_idx, dst_cpu_id);
         }
     }
 
@@ -2818,7 +2878,9 @@ public:
     }
 
 private:
+    template <typename RowFrame>
     future<> put_row_diff_source_op(
+            sink_source_for_repair<RowFrame, repair_stream_cmd>& streams,
             locator::host_id remote_node,
             unsigned node_idx,
             rpc::source<repair_stream_cmd>& source) {
@@ -2833,22 +2895,21 @@ private:
                 throw std::runtime_error("put_row_diff: Got unexpected repair_stream_cmd");
             }
         }
-        _sink_source_for_put_row_diff.mark_source_closed(node_idx);
+        streams.mark_source_closed(node_idx);
         throw std::runtime_error("put_row_diff: Got unexpected end of stream");
     }
 
+    template <typename RowFrame>
     future<> put_row_diff_sink_op(
             repair_rows_on_wire rows,
-            rpc::sink<repair_row_on_wire_with_cmd>& sink,
+            rpc::sink<RowFrame>& sink,
             locator::host_id remote_node) {
         std::exception_ptr ep;
         try {
-            for (repair_row_on_wire& row : rows) {
-                rlogger.trace("put_row_diff: send row");
-                co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::row_data, std::move(row)});
-            }
+            rlogger.trace("put_row_diff: send rows");
+            co_await send_rows(sink, rows);
             rlogger.trace("put_row_diff: send empty row");
-            co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::end_of_current_rows, repair_row_on_wire()});
+            co_await sink(RowFrame{repair_stream_cmd::end_of_current_rows, {}});
             rlogger.trace("put_row_diff: send done");
             co_await sink.flush();
         } catch (...) {
@@ -2858,6 +2919,23 @@ private:
             co_await sink.close();
             std::rethrow_exception(ep);
         }
+    }
+
+    template <typename RowFrame>
+    future<> put_row_diff_with_rpc_stream(
+            sink_source_for_repair<RowFrame, repair_stream_cmd>& streams,
+            repair_rows_on_wire rows,
+            locator::host_id remote_node,
+            unsigned node_idx,
+            shard_id dst_cpu_id) {
+        auto [sink, source] = co_await streams.get_sink_source(remote_node, node_idx, dst_cpu_id);
+        auto source_op = [&] () mutable -> future<> {
+            co_await put_row_diff_source_op(streams, remote_node, node_idx, source);
+        };
+        auto sink_op = [&] () mutable -> future<> {
+            co_await put_row_diff_sink_op(std::move(rows), sink.get(), remote_node);
+        };
+        co_await coroutine::all(source_op, sink_op);
     }
 
 public:
@@ -2916,14 +2994,7 @@ public:
 
         repair_rows_on_wire rows = co_await to_repair_rows_on_wire(std::move(row_diff));
 
-        auto [sink, source] = co_await _sink_source_for_put_row_diff.get_sink_source(remote_node, node_idx, dst_cpu_id);
-        auto source_op = [&] () mutable -> future<> {
-            co_await put_row_diff_source_op(remote_node, node_idx, source);
-        };
-        auto sink_op = [&] () mutable -> future<> {
-            co_await put_row_diff_sink_op(std::move(rows), sink, remote_node);
-        };
-        co_await coroutine::all(source_op, sink_op);
+        co_await put_row_diff_with_rpc_stream(_sink_source_for_put_row_diff, std::move(rows), remote_node, node_idx, dst_cpu_id);
     }
 
     // RPC handler
@@ -3085,51 +3156,53 @@ get_set_diff(const repair_hash_set& x, const repair_hash_set& y) {
     return set_diff;
 }
 
+template <typename HashFrame, typename RowFrame>
 static future<> repair_get_row_diff_with_rpc_stream_process_op_slow_path(
         sharded<repair_service>& repair,
         locator::host_id from,
         uint32_t src_cpu_id,
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
-        rpc::sink<repair_row_on_wire_with_cmd> sink,
-        rpc::source<repair_hash_with_cmd> source,
+        rpc::sink<RowFrame> sink,
+        rpc::source<HashFrame> source,
         bool &error,
         repair_hash_set& current_set_diff,
-        std::optional<std::tuple<repair_hash_with_cmd>> hash_cmd_opt);
+        std::optional<std::tuple<HashFrame>> hash_cmd_opt);
 
+template <typename HashFrame, typename RowFrame>
 static future<> repair_get_row_diff_with_rpc_stream_process_op(
         sharded<repair_service>& repair,
         locator::host_id from,
         uint32_t src_cpu_id,
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
-        rpc::sink<repair_row_on_wire_with_cmd> sink,
-        rpc::source<repair_hash_with_cmd> source,
+        rpc::sink<RowFrame> sink,
+        rpc::source<HashFrame> source,
         bool &error,
         repair_hash_set& current_set_diff,
-        std::optional<std::tuple<repair_hash_with_cmd>> hash_cmd_opt) {
-    repair_hash_with_cmd hash_cmd = std::get<0>(hash_cmd_opt.value());
-    rlogger.trace("Got repair_hash_with_cmd from peer={}, hash={}, cmd={}", from, hash_cmd.hash, int(hash_cmd.cmd));
-    if (hash_cmd.cmd == repair_stream_cmd::hash_data) {
-        current_set_diff.insert(hash_cmd.hash);
+        std::optional<std::tuple<HashFrame>> hash_cmd_opt) {
+    HashFrame& hash_cmd = std::get<0>(hash_cmd_opt.value());
+    rlogger.trace("Got hash frame from peer={}, cmd={}", from, int(hash_cmd.cmd));
+    if (take_hashes(hash_cmd, current_set_diff)) {
         return make_ready_future<>();
     } else {
         return repair_get_row_diff_with_rpc_stream_process_op_slow_path(repair, from, src_cpu_id, dst_cpu_id, repair_meta_id, std::move(sink), std::move(source), error, current_set_diff, std::move(hash_cmd_opt));
     }
 }
 
+template <typename HashFrame, typename RowFrame>
 static future<> repair_get_row_diff_with_rpc_stream_process_op_slow_path(
         sharded<repair_service>& repair,
         locator::host_id from,
         uint32_t src_cpu_id,
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
-        rpc::sink<repair_row_on_wire_with_cmd> sink,
-        rpc::source<repair_hash_with_cmd> source,
+        rpc::sink<RowFrame> sink,
+        rpc::source<HashFrame> source,
         bool &error,
         repair_hash_set& current_set_diff,
-        std::optional<std::tuple<repair_hash_with_cmd>> hash_cmd_opt) {
-    repair_hash_with_cmd hash_cmd = std::get<0>(hash_cmd_opt.value());
+        std::optional<std::tuple<HashFrame>> hash_cmd_opt) {
+    HashFrame& hash_cmd = std::get<0>(hash_cmd_opt.value());
     if (hash_cmd.cmd == repair_stream_cmd::end_of_current_hash_set || hash_cmd.cmd == repair_stream_cmd::needs_all_rows) {
         if (inject_rpc_stream_error) {
             throw std::runtime_error("get_row_diff_with_rpc_stream: Inject error in handler loop");
@@ -3150,16 +3223,8 @@ static future<> repair_get_row_diff_with_rpc_stream_process_op_slow_path(
                 co_return rows;
             }
         });
-        if (rows_on_wire.empty()) {
-            co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::end_of_current_rows, repair_row_on_wire()});
-        } else {
-            for (repair_row_on_wire& row : rows_on_wire) {
-                auto cmd = repair_row_on_wire_with_cmd{repair_stream_cmd::row_data, std::move(row)};
-                co_await sink(cmd);
-                co_await cmd.row.clear_gently();
-            }
-            co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::end_of_current_rows, repair_row_on_wire()});
-        }
+        co_await send_rows(sink, rows_on_wire);
+        co_await sink(RowFrame{repair_stream_cmd::end_of_current_rows, {}});
         co_await sink.flush();
         co_return;
     } else {
@@ -3176,6 +3241,7 @@ static future<repair_rows_on_wire> clone_gently(const repair_rows_on_wire& rows)
     co_return cloned;
 }
 
+template <typename RowFrame>
 static future<> repair_put_row_diff_with_rpc_stream_process_op(
         sharded<repair_service>& repair,
         locator::host_id from,
@@ -3183,14 +3249,13 @@ static future<> repair_put_row_diff_with_rpc_stream_process_op(
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
         rpc::sink<repair_stream_cmd> sink,
-        rpc::source<repair_row_on_wire_with_cmd> source,
+        rpc::source<RowFrame> source,
         bool& error,
         repair_rows_on_wire& current_rows,
-        std::optional<std::tuple<repair_row_on_wire_with_cmd>> row_opt) {
-    auto row = std::move(std::get<0>(row_opt.value()));
-    if (row.cmd == repair_stream_cmd::row_data) {
-        rlogger.trace("Got repair_rows_on_wire from peer={}, got row_data", from);
-        current_rows.push_back(std::move(row.row));
+        std::optional<std::tuple<RowFrame>> row_opt) {
+    RowFrame& row = std::get<0>(row_opt.value());
+    if (take_rows(row, current_rows)) {
+        rlogger.trace("Got repair_rows_on_wire from peer={}, got row data", from);
         co_return;
     } else if (row.cmd == repair_stream_cmd::end_of_current_rows) {
         rlogger.trace("Got repair_rows_on_wire from peer={}, got end_of_current_rows", from);
@@ -3216,13 +3281,14 @@ static future<> repair_put_row_diff_with_rpc_stream_process_op(
     }
 }
 
+template <typename HashFrame>
 static future<stop_iteration> repair_get_full_row_hashes_with_rpc_stream_process_op(
         sharded<repair_service>& repair,
         locator::host_id from,
         uint32_t src_cpu_id,
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
-        rpc::sink<repair_hash_with_cmd> sink,
+        rpc::sink<HashFrame> sink,
         rpc::source<repair_stream_cmd> source,
         bool &error,
         std::optional<std::tuple<repair_stream_cmd>> status_opt) {
@@ -3237,10 +3303,8 @@ static future<stop_iteration> repair_get_full_row_hashes_with_rpc_stream_process
             _metrics.tx_hashes_nr += hashes.size();
             co_return hashes;
         });
-        for (const repair_hash& hash : hashes) {
-            co_await sink(repair_hash_with_cmd{repair_stream_cmd::hash_data, hash});
-        }
-        co_await sink(repair_hash_with_cmd{repair_stream_cmd::end_of_current_hash_set, repair_hash()});
+        co_await send_hashes(sink, hashes);
+        co_await sink(HashFrame{repair_stream_cmd::end_of_current_hash_set, {}});
         co_await sink.flush();
         co_return stop_iteration::no;
     } else {
@@ -3248,19 +3312,20 @@ static future<stop_iteration> repair_get_full_row_hashes_with_rpc_stream_process
     }
 }
 
+template <typename HashFrame, typename RowFrame>
 static future<> repair_get_row_diff_with_rpc_stream_handler(
         sharded<repair_service>& repair,
         locator::host_id from,
         uint32_t src_cpu_id,
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
-        rpc::sink<repair_row_on_wire_with_cmd> sink,
-        rpc::source<repair_hash_with_cmd> source) {
+        rpc::sink<RowFrame> sink,
+        rpc::source<HashFrame> source) {
     bool error = false;
     repair_hash_set current_set_diff = repair_hash_set();
     std::exception_ptr outer_exception;
     try {
-        while (std::optional<std::tuple<repair_hash_with_cmd>> hash_cmd_opt = co_await source()) {
+        while (std::optional<std::tuple<HashFrame>> hash_cmd_opt = co_await source()) {
             std::exception_ptr ep;
             try {
                 if (error) {
@@ -3281,7 +3346,7 @@ static future<> repair_get_row_diff_with_rpc_stream_handler(
                     error = true;
             }
             if (ep) {
-                co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::error, repair_row_on_wire()});
+                co_await sink(RowFrame{repair_stream_cmd::error, {}});
             }
         }
     } catch (...) {
@@ -3293,6 +3358,7 @@ static future<> repair_get_row_diff_with_rpc_stream_handler(
     }
 }
 
+template <typename RowFrame>
 static future<> repair_put_row_diff_with_rpc_stream_handler(
         sharded<repair_service>& repair,
         locator::host_id from,
@@ -3300,12 +3366,12 @@ static future<> repair_put_row_diff_with_rpc_stream_handler(
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
         rpc::sink<repair_stream_cmd> sink,
-        rpc::source<repair_row_on_wire_with_cmd> source) {
+        rpc::source<RowFrame> source) {
     std::exception_ptr outer_exception;
     bool error = false;
     repair_rows_on_wire current_rows = repair_rows_on_wire();
     try {
-        while (std::optional<std::tuple<repair_row_on_wire_with_cmd>> row_opt = co_await source()) {
+        while (std::optional<std::tuple<RowFrame>> row_opt = co_await source()) {
             std::exception_ptr ep;
             try {
                 if (error) {
@@ -3338,13 +3404,14 @@ static future<> repair_put_row_diff_with_rpc_stream_handler(
     }
 }
 
+template <typename HashFrame>
 static future<> repair_get_full_row_hashes_with_rpc_stream_handler(
         sharded<repair_service>& repair,
         locator::host_id from,
         uint32_t src_cpu_id,
         uint32_t dst_cpu_id,
         uint32_t repair_meta_id,
-        rpc::sink<repair_hash_with_cmd> sink,
+        rpc::sink<HashFrame> sink,
         rpc::source<repair_stream_cmd> source) {
     bool error = false;
     std::exception_ptr outer_exception;
@@ -3372,7 +3439,7 @@ static future<> repair_get_full_row_hashes_with_rpc_stream_handler(
                 error = true;
             }
             if (ep) {
-                co_await sink(repair_hash_with_cmd{repair_stream_cmd::error, repair_hash()});
+                co_await sink(HashFrame{repair_stream_cmd::error, {}});
             }
         }
     } catch (...) {
