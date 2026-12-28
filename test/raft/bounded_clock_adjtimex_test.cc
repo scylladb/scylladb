@@ -18,14 +18,13 @@
 // without depending on the host clock.
 //
 
-#define BOOST_TEST_MODULE bounded_clock_adjtimex
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "service/raft/bounded_clock_adjtimex.hh"
 
-#include <chrono>
-#include <optional>
-#include <random>
+import std.compat;
+import boost.test;
 
 using namespace std::chrono_literals;
 namespace ch = std::chrono;

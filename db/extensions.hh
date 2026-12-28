@@ -9,15 +9,7 @@
 
 #pragma once
 
-#include <set>
-#include <functional>
-#include <map>
-#include <variant>
-#include <vector>
-#include <unordered_set>
-#include <exception>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "bytes_fwd.hh"
 #include "schema/schema_fwd.hh"

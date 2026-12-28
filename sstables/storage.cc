@@ -9,20 +9,7 @@
 #include "storage.hh"
 
 #include <cerrno>
-#include <algorithm>
-#include <cctype>
-#include <boost/algorithm/string.hpp>
-#include <boost/algorithm/string/erase.hpp>
 
-#include <exception>
-#include <stdexcept>
-#include <fmt/std.h>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/util/file.hh>
-#include <seastar/util/closeable.hh>
 
 #include "db/config.hh"
 #include "db/extensions.hh"
@@ -43,6 +30,9 @@
 #include "utils/to_string.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/io-wrappers.hh"
+import fmt;
+import boost;
+import std.compat;
 
 namespace sstables {
 

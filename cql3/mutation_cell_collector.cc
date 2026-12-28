@@ -7,6 +7,7 @@
  */
 
 #include "cql3/mutation_cell_collector.hh"
+import std.compat;
 
 namespace cql3 {
 

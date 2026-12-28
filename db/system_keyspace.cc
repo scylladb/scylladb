@@ -7,17 +7,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <boost/range/algorithm.hpp>
-#include <boost/functional/hash.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <fmt/ranges.h>
-#include <ranges>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "cql3/untyped_result_set.hh"
@@ -35,7 +25,6 @@
 #include "utils/error_injection.hh"
 #include "utils/hashers.hh"
 #include "utils/log.hh"
-#include <seastar/core/enum.hh>
 #include "gms/inet_address.hh"
 #include "message/messaging_service.hh"
 #include "mutation_query.hh"
@@ -63,7 +52,9 @@
 #include "mutation/async_utils.hh"
 #include "utils/chunked_string.hh"
 
-#include <unordered_map>
+import fmt;
+import boost;
+import std.compat;
 
 using days = std::chrono::duration<int, std::ratio<24 * 3600>>;
 

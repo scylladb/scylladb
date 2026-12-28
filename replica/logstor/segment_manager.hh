@@ -7,18 +7,6 @@
  */
 #pragma once
 
-#include <chrono>
-#include <cstdint>
-#include <filesystem>
-#include <functional>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/queue.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/bool_class.hh>
 #include "bytes_fwd.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "replica/logstor/column_mapping_registry.hh"
@@ -29,6 +17,7 @@
 #include "types.hh"
 #include "utils/phased_barrier.hh"
 #include "utils/updateable_value.hh"
+import std.compat;
 
 namespace tests::logstor {
 class segment_manager_test_access;

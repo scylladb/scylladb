@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <sys/uio.h>
 #include "reader_permit.hh"
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
@@ -18,13 +19,9 @@
 #include "tracing/trace_state.hh"
 #include "utils/cached_file_stats.hh"
 
-#include <functional>
-#include <span>
-#include <seastar/core/file.hh>
-#include <seastar/core/layered_file.hh>
-#include <seastar/coroutine/maybe_yield.hh>
+#include "seastarx.hh"
+import std.compat;
 
-using namespace seastar;
 
 /// \brief A read-through cache of a file.
 ///

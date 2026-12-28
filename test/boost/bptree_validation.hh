@@ -8,10 +8,9 @@
 
 #pragma once
 
-#include <stddef.h>
-#include <iostream>
-#include <fmt/format.h>
+import std.compat;
 #include "utils/bptree.hh"
+import fmt;
 
 namespace bplus {
 

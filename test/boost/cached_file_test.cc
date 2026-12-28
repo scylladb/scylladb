@@ -7,13 +7,8 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/util/defer.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"
@@ -21,7 +16,9 @@
 
 #include "utils/cached_file.hh"
 
-using namespace seastar;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 static lru cf_lru;
 

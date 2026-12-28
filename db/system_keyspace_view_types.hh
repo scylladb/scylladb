@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-#include <utility>
-#include <optional>
+import std.compat;
 #include "dht/token.hh"
 #include "seastarx.hh"
 

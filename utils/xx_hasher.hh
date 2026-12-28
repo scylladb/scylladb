@@ -8,16 +8,11 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
 
 #include "bytes_fwd.hh"
 #include "utils/serialization.hh"
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Warray-bounds"
-#include <xxhash.h>
-#pragma GCC diagnostic pop
+import xxhash;
+import std.compat;
 
 class xx_hasher {
     static constexpr size_t digest_size = 16;

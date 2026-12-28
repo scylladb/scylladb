@@ -8,11 +8,9 @@
 
 #pragma once
 
-#include <algorithm>
-#include <map>
-#include <optional>
-#include <seastar/core/sstring.hh>
 #include "seastarx.hh"
+import fmt;
+import std.compat;
 
 namespace cdc {
 

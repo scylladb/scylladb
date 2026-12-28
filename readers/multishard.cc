@@ -6,13 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "utils/assert.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/util/closeable.hh>
 
 #include "dht/sharder.hh"
 #include "readers/empty.hh"
@@ -23,6 +18,7 @@
 #include "readers/mutation_source.hh"
 #include "schema/schema_registry.hh"
 #include "locator/abstract_replication_strategy.hh"
+#include "seastarx.hh"
 
 extern logger mrlog;
 

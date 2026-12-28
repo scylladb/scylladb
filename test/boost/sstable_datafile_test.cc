@@ -7,32 +7,21 @@
  */
 
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/testing/test_fixture.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"
 #include "sstables/compressor.hh"
 #include "sstables/sstable_compressor_factory.hh"
 #include "sstables/metadata_collector.hh"
-#include <seastar/testing/thread_test_case.hh>
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
 #include "sstables/sstable_writer.hh"
-#include <memory>
 #include "test/boost/sstable_test.hh"
-#include <seastar/core/seastar.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/testing/test_case.hh>
 #include "dht/i_partitioner.hh"
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/s3_fixture.hh"
@@ -45,12 +34,8 @@
 #include "partition_slice_builder.hh"
 #include "replica/memtable-sstable.hh"
 
-#include <stdio.h>
 #include <ftw.h>
 #include <unistd.h>
-#include <boost/algorithm/cxx11/is_sorted.hpp>
-#include <boost/range/algorithm.hpp>
-#include <boost/icl/interval_map.hpp>
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
@@ -64,6 +49,12 @@
 #include "test/lib/gcs_fixture.hh"
 #include "sstables/exceptions.hh"
 #include "db/config.hh"
+import fmt;
+import boost;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 namespace fs = std::filesystem;
 

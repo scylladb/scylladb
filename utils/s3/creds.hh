@@ -8,11 +8,9 @@
 
 #pragma once
 
-#include <string_view>
-#include <unordered_map>
 
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/shared_ptr.hh>
+#include "seastarx.hh"
+import std.compat;
 
 namespace s3 {
 

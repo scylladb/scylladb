@@ -6,12 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE sstable-generation
-
-#include <string>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "sstables/generation_type.hh"
+import std.compat;
+import boost.test;
 
 using namespace std::literals;
 

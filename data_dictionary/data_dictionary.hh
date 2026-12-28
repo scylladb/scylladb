@@ -8,13 +8,9 @@
 
 #pragma once
 
-#include <optional>
-#include <set>
-#include <string_view>
-#include <vector>
-#include <seastar/core/shared_ptr.hh>
 #include "seastarx.hh"
 #include "schema/schema_fwd.hh"
+import std.compat;
 
 namespace replica {
 class database; // For transition; remove

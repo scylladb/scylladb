@@ -7,22 +7,22 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
-#include <stdlib.h>
-#include <iostream>
+import std.compat;
 
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
 #include "utils/UUID_gen.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/rp_set.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace db;
 

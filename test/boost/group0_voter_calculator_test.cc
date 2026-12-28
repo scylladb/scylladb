@@ -6,12 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/data/test_case.hpp>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "service/raft/group0_voter_calculator.hh"
 #include "raft/raft.hh"
 #include "utils/assert.hh"
+
+import boost.test;
 
 using is_voter = raft::is_voter;
 

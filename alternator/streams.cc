@@ -6,14 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <type_traits>
-#include <ranges>
-#include <generator>
-#include <boost/lexical_cast.hpp>
-#include <boost/io/ios_state.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
+#include <time.h>
 
-#include <seastar/json/formatter.hh>
+#include "seastarx.hh"
 
 #include "db/config.hh"
 
@@ -39,6 +34,8 @@
 #include "utils/rjson.hh"
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
+import boost;
+import std.compat;
 
 static logging::logger slogger("alternator-streams");
 

@@ -7,12 +7,13 @@
  */
 
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "utils/assert.hh"
 #include "utils/log_heap.hh"
+
+import boost.test;
 
 template<const log_heap_options& opts>
 struct node : public log_heap_hook<opts> {

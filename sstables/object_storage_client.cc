@@ -6,15 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
-#include <string>
-#include <optional>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/iostream.hh>
-#include <fmt/core.h>
 
 #include "utils/log.hh"
 
@@ -31,9 +23,10 @@
 #include "utils/http.hh"
 #include "utils/object_storage_metrics.hh"
 
-#include <seastar/core/metrics.hh>
+#include "seastarx.hh"
+import fmt;
+import std.compat;
 
-using namespace seastar;
 using namespace sstables;
 using namespace utils;
 

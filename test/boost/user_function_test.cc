@@ -6,16 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <fmt/ranges.h>
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message.hh"
 #include "db/config.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
+import fmt;
+import boost;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(user_function_test)
 

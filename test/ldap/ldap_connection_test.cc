@@ -8,21 +8,20 @@
 
 #define LDAP_DEPRECATED 1
 
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
-#include <cassert>
-#include <exception>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/defer.hh>
-#include <set>
-#include <string>
+import std.compat;
 
 #include "ent/ldap/ldap_connection.hh"
 #include "test/lib/exception_utils.hh"
 #include "ldap_common.hh"
 #include "seastarx.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 extern "C" {
 #include <ldap.h>

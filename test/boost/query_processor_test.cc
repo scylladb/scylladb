@@ -7,23 +7,22 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include <iterator>
-#include <stdint.h>
+#include "boost_test_macros.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/test_utils.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/metrics_api.hh>
 #include "transport/messages/result_message.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "replica/database.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(query_processor_test)
 

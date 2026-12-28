@@ -10,10 +10,8 @@
 
 #pragma once
 
-#include <optional>
-#include <type_traits>
+import std.compat;
 
-#include <seastar/util/noncopyable_function.hh>
 
 #include "cql3/dialect.hh"
 #include "cql3/uninitialized.hh"

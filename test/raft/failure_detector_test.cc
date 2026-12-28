@@ -6,15 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <ranges>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/testing/test_case.hh>
+import std.compat;
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "service/direct_failure_detector/failure_detector.hh"
 
 #include "test/raft/helpers.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 future<> ping_shards() {
     if (this_smp_shard_count() == 1) {

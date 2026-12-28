@@ -9,17 +9,12 @@
 
 #pragma once
 
-#include <algorithm>
-#include <chrono>
-#include <functional>
-#include <optional>
-
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/loop.hh>
 
 #include "schema/schema_fwd.hh"
 #include "sstables/open_info.hh"
 #include "compaction_descriptor.hh"
+import seastar;
+import std.compat;
 
 class reader_permit;
 

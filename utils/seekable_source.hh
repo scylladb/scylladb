@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <chrono>
-#include <seastar/core/iostream.hh>
+import std.compat;
+import seastar;
 
 class seekable_data_source_impl : public seastar::data_source_impl {
 public:

@@ -8,8 +8,7 @@
  */
 
 #include "streaming/stream_session_state.hh"
-#include <string_view>
-#include <map>
+import std.compat;
 #include "seastarx.hh"
 
 namespace streaming {

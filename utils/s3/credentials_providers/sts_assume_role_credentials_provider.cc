@@ -7,6 +7,7 @@
  */
 
 #include "sts_assume_role_credentials_provider.hh"
+import std.compat;
 
 #include "utils/UUID.hh"
 #include "utils/aws_sigv4.hh"
@@ -16,11 +17,6 @@
 #include "utils/s3/default_aws_retry_strategy.hh"
 
 #include <rapidxml.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/http/client.hh>
-#include <seastar/http/request.hh>
-#include <seastar/util/short_streams.hh>
 
 namespace aws {
 

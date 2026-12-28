@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <memory>
-#include <vector>
-#include <seastar/core/sharded.hh>
+import std.compat;
 
 namespace replica {
 

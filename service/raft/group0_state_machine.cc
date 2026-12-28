@@ -17,9 +17,6 @@
 #include "mutation/canonical_mutation.hh"
 #include "mutation/mutation.hh"
 #include "mutation/async_utils.hh"
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 #include "schema/schema_mutations.hh"
 #include "schema/frozen_schema.hh"
 #include "serialization_visitors.hh"
@@ -43,7 +40,6 @@
 #include "utils/overloaded_functor.hh"
 #include "utils/to_string.hh"
 #include "utils/error_injection.hh"
-#include <optional>
 #include "db/config.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"
@@ -52,6 +48,7 @@
 #include "idl/migration_manager.dist.hh"
 #include "build_mode.hh"
 #include "db/commitlog/commitlog.hh"
+import std.compat;
 
 namespace service {
 

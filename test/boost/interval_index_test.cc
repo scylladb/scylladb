@@ -6,17 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE interval_index
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
-#include <boost/test/unit_test.hpp>
-
-#include <algorithm>
-#include <limits>
-#include <random>
-#include <stdexcept>
-#include <vector>
+import std.compat;
 
 #include "utils/interval_index.hh"
+
+import boost.test;
 
 using key_type = uint64_t;
 static constexpr key_type max_key = std::numeric_limits<key_type>::max();

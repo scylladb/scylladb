@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <boost/multiprecision/cpp_int.hpp>
-#include <compare>
-#include <iosfwd>
+import std.compat;
+import boost;
 
 namespace utils {
 

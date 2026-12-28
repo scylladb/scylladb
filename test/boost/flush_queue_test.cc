@@ -7,21 +7,16 @@
  */
 
 
-#include <random>
-#include <bitset>
-#include <ranges>
-#include <boost/test/unit_test.hpp>
-#include <seastar/core/loop.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/testing/random.hh>
+import std.compat;
+#include "boost_test_macros.hh"
 
 #include "seastarx.hh"
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/core/format.hh>
 #include "utils/flush_queue.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 SEASTAR_TEST_CASE(test_queue_ordering_random_ops) {
     struct env {

@@ -9,12 +9,7 @@
 #include "clients.hh"
 #include "load_balancer.hh"
 #include "utils/exceptions.hh"
-#include <random>
-#include <expected>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/lowres_clock.hh>
-
-using namespace seastar;
+import std.compat;
 
 namespace vector_search {
 namespace {

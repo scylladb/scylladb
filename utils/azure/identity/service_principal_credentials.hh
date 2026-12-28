@@ -9,6 +9,7 @@
 
 #pragma once
 
+import std.compat;
 #include "utils/rjson.hh"
 #include "credentials.hh"
 

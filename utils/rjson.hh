@@ -26,16 +26,9 @@
  * or calling Size() on a non-array value.
  */
 
-#include <iostream>
-#include <map>
-#include <string>
-#include <string_view>
-#include <type_traits>
-#include "utils/assert.hh"
+import std.compat;
 #include "utils/base64.hh"
 #include "utils/chunked_vector.hh"
-
-#include <seastar/core/future.hh>
 
 namespace seastar {
     template<typename> class input_stream;
@@ -53,32 +46,12 @@ public:
 };
 }
 
-// rapidjson configuration macros
-#define RAPIDJSON_HAS_STDSTRING 1
-// Default rjson policy is to use assert() - which is dangerous for two reasons:
-// 1. assert() can be turned off with -DNDEBUG
-// 2. assert() crashes a program
-// Fortunately, the default policy can be overridden, and so rapidjson errors will
-// throw an rjson::error exception instead.
-#define RAPIDJSON_ASSERT(x) do { if (!(x)) throw rjson::error(fmt::format("JSON assert failed on condition '{}', at: {}", #x, current_backtrace_tasklocal())); } while (0)
-// rapidjson has a second macro, which defaults to the one above, for the
-// assertions in the functions that it declares noexcept. An exception cannot
-// leave such a function, so these abort instead of throwing.
-#define RAPIDJSON_NOEXCEPT_ASSERT(x) SCYLLA_ASSERT(x)
-// This macro is used for functions which are called for every json char making it
-// quite costly if not inlined, by default rapidjson only enables it if NDEBUG
-// is defined which isn't the case for us.
-#define RAPIDJSON_FORCEINLINE __attribute__((always_inline))
-
-#include <rapidjson/document.h>
-#include <rapidjson/writer.h>
-#include <rapidjson/stringbuffer.h>
-#include <rapidjson/allocators.h>
-#include <rapidjson/ostreamwrapper.h>
-#include <seastar/core/sstring.hh>
+// rapidjson is configured (see utils/rjson_config.hh) to throw rjson::error
+// on assertion failures instead of calling assert().
 #include "utils/UUID.hh"
 
 #include "seastarx.hh"
+import rapidjson;
 
 namespace rjson {
 

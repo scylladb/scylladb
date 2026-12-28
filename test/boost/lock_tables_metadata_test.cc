@@ -6,11 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/format.h>
-#include <seastar/core/with_timeout.hh>
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "test/lib/cql_test_env.hh"
 #include "replica/database.hh"
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

@@ -8,13 +8,7 @@
 
 #pragma once
 
-#include <stdexcept>
-#include <string_view>
-#include <vector>
-#include <map>
-#include <seastar/core/future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <fmt/core.h>
+import std.compat;
 #include "utils/stall_free.hh"
 
 namespace utils {

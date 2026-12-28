@@ -8,23 +8,13 @@
 
 #pragma once
 
-#include <chrono>
-#include <concepts>
-#include <cstdint>
-#include <optional>
-#include <string_view>
-#include <type_traits>
-
-#include <fmt/format.h>
-#include <seastar/core/sstring.hh>
-#include <seastar/http/exception.hh>
-#include <seastar/http/request.hh>
-#include <seastar/util/bool_class.hh>
+import std.compat;
 
 #include "gms/inet_address.hh"
 #include "seastarx.hh"
 #include "utils/UUID.hh"
 #include "utils/from_chars_exactly.hh"
+import fmt;
 
 namespace api {
 

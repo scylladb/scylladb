@@ -7,12 +7,13 @@
  */
 
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "utils/estimated_histogram.hh"
 #include "utils/histogram.hh"
 #include "utils/histogram_metrics_helper.hh"
+
+import boost.test;
 
 template<uint64_t MIN, uint64_t MAX, std::vector<uint64_t>::size_type NUM_BUCKETS>
 std::string validate_histogram(utils::approx_exponential_histogram<MIN, MAX, NUM_BUCKETS>& h, const std::vector<uint64_t>& r) {

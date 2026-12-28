@@ -10,17 +10,13 @@
 
 // This class is the parts of java.util.UUID that we need
 
-#include <stdint.h>
-#include <cassert>
-#include <array>
-#include <iosfwd>
-#include <compare>
+import std.compat;
 
-#include <seastar/core/sstring.hh>
 #include "bytes_fwd.hh"
 #include "utils/assert.hh"
 #include "utils/hashing.hh"
 #include "utils/serialization.hh"
+import fmt;
 
 namespace utils {
 

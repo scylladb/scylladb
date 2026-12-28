@@ -11,12 +11,7 @@
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 
-#include <seastar/core/on_internal_error.hh>
 
-#include <fmt/ostream.h>
-#include <unordered_map>
-#include <algorithm>
-#include <ranges>
 
 #include "cql3/selection/selection.hh"
 #include "cql3/util.hh"
@@ -38,6 +33,8 @@
 #include "cql3/prepare_context.hh"
 #include "cql3/query_options.hh"
 #include "cql3/expr/unset.hh"
+import fmt;
+import std.compat;
 
 namespace cql3 {
 namespace expr {

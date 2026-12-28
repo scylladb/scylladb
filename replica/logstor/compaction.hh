@@ -14,20 +14,8 @@
 #include "utils/log_heap.hh"
 #include "segment_stats.hh"
 #include "segment_ref.hh"
-#include <seastar/core/format.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include <algorithm>
-#include <array>
-#include <limits>
-#include <ranges>
-#include <optional>
-#include <vector>
-#include <functional>
-#include <utility>
+import std.compat;
 
 namespace replica {
 class compaction_group;

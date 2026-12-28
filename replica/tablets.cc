@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "types/types.hh"
 #include "types/tuple.hh"
@@ -29,6 +27,7 @@
 #include "compaction/compaction_manager.hh"
 #include "dht/fixed_shard.hh"
 #include "replica/compaction_group.hh"
+import fmt;
 
 namespace replica {
 
@@ -364,9 +363,8 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
         m.set_static_cell("target_pow2_tablet_count", data_value(int64_t(tablets.target_pow2_tablet_count())), ts);
     }
 
-    tablet_id tid = tablets.first_tablet();
     size_t tablets_in_mutation = 0;
-    for (auto&& tablet : tablets.tablets()) {
+    for (auto&& [tid, tablet] : std::views::zip(tablets.tablet_ids(), tablets.tablets())) {
         if (++tablets_in_mutation >= min_tablets_in_mutation && seastar::need_preempt()) {
             tablets_in_mutation = 0;
             co_await coroutine::maybe_yield();
@@ -418,8 +416,6 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
             m.set_clustered_cell(ck, "transition_raft_group_ids",
                     make_raft_group_id_list_value(tablets.get_raft_resize_info(tid).new_gids), ts);
         }
-
-        tid = *tablets.next_tablet(tid);
     }
     co_await process_mutation(std::move(m));
 }
@@ -876,7 +872,8 @@ using updating = bool_class<struct updating_tag>;
 
 // is_updating == updating::yes means we're making random updates of an already populated tablet_map.
 // Otherwise, we're populating a tablet_map constructed with tablet_map::initialized_later.
-tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map, tablet_id tid,
+// Returns the tablet which follows tid, or a disengaged optional if tid is the last one.
+std::optional<tablet_id> process_one_row(replica::database* db, table_id table, tablet_map& map, tablet_id tid,
                           const cql3::untyped_result_set_row& row, updating is_updating) {
     tablet_replica_set tablet_replicas;
     if (row.has("replicas")) {
@@ -1010,7 +1007,7 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
         }
     }
 
-    return *map.next_tablet(tid);
+    return map.next_tablet(tid);
 }
 
 struct tablet_metadata_builder {
@@ -1018,7 +1015,8 @@ struct tablet_metadata_builder {
     struct active_tablet_map {
         table_id table;
         tablet_map map;
-        tablet_id tid;
+        // Disengaged after the last tablet's row.
+        std::optional<tablet_id> tid;
     };
     std::optional<active_tablet_map> current;
 
@@ -1095,7 +1093,7 @@ struct tablet_metadata_builder {
         }
 
         if (row.has("last_token")) {
-            current->tid = process_one_row(db, current->table, current->map, current->tid, row, updating::no);
+            current->tid = process_one_row(db, current->table, current->map, current->tid.value(), row, updating::no);
         }
     }
 

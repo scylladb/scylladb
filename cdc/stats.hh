@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <array>
-#include <cstdint>
-#include <seastar/core/metrics_registration.hh>
+import std.compat;
 #include "enum_set.hh"
 
 namespace cdc {

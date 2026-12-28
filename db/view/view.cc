@@ -8,27 +8,11 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <chrono>
-#include <deque>
-#include <exception>
-#include <functional>
-#include <optional>
-#include <ranges>
-#include <stdexcept>
-#include <unordered_set>
-#include <vector>
-#include <algorithm>
 
-#include <fmt/ranges.h>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <flat_map>
 
 #include "db/config.hh"
+#include "schema/schema_builder.hh"
 #include "db/view/base_info.hh"
 #include "db/view/view_build_status.hh"
 #include "db/view/view_consumer.hh"
@@ -65,7 +49,6 @@
 #include "locator/tablet_replication_strategy.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition.hh"
-#include <seastar/core/on_internal_error.hh>
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_proxy.hh"
@@ -94,6 +77,8 @@
 #include "schema/schema_builder.hh"
 #include "cql3/selection/selection.hh"
 #include "db/commitlog/commitlog.hh"
+import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 

@@ -7,9 +7,7 @@
  */
 #pragma once
 
-#include <vector>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
 #include "raft/raft.hh"
 #include "service/raft/raft_rpc.hh"
 

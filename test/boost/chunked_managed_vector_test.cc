@@ -6,20 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
-#include <deque>
-#include <random>
-#include <ranges>
-#include <algorithm>
+import std.compat;
 
 #include "utils/lsa/chunked_managed_vector.hh"
 #include "utils/managed_ref.hh"
 #include "test/lib/log.hh"
-
-#include <boost/range/algorithm/equal.hpp>
-#include <boost/range/algorithm/reverse.hpp>
+import boost;
+import boost.test;
 
 using namespace logalloc;
 

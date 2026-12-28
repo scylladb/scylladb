@@ -8,13 +8,9 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/net/api.hh>
 #include "utils/chunked_vector.hh"
-#include <algorithm>
-#include <chrono>
-#include <vector>
+import std.compat;
+import seastar;
 
 namespace vector_search {
 

@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
 #include "locator/host_id.hh"
 #include "utils/chunked_string.hh"
 #include "version_generator.hh"
@@ -19,9 +18,7 @@
 #include "schema/schema_fwd.hh"
 #include "service/state_id.hh"
 #include "version.hh"
-#include <set>
-#include <unordered_set>
-#include <fmt/ranges.h>
+import std.compat;
 
 namespace gms {
 

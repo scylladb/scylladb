@@ -6,18 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fstream>
 
-#include <fmt/ranges.h>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
-#include <json/json.h>
 
-#include <seastar/core/app-template.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/testing/test_runner.hh>
 
 #include "test/lib/tmpdir.hh"
 #include "test/perf/perf.hh"
@@ -32,6 +22,10 @@
 #include "db/commitlog/rp_set.hh"
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
+import fmt;
+import boost;
+import jsoncpp;
+import std.compat;
 
 struct test_config {
     unsigned concurrency;

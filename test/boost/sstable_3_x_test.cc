@@ -6,20 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import fmt;
 #include "utils/assert.hh"
-#include <set>
-#include <iterator>
-#include <algorithm>
 
-#include <boost/range/irange.hpp>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/file.hh>
+#include <seastar/testing/macros.hh>
 
 #include "sstables/sstables.hh"
 #include "compaction/compaction_manager.hh"
@@ -48,6 +41,11 @@
 #include "sstables/column_translation.hh"
 #include "sstables/hyperloglog.hh"
 #include "utils/chunked_string.hh"
+import boost;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 

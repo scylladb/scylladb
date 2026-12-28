@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cmath>
-#include <fmt/ranges.h>
-#include <seastar/core/on_internal_error.hh>
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/consumed_capacity.hh"
@@ -39,13 +36,10 @@
 #include "cql3/result_set.hh"
 #include "bytes.hh"
 #include "service/pager/query_pagers.hh"
-#include <algorithm>
-#include <functional>
 #include "error.hh"
 #include "serialization.hh"
 #include "expressions.hh"
 #include "conditions.hh"
-#include <optional>
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
 #include "mutation/collection_mutation.hh"
@@ -54,14 +48,6 @@
 #include "db/tags/utils.hh"
 #include "replica/database.hh"
 #include "alternator/rmw_operation.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <boost/range/algorithm/find_end.hpp>
-#include <string_view>
-#include <unordered_set>
 #include "service/storage_proxy.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
@@ -82,6 +68,9 @@
 #include "sstables/dictionary_service.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "audit/audit.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

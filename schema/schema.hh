@@ -11,16 +11,8 @@
 #include "cql3/description.hh"
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
-#include <functional>
-#include <optional>
-#include <unordered_map>
-#include <ranges>
-#include <boost/dynamic_bitset.hpp>
 
 #include "cql3/column_specification.hh"
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/backtrace.hh>
-#include <seastar/core/sstring.hh>
 #include "types/types.hh"
 #include "keys/compound.hh"
 #include "gc_clock.hh"
@@ -34,6 +26,8 @@
 #include "db/tablet_options.hh"
 #include "schema_fwd.hh"
 #include "db/view/base_info.hh"
+import boost;
+import std.compat;
 
 namespace dht {
 

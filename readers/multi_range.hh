@@ -9,13 +9,12 @@
 #pragma once
 #include "schema/schema_fwd.hh"
 #include "dht/i_partitioner_fwd.hh"
-#include <functional>
-#include <optional>
+import std.compat;
 #include "readers/mutation_reader_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 
-using namespace seastar;
+#include "seastarx.hh"
 
 class mutation_reader;
 class reader_permit;

@@ -8,20 +8,11 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <algorithm>
-#include <random>
-#include <ranges>
-#include <set>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 #include "auth/resource.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "locator/host_id.hh"
 #include "schema/schema_registry.hh"
 #include "service/migration_manager.hh"
-#include <seastar/core/on_internal_error.hh>
 #include "service/storage_proxy.hh"
 #include "service/raft/group0_state_machine.hh"
 
@@ -53,6 +44,7 @@
 #include "unimplemented.hh"
 #include "idl/migration_manager.dist.hh"
 #include "db/commitlog/commitlog.hh"
+import std.compat;
 
 namespace service {
 

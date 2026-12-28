@@ -7,8 +7,7 @@
  */
 
 #pragma once
-#include <seastar/core/sstring.hh>
-#include <map>
+import std.compat;
 #include "seastarx.hh"
 
 class schema;

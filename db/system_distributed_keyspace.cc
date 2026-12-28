@@ -32,18 +32,10 @@
 #include "locator/host_id.hh"
 #include "view_info.hh"
 
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 
-#include <algorithm>
-#include <optional>
-#include <vector>
 #include "service/raft/raft_group0_client.hh"
 #include "locator/tablets.hh"
+import std.compat;
 
 static logging::logger dlogger("system_distributed_keyspace");
 extern logging::logger cdc_log;

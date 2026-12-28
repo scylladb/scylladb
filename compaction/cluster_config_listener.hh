@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <vector>
+import std.compat;
 
-#include <seastar/core/future.hh>
 
 #include "db/cluster_config_manager.hh"
 

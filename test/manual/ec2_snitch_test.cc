@@ -7,13 +7,15 @@
  */
 
 
-#include <filesystem>
-#include <string>
-#include <boost/test/unit_test.hpp>
-#include <seastar/http/response_parser.hh>
-#include <seastar/net/api.hh>
-#include <seastar/testing/test_case.hh>
+import std.compat;
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "locator/snitch_base.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 namespace fs = std::filesystem;
 

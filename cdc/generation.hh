@@ -19,9 +19,7 @@
 
 #pragma once
 
-#include <vector>
-#include <unordered_set>
-#include <seastar/util/noncopyable_function.hh>
+import std.compat;
 
 #include "replica/database_fwd.hh"
 #include "db_clock.hh"

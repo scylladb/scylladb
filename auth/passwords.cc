@@ -7,8 +7,8 @@
  */
 
 #include "auth/passwords.hh"
+import std.compat;
 #include "utils/crypt_sha512.hh"
-#include <seastar/core/coroutine.hh>
 
 #include <cerrno>
 

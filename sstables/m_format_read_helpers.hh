@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <type_traits>
-#include <concepts>
-#include <seastar/core/future.hh>
+import std.compat;
 #include "gc_clock.hh"
 #include "mutation/timestamp.hh"
 #include "sstables/types.hh"

@@ -6,34 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
-#include <fmt/ranges.h>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/file.hh>
-#include <seastar/core/coroutine.hh>
 
 #include "sstables/generation_type.hh"
 #include "sstables/sstables.hh"
 #include "compaction/compaction.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/test_fixture.hh>
-#include <seastar/testing/on_internal_error.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
 #include "compaction/leveled_manifest.hh"
 #include "sstables/metadata_collector.hh"
 #include "sstables/sstable_writer.hh"
-#include <memory>
 #include "test/boost/sstable_test.hh"
 #include "compaction/compaction_manager.hh"
 #include "test/lib/tmpdir.hh"
@@ -57,11 +41,8 @@
 #include "mutation/mutation_source_metadata.hh"
 #include "mutation/mutation_partition.hh"
 
-#include <stdio.h>
 #include <ftw.h>
 #include <unistd.h>
-#include <boost/icl/interval_map.hpp>
-#include <boost/lexical_cast.hpp>
 #include "test/lib/test_services.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -80,6 +61,12 @@
 #include "sstables/storage.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_version.hh"
+import fmt;
+import boost;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(sstable_compaction_test)
 

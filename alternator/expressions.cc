@@ -17,11 +17,7 @@
 
 #include "seastarx.hh"
 
-#include <seastar/core/format.hh>
-#include <seastar/util/log.hh>
-
-#include <functional>
-#include <unordered_map>
+import std.compat;
 
 namespace alternator {
 

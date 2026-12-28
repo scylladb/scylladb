@@ -6,23 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <chrono>
-#include <functional>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/util/closeable.hh>
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "service/hints_batchlog_flusher.hh"
 #include "utils/updateable_value.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(hints_batchlog_flusher_test)
 

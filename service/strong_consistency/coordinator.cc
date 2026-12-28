@@ -26,10 +26,10 @@
 #include "utils/abstract_formatter.hh"
 #include "tracing/trace_state.hh"
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
-#include <algorithm>
+#include "seastarx.hh"
+import fmt;
+import std.compat;
 
 namespace service::strong_consistency {
 

@@ -1,5 +1,6 @@
 #pragma once
 
+import std.compat;
 #include "mutation_reader.hh"
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation_rebuilder.hh"

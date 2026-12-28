@@ -8,15 +8,9 @@
 
 #include "db/consistency_level_type.hh"
 #include "utils/assert.hh"
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
-#include <json/json.h>
-#include <fmt/ranges.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/perf/perf.hh"
-#include <seastar/core/app-template.hh>
-#include <seastar/testing/test_runner.hh>
 #include "test/lib/random_utils.hh"
 #include "db/config.hh"
 
@@ -33,10 +27,11 @@
 #include "keys/keys.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
-#include <seastar/core/sleep.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/loop.hh>
-#include <ranges>
+#include "seastarx.hh"
+import fmt;
+import boost;
+import jsoncpp;
+import std.compat;
 
 static const sstring table_name = "cf";
 

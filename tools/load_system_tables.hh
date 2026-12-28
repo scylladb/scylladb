@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <filesystem>
-#include <map>
-#include <seastar/core/future.hh>
+import std.compat;
 
 #include "data_dictionary/storage_options.hh"
 #include "db_clock.hh"

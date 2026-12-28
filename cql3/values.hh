@@ -12,14 +12,11 @@
 #include "types/collection.hh"
 #include "bytes.hh"
 
-#include <optional>
-#include <variant>
-#include <fmt/core.h>
-
-#include <seastar/util/variant_utils.hh>
+import std.compat;
 
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/overloaded_functor.hh"
+import fmt;
 
 namespace cql3 {
 

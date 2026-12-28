@@ -8,13 +8,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <functional>
-#include <optional>
-#include <seastar/core/abort_on_expiry.hh>
-#include <seastar/core/timed_out_error.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/when_any.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 #include "raft_group0_client.hh"
 #include "raft_group_registry.hh"
 
@@ -31,6 +24,7 @@
 #include "mutation/timestamp.hh"
 #include "replica/tablets.hh"
 #include "gms/gossiper.hh"
+import std.compat;
 
 
 namespace service {

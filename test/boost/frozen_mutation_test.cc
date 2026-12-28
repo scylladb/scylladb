@@ -7,11 +7,10 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
+#include <seastar/testing/macros.hh>
 
 #include "mutation/frozen_mutation.hh"
 #include "mutation/frozen_mutation_consumer.hh"
@@ -24,11 +23,12 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "types/map.hh"
 
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/memory.hh>
 #include "readers/from_mutations.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 static schema_builder new_table() {
     return { this_smp_shard_count(), "some_keyspace", "some_table" };

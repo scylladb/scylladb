@@ -10,9 +10,7 @@
 #pragma once
 
 #include "utils/tuple_utils.hh"
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/rpc/rpc_types.hh>
+import seastar;
 
 namespace utils {
     namespace internal {

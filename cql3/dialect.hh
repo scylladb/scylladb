@@ -3,9 +3,9 @@
 
 #pragma once
 
-#include <limits>
+import fmt;
+import std.compat;
 
-#include <fmt/core.h>
 
 namespace cql3 {
 

@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include <seastar/core/shared_ptr.hh>
-#include <vector>
+import std.compat;
 
+#include "seastarx.hh"
 namespace vector_search {
 
 template <class T, typename RandomNumberEngine>

@@ -8,15 +8,7 @@
 
 #pragma once
 
-#include <string_view>
-#include <memory>
-#include <optional>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/core/sharded.hh>
 
 #include "auth/authenticator.hh"
 #include "auth/authorizer.hh"
@@ -32,6 +24,7 @@
 #include "utils/serialized_action.hh"
 #include "service/maintenance_mode.hh"
 #include "auth/config.hh"
+import std.compat;
 
 namespace cql3 {
 class query_processor;

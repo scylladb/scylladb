@@ -8,12 +8,7 @@
 
 #pragma once
 
-#include <iterator>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/map_reduce.hh>
-#include <seastar/coroutine/exception.hh>
-#include <type_traits>
+import std.compat;
 #include "utils/result.hh"
 
 namespace utils {

@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include <memory>
-#include <filesystem>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
+import std.compat;
 
 #include "seastarx.hh"
 

@@ -6,13 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/test_case.hh>
-
-#include <seastar/core/thread.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "db/view/row_locking.hh"
 #include "schema/schema_builder.hh"
 #include "dht/i_partitioner.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 static row_locker::stats row_locker_stats;
 

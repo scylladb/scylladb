@@ -6,16 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <chrono>
-#include <cstdint>
-#include <exception>
-#include <optional>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "cdc/log.hh"
 #include "exceptions/exceptions.hh"
@@ -56,6 +46,7 @@
 #include "utils/error_injection.hh"
 
 #include "ttl.hh"
+import std.compat;
 
 static logging::logger tlogger("alternator_ttl");
 

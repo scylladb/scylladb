@@ -11,17 +11,11 @@
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
 #include "service/storage_service.hh"
-#include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
+#include "boost_test_macros.hh"
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
-#include <seastar/net/inet_address.hh>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
@@ -29,8 +23,6 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/eventually.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
 #include "transport/messages/result_message.hh"
 #include "transport/messages/result_message_base.hh"
 #include "types/types.hh"
@@ -50,7 +42,6 @@
 #include "utils/rjson.hh"
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
-#include <boost/regex.hpp>
 #include "service/qos/qos_common.hh"
 #include "utils/UUID_gen.hh"
 #include "tombstone_gc_extension.hh"
@@ -67,10 +58,16 @@
 #include "db/cluster_config_registry.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
-#include <seastar/core/smp.hh>
+#include "seastarx.hh"
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"
+import std.compat;
+import fmt;
+import boost;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 
 BOOST_AUTO_TEST_SUITE(cql_query_test)

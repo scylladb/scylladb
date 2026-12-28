@@ -6,15 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <filesystem>
-#include <set>
-#include <fmt/chrono.h>
-#include <fmt/ostream.h>
-#include <fmt/ranges.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/units.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/closeable.hh>
 
 #include "init.hh"
 #include "compaction/compaction.hh"
@@ -72,8 +63,9 @@
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"
+import fmt;
+import std.compat;
 
-using namespace seastar;
 using namespace sstables;
 
 using json_writer = mutation_json::json_writer;

@@ -7,20 +7,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
  
-#include <algorithm>
-#include <string>
-#include <tuple>
-#include <unordered_set>
-#include <variant>
-#include <yaml-cpp/yaml.h>
-
-#include <boost/lexical_cast.hpp>
-#include <seastar/util/log.hh>
+import std.compat;
+import yaml_cpp;
 
 #include "utils/s3/creds.hh"
 #include "utils/http.hh"
 #include "utils/rjson.hh"
 #include "object_storage_endpoint_param.hh"
+import boost;
 
 using namespace std::string_literals;
 

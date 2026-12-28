@@ -7,13 +7,10 @@
 
 #pragma once
 
-#include <cstdint>
-
-#include <seastar/core/on_internal_error.hh>
-
 #include "serializer.hh"
 #include "schema/schema.hh"
 #include "utils/log.hh"
+import std.compat;
 
 extern logging::logger dblog;
 

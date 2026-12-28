@@ -22,37 +22,20 @@
 #include "message/messaging_service.hh"
 #include "utils/log.hh"
 #include "db/system_keyspace.hh"
-#include <algorithm>
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <ranges>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <chrono>
 #include "locator/host_id.hh"
-#include <boost/range/algorithm/set_algorithm.hpp>
-#include <boost/range/algorithm/partition.hpp>
-#include <utility>
 #include "gms/generation-number.hh"
 #include "locator/token_metadata.hh"
-#include <seastar/core/shard_id.hh>
-#include <seastar/rpc/rpc_types.hh>
 #include "utils/assert.hh"
 #include "utils/exceptions.hh"
 #include "utils/error_injection.hh"
 #include "idl/gossip.dist.hh"
-#include <csignal>
 #include "build_mode.hh"
 #include "utils/labels.hh"
 #include "service/topology_state_machine.hh"
 #include "raft/raft_fwd.hh"
+import fmt;
+import boost;
+import std.compat;
 
 namespace gms {
 

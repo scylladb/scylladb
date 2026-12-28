@@ -6,8 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
+#include "boost_test_macros.hh"
 #include "db/tablet_options.hh"
 #include "gms/inet_address.hh"
 #include "gms/feature_service.hh"
@@ -21,33 +20,25 @@
 #include "utils/sequenced_set.hh"
 #include "utils/to_string.hh"
 #include "locator/network_topology_strategy.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/sstring.hh>
+#include <seastar/testing/macros.hh>
 #include "utils/log.hh"
 #include "gms/gossiper.hh"
 #include "schema/schema_builder.hh"
 #include "db/view/view.hh"
-#include <ranges>
-#include <vector>
-#include <string>
-#include <map>
-#include <set>
-#include <iostream>
-#include <sstream>
-#include <compare>
-#include <ranges>
-#include <boost/algorithm/cxx11/iota.hpp>
 #include "test/lib/log.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/topology_builder.hh"
-#include <seastar/core/coroutine.hh>
 #include "db/schema_tables.hh"
 #include "db/config.hh"
+import fmt;
+import boost;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace locator;
 

@@ -6,12 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <seastar/core/shared_ptr.hh>
+#include "boost_test_macros.hh"
+import std.compat;
+#include "seastarx.hh"
 
 #include "db/config.hh"
 #include "exceptions/exceptions.hh"
 #include "schema/speculative_retry_initializer.hh"
+
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(speculative_retry_config_test)
 

@@ -8,11 +8,7 @@
 
 #pragma once
 
-#include <random>
-#include <stdexcept>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "seastarx.hh"
 

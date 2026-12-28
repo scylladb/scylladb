@@ -8,16 +8,9 @@
 
 #pragma once
 
-#include <cstdint>
-#include <cstddef>
-#include <chrono>
-#include <vector>
+import std.compat;
 
-#include <seastar/core/timer.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/util/bool_class.hh>
-
+#include "seastarx.hh"
 #include "utils/chunked_vector.hh"
 #include "db/per_partition_rate_limit_info.hh"
 

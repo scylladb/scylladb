@@ -28,11 +28,9 @@
  *    to them).
  */
 #include "utils/assert.hh"
-#include <vector>
-#include <cassert>
-#include <ranges>
-#include <fmt/ranges.h>  // IWYU pragma: keep
+import std.compat;
 #include "utils/log.hh"
+import fmt;
 
 extern logging::logger hr_logger;
 

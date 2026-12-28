@@ -10,13 +10,12 @@
 
 #pragma once
 
-#include <vector>
-#include <seastar/core/sstring.hh>
 
 #include "gms/inet_address.hh"
 #include "locator/host_id.hh"
+#include "seastarx.hh"
+import std.compat;
 
-using namespace seastar;
 
 namespace locator {
 

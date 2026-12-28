@@ -8,11 +8,9 @@
 
 #pragma once
 
-#include <any>
-#include <memory>
-#include <cstdlib>
-#include <string>
-#include <seastar/util/alloc_failure_injector.hh>
+#include <stdlib.h> // posix_memalign()
+import seastar;
+import std.compat;
 #include <malloc.h>
 
 // A function used by compacting collectors to migrate objects during

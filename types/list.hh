@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
-#include <vector>
+import std.compat;
 
 #include "types/types.hh"
 #include "types/collection.hh"

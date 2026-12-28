@@ -8,14 +8,11 @@
 
 #pragma once
 
-#include <optional>
-#include <map>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "operation_type.hh"
 
-using namespace seastar;
+#include "seastarx.hh"
 
 namespace db {
 

@@ -8,12 +8,11 @@
 
 #pragma once
 
-#include <vector>
-#include <compare>
-#include <boost/test/unit_test.hpp>
-#include <seastar/util/variant_utils.hh>
-#include <variant>
+import std.compat;
+#include "boost_test_macros.hh"
 #include "test/lib/log.hh"
+
+import boost.test;
 
 template<typename Comparator, typename... T>
 class total_order_check {

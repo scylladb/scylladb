@@ -6,11 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/core/sleep.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "replica/database.hh"
 #include "db/commitlog/commitlog_replayer.hh"
@@ -20,6 +18,10 @@
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
 #include "transport/messages/result_message.hh"
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(commitlog_cleanup_test)
 

@@ -8,12 +8,6 @@
 
 #include "service/mapreduce_service.hh"
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/smp.hh>
-#include <stdexcept>
 
 #include "db/consistency_level.hh"
 #include "dht/sharder.hh"
@@ -29,9 +23,6 @@
 #include "replica/database.hh"
 #include "schema/schema.hh"
 #include "schema/schema_registry.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/when_all.hh>
 #include "service/pager/query_pagers.hh"
 #include "tracing/trace_state.hh"
 #include "tracing/tracing.hh"
@@ -50,6 +41,8 @@
 #include "service/topology_state_machine.hh"
 #include "locator/tablets.hh"
 #include "cql3/selection/selector.hh"
+
+import std.compat;
 
 using namespace std::chrono_literals;
 

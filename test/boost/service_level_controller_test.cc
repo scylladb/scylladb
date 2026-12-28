@@ -7,27 +7,25 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/std.h>
-#include <fmt/ranges.h>
-#include <stdlib.h>
-#include <fmt/std.h>
+import std.compat;
+#include "boost_test_macros.hh"
 
-#include <seastar/core/future.hh>
-#include <seastar/util/closeable.hh>
 #include "seastarx.hh"
 
 #include "service/qos/qos_common.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/future-util.hh>
+#include <seastar/testing/macros.hh>
 #include "service/qos/service_level_controller.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "locator/token_metadata.hh"
 #include "auth/service.hh"
 #include "utils/overloaded_functor.hh"
 
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 using namespace qos;
 struct add_op {
     sstring name;

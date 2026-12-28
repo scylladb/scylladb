@@ -9,23 +9,6 @@
 #include "db/cluster_config_registry.hh"
 #include "db/cluster_config_cql_response_compression.hh"
 
-#include <algorithm>
-#include <array>
-#include <cctype>
-#include <cmath>
-#include <limits>
-#include <string>
-#include <string_view>
-#include <type_traits>
-#include <variant>
-#include <vector>
-
-#include <fmt/format.h>
-
-#include <seastar/core/sharded.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/thread.hh>
-
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature_service.hh"
 #include "types/types.hh"
@@ -34,6 +17,9 @@
 #include "utils/logalloc.hh"
 #include "utils/on_internal_error.hh"
 #include "utils/overloaded_functor.hh"
+#include "seastarx.hh"
+import fmt;
+import std.compat;
 
 namespace db::cluster_config_registry {
 

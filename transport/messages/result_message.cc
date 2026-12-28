@@ -12,9 +12,8 @@
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
 #include "types/tuple.hh"
-#include <bit>
-#include <seastar/core/format.hh>
-#include <fmt/std.h>
+import fmt;
+import std.compat;
 
 namespace cql_transport::messages {
 

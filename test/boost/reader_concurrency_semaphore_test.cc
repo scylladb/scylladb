@@ -7,8 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <seastar/util/closeable.hh>
-#include <seastar/core/file.hh>
 #include "reader_concurrency_semaphore.hh"
 #include "sstables/sstables_manager.hh"
 #include "reader_concurrency_semaphore_group.hh"
@@ -23,18 +21,18 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/tmpdir.hh"
 
-#include <fmt/ranges.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/testing/on_internal_error.hh>
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <boost/test/unit_test.hpp>
+#include <sys/stat.h>
+#include <seastar/testing/macros.hh>
+#include "boost_test_macros.hh"
 #include "readers/empty.hh"
 #include "readers/from_mutations.hh"
 #include "replica/database.hh" // new_reader_base_cost is there :(
 #include "db/config.hh"
+
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

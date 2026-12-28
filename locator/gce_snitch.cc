@@ -7,16 +7,9 @@
  * Copyright (C) 2018-present ScyllaDB
  */
 
-#include <seastar/net/api.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/core/seastar.hh>
 #include "locator/gce_snitch.hh"
-#include <seastar/http/reply.hh>
-#include <seastar/util/closeable.hh>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
-
+import boost;
 
 namespace locator {
 

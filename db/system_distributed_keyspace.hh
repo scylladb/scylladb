@@ -15,14 +15,9 @@
 #include "locator/host_id.hh"
 #include "dht/token.hh"
 #include "sstables/types.hh"
+import std.compat;
 
-#include <seastar/core/future.hh>
-#include <chrono>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/bool_class.hh>
 
-#include <optional>
-#include <unordered_map>
 
 namespace cql3 {
 class query_processor;

@@ -11,6 +11,7 @@
 
 #include "db/timeout_clock.hh"
 #include "utils/updateable_value.hh"
+import std.compat;
 
 namespace db { class config; }
 

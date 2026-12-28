@@ -8,9 +8,9 @@
 
 #include "db/timeout_clock.hh"
 
-#include <seastar/util/closeable.hh>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "utils/hashers.hh"
 #include "utils/xx_hasher.hh"
 #include "utils/simple_hashers.hh"
@@ -22,6 +22,10 @@
 #include "mutation/collection_mutation.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "tracing/trace_state.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 bytes text_part1("sanity");
 bytes text_part2("check");

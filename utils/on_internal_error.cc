@@ -6,11 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/format.hh>
-
 #include "on_internal_error.hh"
+#include "seastarx.hh"
+import fmt;
 
 static seastar::logger on_internal_error_logger("on_internal_error");
 

@@ -32,8 +32,8 @@
 #include "db/cluster_config_registry.hh"
 #include "cql3/statements/cluster_config_props.hh"
 #include "gc_clock.hh"
+import boost;
 
-#include <boost/algorithm/string/predicate.hpp>
 
 namespace cql3 {
 

@@ -1,9 +1,8 @@
 #pragma once
-#include <absl/container/btree_set.h>
-#include <cstdint>
-#include <ostream>
-#include <fmt/core.h>
+import std.compat;
 #include "schema/schema.hh"
+import abseil;
+import fmt;
 
 class decorated_key_with_hash;
 class mutation_fragment;

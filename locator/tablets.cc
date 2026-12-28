@@ -22,17 +22,10 @@
 #include "gms/feature_service.hh"
 #include "utils/xx_hasher.hh"
 
-#include <algorithm>
-#include <cstring>
-#include <flat_set>
-#include <iterator>
-#include <chrono>
 
-#include <fmt/ranges.h>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <type_traits>
+import fmt;
+import std.compat;
 
 namespace locator {
 
@@ -2498,8 +2491,7 @@ auto fmt::formatter<locator::tablet_map>::format(const locator::tablet_map& r, f
     }
     out = fmt::format_to(out, "{{");
     bool first = true;
-    locator::tablet_id tid = r.first_tablet();
-    for (auto&& tablet : r._tablets) {
+    for (auto&& [tid, tablet] : std::views::zip(r.tablet_ids(), r._tablets)) {
         if (!first) {
             out = fmt::format_to(out, ",");
         }
@@ -2525,7 +2517,6 @@ auto fmt::formatter<locator::tablet_map>::format(const locator::tablet_map& r, f
                     r.resize_decision().type_name(), raft_resize.new_gids);
         }
         first = false;
-        tid = *r.next_tablet(tid);
     }
     return fmt::format_to(out, "}}");
 }

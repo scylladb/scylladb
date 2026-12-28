@@ -6,22 +6,16 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <unordered_map>
-#include <stdexcept>
-#include <regex>
-#include <tuple>
+import std.compat;
+// <cstdlib> pulls <bits/c++config.h> in normal linkage before the OpenSSL
+// headers include it inside their extern "C" block (which would otherwise
+// re-declare __glibcxx_assert_fail etc. with C linkage, clashing with the
+// std module).
+#include <cstdlib>
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/coroutine.hh>
-
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include "utils/to_string.hh"
 
 #include "replicated_key_provider.hh"
@@ -45,6 +39,7 @@
 #include "locator/everywhere_replication_strategy.hh"
 #include "release.hh"
 
+import fmt;
 namespace encryption {
 
 static auto constexpr TABLENAME = "encrypted_keys";

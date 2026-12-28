@@ -9,10 +9,9 @@
 
 
 #include "utils/assert.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/core/thread.hh>
 #include "schema/schema_builder.hh"
 #include "keys/keys.hh"
 #include "mutation/mutation_partition.hh"
@@ -26,7 +25,8 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/test_utils.hh"
 
-#include <variant>
+import std.compat;
+import boost.test;
 
 /*
  * ===================

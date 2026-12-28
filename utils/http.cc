@@ -6,12 +6,13 @@
  * Copyright (C) 2025-present ScyllaDB
  */
 
+import std.compat;
+#include <strings.h> // strcasecmp()
 #include "http.hh"
 #include "rest/client.hh"
 #include "db/config.hh"
 
-#include <boost/regex.hpp>
-#include <seastar/coroutine/all.hh>
+import boost;
 
 future<shared_ptr<tls::certificate_credentials>> utils::http::system_trust_credentials() {
     static thread_local shared_ptr<tls::certificate_credentials> system_trust_credentials;
@@ -179,4 +180,34 @@ std::optional<utils::http::content_range> utils::http::parse_content_range(std::
         return std::nullopt;
     }
     return content_range{first, last, total};
+}
+
+// Uses explicit ASCII range checks instead of std::isalnum(), which depends on
+// the locale and could pass non-ASCII characters through.
+static bool is_url_unreserved(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_' || c == '~';
+}
+
+sstring utils::http::url_encode(std::string_view component) {
+    static constexpr char hex[] = "0123456789ABCDEF";
+
+    const size_t reserved = component.size() - std::ranges::count_if(component, is_url_unreserved);
+    if (reserved == 0) {
+        return sstring(component);
+    }
+
+    sstring encoded(component.size() + reserved * 2, 0);
+    size_t pos = 0;
+    for (char c : component) {
+        if (is_url_unreserved(c)) {
+            encoded[pos++] = c;
+        } else {
+            const auto byte = static_cast<unsigned char>(c);
+            encoded[pos++] = '%';
+            encoded[pos++] = hex[byte >> 4];
+            encoded[pos++] = hex[byte & 0x0F];
+        }
+    }
+    return encoded;
 }

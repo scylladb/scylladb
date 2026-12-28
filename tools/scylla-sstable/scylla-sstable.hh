@@ -8,14 +8,14 @@
 
 #pragma once
 
-#include <filesystem>
-#include <boost/program_options.hpp>
+import std.compat;
 
 #include "reader_permit.hh"
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
 #include "sstables/shared_sstable.hh"
 #include "utils/log.hh"
+import boost;
 
 namespace db {
 class config;

@@ -14,9 +14,8 @@
 #include "index/fulltext_index.hh"
 #include "index/index_option_utils.hh"
 #include "index/secondary_index_manager.hh"
-#include <seastar/core/sstring.hh>
-#include <boost/algorithm/string.hpp>
 #include "cql3/statements/index_prop_defs.hh"
+import boost;
 
 namespace secondary_index {
 

@@ -6,22 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
-#include <seastar/core/coroutine.hh>
 #include "auth/authentication_options.hh"
 #include "auth/authorizer.hh"
 #include "auth/resource.hh"
 #include "auth/service.hh"
 
-#include <algorithm>
-#include <chrono>
 
-#include <boost/algorithm/string.hpp>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shared_ptr.hh>
 
 #include "auth/allow_all_authenticator.hh"
 #include "auth/allow_all_authorizer.hh"
@@ -48,10 +39,6 @@
 #include "db/functions/function_name.hh"
 #include "utils/log.hh"
 #include "schema/schema_fwd.hh"
-#include <seastar/core/future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <variant>
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "mutation/timestamp.hh"
@@ -61,6 +48,8 @@
 #include "service/storage_service.hh"
 #include "service_permit.hh"
 #include "utils/managed_string.hh"
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

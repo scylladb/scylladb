@@ -9,7 +9,8 @@
 
 #pragma once
 
-#include <seastar/net/socket_defs.hh>
+import seastar;
+import std.compat;
 
 // Common values used in multiple LDAP tests.
 namespace {

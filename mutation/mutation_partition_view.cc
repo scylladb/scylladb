@@ -7,9 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "mutation_partition_view.hh"
 #include "schema/schema.hh"
@@ -21,6 +18,7 @@
 #include "converting_mutation_partition_applier.hh"
 #include "types/concrete_types.hh"
 #include "types/user.hh"
+import boost;
 
 using namespace db;
 

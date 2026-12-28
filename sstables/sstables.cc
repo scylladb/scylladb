@@ -7,36 +7,7 @@
  */
 
 #include "utils/log.hh"
-#include <atomic>
-#include <concepts>
-#include <cstdlib>
-#include <vector>
-#include <limits>
-#include <algorithm>
-#include <fmt/ranges.h>
-#include <seastar/core/future.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/util/file.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/memory-data-source.hh>
-#include <seastar/util/memory-data-sink.hh>
-#include <expected>
-#include <iterator>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/as_future.hh>
+#include <cerrno>
 
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
@@ -58,9 +29,7 @@
 #include "digest_checked_data_source.hh"
 #include "index_reader.hh"
 #include "downsampling.hh"
-#include <boost/algorithm/string.hpp>
-#include <boost/regex.hpp>
-#include <seastar/core/align.hh>
+#include <sys/stat.h>
 #include "mutation/range_tombstone_list.hh"
 #include "binary_search.hh"
 #include "utils/bloom_filter.hh"
@@ -98,9 +67,11 @@
 #include "utils/labels.hh"
 #include "utils/io-wrappers.hh"
 
-#include <charconv>
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
+import fmt;
+import boost;
+import std.compat;
 
 thread_local disk_error_signal_type sstable_read_error;
 thread_local disk_error_signal_type sstable_write_error;

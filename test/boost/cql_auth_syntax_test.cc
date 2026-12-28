@@ -6,12 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
 
-#include <string_view>
-
-#include <boost/test/unit_test.hpp>
-#include <seastar/core/shared_ptr.hh>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "cql3/CqlParser.hpp"
 #include "cql3/parser.hh"
@@ -19,6 +16,8 @@
 #include "cql3/role_options.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
 #include "cql3/util.hh"
+import std.compat;
+import boost.test;
 
 //
 // Test basic CQL identifier quoting

@@ -8,16 +8,8 @@
 
 #include "db/cluster_config_db_config_bridge.hh"
 
-#include <limits>
-#include <optional>
-#include <type_traits>
-#include <unordered_set>
-#include <utility>
 
-#include <fmt/format.h>
-#include <fmt/ranges.h>
 
-#include <seastar/core/smp.hh>
 
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
@@ -25,6 +17,8 @@
 #include "db/object_storage_endpoint_param.hh"
 #include "utils/log.hh"
 #include "utils/on_internal_error.hh"
+import fmt;
+import std.compat;
 
 namespace db {
 

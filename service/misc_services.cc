@@ -7,8 +7,6 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/sleep.hh>
-#include <seastar/util/defer.hh>
 #include "gms/inet_address.hh"
 #include "load_meter.hh"
 #include "load_broadcaster.hh"
@@ -20,8 +18,8 @@
 #include "service/view_update_backlog_broker.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
+import std.compat;
 
-#include <charconv>
 
 namespace service {
 

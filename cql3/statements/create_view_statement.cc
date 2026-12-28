@@ -12,12 +12,8 @@
 #include "cql3/statements/view_prop_defs.hh"
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
-#include <unordered_set>
-#include <vector>
 
-#include <boost/regex.hpp>
 
-#include <seastar/core/coroutine.hh>
 #include "cql3/column_identifier.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/statements/create_view_statement.hh"
@@ -34,6 +30,8 @@
 #include "replica/database.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/selection/raw_selector.hh"
+import boost;
+import std.compat;
 
 namespace cql3 {
 

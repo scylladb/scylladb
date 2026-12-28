@@ -24,10 +24,7 @@
 #include "db/corrupt_data_handler.hh"
 #include "keys/keys.hh"
 
-#include <deque>
-#include <functional>
-#include <iterator>
-#include <queue>
+import std.compat;
 
 logging::logger slogger("mc_writer");
 

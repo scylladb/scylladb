@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <stdint.h>
+import std.compat;
 
 namespace ser {
 

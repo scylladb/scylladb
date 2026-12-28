@@ -6,10 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
-#include <set>
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
+import std.compat;
+#include "boost_test_macros.hh"
 #include "partition_slice_builder.hh"
 #include "schema/schema_builder.hh"
 #include "test/lib/mutation_source_test.hh"
@@ -32,10 +30,11 @@
 #include "types/map.hh"
 #include "types/list.hh"
 #include "types/set.hh"
-#include <seastar/util/closeable.hh>
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 
+import fmt;
+import boost.test;
 // partitions must be sorted by decorated key
 static void require_no_token_duplicates(const utils::chunked_vector<mutation>& partitions) {
     std::optional<dht::token> last_token;

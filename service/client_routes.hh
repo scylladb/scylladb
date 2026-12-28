@@ -8,12 +8,8 @@
  */
 #pragma once
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/sharded.hh>
 
-#include <optional>
-#include <set>
-#include <vector>
+import std.compat;
 
 #include "mutation/timestamp.hh"
 #include "utils/UUID.hh"

@@ -10,14 +10,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <filesystem>
-#include <fmt/format.h>
 
-#include <seastar/core/file.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/sstring.hh>
 
 #include "data_dictionary/storage_options.hh"
 #include "schema/schema_fwd.hh"
@@ -30,6 +23,7 @@
 #include "locator/host_id.hh"
 #include "utils/disk-error-handler.hh"
 #include "utils/small_vector.hh"
+import std.compat;
 
 namespace data_dictionary {
 class storage_options;

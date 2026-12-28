@@ -6,9 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/thread.hh>
-#include <fmt/ranges.h>
-#include <boost/make_shared.hpp>
+import fmt;
 
 #include "db/config.hh"
 #include "db/extensions.hh"
@@ -16,6 +14,7 @@
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
 #include "init.hh"
+import boost;
 
 namespace bpo = boost::program_options;
 

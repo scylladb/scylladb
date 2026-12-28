@@ -8,15 +8,11 @@
 
 
 #include "UUID.hh"
-#include <seastar/net/byteorder.hh>
-#include <random>
-#include <boost/algorithm/string/erase.hpp>
-#include <string>
-#include <fmt/ostream.h>
-#include <seastar/core/format.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
 #include "marshal_exception.hh"
+import boost;
 
+import fmt;
 namespace utils {
 
 UUID

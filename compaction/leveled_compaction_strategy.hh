@@ -8,18 +8,14 @@
 
 #pragma once
 
-#include <optional>
-#include <vector>
-#include <map>
-#include <memory>
 
-#include <seastar/core/sstring.hh>
 
 #include "compaction_strategy_type.hh"
 #include "incremental_compaction_strategy.hh"
 #include "compaction_strategy_impl.hh"
 #include "compaction_backlog_manager.hh"
 #include "sstables/shared_sstable.hh"
+import std.compat;
 
 namespace sstables {
 class sstable_set_impl;

@@ -7,14 +7,10 @@
 
 #pragma once
 
-#include <boost/signals2/dummy_mutex.hpp>
-#include <boost/signals2/signal_type.hpp>
-#include <type_traits>
-#include <concepts>
-
-#include <seastar/core/future.hh>
+import std.compat;
 
 #include "seastarx.hh"
+import boost;
 
 namespace bs2 = boost::signals2;
 

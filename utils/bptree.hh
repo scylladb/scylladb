@@ -8,16 +8,13 @@
 
 #pragma once
 
-#include <boost/intrusive/parent_from_member.hpp>
-#include <seastar/util/defer.hh>
-#include <cassert>
-#include <memory>
-#include <vector>
 #include "utils/assert.hh"
 #include "utils/allocation_strategy.hh"
 #include "utils/collection-concepts.hh"
 #include "utils/neat-object-id.hh"
 #include "utils/array-search.hh"
+import boost;
+import std.compat;
 
 namespace bplus {
 

@@ -6,25 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <cassert>
-#include <chrono>
-#include <fmt/ranges.h>
 
-#include <memory>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/util/noncopyable_function.hh>
 
-#include <variant>
 
 #include "auth/service.hh"
 #include "cdc/cdc_options.hh"
@@ -89,10 +72,10 @@
 
 #include "service/topology_coordinator.hh"
 
-#include <ranges>
-#include <seastar/core/metrics_registration.hh>
 #include "utils/labels.hh"
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
 
 using token = dht::token;
 using inet_address = gms::inet_address;

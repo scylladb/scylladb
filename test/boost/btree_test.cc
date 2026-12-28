@@ -6,28 +6,21 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/data/test_case.hpp>
-#include <boost/test/unit_test.hpp>
-#include <algorithm>
-#include <fmt/core.h>
-#include <functional>
-#include <iterator>
-#include <new>
-#include <numeric>
-#include <random>
-#include <utility>
-#include <vector>
+#include "boost_test_macros.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
+#include <seastar/testing/macros.hh>
 #include "collection_stress.hh"
 #include "btree_validation.hh"
 #include "tree_test_key.hh"
 #include "utils/intrusive_btree.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace intrusive_b;
-using namespace seastar;
 
 class test_key : public tree_test_key_base {
     member_hook b_hook;

@@ -6,29 +6,13 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <deque>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
 
-#include <seastar/net/dns.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/json/formatter.hh>
-#include <seastar/http/exception.hh>
 
 #include <rapidxml.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
-#include <boost/regex.hpp>
 
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include "utils/to_string.hh"
 
 #include "gcp_host.hh"
@@ -52,6 +36,10 @@
 #include "marshal_exception.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"
+import fmt;
+import boost;
+#include <cerrno>
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace std::string_literals;

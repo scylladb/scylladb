@@ -10,16 +10,7 @@
  * Copyright (C) 2020-present ScyllaDB
  */
 
-#include <algorithm>
-#include <set>
-#include <stdexcept>
-#include <unordered_set>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 #include "db/snapshot-ctl.hh"
 #include "db/snapshot/backup_task.hh"
 #include "db/snapshot/cluster_backup.hh"
@@ -34,6 +25,7 @@
 #include "service/storage_proxy.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/error_injection.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

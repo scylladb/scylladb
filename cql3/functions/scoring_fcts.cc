@@ -15,11 +15,8 @@
 #include "types/tuple.hh"
 #include "types/types.hh"
 #include "utils/log.hh"
-#include <seastar/core/on_internal_error.hh>
 
-#include <algorithm>
-#include <cctype>
-#include <utility>
+import std.compat;
 
 namespace cql3 {
 namespace functions {

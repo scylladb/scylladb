@@ -9,18 +9,14 @@
 
 #pragma once
 
-#include <fmt/format.h>
 
-#include <unordered_map>
-#include <string_view>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include <seastar/util/log.hh>
 
 #include "utils/updateable_value.hh"
 
 #include "seastarx.hh"
+import fmt;
+import std.compat;
 
 namespace seastar { class file; }
 namespace seastar::json { class json_return_type; }

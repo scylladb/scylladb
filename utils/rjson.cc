@@ -7,20 +7,24 @@
  */
 
 #include "rjson.hh"
-#include <seastar/core/format.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/iostream.hh>
+#include "utils/assert.hh"
+import std.compat;
 #ifdef SANITIZE
-#include <seastar/core/memory.hh>
 #endif
 
-#include <rapidjson/stream.h>
-#include <rapidjson/error/en.h>
+#include "utils/rjson_config.hh"
 
 namespace rjson {
 
 allocator the_allocator;
+
+void throw_assertion_failure(const char* condition) {
+    throw rjson::error(fmt::format("JSON assert failed on condition '{}', at: {}", condition, current_backtrace_tasklocal()));
+}
+
+void abort_on_assertion_failure(const char* condition, const char* file, unsigned line, const char* function) noexcept {
+    __assert_fail(condition, file, line, function);
+}
 
 // chunked_content_stream is a wrapper of a chunked_content which
 // presents the Stream concept that the rapidjson library expects as input
@@ -199,7 +203,7 @@ protected:
     }
 
     void check_nested_level() const {
-        if (RAPIDJSON_UNLIKELY(_nested_level > _max_nested_level)) {
+        if (_nested_level > _max_nested_level) [[unlikely]] {
             throw rjson::error(format("Max nested level reached: {}", _max_nested_level));
         }
     }

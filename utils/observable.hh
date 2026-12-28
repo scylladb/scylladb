@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <seastar/util/noncopyable_function.hh>
-#include <vector>
-#include <algorithm>
+#include "seastarx.hh"
+import std.compat;
 
 namespace utils {
 

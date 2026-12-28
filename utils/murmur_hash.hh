@@ -10,8 +10,7 @@
 
 #pragma once
 
-#include <cstdint>
-#include <array>
+import std.compat;
 
 #include "bytes_fwd.hh"
 

@@ -20,12 +20,10 @@
 #include "utils/hash.hh"
 #include "utils/small_vector.hh"
 #include "utils/tagged_integer.hh"
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/sstring.hh>
 #include "seastarx.hh"
 #include "dht/token.hh"
-#include <fmt/core.h>
-#include <utility>
+import fmt;
+import std.compat;
 
 namespace locator {
 

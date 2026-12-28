@@ -15,11 +15,8 @@
 #include "utils/cached_file.hh"
 #include "utils/to_string.hh"
 
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/on_internal_error.hh>
-
-#include <optional>
-#include <fmt/std.h>
+import std.compat;
+import fmt;
 
 namespace sstables {
 

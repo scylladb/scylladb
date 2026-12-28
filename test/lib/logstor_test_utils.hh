@@ -7,24 +7,8 @@
  */
 #pragma once
 
-#include <algorithm>
-#include <filesystem>
-#include <map>
-#include <memory>
-#include <set>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <vector>
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/format.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/coroutine/as_future.hh>
+#include "boost_test_macros.hh"
 
 #include "db/cache_tracker.hh"
 #include "dht/i_partitioner_fwd.hh"
@@ -41,6 +25,9 @@
 #include "replica/logstor/write_buffer.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/updateable_value.hh"
+import fmt;
+import std.compat;
+import boost.test;
 
 // What a test needs around a logstor instance to write to it and read from it: the cache it shares
 // with the row cache of a database, and a compaction group to write into. A test has neither a

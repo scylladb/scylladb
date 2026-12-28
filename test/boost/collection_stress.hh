@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include <vector>
-#include <random>
-#include <string>
-#include <seastar/core/thread.hh>
+import std.compat;
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
 

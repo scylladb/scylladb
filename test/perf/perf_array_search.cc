@@ -6,16 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 #include <seastar/testing/random.hh>
 
-#include <algorithm>
-#include <limits>
-#include <numeric>
-#include <random>
-#include <vector>
 
 #include "utils/array-search.hh"
+import std.compat;
+import seastar;
+import seastar.perf_testing;
 
 namespace {
 

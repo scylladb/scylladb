@@ -6,25 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "utils/loading_shared_values.hh"
 #include "utils/loading_cache.hh"
-#include <chrono>
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/manual_clock.hh>
-#include <seastar/util/defer.hh>
 
 
 #include "seastarx.hh"
 #include "test/lib/eventually.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/tmpdir.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
@@ -32,10 +21,11 @@
 #include "test/lib/exception_utils.hh"
 #include "exceptions/exceptions.hh"
 #include "cql3/query_processor.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
-#include <vector>
-#include <numeric>
-#include <random>
 
 using namespace std::chrono_literals;
 

@@ -8,13 +8,8 @@
 
 
 #include "bytes.hh"
-#include <iostream>
-#include <fmt/ranges.h>
-#include <seastar/core/thread.hh>
-#include <utility>
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/util/defer.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
@@ -40,6 +35,11 @@
 #include "cql3/query_processor.hh"
 #include "transport/messages/result_message.hh"
 #include "service/migration_listener.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(schema_change_test)
 

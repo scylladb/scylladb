@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <map>
-#include <seastar/core/lowres_clock.hh>
+#include "seastarx.hh"
+import std.compat;
 #include "utils/chunked_vector.hh"
 
 namespace seastar::http { struct request; }

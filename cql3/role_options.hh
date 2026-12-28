@@ -1,9 +1,6 @@
 #pragma once
 
-#include <map>
-#include <optional>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "seastarx.hh"
 

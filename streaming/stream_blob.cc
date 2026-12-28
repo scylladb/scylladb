@@ -7,6 +7,7 @@
  */
 
 #include "db/view/view_building_worker.hh"
+#include "gms/feature_service.hh"
 #include "db/config.hh"
 #include "message/messaging_service.hh"
 #include "streaming/stream_blob.hh"
@@ -27,23 +28,11 @@
 #include "sstables/types.hh"
 #include "idl/streaming.dist.hh"
 #include "service/topology_guard.hh"
-#include "gms/feature_service.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <vector>
-#include <cfloat>
-#include <filesystem>
-#include <array>
-#include <fmt/ranges.h>
 #include "replica/exceptions.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/labels.hh"
+import fmt;
+import std.compat;
 
 namespace streaming {
 

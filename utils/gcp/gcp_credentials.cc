@@ -8,22 +8,19 @@
 
 
 #include "gcp_credentials.hh"
+#include <fcntl.h>
 
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
-#include <seastar/core/reactor.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/util/log.hh>
 
-#define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
-#include <jwt/jwt.hpp>
-
+#include "utils/http.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/to_string.hh"
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"
+import fmt;
+import jwt_cpp;
+#include <time.h>
+import std.compat;
 
 static logger gcp_cred_log("gcp_credentials");
 
@@ -311,7 +308,7 @@ static std::string body(key_values kv) {
     std::ostringstream ss;
     std::string_view sep = "";
     for (auto& [k, v] : kv) {
-        ss << sep << k << "=" << http::internal::url_encode(v);
+        ss << sep << k << "=" << utils::http::url_encode(v);
         sep = "&";
     }
     return ss.str();

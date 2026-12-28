@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/on_internal_error.hh>
-#include <map>
 #include "bytes_ostream.hh"
 #include "cql3/description.hh"
 #include "db/tablet_options.hh"
@@ -25,7 +23,6 @@
 #include "db/extensions.hh"
 #include "db/marshal/type_parser.hh"
 #include "schema_registry.hh"
-#include <type_traits>
 #include "view_info.hh"
 #include "partition_slice_builder.hh"
 #include "replica/database.hh"
@@ -45,9 +42,9 @@
 #include "utils/managed_string.hh"
 #include "alternator/ttl_tag.hh"
 
-#include <cmath>
+import boost;
+import std.compat;
 
-#include <boost/lexical_cast.hpp>
 #include "cql3/statements/index_target.hh"
 
 extern logging::logger dblog;
@@ -69,7 +66,7 @@ speculative_retry::to_sstring() const {
 
 speculative_retry
 speculative_retry::from_sstring(sstring str) {
-    std::transform(str.begin(), str.end(), str.begin(), ::toupper);
+    std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c){ return std::toupper(c); });
 
     sstring ms("MS");
     sstring percentile("PERCENTILE");

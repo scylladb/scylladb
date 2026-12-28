@@ -23,10 +23,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "cartesian_product.hh"
+
+import boost.test;
 
 template<typename Range>
 auto to_vec(Range&& r) {

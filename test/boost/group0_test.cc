@@ -6,13 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_assertions.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/defer.hh>
 
 #include "clocks-impl.hh"
 #include "test/lib/cql_test_env.hh"
@@ -29,9 +25,11 @@
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
-#include <fmt/ranges.h>
-#include <seastar/core/metrics_api.hh>
 #include "replica/database.hh"
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 static future<utils::chunked_vector<std::vector<managed_bytes_opt>>> fetch_rows(cql_test_env& e, std::string_view cql) {
     auto msg = co_await e.execute_cql(cql);

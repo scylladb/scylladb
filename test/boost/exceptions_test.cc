@@ -6,21 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
-#include <stdexcept>
-#include <type_traits>
+import std.compat;
 #include <cxxabi.h>
-#include <boost/test/unit_test_log.hpp>
-#include <boost/test/tools/old/interface.hpp>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "seastarx.hh"
-#include <seastar/core/future.hh>
-#include <seastar/testing/test_case.hh>
-#include <seastar/util/log.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "utils/assert.hh"
 #include "utils/exceptions.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 class base_exception : public std::exception {};
 class derived_exception : public base_exception {};

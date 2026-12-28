@@ -6,14 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
-#include <bit>
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
 
 #include "locator/tablets.hh"
 #include "service/tablet_allocator.hh"
@@ -35,6 +28,8 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/key_utils.hh"
 #include "service/storage_service.hh"
+import fmt;
+import std.compat;
 
 using namespace locator;
 using namespace replica;

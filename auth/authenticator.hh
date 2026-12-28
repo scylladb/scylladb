@@ -10,20 +10,14 @@
 
 #pragma once
 
-#include <string_view>
-#include <memory>
-#include <unordered_map>
-#include <optional>
-#include <functional>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
 
 #include "auth/authentication_options.hh"
 #include "auth/resource.hh"
 #include "auth/sasl_challenge.hh"
 
 #include "service/raft/group0_fwd.hh"
+import std.compat;
 
 namespace db {
     class config;

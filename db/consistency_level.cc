@@ -12,14 +12,13 @@
 #include "db/consistency_level_validations.hh"
 
 #include "exceptions/exceptions.hh"
-#include <fmt/ranges.h>
-#include <seastar/core/sstring.hh>
 #include "locator/host_id.hh"
 #include "schema/schema.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "heat_load_balance.hh"
+import fmt;
 
 namespace db {
 

@@ -9,17 +9,10 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <algorithm>
-#include <list>
-#include <vector>
-#include <optional>
-#include <iosfwd>
-#include <compare>
-#include <ranges>
-#include <type_traits>
-#include <fmt/format.h>
+#include "seastarx.hh"
+import std.compat;
 
-#include <seastar/util/defer.hh>
+import fmt;
 
 template <typename Comparator, typename T>
 concept IntervalComparatorFor = requires (T a, T b, Comparator& cmp) {

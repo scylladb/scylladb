@@ -14,9 +14,9 @@
 #include "types/types.hh"
 #include "cql3/cql3_type.hh"
 #include "cql3/functions/function_name.hh"
-#include <vector>
-#include <boost/functional/hash.hpp>
-#include <fmt/core.h>
+import std.compat;
+import fmt;
+import boost;
 
 
 template <> struct fmt::formatter<std::vector<data_type>> : fmt::formatter<string_view> {

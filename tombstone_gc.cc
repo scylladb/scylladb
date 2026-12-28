@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <chrono>
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_set.hpp>
 #include "schema/schema.hh"
 #include "gc_clock.hh"
 #include "tombstone_gc.hh"
@@ -21,7 +18,8 @@
 #include "data_dictionary/data_dictionary.hh"
 #include "gms/feature_service.hh"
 #include "compaction/compaction_manager.hh"
-#include <seastar/coroutine/maybe_yield.hh>
+import boost;
+import std.compat;
 
 extern logging::logger dblog;
 

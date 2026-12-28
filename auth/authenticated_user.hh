@@ -10,13 +10,10 @@
 
 #pragma once
 
-#include <string_view>
-#include <functional>
-#include <optional>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "seastarx.hh"
+import fmt;
 
 namespace auth {
 

@@ -8,18 +8,14 @@
 
 
 
+import std.compat;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/s3_fixture.hh"
 #include "utils/assert.hh"
-#include <seastar/core/sstring.hh>
-#include <fmt/ranges.h>
-#include <fmt/format.h>
 
-#include <seastar/core/future.hh>
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/test_fixture.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "db/config.hh"
 #include "db/consistency_level_type.hh"
@@ -42,7 +38,12 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/boost/database_test.hh"
+#include "seastarx.hh"
 #include "service/storage_service.hh"
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::string_literals;
 

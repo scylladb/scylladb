@@ -11,13 +11,9 @@
 
 #pragma once
 
-#include <boost/program_options/errors.hpp>
-#include <optional>
-#include <iosfwd>
-#include <sstream>
-#include <type_traits>
-#include <fmt/ostream.h>
-#include <concepts>
+import std.compat;
+import fmt;
+import boost;
 
 template<typename T>
 concept HasMapInterface = requires(T t) {

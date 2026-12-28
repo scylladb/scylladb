@@ -9,15 +9,7 @@
 
 #include "schema/schema_fwd.hh"
 #include "utils/largest_k.hh"
-#include <algorithm>
-#include <concepts>
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <limits>
-#include <optional>
-#include <unordered_map>
-#include <vector>
+import std.compat;
 
 namespace replica::logstor {
 

@@ -13,21 +13,7 @@
 #include "seastarx.hh"
 #include "error.hh"
 #include "utils/rjson.hh"
-#include <chrono>
-#include <cstdint>
-#include <expected>
-#include <functional>
-#include <optional>
-#include <string>
-#include <unordered_map>
-#include <variant>
-#include <vector>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/http/reply.hh>
-#include <seastar/net/inet_address.hh>
+import std.compat;
 
 class schema;
 namespace db {

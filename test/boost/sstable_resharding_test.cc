@@ -1,16 +1,9 @@
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include <memory>
-#include <utility>
+#include "boost_test_macros.hh"
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/sharded.hh>
 #include "sstables/sstables.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/s3_fixture.hh"
-#include <seastar/testing/test_fixture.hh>
+#include <seastar/testing/macros.hh>
 #include "schema/schema.hh"
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
@@ -22,6 +15,11 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/gcs_fixture.hh"
 #include "db/config.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 

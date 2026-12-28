@@ -6,15 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/iostream.hh>
+import std.compat;
+#include "seastarx.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/util/memory-data-source.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "sstables/checksum_utils.hh"
 #include "sstables/digest_checked_data_source.hh"
 #include "test/lib/random_utils.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(digest_checked_data_source_test)
 

@@ -7,9 +7,6 @@
  */
 
 #include "api.hh"
-#include <seastar/http/file_handler.hh>
-#include <seastar/http/transformers.hh>
-#include <seastar/http/api_docs.hh>
 #include "cql_server_test.hh"
 #include "storage_service.hh"
 #include "sstable_dicts.hh"
@@ -29,7 +26,6 @@
 #include "hinted_handoff_test.hh"
 #include "error_injection.hh"
 #include "authorization_cache.hh"
-#include <seastar/http/exception.hh>
 #include "stream_manager.hh"
 #include "system.hh"
 #include "api/config.hh"
@@ -57,8 +53,10 @@ static std::unique_ptr<reply> exception_reply(std::exception_ptr eptr) {
 }
 
 future<> set_server_init(http_context& ctx) {
-    auto rb = std::make_shared < api_registry_builder > (ctx.api_doc);
-    auto rb02 = std::make_shared < api_registry_builder20 > (ctx.api_doc, "/v2");
+    // Not std::make_shared(): with -g, clang 23 then emits it twice when std is
+    // imported as a module, and rejects the second definition.
+    std::shared_ptr<api_registry_builder> rb = std::make_unique<api_registry_builder>(ctx.api_doc);
+    std::shared_ptr<api_registry_builder20> rb02 = std::make_unique<api_registry_builder20>(ctx.api_doc, "/v2");
 
     return ctx.http_server.set_routes([rb, &ctx, rb02](routes& r) {
         r.register_exeption_handler(exception_reply);

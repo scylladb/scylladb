@@ -8,20 +8,14 @@
 
 #pragma once
 
-#include <string>
-#include <optional>
-#include <filesystem>
-#include <unordered_map>
-#include <span>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/semaphore.hh>
-#include <fmt/core.h>
 
 #include "utils/lister.hh"
 #include "utils/s3/creds.hh"
 #include "sstables/storage.hh"
 #include "sstables/types.hh"
+import fmt;
+import std.compat;
 
 namespace seastar {
 class abort_source;
@@ -39,7 +33,6 @@ namespace utils {
 class upload_progress;
 }
 
-using namespace seastar;
 
 class memory_data_sink_buffers;
 class abstract_lister;

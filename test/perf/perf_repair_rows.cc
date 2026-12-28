@@ -9,19 +9,7 @@
 // Cost of repair building rows from disk (read, hash, freeze) with repair's own code; rows are
 // dropped as built, not buffered. Compare builds of two commits for a change's effect.
 
-#include <algorithm>
-#include <array>
-#include <bit>
-#include <chrono>
-#include <cstring>
-#include <limits>
-#include <random>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/util/closeable.hh>
 #include <seastar/testing/linux_perf_event.hh>
-#include <fmt/core.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/data_model.hh"
@@ -37,6 +25,8 @@
 #include "repair/row_level.hh"
 #include "types/map.hh"
 #include "types/types.hh"
+import fmt;
+import std.compat;
 
 namespace {
 

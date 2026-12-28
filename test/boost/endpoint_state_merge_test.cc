@@ -6,11 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "gms/endpoint_state.hh"
 #include "gms/application_state.hh"
 #include "gms/versioned_value.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 // Unit tests for gms::merge_endpoint_state(), which the gossiper uses to
 // coalesce pending endpoint states of the same generation: for every

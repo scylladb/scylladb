@@ -8,14 +8,11 @@
 
 #pragma once
 
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/preempt.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include <utility>
 #include "utils/refcounted.hh"
 #include "utils/updateable_value.hh"
 #include "utils/enum_option.hh"
 #include "shared_dict.hh"
+import std.compat;
 
 namespace netw {
 

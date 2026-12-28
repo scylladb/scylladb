@@ -9,13 +9,9 @@
 
 #pragma once
 
-#include <string>
-#include <string_view>
-#include <variant>
-#include <vector>
-#include <compare>
-#include <fmt/core.h>
+import std.compat;
 #include "utils/s3/creds.hh"
+import fmt;
 
 namespace YAML {
     class Node;

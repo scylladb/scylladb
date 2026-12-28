@@ -10,7 +10,10 @@
 #include "utils/managed_bytes.hh"
 #include "test/lib/random_utils.hh"
 
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
+
+import seastar;
+import seastar.perf_testing;
 
 // Hashes a batch of keys per iteration; results are per key.
 template <size_t KeySize>

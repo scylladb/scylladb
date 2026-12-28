@@ -6,11 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <filesystem>
-
-#include <seastar/core/reactor.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
+import std.compat;
 
 #include "utils/disk_space_monitor.hh"
 #include "utils/assert.hh"

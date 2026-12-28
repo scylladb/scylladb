@@ -12,9 +12,7 @@
 
 #include "cql3/statements/schema_altering_statement.hh"
 
-#include <seastar/core/shared_ptr.hh>
-#include <optional>
-#include <memory>
+import std.compat;
 
 #include "schema/schema_fwd.hh"
 

@@ -5,33 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <boost/test/unit_test.hpp>
-#include <algorithm>
-#include <chrono>
-#include <array>
-#include <cmath>
-#include <deque>
-#include <functional>
-#include <stdexcept>
-#include <map>
-#include <numeric>
-#include <ranges>
-#include <span>
-#include <vector>
-#include <fmt/format.h>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/memory-data-source.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/core/with_timeout.hh>
+#include "boost_test_macros.hh"
 
 #include "exceptions/exceptions.hh"
 #include "mutation/canonical_mutation.hh"
@@ -43,8 +17,8 @@
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "replica/logstor/write_buffer.hh"
-#include <seastar/testing/on_internal_error.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/segment_scanner.hh"
@@ -57,8 +31,6 @@
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
 #include "init.hh"
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/simple-stream.hh>
 #include "partition_slice_builder.hh"
 #include "serializer_impl.hh"
 #include "test/lib/exception_utils.hh"
@@ -72,6 +44,10 @@
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

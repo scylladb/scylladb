@@ -9,13 +9,11 @@
 #include "cql3/statements/request_validations.hh"
 #include "exceptions/exceptions.hh"
 #include "schema/schema.hh"
-#include <seastar/util/defer.hh>
 #include "cql3/prepare_context.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "types/list.hh"
 #include "types/tuple.hh"
-#include <iterator>
-#include <ranges>
+import std.compat;
 
 namespace cql3 {
 namespace expr {

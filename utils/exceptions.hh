@@ -12,14 +12,8 @@
 // a C++20 module: `import std` does not provide macros, <version> does.
 #include <version>
 
-#include <seastar/core/align.hh>
-
-#include <exception>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <system_error>
-#include <type_traits>
+import seastar;
+import std.compat;
 
 namespace seastar { class logger; }
 

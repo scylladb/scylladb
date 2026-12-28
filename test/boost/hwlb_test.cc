@@ -10,18 +10,14 @@
 // (notably, the miss_equalizing_combination() function) in isolation,
 // without running a cluster or real requests.
 
-#define BOOST_TEST_MODULE core  /* needed to create main() */
-#include <boost/test/unit_test_log.hpp>
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
-#include <boost/range/adaptors.hpp>
-
-#include <random>
-#include <algorithm>
-#include <array>
-#include <cmath>
 
 #include "db/heat_load_balance.hh"
+import boost;
+import std.compat;
+import boost.test;
 
 // me_first() cycles the node_hit_rate vector to have "me" as first, as we
 // expect to happen in practice on real nodes. We are worried about bugs in
@@ -154,7 +150,7 @@ static void test_hit_rates(std::vector<float> hr, unsigned CL,
         sum += count[i];
     }
     BOOST_TEST_MESSAGE(fmt::format("fraction of work sent to nodes: {}",
-        fmt::join(count | boost::adaptors::transformed([sum] (float c) { return c/sum; }), " ")));
+        fmt::join(count | boost::adaptors::transformed_v([sum] (float c) { return c/sum; }), " ")));
 
     // Check that the miss rate is similar on all nodes (that's the primary
     // goal of HWLB!)
@@ -345,7 +341,6 @@ BOOST_AUTO_TEST_CASE(invalid_combinations_5, *boost::unit_test::expected_failure
 BOOST_AUTO_TEST_CASE(test_clip_flaky) {
     test_hit_rates({0.90, 0.89, 0.91, 0.40}, 3);
 }
-
 
 // Test for the "extra" node
 BOOST_AUTO_TEST_CASE(extra) {

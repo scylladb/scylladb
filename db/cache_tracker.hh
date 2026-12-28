@@ -15,10 +15,7 @@
 #include "mutation/mutation_cleaner.hh"
 #include "utils/cached_file_stats.hh"
 #include "sstables/partition_index_cache_stats.hh"
-
-#include <seastar/core/metrics_registration.hh>
-
-#include <stdint.h>
+import std.compat;
 
 class cache_entry;
 

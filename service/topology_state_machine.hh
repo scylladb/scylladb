@@ -9,12 +9,6 @@
 
 #pragma once
 
-#include <functional>
-#include <set>
-#include <unordered_set>
-#include <unordered_map>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/sstring.hh>
 #include "cdc/generation_id.hh"
 #include "dht/token.hh"
 #include "raft/raft.hh"
@@ -26,6 +20,7 @@
 #include "gms/feature_service.hh"
 #include "service/topology_state_machine_fwd.hh"
 #include "service/fencing_token.hh"
+import std.compat;
 
 namespace db {
     class system_keyspace;

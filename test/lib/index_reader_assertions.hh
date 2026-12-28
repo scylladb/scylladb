@@ -8,13 +8,15 @@
 
 #pragma once
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "dht/i_partitioner.hh"
 #include "schema/schema.hh"
 #include "sstables/index_reader.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "test/lib/log.hh"
+
+import boost.test;
 
 class index_reader_assertions {
     std::unique_ptr<sstables::abstract_index_reader> _r;

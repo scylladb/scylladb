@@ -23,8 +23,6 @@
 
 #include "cql3/query_processor.hh"
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/with_scheduling_group.hh>
 
 namespace service::strong_consistency {
 

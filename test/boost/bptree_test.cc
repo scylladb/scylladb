@@ -7,16 +7,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/core.h>
+#include "boost_test_macros.hh"
 
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/alloc_failure_injector.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "utils/assert.hh"
 #include "utils/bptree.hh"
 #include "collection_stress.hh"
 #include "bptree_validation.hh"
 #include "tree_test_key.hh"
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 struct int_compare {
     bool operator()(const int& a, const int& b) const noexcept { return a < b; }

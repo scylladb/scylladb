@@ -6,15 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <cstdint>
-#include <vector>
-#include <boost/test/unit_test.hpp>
-#include <random>
+import std.compat;
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "utils/utf8.hh"
 #include "utils/fragmented_temporary_buffer.hh"
+
+import boost.test;
 
 struct test_str {
    const void *data;

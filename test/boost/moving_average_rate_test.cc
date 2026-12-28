@@ -6,15 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE moving_average_rate
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
+import std.compat;
 
-#include <boost/test/unit_test.hpp>
-#include <chrono>
-#include <stdexcept>
-
-#include <seastar/core/manual_clock.hh>
 
 #include "utils/moving_average_rate.hh"
+
+import boost.test;
 
 using namespace std::chrono_literals;
 

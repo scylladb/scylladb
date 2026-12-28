@@ -15,10 +15,6 @@
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/coroutine/try_future.hh>
 #include "types/collection.hh"
 #include "types/list.hh"
 #include "types/set.hh"
@@ -34,20 +30,6 @@
 #include "db/config.hh"
 #include "db/consistency_level_type.hh"
 #include "db/write_type.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/net/byteorder.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/net/byteorder.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/util/lazy.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/execution_stage.hh>
 #include "utils/assert.hh"
 #include "utils/exception_container.hh"
 #include "utils/log.hh"
@@ -64,8 +46,6 @@
 #include "cql3/query_processor.hh"
 #include "auth/authenticator.hh"
 
-#include <cassert>
-#include <string>
 
 #include <snappy-c.h>
 #include <lz4.h>
@@ -85,6 +65,7 @@
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/error_injection.hh"
 #include "audit/audit.hh"
+import std.compat;
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;
@@ -1655,7 +1636,7 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_st
     auto compression_opt = options.find("COMPRESSION");
     if (compression_opt != options.end()) {
          auto compression = compression_opt->second;
-         std::transform(compression.begin(), compression.end(), compression.begin(), ::tolower);
+         std::transform(compression.begin(), compression.end(), compression.begin(), [](unsigned char c){ return std::tolower(c); });
          if (compression == "lz4") {
              _compression = cql_compression::lz4;
          } else if (compression == "snappy") {

@@ -6,45 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdlib>
-#include <limits>
-#include <memory>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/signal.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/socket_defs.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <fmt/format.h>
-#include <seastar/util/log.hh>
+import std.compat;
 #include <signal.h>
-
-#include <boost/program_options.hpp>
-#include <boost/algorithm/string.hpp>
 
 #include "db/config.hh"
 #include "test/perf/perf.hh"
 #include "test/lib/random_utils.hh"
 #include "transport/server.hh"
 #include "transport/response.hh"
-#include <cstring>
-#include <unordered_map>
-#include <stack>
+import boost;
 
+import fmt;
 namespace perf {
-using namespace seastar;
 namespace bpo = boost::program_options;
 using namespace cql_transport;
 

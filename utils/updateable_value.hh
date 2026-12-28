@@ -10,9 +10,7 @@
 
 #pragma once
 
-#include <seastar/core/future.hh>
-#include <vector>
-#include <functional>
+import std.compat;
 #include "observable.hh"
 #include "serialized_action.hh"
 #include "seastarx.hh"

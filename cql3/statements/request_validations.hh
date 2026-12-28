@@ -11,9 +11,8 @@
 #pragma once
 
 #include "exceptions/exceptions.hh"
-#include <seastar/core/format.hh>
 
-#include <set>
+import std.compat;
 
 namespace cql3 {
 namespace statements {

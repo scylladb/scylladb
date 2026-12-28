@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <chrono>
-#include <fmt/format.h>
+import std.compat;
+import fmt;
 
 namespace utils {
 

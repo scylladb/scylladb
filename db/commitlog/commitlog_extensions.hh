@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include <seastar/core/seastar.hh>
+import seastar;
+
 
 namespace db {
     class commitlog_file_extension {

@@ -10,9 +10,7 @@
 
 #pragma once
 
-#include <unordered_set>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "enum_set.hh"
 #include "seastarx.hh"

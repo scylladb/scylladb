@@ -17,13 +17,13 @@
 #include "schema/schema_builder.hh"
 #include "types/set.hh"
 #include "types/list.hh"
-#include <seastar/core/thread.hh>
 #include "test/lib/test_services.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/tmpdir.hh"
-#include <boost/test/unit_test.hpp>
-#include <array>
+#include "boost_test_macros.hh"
+import std.compat;
+import boost.test;
 
 constexpr auto la = sstables::sstable::version_types::la;
 constexpr auto big = sstables::sstable::format_types::big;

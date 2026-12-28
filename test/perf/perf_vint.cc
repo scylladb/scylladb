@@ -6,13 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/perf_tests.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 #include <seastar/testing/random.hh>
-#include <seastar/testing/test_runner.hh>
 
-#include <random>
+import std.compat;
 
 #include "vint-serialization.hh"
+
+import seastar;
+import seastar.perf_testing;
 
 class vint {
 public:

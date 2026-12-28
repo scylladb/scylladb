@@ -7,17 +7,10 @@
  */
 
 #include "dns.hh"
+import std.compat;
 #include "utils/exceptions.hh"
-#include <chrono>
-#include <fmt/format.h>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/core/on_internal_error.hh>
 
-using namespace seastar;
-
+import fmt;
 namespace vector_search {
 namespace {
 

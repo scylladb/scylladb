@@ -1,8 +1,5 @@
-#include <chrono>
-#include <cstdint>
-#include <seastar/core/coroutine.hh>
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
@@ -12,6 +9,10 @@
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/selection/selection.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(per_partition_rate_limit_test)
 

@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <vector>
 #include "gms/gossip_address_map.hh"
 #include "gms/inet_address.hh"
 #include "node_ops/node_ops_ctl.hh"
@@ -18,15 +17,13 @@
 #include "service/topology_guard.hh"
 #include "tasks/task_manager.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include <seastar/core/sharded.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/core/rwlock.hh>
 #include "utils/user_provided_param.hh"
 #include "locator/tablet_metadata_guard.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/disk_space_monitor.hh"
+#include "seastarx.hh"
+import std.compat;
 
-using namespace seastar;
 
 class row_level_repair_gossip_helper;
 

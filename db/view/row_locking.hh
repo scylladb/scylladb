@@ -19,10 +19,7 @@
 // row_locker could release its shared-pointer to the old schema, and take
 // the new.
 
-#include <unordered_map>
-
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/future.hh>
+import std.compat;
 
 #include "db/timeout_clock.hh"
 #include "schema/schema_fwd.hh"

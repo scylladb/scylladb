@@ -10,9 +10,7 @@
 
 #pragma once
 
-#include <optional>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "cql3/statements/authorization_statement.hh"
 #include "cql3/role_name.hh"

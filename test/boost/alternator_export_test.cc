@@ -30,43 +30,18 @@
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/testing/test_fixture.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "utils/base64.hh"
 #include "bytes.hh"
 #include "utils/hashers.hh"
 
-#include <chrono>
-#include <cstdint>
-#include <functional>
-#include <initializer_list>
-#include <map>
-#include <optional>
-#include <ranges>
-#include <set>
-#include <span>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <tuple>
-#include <cstdlib>
-#include <exception>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <variant>
-#include <vector>
 #include "replica/database.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 // Tests of the export (sink) and import (source) pipelines from alternator/export.hh.
 // Except for the test_s3_* ones, which need an S3 server, they use the in-memory storage backend,

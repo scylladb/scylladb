@@ -7,12 +7,8 @@
  */
 
 #include "utils/assert.hh"
-#include <iterator>
-#include <boost/regex.hpp>
 
 #include "cql3_type.hh"
-#include "cql3/CqlParser.hpp"
-#include "cql3/parser.hh"
 #include "cql3/util.hh"
 #include "exceptions/exceptions.hh"
 #include "ut_name.hh"
@@ -26,6 +22,8 @@
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
+import boost;
+import std.compat;
 
 namespace cql3 {
 
@@ -550,7 +548,7 @@ sstring maybe_quote(const std::string_view identifier) {
         // So we can use any of them, for example cident.
         try {
             // In general it's not a good idea to use the default dialect, but for parsing an identifier, it's okay.
-            cql3::util::do_with_parser(identifier, dialect{}, std::mem_fn(&cql3_parser::CqlParser::cident));
+            cql3::util::parse_column_identifier(identifier, dialect{});
             return sstring{identifier};
         } catch(exceptions::syntax_exception&) {
             // This alphanumeric string is not a valid identifier, so fall
@@ -558,7 +556,7 @@ sstring maybe_quote(const std::string_view identifier) {
         }
     }
     if (num_quotes == 0) {
-        return make_sstring("\"", identifier, "\"");
+        return sstring("\"") + sstring(identifier) + sstring("\"");
     }
     static const boost::regex double_quote_re("\"");
     std::string result;
@@ -575,14 +573,14 @@ static sstring quote_with(const std::string_view str) {
 
     // quote empty string
     if (str.empty()) {
-        return make_sstring(quote_str, quote_str);
+        return sstring(quote_str) + sstring(quote_str);
     }
     size_t num_quotes = 0;
     for (char c : str) {
         num_quotes += (c == C);
     }
     if (num_quotes == 0) {
-        return make_sstring(quote_str, str, quote_str);
+        return sstring(quote_str) + sstring(str) + sstring(quote_str);
     }
 
     static const std::string double_quote_str{C, C};

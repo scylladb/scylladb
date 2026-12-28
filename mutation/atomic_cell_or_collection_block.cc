@@ -8,9 +8,7 @@
 
 #include "mutation/atomic_cell_or_collection_block.hh"
 
-#include <cstring>
-#include <limits>
-#include <memory>
+import std.compat;
 
 #include "utils/assert.hh"
 

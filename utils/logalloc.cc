@@ -6,25 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/intrusive/list.hpp>
-#include <boost/intrusive/set.hpp>
-#include <boost/intrusive/slist.hpp>
-#include <stack>
-#include <ranges>
+#include <sys/mman.h>
 
-#include <seastar/core/memory.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/util/alloc_failure_injector.hh>
-#include <seastar/util/backtrace.hh>
-#include <seastar/util/later.hh>
-#include <seastar/core/on_internal_error.hh>
 
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
@@ -35,13 +18,12 @@
 #include "utils/vle.hh"
 #include "utils/coarse_steady_clock.hh"
 #include "utils/labels.hh"
-
-#include <random>
-#include <chrono>
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
 #include <sanitizer/asan_interface.h>
 // For each aligned 8 byte segment, the algorithm used by address
 // sanitizer can represent any addressable prefix followed by a

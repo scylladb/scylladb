@@ -8,15 +8,13 @@
 
 #pragma once
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/manual_clock.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/util/later.hh>
+import std.compat;
 
 #include "seastarx.hh"
+
+import boost.test;
 
 using sleep_fn = std::function<future<>(std::chrono::milliseconds)>;
 

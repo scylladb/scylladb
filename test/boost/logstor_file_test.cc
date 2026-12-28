@@ -6,30 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include <cerrno>
+#include "boost_test_macros.hh"
 
-#include <algorithm>
-#include <chrono>
-#include <cstdint>
-#include <cstring>
-#include <optional>
-#include <stdexcept>
-#include <system_error>
-#include <type_traits>
-#include <vector>
 
-#include <fmt/format.h>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "exceptions/exceptions.hh"
 #include "replica/logstor/ondisk.hh"
@@ -40,6 +23,11 @@
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace replica::logstor;
 

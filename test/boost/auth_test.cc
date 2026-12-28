@@ -7,22 +7,11 @@
  */
 
 
-#include <stdint.h>
-#include <fmt/ranges.h>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/util/defer.hh>
-
-#include "cql3/CqlParser.hpp"
 #include "exceptions/exceptions.hh"
 #include "service/raft/raft_group0_client.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/exception_utils.hh"
@@ -39,6 +28,11 @@
 #include "utils/chunked_string.hh"
 #include "utils/error_injection.hh"
 #include "replica/database.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(auth_test)
 

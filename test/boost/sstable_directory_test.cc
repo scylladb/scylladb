@@ -7,17 +7,12 @@
  */
 
 
-#include <fmt/format.h>
-#include <functional>
-#include <seastar/core/smp.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/file.hh>
+import std.compat;
 #include "dht/token.hh"
 #include "sstables/generation_type.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/test_fixture.hh>
+import boost;
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstable_directory.hh"
 #include "replica/distributed_loader.hh"
@@ -33,9 +28,11 @@
 #include "utils/lister.hh"
 #include "db/config.hh"
 #include "sstables/exceptions.hh"
-#include <fmt/ranges.h>
-#include <boost/algorithm/string/erase.hpp>
 
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 class distributed_loader_for_tests {
 public:
     static future<> process_sstable_dir(sharded<sstables::sstable_directory>& dir, sstable_directory::process_flags flags) {

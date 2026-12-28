@@ -6,24 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
 
-#include <algorithm>
-#include <iterator>
-#include <ranges>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
-#include <boost/test/unit_test.hpp>
-
-#include <algorithm>
-#include <array>
-#include <ranges>
-#include <string>
-#include <string_view>
-#include <vector>
 
 #include "sstables/compress.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/framed_chunk.hh"
+import std.compat;
+import boost.test;
 
 BOOST_AUTO_TEST_CASE(segmented_offsets_basic_functionality) {
     sstables::compression::segmented_offsets offsets;

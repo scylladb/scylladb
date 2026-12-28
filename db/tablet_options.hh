@@ -7,11 +7,10 @@
 
 #pragma once
 
-#include <map>
+#include <sys/types.h> // ssize_t
+import std.compat;
 
-#include <seastar/core/sstring.hh>
-
-using namespace seastar;
+#include "seastarx.hh"
 
 namespace gms { class feature_service; }
 

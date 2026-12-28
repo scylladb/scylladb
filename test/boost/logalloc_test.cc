@@ -7,30 +7,18 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <boost/intrusive/parent_from_member.hpp>
-#include <algorithm>
-#include <deque>
+#include "boost_test_macros.hh"
+import std.compat;
 
-#include <seastar/core/chunked_fifo.hh>
-#include <seastar/core/circular_buffer.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread_cputime_clock.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/with_timeout.hh>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/random.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
+#include <seastar/testing/macros.hh>
 
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
 #include "utils/managed_ref.hh"
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
+import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
 #include "utils/chunked_vector.hh"
 #include "utils/logalloc.hh"
@@ -38,6 +26,10 @@
 #include "test/lib/make_random_string.hh"
 #endif
 #include "utils/log.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 [[gnu::unused]]
 static auto x = [] {
@@ -103,7 +95,7 @@ SEASTAR_TEST_CASE(test_occupancy) {
         region reg;
         auto& alloc = reg.allocator();
         auto* obj1 = alloc.construct<short>(42);
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
         // The descriptor fits in 2 bytes, but the value has to be
         // aligned to 8 bytes and we pad the end so that the next
         // descriptor is aligned.
@@ -113,7 +105,7 @@ SEASTAR_TEST_CASE(test_occupancy) {
 #endif
         auto* obj2 = alloc.construct<short>(42);
 
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 32);
 #else
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 8);
@@ -121,7 +113,7 @@ SEASTAR_TEST_CASE(test_occupancy) {
 
         alloc.destroy(obj1);
 
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 16);
 #else
         BOOST_REQUIRE_EQUAL(reg.occupancy().used_space(), 4);

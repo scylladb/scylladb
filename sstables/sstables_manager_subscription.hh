@@ -9,16 +9,14 @@
 
 #pragma once
 
-#include <optional>
 
-#include <boost/signals2/dummy_mutex.hpp>
-#include <boost/signals2/signal_type.hpp>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/gate.hh>
 
 #include "sstables/generation_type.hh"
 #include "utils/assert.hh"
+#include "seastarx.hh"
+import boost;
+import std.compat;
 
 namespace bs2 = boost::signals2;
 

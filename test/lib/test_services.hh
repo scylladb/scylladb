@@ -22,8 +22,6 @@
 
 #pragma once
 
-#include <memory>
-#include <seastar/core/seastar.hh>
 
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
@@ -34,6 +32,7 @@
 #include "compaction/compaction_group_view.hh"
 #include "sstables/sstables_manager.hh"
 #include "replica/compaction_group.hh"
+import std.compat;
 
 struct table_for_tests {
     class compaction_group_view;

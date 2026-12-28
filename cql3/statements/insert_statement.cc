@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
+import std.compat;
 #include "utils/assert.hh"
 #include "insert_statement.hh"
 #include "cql3/expr/expression.hh"
@@ -28,9 +29,8 @@
 #include "types/user.hh"
 #include "types/concrete_types.hh"
 #include "validation.hh"
-#include <seastar/util/defer.hh>
 #include "dht/i_partitioner.hh"
-#include <optional>
+#include "seastarx.hh"
 
 namespace cql3 {
 
@@ -48,7 +48,7 @@ static std::unordered_map<sstring, rjson::value> handle_case_sensitivity(rjson::
         if (name.size() > 1 && *name.begin() == '"' && name.back() == '"') {
             case_sensitive_map.emplace(name.substr(1, name.size() - 2), std::move(it->value));
         } else {
-            std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c){ return std::tolower(c); });
             case_sensitive_map.emplace(std::move(name), std::move(it->value));
         }
     }

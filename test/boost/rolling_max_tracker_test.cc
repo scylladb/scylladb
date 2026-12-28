@@ -6,14 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE rolling_max_tracker
-
-#include <boost/test/unit_test.hpp>
-#include <algorithm>
-
-#include <seastar/core/bitops.hh>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
+import std.compat;
 
 #include "utils/rolling_max_tracker.hh"
+
+import boost.test;
 
 // Helper: compute the expected current_max for a given raw value.
 // Mirrors the tracker's internal rounding: clamp to 1, take log2ceil,

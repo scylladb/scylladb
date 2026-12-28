@@ -8,17 +8,7 @@
 
 #pragma once
 
-#include <variant>
-#include <string>
-#include <chrono>
-#include <functional>
-#include <unordered_map>
-
-#include <seastar/core/file.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/net/tls.hh>
+import std.compat;
 
 #include "utils/rjson.hh"
 #include "utils/object_storage_metrics.hh"

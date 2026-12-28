@@ -35,21 +35,10 @@
 #include "locator/load_sketch.hh"
 #include "replica/database.hh"
 #include "gms/feature_service.hh"
-#include <algorithm>
-#include <bit>
-#include <deque>
-#include <iterator>
-#include <ranges>
-#include <utility>
-#include <fmt/ranges.h>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/generator.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <absl/container/flat_hash_map.h>
-#include <fmt/format.h>
-#include <fmt/chrono.h>
 #include "service/topology_state_machine.hh"
+import abseil;
+import fmt;
+import std.compat;
 
 using namespace locator;
 using namespace replica;
@@ -3798,8 +3787,8 @@ public:
             // 1) src and dst are chosen.
             // 2) src_shards.back() == src.
             if (shuffle) {
-                src = src_shards[rand_shard(src_shards.size())];
-                std::swap(src_shards.back(), src_shards[src]);
+                std::swap(src_shards.back(), src_shards[rand_shard(src_shards.size())]);
+                src = src_shards.back();
                 do {
                     dst = rand_shard(node_load.shard_count);
                 } while (src == dst); // There are at least two shards here so this converges.

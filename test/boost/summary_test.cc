@@ -7,12 +7,11 @@
  */
 
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "utils/histogram.hh"
-#include <algorithm>
-#include <sstream>
+import std.compat;
+import boost.test;
 
 using duration = utils::time_estimated_histogram::duration;
 

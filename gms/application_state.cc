@@ -8,9 +8,9 @@
  */
 
 #include "gms/application_state.hh"
-#include <seastar/core/sstring.hh>
-#include <fmt/ostream.h>
 
+import std.compat;
+import fmt;
 namespace gms {
 
 static constexpr std::string_view application_state_name(application_state state) {

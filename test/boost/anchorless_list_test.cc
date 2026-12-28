@@ -6,13 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <memory>
-#include <vector>
-#include <boost/test/unit_test.hpp>
+import std.compat;
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "utils/anchorless_list.hh"
+
+import boost.test;
 
 struct object : anchorless_list_base_hook<object> {
     int value;

@@ -10,10 +10,7 @@
 
 #pragma once
 
-#include <string_view>
-#include <iosfwd>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "seastarx.hh"
 

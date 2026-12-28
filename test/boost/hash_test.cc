@@ -7,12 +7,13 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <seastar/core/future.hh>
+#include "boost_test_macros.hh"
 
 #include "seastarx.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "utils/hash.hh"
+
+import boost.test;
 
 SEASTAR_TEST_CASE(test_pair_hash){
     auto hash_compare = [](auto p) {

@@ -8,8 +8,9 @@
 
 #pragma once
 
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
+import std.compat;
+#include <sys/uio.h>
+#include <sys/stat.h>
 #include "utils/log.hh"
 #include "seastarx.hh"
 

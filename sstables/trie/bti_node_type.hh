@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <cstdint>
-#include <iterator>
-#include <span>
-#include <seastar/core/byteorder.hh>
+import std.compat;
+import seastar;
 
 using const_bytes = std::span<const std::byte>;
 

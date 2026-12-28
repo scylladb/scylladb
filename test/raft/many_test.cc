@@ -10,9 +10,10 @@
 //
 // Using slower but precise clock
 
-#include <fmt/std.h>
 #include "replication.hh"
+#include <seastar/testing/main.hh>
 
+import fmt;
 #ifdef SEASTAR_DEBUG
 // Increase tick time to allow debug to process messages
 const auto tick_delay = 200ms;

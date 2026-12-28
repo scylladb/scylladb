@@ -9,11 +9,10 @@
 #include <gnutls/crypto.h>
 #include "utils/aws_sigv4.hh"
 #include "utils/hashers.hh"
+#include "utils/http.hh"
 #include "bytes.hh"
 #include "utils/s3/creds.hh"
 
-#include <seastar/http/request.hh>
-#include <seastar/http/url.hh>
 
 using namespace std::chrono_literals;
 
@@ -126,7 +125,7 @@ std::string get_signature(std::string_view access_key_id, std::string_view secre
             payload_hash(body_content), region, service, query_string);
 }
 
-void sign_request(http::request& req, const s3::aws_credentials& creds, std::string_view region, std::string_view service,
+void sign_request(seastar::http::request& req, const s3::aws_credentials& creds, std::string_view region, std::string_view service,
         const utils::chunked_vector<temporary_buffer<char>>* body_content) {
     auto time_point_str = format_time_point(lowres_system_clock::now());
     auto time_point_st = time_point_str.substr(0, 8);
@@ -161,7 +160,7 @@ void sign_request(http::request& req, const s3::aws_credentials& creds, std::str
     }
     unsigned query_nr = query_parameters.size();
     for (const auto& q : query_parameters) {
-        query_string += seastar::format("{}={}{}", http::internal::url_encode(q.first), http::internal::url_encode(q.second), query_nr == 1 ? "" : "&");
+        query_string += seastar::format("{}={}{}", utils::http::url_encode(q.first), utils::http::url_encode(q.second), query_nr == 1 ? "" : "&");
         query_nr--;
     }
     auto sig = make_signature(

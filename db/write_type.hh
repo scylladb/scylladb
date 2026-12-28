@@ -10,9 +10,8 @@
 
 #pragma once
 
-#include <assert.h>
-#include <cstdint>
-#include <fmt/core.h>
+import fmt;
+import std.compat;
 
 namespace db {
 

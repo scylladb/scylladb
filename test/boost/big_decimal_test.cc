@@ -6,12 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE big_decimal
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "utils/big_decimal.hh"
 #include "types/types.hh"
 #include "marshal_exception.hh"
+
+import boost.test;
 
 namespace {
 

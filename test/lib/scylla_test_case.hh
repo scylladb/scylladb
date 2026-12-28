@@ -9,12 +9,14 @@
 #pragma once
 
 /* That's to define a new entry point that process scylla tests specific options */
-#undef SEASTAR_TESTING_MAIN
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/entry_point.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/scylla_tests_cmdline_options.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 int main(int argc, char** argv) {
     scylla_tests_cmdline_options_processor processor;

@@ -9,10 +9,9 @@
 
 #pragma once
 
-#include <seastar/core/format.hh>
-#include <exception>
 
 #include "seastarx.hh"
+import std.compat;
 
 namespace compaction {
 

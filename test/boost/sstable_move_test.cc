@@ -6,9 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <filesystem>
+import std.compat;
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "utils/lister.hh"
 #include "test/lib/tmpdir.hh"
@@ -18,6 +19,10 @@
 #include "test/lib/error_injection.hh"
 #include "sstable_test.hh"
 #include "sstables/exceptions.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 namespace fs = std::filesystem;

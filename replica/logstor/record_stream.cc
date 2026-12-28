@@ -7,23 +7,13 @@
  */
 #include "replica/logstor/record_stream.hh"
 
-#include <algorithm>
-#include <array>
-
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/util/defer.hh>
-
-#include <fmt/format.h>
-
 #include "replica/logstor/column_mapping_registry.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/table_catalog.hh"
 #include "serializer.hh"
 #include "utils/error_injection.hh"
+import std.compat;
+import fmt;
 
 namespace replica::logstor {
 

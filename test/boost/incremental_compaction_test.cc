@@ -4,20 +4,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include <boost/range/iterator_range_core.hpp>
-#include <filesystem>
-#include <memory>
-#include <utility>
+#include "boost_test_macros.hh"
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 #include "sstables/sstables.hh"
 #include "compaction/incremental_compaction_strategy.hh"
 #include "schema/schema.hh"
@@ -42,6 +32,13 @@
 #include "test/lib/test_services.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
+#include "seastarx.hh"
+import fmt;
+import boost;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 namespace fs = std::filesystem;
 

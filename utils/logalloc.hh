@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include <memory>
-#include <seastar/core/memory.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/shared_ptr.hh>
+import std.compat;
 #include "allocation_strategy.hh"
 #include "seastarx.hh"
 #include "utils/assert.hh"

@@ -8,16 +8,14 @@
 
 
 #include "utils/assert.hh"
-#include <boost/range/size.hpp>
-#include <seastar/core/thread.hh>
-#include <seastar/util/defer.hh>
 
 #include "mutation/partition_version.hh"
 #include "db/partition_snapshot_row_cursor.hh"
 #include "keys/clustering_interval_set.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_source_test.hh"
@@ -26,6 +24,10 @@
 #include "test/lib/log.hh"
 #include "test/boost/range_tombstone_list_assertions.hh"
 #include "real_dirty_memory_accounter.hh"
+import boost;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

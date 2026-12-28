@@ -13,15 +13,14 @@
 #include "auth/password_authenticator.hh"
 #include "db/config.hh"
 
-#include <fmt/format.h>
-#include <fmt/ranges.h>
 #include "utils/to_string.hh"
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/test_utils.hh"
-#include <set>
 
 #include "ldap_common.hh"
 #include "service/migration_manager.hh"
@@ -29,7 +28,10 @@
 #include "transport/messages/result_message.hh"
 #include "types/types.hh"
 #include "auth/service.hh"
-#include <seastar/core/when_all.hh>
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 auto make_manager(cql_test_env& env) {
     auto stop_role_manager = [] (auth::standard_role_manager* m) {

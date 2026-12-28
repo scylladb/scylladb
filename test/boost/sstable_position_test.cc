@@ -6,13 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE sstable_position_test
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "sstables/sstable_position.hh"
+import fmt;
+import boost.test;
 
-#include <fmt/format.h>
 
 using sstables::sstable_position;
 using sstables::sstable_position_offset;

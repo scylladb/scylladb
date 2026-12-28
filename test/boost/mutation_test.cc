@@ -7,9 +7,6 @@
  */
 
 
-#include <random>
-#include <boost/range/algorithm_ext/push_back.hpp>
-#include <boost/range/combine.hpp>
 #include "compaction/compaction_garbage_collector.hh"
 #include "mutation_query.hh"
 #include "utils/assert.hh"
@@ -17,13 +14,7 @@
 #include "utils/preempt.hh"
 #include "utils/xx_hasher.hh"
 
-#include <fmt/ranges.h>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/alloc_failure_injector.hh>
-#include <seastar/util/closeable.hh>
 
 #include "replica/database.hh"
 #include "utils/UUID_gen.hh"
@@ -36,7 +27,8 @@
 #include "compaction/compaction_manager.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/result_set_assertions.hh"
@@ -61,7 +53,12 @@
 #include "keys/clustering_key_filter.hh"
 #include "readers/from_mutations.hh"
 #include "readers/from_fragments.hh"
-#include <seastar/core/reactor.hh>
+import fmt;
+import boost;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

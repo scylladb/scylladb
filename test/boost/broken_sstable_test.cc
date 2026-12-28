@@ -7,12 +7,16 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "test/boost/sstable_test.hh"
 #include "test/lib/exception_utils.hh"
 #include "sstables/exceptions.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 

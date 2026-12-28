@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <string_view>
+import std.compat;
 
 // Kept out of cluster_config_registry.hh, which most of the tree includes.
 namespace db::cluster_config_registry::option_name {

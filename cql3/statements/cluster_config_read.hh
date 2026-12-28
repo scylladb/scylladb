@@ -8,13 +8,11 @@
 
 #pragma once
 
-#include <map>
-#include <vector>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
 
 #include "types/types.hh"
+#include "seastarx.hh"
+import std.compat;
 
 namespace cql3 {
 class query_processor;

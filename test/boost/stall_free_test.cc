@@ -6,12 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <compare>
-#include <random>
-#include <set>
-#include <unordered_set>
-
-#include <seastar/util/later.hh>
+import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/random_utils.hh"

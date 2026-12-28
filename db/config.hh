@@ -9,12 +9,7 @@
 
 #pragma once
 
-#include <unordered_map>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/util/program-options.hh>
-#include <seastar/util/log.hh>
 
 #include "locator/replication_strategy_type.hh"
 #include "db/consistency_level_restriction.hh"
@@ -29,6 +24,7 @@
 #include "db/consistency_level_type.hh"
 #include "db/tri_mode_restriction.hh"
 #include "sstables/compressor.hh"
+import std.compat;
 
 namespace boost::program_options {
 
@@ -760,7 +756,7 @@ V get_or_default(const std::unordered_map<K, V, Args...>& ss, const K2& key, con
 }
 
 inline bool is_true(sstring val) {
-    std::transform(val.begin(), val.end(), val.begin(), ::tolower);
+    std::transform(val.begin(), val.end(), val.begin(), [](unsigned char c){ return std::tolower(c); });
     return val == "true" || val == "1";
 }
 

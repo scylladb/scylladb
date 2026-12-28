@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include <cstdint>
-
-#include <seastar/util/optimized_optional.hh>
+import std.compat;
 
 #include "utils/hashing.hh"
+import seastar;
 
 struct cell_hash {
     using size_type = uint64_t;

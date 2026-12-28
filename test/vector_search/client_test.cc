@@ -6,18 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/http/common.hh>
 #include "vector_search/client.hh"
 #include "vector_search/utils.hh"
 #include "vs_mock_server.hh"
 #include "unavailable_server.hh"
 #include "utils.hh"
 #include "utils/rjson.hh"
-#include <boost/test/tools/old/interface.hpp>
-#include <seastar/testing/test_case.hh>
-#include <seastar/coroutine/as_future.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
-using namespace seastar;
+import seastar;
+import seastar.testing;
+import boost.test;
+
 using namespace vector_search;
 using namespace test::vector_search;
 using namespace seastar::httpd;

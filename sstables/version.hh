@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include <type_traits>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/enum.hh>
+#include "seastarx.hh"
+import fmt;
+import std.compat;
 
 namespace sstables {
 

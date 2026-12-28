@@ -11,8 +11,7 @@
 
 #include <sys/timex.h>
 
-#include <algorithm>
-#include <type_traits>
+import std.compat;
 
 namespace service {
 

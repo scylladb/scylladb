@@ -7,19 +7,15 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <stdint.h>
+#include "boost_test_macros.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/error_injection.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
@@ -35,6 +31,10 @@
 #include "utils/rjson.hh"
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

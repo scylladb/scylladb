@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <seastar/core/alien.hh>
-#include <seastar/core/reactor.hh>
-
-#include <queue>
+import std.compat;
+import seastar;
 
 namespace seastar {
     class logger;

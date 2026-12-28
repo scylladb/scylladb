@@ -7,7 +7,8 @@
  */
 
 #pragma once
-#include <seastar/http/retry_strategy.hh>
+#include "seastarx.hh"
+import std.compat;
 
 #include "utils/s3/noop_throttling_controller.hh"
 

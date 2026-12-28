@@ -5,9 +5,7 @@
 
 #include "open_info.hh"
 
-#include <vector>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
+import std.compat;
 #include "locator/host_id.hh"
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"

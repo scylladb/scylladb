@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/exception.hh>
 
-#include <ranges>
 
 #include "compaction_manager.hh"
 #include "compaction/compaction_manager.hh"
@@ -21,8 +18,8 @@
 #include "column_family.hh"
 #include "unimplemented.hh"
 #include "api/data_dictionary.hh"
+import std.compat;
 
-#include <utility>
 
 namespace api {
 

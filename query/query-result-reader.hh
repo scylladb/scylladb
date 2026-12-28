@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "utils/assert.hh"
 

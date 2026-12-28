@@ -6,20 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
-#include <boost/program_options.hpp>
-
-#include <seastar/core/sstring.hh>
-#include <seastar/json/json_elements.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "audit/audit.hh"
 #include "audit/audit_rule.hh"
 #include "audit/preprocessed_audit_rules.hh"
 #include "db/config.hh"
-
-using namespace seastar;
+import boost;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 namespace bpo = boost::program_options;
 

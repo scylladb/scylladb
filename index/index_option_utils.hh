@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <string_view>
-#include <vector>
-#include <seastar/core/sstring.hh>
+#include "seastarx.hh"
+import std.compat;
 
 namespace secondary_index::util {
 

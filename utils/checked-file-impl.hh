@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
+#include <sys/uio.h>
+import std.compat;
 #include "utils/disk-error-handler.hh"
 
 #include "seastarx.hh"

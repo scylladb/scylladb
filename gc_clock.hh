@@ -11,10 +11,8 @@
 #include "clocks-impl.hh"
 #include "utils/hashing.hh"
 
-#include <seastar/core/lowres_clock.hh>
-
-#include <chrono>
-#include <optional>
+import std.compat;
+import fmt;
 
 class gc_clock final {
 public:

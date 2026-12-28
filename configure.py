@@ -149,6 +149,58 @@ def try_compile_and_link(compiler, source='', flags=[], verbose=False):
                 os.unlink(ofile)
 
 
+def find_std_module_source(compiler):
+    """Find the libstdc++ C++20 std module source (bits/std.cc).
+
+    Queries the compiler for its C++ include search paths and looks for
+    bits/std.cc under each one.  Works with both GCC and Clang (which
+    discovers the libstdc++ include directory from the GCC installation).
+    """
+    result = subprocess.run(
+        [compiler, '-x', 'c++', '-E', '-v', '/dev/null'],
+        capture_output=True, text=True)
+    # The include paths are listed between '#include <...> search starts here:'
+    # and 'End of search list.' in stderr.
+    in_search_list = False
+    for line in result.stderr.splitlines():
+        if '#include <...> search starts here:' in line:
+            in_search_list = True
+            continue
+        if 'End of search list.' in line:
+            break
+        if not in_search_list:
+            continue
+        candidate = os.path.join(line.strip(), 'bits', 'std.cc')
+        if os.path.isfile(candidate):
+            return os.path.realpath(candidate)
+    print('Could not find libstdc++ std module source (bits/std.cc).')
+    print('Make sure libstdc++ >= 15 development headers are installed.')
+    sys.exit(1)
+
+
+def find_clang_scan_deps(compiler):
+    """Find the clang-scan-deps that belongs to the compiler.
+
+    Prefer the one installed beside the compiler, so that the scanner
+    understands the same language as the compiler, then fall back to PATH.
+    """
+    compiler_path = compiler if os.path.isabs(compiler) else (which(compiler) or compiler)
+    candidate = os.path.join(os.path.dirname(os.path.realpath(compiler_path)), 'clang-scan-deps')
+    if os.access(candidate, os.X_OK):
+        return candidate
+    candidate = which('clang-scan-deps')
+    if candidate:
+        return candidate
+    print('Could not find clang-scan-deps, which is needed to discover the C++20 modules that a source file imports.')
+    print('It is part of the clang package.')
+    sys.exit(1)
+
+
+def clang_resource_dir(compiler):
+    """Return the directory with the compiler's builtin headers."""
+    return subprocess.check_output([compiler, '-print-resource-dir'], text=True).strip()
+
+
 def flag_supported(flag, compiler):
     # gcc ignores -Wno-x even if it is not supported
     adjusted = re.sub('^-Wno-', '-W', flag)
@@ -898,7 +950,6 @@ arg_parser.add_argument('--use-cmake', action=argparse.BooleanOptionalAction, de
 arg_parser.add_argument('--coverage', action = 'store_true', help = 'Compile scylla with coverage instrumentation')
 arg_parser.add_argument('--build-dir', action='store', default='build',
                         help='Build directory path')
-arg_parser.add_argument('--disable-precompiled-header', action='store_true', default=False, help='Disable precompiled header for scylla binary')
 arg_parser.add_argument('--time-trace', action='store_true', default=False,
                         help='Enable Clang -ftime-trace for build profiling. '
                              'Each .o produces a .json file analyzable with '
@@ -926,9 +977,7 @@ if args.list_artifacts:
         print(artifact)
     exit(0)
 
-defines = ['XXH_PRIVATE_API',
-           'SEASTAR_TESTING_MAIN',
-]
+defines = ['XXH_PRIVATE_API']
 
 scylla_raft_core = [
     'raft/raft.cc',
@@ -1784,14 +1833,11 @@ for t in sorted(scylla_tests):
 
 for t in sorted(perf_tests | perf_standalone_tests):
     deps[t] = [t + '.cc'] + scylla_tests_dependencies
-    deps[t] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
-
-perf_tests_seastar_deps = [
-    'seastar/tests/perf/perf_tests.cc'
-]
-
-for t in sorted(perf_tests):
-    deps[t] += perf_tests_seastar_deps
+    deps[t] += ['test/perf/perf.cc']
+    # The Seastar perf-test framework (perf_tests.cc), linux_perf_event.cc and
+    # random.cc come from Seastar's libseastar_perf_testing, which perf tests
+    # link (see below), rather than recompiling Seastar's sources with Scylla's
+    # flags.
 
 deps['test/boost/combined_tests'] += [
     'test/boost/aggregate_fcts_test.cc',
@@ -1914,13 +1960,9 @@ deps['test/boost/summary_test'] = ['test/boost/summary_test.cc']
 deps['test/boost/anchorless_list_test'] = ['test/boost/anchorless_list_test.cc']
 deps['test/boost/sstable_position_test'] = ['test/boost/sstable_position_test.cc']
 deps['test/boost/index_position_resolver_test'] = ['test/boost/index_position_resolver_test.cc']
-deps['test/perf/perf_canonical_mutation'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_mutation'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_collection'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_repair_rows'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_commitlog'] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_logstor'] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_row_cache_reads'] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
+deps['test/perf/perf_commitlog'] += ['test/perf/perf.cc']
+deps['test/perf/perf_logstor'] += ['test/perf/perf.cc']
+deps['test/perf/perf_row_cache_reads'] += ['test/perf/perf.cc']
 deps['test/boost/reusable_buffer_test'] = [
     "test/boost/reusable_buffer_test.cc",
     "test/lib/log.cc",
@@ -2589,7 +2631,7 @@ def cmake_input_files(cmake_build_dir):
 def real_relpath(path, start):
     return os.path.relpath(os.path.realpath(path), os.path.realpath(start))
 
-def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
+def configure_seastar(build_dir, mode, mode_config, compiler_cache=None, import_modules=False):
     seastar_cxx_ld_flags = mode_config['cxx_ld_flags']
     # We want to "undo" coverage for seastar if we have it enabled.
     if args.coverage:
@@ -2624,6 +2666,18 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
     # case where the user passes an absolute --build-dir too.)
     abs_seastar_build_dir = os.path.join(curdir, seastar_build_dir)
     extra_file_prefix_map = f' -ffile-prefix-map={abs_seastar_build_dir}=. -ffile-prefix-map={abs_seastar_build_dir}/=seastar/'
+    module_flags = ''
+    if import_modules:
+        # Have Seastar's sources, including its modules, import our fmt module
+        # rather than include fmt's headers, so that Seastar's modules don't
+        # bring further copies of the declarations of fmt and of the standard
+        # library to their importers. build.ninja builds the modules before it
+        # runs Seastar's build. The stamp is an empty header that it touches
+        # whenever they change: Seastar's build tracks headers, but not the
+        # modules. All paths are relative to seastar_build_dir, so that
+        # compiler cache hits don't depend on the location of the checkout.
+        module_flags = ' -DSEASTAR_IMPORT_FMT -include ../modules/seastar-imports-stamp.hh'
+        module_flags += ''.join(f' -fmodule-file={name}=../modules/{name}.pcm' for name in seastar_module_imports)
     seastar_cmake_args = [
         '-DCMAKE_BUILD_TYPE={}'.format(mode_config['cmake_build_type']),
         '-DCMAKE_C_COMPILER={}'.format(args.cc),
@@ -2631,19 +2685,27 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         '-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON',
         '-DCMAKE_CXX_STANDARD=26',
         '-DCMAKE_CXX_EXTENSIONS=ON',
-        '-DSeastar_CXX_FLAGS=SHELL:{}'.format(mode_config['lib_cflags'] + extra_file_prefix_map),
+        '-DSeastar_CXX_FLAGS=SHELL:{}'.format(mode_config['lib_cflags'] + extra_file_prefix_map + module_flags),
         # Resolve fmt to the bundled submodule we build in configure_fmt()
         # rather than whatever version happens to be installed on the host.
         '-Dfmt_ROOT={}'.format(fmt_build_dir(build_dir, mode)),
         '-DSeastar_LD_FLAGS={}'.format(semicolon_separated(mode_config['lib_ldflags'], seastar_cxx_ld_flags)),
         '-DSeastar_API_LEVEL=10',
         '-DSeastar_DEPRECATED_OSTREAM_FORMATTERS=OFF',
+        '-DSeastar_MODULE=ON',
+        # Consume fmt via `import fmt;`. Seastar exports SEASTAR_IMPORT_FMT and
+        # SEASTAR_FMT_VERSION through seastar.pc's cflags, and thus onto
+        # Scylla's own TU compiles.
+        '-DSeastar_IMPORT_FMT=ON',
         '-DSeastar_UNUSED_RESULT_ERROR=ON',
         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
         '-DSeastar_SCHEDULING_GROUPS_COUNT=27',
         '-DSeastar_IO_URING=ON',
         '-DSeastar_OPENSSL=OFF',
         '-DSeastar_LTTNG=OFF', # https://scylladb.atlassian.net/browse/SCYLLADB-3797, https://bugs.lttng.org/issues/1438
+        # Keep the generated HTTP parser headers, and so the seastar module's
+        # BMI, independent of the checkout directory.
+        '-DSeastar_RELATIVE_RAGEL_LINE_DIRECTIVES=ON',
     ]
 
     # Point Seastar's Find<package>.cmake at each package that Conan installed
@@ -2660,6 +2722,17 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         seastar_cmake_args += [f'-U{package}_ROOT', f'-U{package}_LIBRARY', f'-U{package}_INCLUDE_DIR']
         if package in package_roots:
             seastar_cmake_args += [f'-D{package}_ROOT={package_roots[package]}']
+
+    if import_modules:
+        # Importing a module references its initializer, so executables need
+        # the modules' objects. Scylla's binaries link them anyway; this is for
+        # those that Seastar's build links (iotune). The variable is the one
+        # for this build type because CMake's configure-time checks, which run
+        # before the objects exist, don't use it. It also places the objects
+        # ahead of the static libfmt, whose contents fmt's module object
+        # duplicates, so that nothing is taken from the library.
+        module_objs = ' '.join(f'../modules/{name}.o' for name in seastar_module_imports)
+        seastar_cmake_args += ['-DCMAKE_EXE_LINKER_FLAGS_{}={}'.format(mode_config['cmake_build_type'].upper(), module_objs)]
 
     if compiler_cache:
         seastar_cmake_args += [f'-DCMAKE_CXX_COMPILER_LAUNCHER={compiler_cache}',
@@ -2700,6 +2773,10 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         print(" \\\n  ".join(seastar_cmd))
     os.makedirs(seastar_build_dir, exist_ok=True)
     subprocess.check_call(seastar_cmd, shell=False, cwd=cmake_dir)
+
+
+# The modules that Seastar's sources import, directly or not.
+seastar_module_imports = ['std', 'fmt']
 
 
 def fmt_build_dir(build_dir, mode):
@@ -2769,9 +2846,10 @@ def configure_fmt(build_dir, mode, mode_config, compiler_cache=None):
         '-DFMT_TEST=OFF',
         '-DFMT_DOC=OFF',
         '-DFMT_FUZZ=OFF',
-        # We don't consume fmt's C++20 module; building it drags in module
-        # dependency scanning, which Scylla otherwise disables.
-        '-DFMT_MODULE=OFF',
+        # Seastar_IMPORT_FMT requires an fmt that provides the fmt-module target.
+        # We don't build that target: we compile fmt's module source ourselves,
+        # so that it can import our std module.
+        '-DFMT_MODULE=ON',
     ]
 
     if compiler_cache:
@@ -2980,15 +3058,7 @@ def has_debuginfo_flag(flags):
 
 
 def get_extra_cxxflags(mode, mode_config, cxx, debuginfo):
-    cxxflags = [
-        # we need this flag for correct precompiled header handling in connection with ccache (or similar)
-        # `git` tools don't preserve timestamps, so when using ccache it might be possible to add pch to ccache
-        # and then later (after for example rebase) get `stdafx.hh` with different timestamp, but the same content.
-        # this will tell ccache to bring pch from its cache. Later on clang will check if timestamps match and complain.
-        # Adding `-fpch-validate-input-files-content` tells clang to check content of stdafx.hh if timestamps don't match.
-        # The flag seems to be present in gcc as well.
-        "" if args.disable_precompiled_header else '-fpch-validate-input-files-content'
-    ]
+    cxxflags = []
 
     optimization_level = mode_config['optimization-level']
     cxxflags.append(f'-O{optimization_level}')
@@ -3045,7 +3115,6 @@ def write_build_file(f,
                      scylla_release,
                      compiler_cache,
                      args):
-    use_precompiled_header = not args.disable_precompiled_header
     warnings = get_warning_options(args.cxx)
     rustc_target = pick_rustc_target('wasm32-wasi', 'wasm32-wasip1')
     # If a compiler cache is available, compilations are run through it as a
@@ -3061,6 +3130,8 @@ def write_build_file(f,
         builddir = {outdir}
         cxx = {cxx}
         cxx_launcher = {cxx_launcher}
+        clang_scan_deps = {clang_scan_deps}
+        clang_resource_dir = {clang_resource_dir}
         cxxflags = -std=gnu++26 {user_cflags} {warnings} {defines}
         ldflags = {linker_flags} {user_ldflags}
         ldflags_build = {linker_flags}
@@ -3073,7 +3144,7 @@ def write_build_file(f,
             command = echo -e $text > $out
             description = GEN $out
         rule swagger
-            command = {seastar_path}/scripts/seastar-json2code.py --create-cc -f $in -o $out
+            command = {seastar_path}/scripts/seastar-json2code.py --module-dependencies --create-cc -f $in -o $out
             description = SWAGGER $out
         rule serializer
             command = ./idl-compiler.py --ns ser -f $in -o $out
@@ -3090,6 +3161,9 @@ def write_build_file(f,
         rule run
             command = $in > $out
             description = GEN $out
+        rule touch
+            command = touch $out
+            description = TOUCH $out
         rule copy
             command = cp --reflink=auto $in $out
             description = COPY $out
@@ -3140,6 +3214,8 @@ def write_build_file(f,
                     outdir=outdir,
                     cxx=args.cxx,
                     cxx_launcher=cxx_launcher,
+                    clang_scan_deps=find_clang_scan_deps(args.cxx),
+                    clang_resource_dir=clang_resource_dir(args.cxx),
                     user_cflags=user_cflags,
                     warnings=warnings,
                     defines=defines,
@@ -3171,8 +3247,13 @@ def write_build_file(f,
         seastar_lib_ext = 'so' if modeval['build_seastar_shared_libs'] else 'a'
         seastar_dep = f'$builddir/{mode}/seastar/libseastar.{seastar_lib_ext}'
         seastar_testing_dep = f'$builddir/{mode}/seastar/libseastar_testing.{seastar_lib_ext}'
+        seastar_perf_testing_dep = f'$builddir/{mode}/seastar/libseastar_perf_testing.{seastar_lib_ext}'
         abseil_dep = ' '.join(f'$builddir/{mode}/abseil/{lib}' for lib in abseil_libs)
         fmt_dep = fmt_lib(mode, modeval)
+        # Other compiles get their sanitizer flags from Seastar's cflags. The
+        # modules must use the same ones: abseil's containers, for example,
+        # have a different layout under AddressSanitizer.
+        module_sanitizer_flags = ' '.join(flag for flag in modeval['seastar_cflags'].split() if flag.startswith('-fsanitize'))
         fmt_libs = fmt_link_flags(outdir, mode, modeval)
         f.write(textwrap.dedent('''\
             cxx_ld_flags_{mode} = {cxx_ld_flags}
@@ -3183,17 +3264,45 @@ def write_build_file(f,
             seastar_libs_{mode} = {seastar_libs}
             seastar_testing_libs_{mode} = {seastar_testing_libs}
             rule cxx.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags -c -o $out $in
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags -c -o $out $in
               description = CXX $out
               depfile = $out.d
-            rule cxx_build_precompiled_header.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags -c -o $out $in -Winvalid-pch -fpch-instantiate-templates -Xclang -emit-pch -DSCYLLA_USE_PRECOMPILED_HEADER
-              description = CXX-PRECOMPILED-HEADER $out
+            rule cxx_build_module.{mode}
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {module_sanitizer_flags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags -x c++-module -fmodule-output=$pcm -c -o $out $in
+              description = CXX-MODULE $out
               depfile = $out.d
-            rule cxx_with_pch.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags -c -o $out $in -Winvalid-pch -Xclang -include-pch -Xclang $builddir/{mode}/stdafx.hh.pch
-              description = CXX $out
+            # Write the header that has wrapper modules import std.
+            rule generate_import_std_header.{mode}
+              command = scripts/generate-import-std-header.py --output $out --depfile $out.d $in -- $cxx {module_sanitizer_flags} $cxxflags_{mode} $cxxflags
+              description = GEN $out
               depfile = $out.d
+              restat = 1
+            # Write a header with the macros of a module's headers. The flags must
+            # match those of cxx_build_module.
+            rule extract_module_macros.{mode}
+              command = scripts/extract-module-macros.py --prefix $prefix --output $out --depfile $out.d -- $cxx {module_sanitizer_flags} $cxxflags_{mode} $cxxflags -x c++-module $in
+              description = MACROS $out
+              depfile = $out.d
+              deps = gcc
+              restat = 1
+            # Scan a translation unit for the modules it imports (P1689).
+            # $scan_in and $scan_flags reproduce the compile command of the
+            # edge being scanned. The output is replaced only when it changes,
+            # so that nothing downstream reruns needlessly. The scanner looks for
+            # the builtin headers relative to $cxx, which doesn't work if that is
+            # a ccache symlink, so say where they are.
+            rule scan.{mode}
+              command = $clang_scan_deps -format=p1689 -- $cxx -resource-dir $clang_resource_dir {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $scan_flags -c $scan_in -o $scan_obj -MD -MT $out -MF $out.d > $out.tmp && {{ cmp -s $out.tmp $out && rm -f $out.tmp || mv $out.tmp $out; }}
+              description = SCAN $scan_in
+              depfile = $out.d
+              deps = gcc
+              restat = 1
+            # Turn a scan into the dyndep file and the -fmodule-file= response
+            # file of one compile; see scripts/module-collate.py.
+            rule module_collate.{mode}
+              command = scripts/module-collate.py --map $module_map --object $scan_obj --dyndep $dyndep_out --modmap $modmap_out $in
+              description = COLLATE $scan_obj
+              restat = 1
             rule link.{mode}
               command = $cxx  $ld_flags_{mode} $ldflags -o $out $in $libs $libs_{mode}
               description = LINK $out
@@ -3227,7 +3336,7 @@ def write_build_file(f,
                         $builddir/{mode}/gen/${{stem}}Parser.cpp
                 description = ANTLR3 $in
             rule checkhh.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags $cxxflags_{mode} $obj_cxxflags -include $in -c -o $out $builddir/{mode}/gen/empty.cc -USCYLLA_USE_PRECOMPILED_HEADER
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags $cxxflags_{mode} $obj_cxxflags $module_flags -include $in -c -o $out $builddir/{mode}/gen/empty.cc
               description = CHECKHH $in
               depfile = $out.d
             rule test.{mode}
@@ -3239,7 +3348,7 @@ def write_build_file(f,
               command = CARGO_BUILD_DEP_INFO_BASEDIR='.' CARGO_NET_RETRY=10 {rustc_wrapper}cargo build --locked --manifest-path=rust/Cargo.toml --target-dir=$builddir/{mode} --profile=rust-{mode} $
                         && touch $out
               description = RUST_LIB $out
-            ''').format(mode=mode, antlr3_exec=args.antlr3_exec, fmt_libs=fmt_libs, test_repeat=args.test_repeat, test_timeout=args.test_timeout, rustc_wrapper=rustc_wrapper, **modeval))
+            ''').format(mode=mode, antlr3_exec=args.antlr3_exec, fmt_libs=fmt_libs, module_sanitizer_flags=module_sanitizer_flags, test_repeat=args.test_repeat, test_timeout=args.test_timeout, rustc_wrapper=rustc_wrapper, **modeval))
         f.write(
             'build {mode}-build: phony {artifacts} {wasms}\n'.format(
                 mode=mode,
@@ -3252,8 +3361,143 @@ def write_build_file(f,
         include_cxx_target = f'{mode}-build' if not args.dist_only else ''
         include_dist_target = f'dist-{mode}' if args.enable_dist is None or args.enable_dist else ''
         f.write(f'build {mode}: phony {include_cxx_target} {include_dist_target}\n')
+
+        # C++20 modules. Each library module registers here, with the modules
+        # that it imports itself. Which modules a translation unit imports is
+        # not known here: every compile is scanned with clang-scan-deps, and
+        # scripts/module-collate.py turns the scan into a ninja dyndep file,
+        # which orders the compile after the BMIs it needs, and an @file with
+        # their -fmodule-file= flags. So a translation unit is rebuilt only
+        # when a module that it imports changes, and adding a module rebuilds
+        # nothing else. (sccache expands the @file and hashes the BMIs.)
+        library_modules = {}
+
+        def add_library_module(name, pcm, obj, imports=()):
+            """Make a module, built by an edge written elsewhere, available to all compiles."""
+            library_modules[name] = {'pcm': pcm, 'obj': obj, 'imports': list(imports)}
+
+        def build_library_module(name, src, imports=(), obj_cxxflags=None, implicit=()):
+            """Build a module's BMI and object file, and make it available to all compiles.
+
+            Both come from a single step, using -fmodule-output. The primary
+            output is the .o (which sccache understands), and the .pcm is
+            emitted as a side-effect, avoiding sccache's inability to cache
+            --precompile output.
+            """
+            base = f'$builddir/{mode}/modules/{name.replace(":", "-")}'
+            needed = []
+            pending = list(imports)
+            while pending:
+                imported = pending.pop(0)
+                if imported not in needed:
+                    needed.append(imported)
+                    pending.extend(library_modules[imported]['imports'])
+            needed_pcms = ' '.join(library_modules[m]['pcm'] for m in needed)
+            f.write(f'build {base}.o | {base}.pcm: cxx_build_module.{mode} {src} | {needed_pcms} {" ".join(implicit)}\n')
+            f.write(f'  pcm = {base}.pcm\n')
+            f.write('  module_flags = ' + ' '.join(f'-fmodule-file={m}={library_modules[m]["pcm"]}' for m in needed) + '\n')
+            if obj_cxxflags:
+                f.write(f'  obj_cxxflags = {obj_cxxflags}\n')
+            add_library_module(name, f'{base}.pcm', f'{base}.o', imports)
+
+        std_module_src = find_std_module_source(args.cxx)
+        build_library_module('std', std_module_src, obj_cxxflags='-Wno-reserved-module-identifier')
+
+        # std.compat module — re-exports the C library names into the global
+        # namespace (::uint8_t, ::memcpy, ...).  Consumers `import std.compat;`
+        # so that code relying on unqualified C names (previously supplied by
+        # textual <cstdint>/<cstring> includes) keeps compiling.  It lives
+        # beside std.cc as std.compat.cc and imports the std module.
+        build_library_module('std.compat', os.path.join(os.path.dirname(std_module_src), 'std.compat.cc'),
+                             imports=['std'], obj_cxxflags='-Wno-reserved-module-identifier')
+
+        # Wrapper modules include this header first. It imports std, and keeps the
+        # library's headers from including the standard library's, so that the
+        # module doesn't bring another copy of the standard library's declarations
+        # to its importers.
+        import_std_header = f'$builddir/{mode}/gen/import_std.hh'
+        f.write(f'build {import_std_header}: generate_import_std_header.{mode} {std_module_src} | scripts/generate-import-std-header.py\n')
+
+        def build_wrapper_module(name, src):
+            build_library_module(name, src, imports=['std'], implicit=[import_std_header])
+
+        build_wrapper_module('abseil', 'modules/abseil.cppm')
+
+        # Other third-party libraries. modules/<name>.cppm exports <name>.
+        wrapper_modules = ['rapidjson', 'jsoncpp', 'yaml_cpp', 'jwt_cpp', 'cryptopp', 'xxhash']
+        for name in wrapper_modules:
+            build_wrapper_module(name, f'modules/{name}.cppm')
+
+        # fmt module — fmt's own module source, which imports std when
+        # FMT_IMPORT_STD is defined, so it doesn't bring a second copy of the
+        # standard library's declarations to its importers. Its declarations are
+        # detached from the 'fmt' module so that they get traditional mangling,
+        # and `import fmt;` and textual #include <fmt/...> TUs share one
+        # consistent set of fmt symbols.
+        build_library_module('fmt', 'fmt/src/fmt.cc', imports=['std'],
+                             obj_cxxflags='-DFMT_IMPORT_STD -DFMT_ATTACH_TO_GLOBAL_MODULE')
+
+        # boost module — wraps Boost libraries (excluding Boost.Test, which has
+        # its own module, boost.test).
+        build_wrapper_module('boost', 'modules/boost.cppm')
+
+        # seastar module — built by Seastar's own CMake (Seastar_MODULE=ON in
+        # configure_seastar()), which puts its object into libseastar.
+        seastar_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar.dir/seastar.pcm'
+        add_library_module('seastar', seastar_pcm, obj=None, imports=['fmt'])
+
+        # seastar.testing and seastar.perf_testing modules — likewise, but their
+        # objects are in libseastar_testing and libseastar_perf_testing, so only
+        # binaries that link those can import them.
+        seastar_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_testing.dir/seastar.testing.pcm'
+        add_library_module('seastar.testing', seastar_testing_pcm, obj=None, imports=['fmt'])
+        seastar_perf_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_perf_testing.dir/seastar.perf_testing.pcm'
+        add_library_module('seastar.perf_testing', seastar_perf_testing_pcm, obj=None, imports=['fmt'])
+
+        # boost.test module — separate from the boost module, so that only tests
+        # link the test framework. Its macros go to a generated header.
+        boost_test_module_src = 'modules/boost_test.cppm'
+        build_wrapper_module('boost.test', boost_test_module_src)
+        boost_test_macros = f'$builddir/{mode}/gen/boost_test_macros.hh'
+        f.write(f'build {boost_test_macros}: extract_module_macros.{mode} {boost_test_module_src} | scripts/extract-module-macros.py {import_std_header}\n')
+        f.write('  prefix = BOOST_\n')
+
+        # The map that module-collate.py works from: for each module, its BMI
+        # and the modules that it imports.
+        module_map = f'{outdir}/{mode}/modules/modules.json'
+        module_map_contents = json.dumps({name: {'pcm': m['pcm'].replace('$builddir', outdir), 'imports': m['imports']}
+                                          for name, m in library_modules.items()}, indent=2, sort_keys=True) + '\n'
+        os.makedirs(os.path.dirname(module_map), exist_ok=True)
+        if not os.path.exists(module_map) or open(module_map).read() != module_map_contents:
+            with open(module_map, 'w') as module_map_file:
+                module_map_file.write(module_map_contents)
+
+        # An archive, so that a binary links only the module objects it needs:
+        # importing a module references its initializer, which pulls in its
+        # object, and with it whatever that object references.
+        library_modules_lib = f'$builddir/{mode}/modules/liblibrary-modules.a'
+        f.write(f'build {library_modules_lib}: ar.{mode} {" ".join(m["obj"] for m in library_modules.values() if m["obj"])}\n')
+
+        def write_scanned_compile(obj, rule, src, implicit='', order_only='', scan_in=None, scan_flags='', edge_vars={}):
+            """Write a compile edge, with the edges that find out which modules it imports."""
+            scan, dyndep, modmap = f'{obj}.ddi', f'{obj}.dd', f'{obj}.modmap'
+            edge_var_lines = ''.join(f'  {var} = {value}\n' for var, value in edge_vars.items())
+            f.write(f'build {scan}: scan.{mode} {src} || {implicit} {order_only}\n')
+            f.write(f'  scan_in = {scan_in or src}\n')
+            f.write(f'  scan_flags = {scan_flags}\n')
+            f.write(f'  scan_obj = {obj}\n')
+            f.write(edge_var_lines)
+            f.write(f'build {dyndep} {modmap}: module_collate.{mode} {scan} | {module_map} scripts/module-collate.py\n')
+            f.write(f'  scan_obj = {obj}\n')
+            f.write(f'  dyndep_out = {dyndep}\n')
+            f.write(f'  modmap_out = {modmap}\n')
+            f.write(f'  module_map = {module_map}\n')
+            f.write(f'build {obj}: {rule} {src} | {implicit} {modmap} || {order_only} {dyndep}\n')
+            f.write(f'  dyndep = {dyndep}\n')
+            f.write(f'  module_flags = @{modmap}\n')
+            f.write(edge_var_lines)
+
         compiles = {}
-        compiles_with_pch = set()
         swaggers = set()
         serializers = {}
         ragels = {}
@@ -3295,6 +3539,7 @@ def write_build_file(f,
             if has_rust:
                 parent_mode = modes[mode].get('parent_mode', mode)
                 objs.append(f'$builddir/{parent_mode}/rust-{parent_mode}/librust_combined.a')
+            objs.append(library_modules_lib)
             if binary in cpp_apps:
                 # binary only needs the C++ standard library, no additional
                 # libraries.
@@ -3325,7 +3570,6 @@ def write_build_file(f,
                 local_libs += ' -Wl,-mllvm,-vectorize-slp=false'
             else:
                 local_libs += ' -fno-lto'
-            use_pch = use_precompiled_header and binary == 'scylla'
             if binary in tests:
                 if binary in pure_boost_tests:
                     local_libs += ' ' + maybe_static(args.staticboost, '-lboost_unit_test_framework')
@@ -3339,10 +3583,18 @@ def write_build_file(f,
                 # quickly re-link the test unstripped by adding a "_g"
                 # to the test name, e.g., "ninja build/release/testname_g"
                 link_rule = perf_tests_link_rule if binary.startswith('test/perf/') else tests_link_rule
-                f.write('build $builddir/{}/{}: {}.{} {} | {} {} {} {}\n'.format(mode, binary, link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, fmt_dep))
-                f.write('   libs = {}\n'.format(local_libs))
-                f.write('build $builddir/{}/{}_g: {}.{} {} | {} {} {} {}\n'.format(mode, binary, regular_link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, fmt_dep))
-                f.write('   libs = {}\n'.format(local_libs))
+                # perf tests link Seastar's libseastar_perf_testing (the PERF_TEST
+                # framework + linux_perf_event + random) instead of recompiling
+                # those Seastar sources.
+                perf_local_libs = local_libs
+                perf_extra_dep = ''
+                if 'test/perf/perf.cc' in srcs or binary.startswith('test/perf/'):
+                    perf_local_libs += f' {seastar_perf_testing_dep}'
+                    perf_extra_dep = f' {seastar_perf_testing_dep}'
+                f.write('build $builddir/{}/{}: {}.{} {} | {} {} {}{}\n'.format(mode, binary, link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, perf_extra_dep))
+                f.write('   libs = {}\n'.format(perf_local_libs))
+                f.write('build $builddir/{}/{}_g: {}.{} {} | {} {} {}{}\n'.format(mode, binary, regular_link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, perf_extra_dep))
+                f.write('   libs = {}\n'.format(perf_local_libs))
             else:
                 if binary == 'scylla':
                     local_libs += f' {seastar_testing_libs}'
@@ -3354,8 +3606,6 @@ def write_build_file(f,
                 if src.endswith('.cc'):
                     obj = '$builddir/' + mode + '/' + src.replace('.cc', '.o')
                     compiles[obj] = src
-                    if use_pch:
-                        compiles_with_pch.add(obj)
                 elif src.endswith('.idl.hh'):
                     hh = '$builddir/' + mode + '/gen/' + src.replace('.idl.hh', '.dist.hh')
                     serializers[hh] = src
@@ -3421,6 +3671,7 @@ def write_build_file(f,
         gen_headers += list(ragels.keys())
         gen_headers += list(rust_headers.keys())
         gen_headers.append('$builddir/{}/gen/rust/cxx.h'.format(mode))
+        gen_headers.append(boost_test_macros)
         gen_headers_dep = ' '.join(gen_headers)
 
         for hh in rust_headers:
@@ -3432,20 +3683,18 @@ def write_build_file(f,
             compiles[obj] = cc
         for obj in compiles:
             src = compiles[obj]
-            seastar_dep = f'$builddir/{mode}/seastar/libseastar.{seastar_lib_ext}'
             abseil_dep = ' '.join(f'$builddir/{mode}/abseil/{lib}' for lib in abseil_libs)
-            pch_dep = f'$builddir/{mode}/stdafx.hh.pch' if obj in compiles_with_pch else ''
-            cxx_cmd = 'cxx_with_pch' if obj in compiles_with_pch else 'cxx'
-            f.write(f'build {obj}: {cxx_cmd}.{mode} {src} | {profile_dep} {seastar_dep} {abseil_dep} {gen_headers_dep} {pch_dep}\n')
+            edge_vars = {}
             if src in modeval['per_src_extra_cxxflags']:
-                f.write('    cxxflags = {seastar_cflags} $cxxflags $cxxflags_{mode} {extra_cxxflags}\n'.format(mode=mode, extra_cxxflags=modeval["per_src_extra_cxxflags"][src], **modeval))
+                edge_vars['cxxflags'] = '{seastar_cflags} $cxxflags $cxxflags_{mode} {extra_cxxflags}'.format(mode=mode, extra_cxxflags=modeval["per_src_extra_cxxflags"][src], **modeval)
+            write_scanned_compile(obj, f'cxx.{mode}', src, implicit=f'{profile_dep} {seastar_dep} {abseil_dep} {gen_headers_dep}', edge_vars=edge_vars)
         for swagger in swaggers:
             hh = swagger.headers(gen_dir)[0]
             cc = swagger.sources(gen_dir)[0]
             obj = swagger.objects(gen_dir)[0]
             src = swagger.source
             f.write('build {} | {} : swagger {} | {}/scripts/seastar-json2code.py\n'.format(hh, cc, src, args.seastar_path))
-            f.write(f'build {obj}: cxx.{mode} {cc} | {profile_dep}\n')
+            write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep} {seastar_dep}')
         for hh in serializers:
             src = serializers[hh]
             f.write('build {}: serializer {} | idl-compiler.py\n'.format(hh, src))
@@ -3462,7 +3711,6 @@ def write_build_file(f,
                                                                    grammar.source.rsplit('.', 1)[0]))
             for cc in grammar.sources('$builddir/{}/gen'.format(mode)):
                 obj = cc.replace('.cpp', '.o')
-                f.write(f'build {obj}: cxx.{mode} {cc} | {profile_dep} || {" ".join(serializers)}\n')
                 # The generated code has unused variables and functions
                 flags = '-Wno-parentheses-equality -Wno-unused-variable -Wno-unused-function'
                 if cc.endswith('Parser.cpp'):
@@ -3471,19 +3719,22 @@ def write_build_file(f,
 
                     if '-DSANITIZE' in modeval['cxxflags'] and has_sanitize_address_use_after_scope:
                         flags += ' -fno-sanitize-address-use-after-scope'
-                f.write('  obj_cxxflags = %s\n' % flags)
+                write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep} {seastar_dep}', order_only=" ".join(serializers),
+                                      edge_vars={'obj_cxxflags': flags})
         f.write(f'build $builddir/{mode}/gen/empty.cc: gen\n')
         for hh in headers:
-            f.write('build $builddir/{mode}/{hh}.o: checkhh.{mode} {hh} | $builddir/{mode}/gen/empty.cc {profile_dep} || {gen_headers_dep}\n'.format(
-                    mode=mode, hh=hh, gen_headers_dep=gen_headers_dep, profile_dep=profile_dep))
+            write_scanned_compile(f'$builddir/{mode}/{hh}.o', f'checkhh.{mode}', hh, implicit=f'$builddir/{mode}/gen/empty.cc {profile_dep} {seastar_dep}',
+                                  order_only=gen_headers_dep, scan_in=f'$builddir/{mode}/gen/empty.cc', scan_flags=f'-include {hh}')
 
-        seastar_dep = f'$builddir/{mode}/seastar/libseastar.{seastar_lib_ext}'
         seastar_testing_dep = f'$builddir/{mode}/seastar/libseastar_testing.{seastar_lib_ext}'
-        f.write(f'build {seastar_dep}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        # See configure_seastar().
+        seastar_imports_stamp = f'$builddir/{mode}/modules/seastar-imports-stamp.hh'
+        f.write(f'build {seastar_imports_stamp}: touch ' + ' '.join(library_modules[name]['pcm'] for name in seastar_module_imports) + '\n')
+        f.write(f'build {seastar_dep} {seastar_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {seastar_imports_stamp} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar\n')
-        f.write(f'build {seastar_testing_dep}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        f.write(f'build {seastar_testing_dep} {seastar_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {seastar_imports_stamp} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar_testing\n')
@@ -3495,6 +3746,12 @@ def write_build_file(f,
         f.write(f'  target = fmt\n')
         f.write(f'  profile_dep = {profile_dep}\n')
 
+        f.write(f'build {seastar_perf_testing_dep} {seastar_perf_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {seastar_imports_stamp} {profile_dep}\n')
+        f.write('  pool = submodule_pool\n')
+        f.write(f'  subdir = $builddir/{mode}/seastar\n')
+        f.write('  target = seastar_perf_testing\n')
+        f.write(f'  profile_dep = {profile_dep}\n')
+
         for lib in abseil_libs:
             f.write(f'build $builddir/{mode}/abseil/{lib}: ninja $builddir/{mode}/abseil/build.ninja | always {profile_dep}\n')
             f.write(f'  pool = submodule_pool\n')
@@ -3502,9 +3759,8 @@ def write_build_file(f,
             f.write(f'  target = {lib}\n')
             f.write(f'  profile_dep = {profile_dep}\n')
 
-        f.write(f'build $builddir/{mode}/stdafx.hh.pch: cxx_build_precompiled_header.{mode} stdafx.hh | {profile_dep} {seastar_dep} {abseil_dep} {gen_headers_dep} {pch_dep}\n')
-
-        f.write(f'build $builddir/{mode}/seastar/apps/iotune/iotune: ninja $builddir/{mode}/seastar/build.ninja | $builddir/{mode}/seastar/libseastar.{seastar_lib_ext}\n')
+        seastar_module_objs = ' '.join(library_modules[name]['obj'] for name in seastar_module_imports)
+        f.write(f'build $builddir/{mode}/seastar/apps/iotune/iotune: ninja $builddir/{mode}/seastar/build.ninja | $builddir/{mode}/seastar/libseastar.{seastar_lib_ext} {seastar_module_objs}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = iotune\n')
@@ -3751,7 +4007,7 @@ def create_build_system(args):
             # fmt must be configured before Seastar is, so that Seastar's
             # find_package(fmt) resolves fmt's build tree (via fmt_ROOT).
             configure_fmt(outdir, mode, mode_config, compiler_cache)
-            configure_seastar(outdir, mode, mode_config, compiler_cache)
+            configure_seastar(outdir, mode, mode_config, compiler_cache, import_modules=True)
             configure_abseil(outdir, mode, mode_config, compiler_cache)
         user_cflags += ' -isystem abseil'
         # Compile against the bundled fmt submodule headers rather than
@@ -3832,7 +4088,7 @@ def configure_using_cmake(args):
         'CMAKE_DEFAULT_CONFIGS': selected_configs,
         'CMAKE_C_COMPILER': args.cc,
         'CMAKE_CXX_COMPILER': args.cxx,
-        'CMAKE_CXX_FLAGS': args.user_cflags + ("" if args.disable_precompiled_header else " -fpch-validate-input-files-content"),
+        'CMAKE_CXX_FLAGS': args.user_cflags,
         'CMAKE_EXE_LINKER_FLAGS': args.user_ldflags,
         'CMAKE_EXPORT_COMPILE_COMMANDS': 'ON',
         'Scylla_CHECK_HEADERS': 'ON',
@@ -3842,7 +4098,6 @@ def configure_using_cmake(args):
         'Scylla_ENABLE_LTO': 'ON' if args.lto else 'OFF',
         'Scylla_COVERAGE': 'ON' if args.coverage else 'OFF',
         'Scylla_WITH_DEBUG_INFO' : 'ON' if args.debuginfo else 'OFF',
-        'Scylla_USE_PRECOMPILED_HEADER': 'OFF' if args.disable_precompiled_header else 'ON',
     }
 
     if conan_dependencies:

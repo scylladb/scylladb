@@ -7,10 +7,7 @@
  */
 #pragma once
 
-#include <seastar/http/httpd.hh>
-#include <seastar/core/future.hh>
 
-#include <functional>
 
 #include "data_dictionary/data_dictionary.hh"
 
@@ -18,6 +15,7 @@
 #include "replica/database_fwd.hh"
 #include "tasks/task_manager.hh"
 #include "seastarx.hh"
+import std.compat;
 
 using request = http::request;
 using reply = http::reply;

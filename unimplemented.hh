@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include <seastar/core/format.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/enum.hh>
+import std.compat;
+#include "seastarx.hh"
+import fmt;
 
 namespace unimplemented {
 

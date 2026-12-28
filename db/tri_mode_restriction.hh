@@ -9,9 +9,7 @@
 
 #pragma once
 
-#include <unordered_map>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "seastarx.hh"
 #include "utils/enum_option.hh"

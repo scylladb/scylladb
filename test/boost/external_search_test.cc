@@ -22,10 +22,10 @@
 // reads them. Joining the searches' answers themselves is vector_search::search_all(), tested
 // through the statements in test/cqlpy.
 
-#include <boost/test/unit_test.hpp>
+import std.compat;
+#include "boost_test_macros.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "cql3/column_identifier.hh"
 #include "cql3/column_specification.hh"
@@ -46,10 +46,11 @@
 #include "types/types.hh"
 #include "types/vector.hh"
 
-#include <seastar/core/shared_ptr.hh>
+#include "seastarx.hh"
 
-#include <cmath>
-#include <utility>
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace cql3;
 using namespace cql3::expr;

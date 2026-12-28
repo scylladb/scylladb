@@ -7,15 +7,8 @@
  */
 #pragma once
 
-#include <algorithm>
-#include <optional>
-#include <span>
-#include <vector>
 
-#include <boost/test/unit_test.hpp>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/memory-data-source.hh>
+#include "boost_test_macros.hh"
 
 #include "dht/i_partitioner.hh"
 #include "mutation/mutation.hh"
@@ -26,6 +19,8 @@
 #include "replica/logstor/single_row_partition.hh"
 #include "replica/logstor/write_buffer.hh"
 #include "schema/schema_builder.hh"
+import std.compat;
+import boost.test;
 
 // This header gives the records for the logstor unit tests: a key-value schema, its mutations and
 // records, the registry that the tests write the records through, and readers of the chunks that the

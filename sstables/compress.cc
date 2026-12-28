@@ -6,16 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <stdexcept>
-#include <cstdlib>
-#include <optional>
-#include <random>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/bitops.hh>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/on_internal_error.hh>
 
 #include "compress.hh"
 #include "compressor.hh"
@@ -32,6 +23,7 @@
 #include "data_source_types.hh"
 #include "utils/div_ceil.hh"
 #include "vint-serialization.hh"
+import std.compat;
 
 namespace sstables {
 

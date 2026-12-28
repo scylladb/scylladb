@@ -6,30 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include <strings.h>
+#include "boost_test_macros.hh"
 
-#include <stdint.h>
-#include <fstream>
-#include <random>
-#include <regex>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/http/client.hh>
-#include <seastar/http/request.hh>
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/test_fixture.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
-#include <fmt/ranges.h>
 
 #include "ent/encryption/azure_host.hh"
 #include "ent/encryption/encryption.hh"
@@ -67,8 +51,15 @@
 #include "utils/azure/identity/service_principal_credentials.hh"
 #include "replica/database.hh"
 #include "service/client_state.hh"
+#include "seastarx.hh"
 #include "cql3/query_processor.hh"
 #include "debug.hh"
+
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

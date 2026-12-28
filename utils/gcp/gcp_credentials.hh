@@ -8,12 +8,7 @@
 
 #pragma once
 
-#include <variant>
-#include <string>
-#include <chrono>
-
-#include <seastar/core/future.hh>
-#include <seastar/net/tls.hh>
+import std.compat;
 
 #include "utils/rjson.hh"
 

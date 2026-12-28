@@ -7,9 +7,9 @@
  */
 
 #pragma once
-#include <seastar/core/seastar.hh>
-#include <seastar/net/tls.hh>
-#include <fmt/format.h>
+import fmt;
+import seastar;
+import std.compat;
 
 namespace test::vector_search {
 

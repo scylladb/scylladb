@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "mutation/mutation.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
@@ -16,6 +16,8 @@
 #include "mutation/mutation_partition_v2.hh"
 #include "dht/i_partitioner.hh"
 #include "tombstone_gc.hh"
+
+import boost.test;
 
 extern logging::logger testlog;
 

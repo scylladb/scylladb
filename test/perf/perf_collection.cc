@@ -6,13 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/app-template.hh>
-#include <seastar/core/thread.hh>
-#include <algorithm>
-#include <vector>
-#include <random>
-#include <fmt/core.h>
 #include "perf.hh"
+import fmt;
 
 using per_key_t = int64_t;
 
@@ -32,7 +27,6 @@ struct perf_key_tri_compare {
 #include "utils/assert.hh"
 #include "utils/bptree.hh"
 
-using namespace seastar;
 
 /* On node size 32 and less linear search works better */
 using test_bplus_tree = bplus::tree<per_key_t, unsigned long, perf_key_compare, 4, bplus::key_search::linear>;
@@ -142,6 +136,8 @@ public:
 #include "mutation/mutation_partition.hh"
 #include "schema/schema_builder.hh"
 #include "types/types.hh"
+import boost;
+import std.compat;
 
 // Exercises the cell storage of a row (atomic_cell_or_collection_block_tree),
 // with the keys as column ids, and small atomic cells as the values.

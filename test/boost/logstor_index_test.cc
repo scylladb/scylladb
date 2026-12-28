@@ -7,29 +7,24 @@
  */
 
 // combined_tests has the main function.
-#undef SEASTAR_TESTING_MAIN
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 
 #include "replica/logstor/types.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 
 #include "replica/logstor/index.hh"
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "db/cache_tracker.hh"
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/alloc_failure_injector.hh>
-#include <algorithm>
-#include <array>
-#include <limits>
-#include <map>
-#include <variant>
 #include "schema/schema_builder.hh"
 #include "test/lib/log.hh"
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/mutation_assertions.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

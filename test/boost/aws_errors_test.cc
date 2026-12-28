@@ -6,12 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE object_storage
-
+#include <cerrno>
 #include "utils/s3/aws_error.hh"
-#include <boost/test/unit_test.hpp>
-#include <seastar/core/sstring.hh>
-#include <seastar/http/exception.hh>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
+
+import boost.test;
 
 enum class message_style : uint8_t { singular = 1, plural = 2 };
 

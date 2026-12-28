@@ -9,8 +9,8 @@
 #include "consumed_capacity.hh"
 #include "error.hh"
 #include "utils/rjson.hh"
-#include <fmt/format.h>
 
+import fmt;
 namespace alternator {
 
 /*

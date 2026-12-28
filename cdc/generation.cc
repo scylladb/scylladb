@@ -6,12 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <type_traits>
-#include <random>
-#include <unordered_set>
-#include <algorithm>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
+import std.compat;
 
 #include "keys/keys.hh"
 #include "replica/database.hh"

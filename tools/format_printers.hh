@@ -8,14 +8,9 @@
 
 #pragma once
 
-#include <cstdint>
-#include <memory>
-#include <string>
-#include <type_traits>
-#include <variant>
-#include <vector>
+import std.compat;
 
-#include <yaml-cpp/yaml.h>
+import yaml_cpp;
 
 #include "utils/rjson.hh"
 

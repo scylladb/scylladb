@@ -9,13 +9,12 @@
 
 #pragma once
 
-#include <utility>
-#include <functional>
-#include <unordered_set>
 
-#include <fmt/format.h>
+#include "seastarx.hh"
 
-#include <boost/smart_ptr/intrusive_ptr.hpp>
+import fmt;
+import boost;
+import std.compat;
 
 namespace sstables {
 

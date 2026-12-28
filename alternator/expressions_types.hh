@@ -8,11 +8,7 @@
 
 #pragma once
 
-#include <vector>
-#include <string>
-#include <variant>
-
-#include <seastar/core/shared_ptr.hh>
+import std.compat;
 
 #include "utils/rjson.hh"
 

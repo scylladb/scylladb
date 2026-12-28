@@ -6,21 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <boost/lexical_cast.hpp>
-#include <stdint.h>
-#include <random>
+#include "boost_test_macros.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/align.hh>
 
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "ent/encryption/encryption.hh"
 #include "ent/encryption/symmetric_key.hh"
+import boost;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace encryption;
 

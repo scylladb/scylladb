@@ -11,9 +11,7 @@
 #include "tasks/virtual_task_hint.hh"
 #include "utils/overloaded_functor.hh"
 
-#include <seastar/core/with_timeout.hh>
-
-#include <queue>
+import std.compat;
 
 namespace tasks {
 

@@ -6,12 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <deque>
-#include <seastar/util/defer.hh>
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "db/config.hh"
 #include "db/large_data_handler.hh"
 #include "dht/i_partitioner.hh"
@@ -31,6 +27,10 @@
 #include "compaction/compaction_group_view.hh"
 #include "tasks/types.hh"
 #include "utils/error_injection.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using sstables::large_data_record;
 using sstables::large_data_type;

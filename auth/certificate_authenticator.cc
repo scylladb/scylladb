@@ -11,14 +11,13 @@
 #include "auth/cache.hh"
 #include "auth/config.hh"
 
-#include <boost/regex.hpp>
-#include <fmt/ranges.h>
-
 #include "utils/to_string.hh"
 #include "utils/error_injection.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "cql3/query_processor.hh"
+import boost;
 
+import fmt;
 
 static logging::logger clogger("certificate_authenticator");
 
@@ -49,7 +48,7 @@ auth::certificate_authenticator::certificate_authenticator(cql3::query_processor
                     sstring source = map.at(cfg_source_attr);
                     std::string query = map.at(cfg_query_attr);
 
-                    std::transform(source.begin(), source.end(), source.begin(), ::toupper);
+                    std::transform(source.begin(), source.end(), source.begin(), [](unsigned char c){ return std::toupper(c); });
 
                     boost::regex ex(query);
                     if (ex.mark_count() != 1) {

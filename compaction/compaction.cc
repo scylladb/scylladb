@@ -9,23 +9,8 @@
 /*
  */
 
-#include <vector>
-#include <map>
-#include <functional>
-#include <utility>
-#include <assert.h>
-#include <algorithm>
 
-#include <ranges>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "compaction/compaction_garbage_collector.hh"
 #include "compaction/exceptions.hh"
@@ -56,6 +41,7 @@
 #include "tombstone_gc.hh"
 #include "replica/database.hh"
 #include "mutation/timestamp.hh"
+import std.compat;
 
 
 can_gc_fn always_gc = [] (tombstone, is_shadowable) { return true; };

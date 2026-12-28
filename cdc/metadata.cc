@@ -12,8 +12,8 @@
 #include "cdc/generation.hh"
 #include "utils/stall_free.hh"
 #include "cdc/metadata.hh"
+import std.compat;
 
-#include <seastar/coroutine/maybe_yield.hh>
 
 extern logging::logger cdc_log;
 

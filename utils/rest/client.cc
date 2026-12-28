@@ -7,17 +7,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/regex.hpp>
-
-#include <seastar/net/tls.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/util/iostream.hh>
-#include <seastar/util/short_streams.hh>
+import std.compat;
 
 #include "client.hh"
 #include "utils/http.hh"
-
-using namespace seastar;
+import boost;
 
 rest::request_wrapper::request_wrapper(std::string_view host)
     : _req(http::request::make(httpd::operation_type::GET, sstring(host), ""))

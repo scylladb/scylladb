@@ -8,7 +8,7 @@
 
 #include "prepended_input_stream.hh"
 
-using namespace seastar;
+import std.compat;
 
 class prepended_data_source_impl : public data_source_impl {
 private:

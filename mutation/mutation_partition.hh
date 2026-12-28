@@ -8,12 +8,8 @@
 
 #pragma once
 
-#include <iosfwd>
-#include <boost/intrusive/parent_from_member.hpp>
 
-#include <seastar/util/optimized_optional.hh>
 
-#include <ranges>
 
 #include "schema/schema_fwd.hh"
 #include "tombstone.hh"
@@ -30,6 +26,8 @@
 #include "mutation/cell_hash.hh"
 #include "utils/immutable-collection.hh"
 #include "mutation/compact_and_expire_result.hh"
+import boost;
+import std.compat;
 
 #ifdef SEASTAR_DEBUG
 #include "utils/assert.hh"

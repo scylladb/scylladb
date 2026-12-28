@@ -8,10 +8,8 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <ranges>
+import std.compat;
 
-#include <seastar/core/format.hh>
-#include <stdexcept>
 #include "cql3/statements/property_definitions.hh"
 #include "exceptions/exceptions.hh"
 #include "utils/overloaded_functor.hh"
@@ -151,7 +149,7 @@ bool property_definitions::get_boolean(sstring key, bool default_value) const {
     auto value = get_simple(key);
     if (value) {
         std::string s{value.value()};
-        std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c){ return std::tolower(c); });
         return s == "1" || s == "true" || s == "yes";
     } else {
         return default_value;

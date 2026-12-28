@@ -9,9 +9,7 @@
 
 #pragma once
 
-#include <string_view>
-#include <vector>
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "types/types.hh"
 

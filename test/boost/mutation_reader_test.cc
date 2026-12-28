@@ -7,25 +7,11 @@
  */
 
 
-#include <list>
-#include <random>
-#include <source_location>
-#include <algorithm>
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
-#include <seastar/core/sleep.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/closeable.hh>
 
 #include "sstables/generation_type.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/testing/on_internal_error.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/eventually.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_reader_assertions.hh"
@@ -43,7 +29,7 @@
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "dht/sharder.hh"
 #include "schema/schema_builder.hh"
 #include "replica/cell_locking.hh"
@@ -70,6 +56,11 @@
 #include "readers/evictable.hh"
 #include "readers/queue.hh"
 #include "locator/tablets.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(mutation_reader_test)
 

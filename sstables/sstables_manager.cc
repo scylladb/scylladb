@@ -6,17 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <algorithm>
-#include <cctype>
-#include <compare>
-#include <numeric>
-#include <optional>
-#include <ranges>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
 #include "utils/log.hh"
 #include "utils/error_injection.hh"
 #include "sstables/sstables_manager.hh"
@@ -33,6 +22,7 @@
 #include "utils/assert.hh"
 #include "utils/http.hh"
 #include "exceptions/exceptions.hh"
+import std.compat;
 
 namespace sstables {
 
@@ -991,7 +981,7 @@ void sstables_manager::validate_new_keyspace_storage_options(const data_dictiona
             }
             // It's non-system keyspace
             // The endpoint must be configured and have the same storage type the keyspace declares
-            auto requested_type = so.type | std::views::transform(&tolower) | std::ranges::to<std::string>();
+            auto requested_type = so.type | std::views::transform([](unsigned char c){ return std::tolower(c); }) | std::ranges::to<std::string>();
             if (!is_known_endpoint(so.endpoint, requested_type)) {
                 throw exceptions::configuration_exception(format("Endpoint {} not configured as {}", so.endpoint, so.type));
             }

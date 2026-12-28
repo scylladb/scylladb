@@ -7,18 +7,17 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
-#include <seastar/util/std-compat.hh>
-#include <seastar/core/reactor.hh>
-#include <string>
+import std.compat;
 #include "locator/snitch_base.hh"
 #include "gms/inet_address.hh"
 #include "seastarx.hh"
 #include "locator/production_snitch_base.hh"
 
+import fmt;
+import boost.test;
 static std::filesystem::path test_files_subdir("test/resource/snitch_property_files");
 
 future<> one_test(const std::string& property_fname, bool exp_result) {

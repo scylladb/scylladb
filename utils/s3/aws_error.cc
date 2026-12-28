@@ -15,9 +15,7 @@
 #include "aws_error.hh"
 #include "utils/exceptions.hh"
 #include "utils/log.hh"
-#include <seastar/util/log.hh>
-#include <seastar/http/exception.hh>
-#include <memory>
+import std.compat;
 
 namespace s3 {
 extern logging::logger s3l;

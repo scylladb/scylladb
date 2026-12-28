@@ -9,11 +9,7 @@
 
 #pragma once
 
-#include <concepts>
-#include <exception>
-#include <optional>
-#include <string_view>
-#include <seastar/core/format.hh>
+import std.compat;
 
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"

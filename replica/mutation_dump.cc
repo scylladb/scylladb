@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1)
  */
 
-#include <seastar/coroutine/try_future.hh>
 
 #include "multishard_query.hh"
 #include "mutation/json.hh"

@@ -6,12 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "dht/token.hh"
 #include "sstable_test.hh"
 #include "sstables_loader.hh"
 #include "test/lib/sstable_test_env.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(sstable_tablet_streaming_test)
 

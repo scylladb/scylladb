@@ -7,10 +7,14 @@
  */
 
 #include "vector_search/load_balancer.hh"
-#include <seastar/testing/test_case.hh>
-#include <random>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
-using namespace seastar;
 using namespace vector_search;
 
 BOOST_AUTO_TEST_CASE(next_returns_nullptr_on_empty_container) {

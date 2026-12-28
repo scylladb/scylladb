@@ -11,8 +11,8 @@
 #include "sstables/exceptions.hh"
 #include "sstables/random_access_reader.hh"
 #include "sstables/mx/types.hh"
-#include <fmt/format.h>
 
+import fmt;
 namespace sstables {
 
 static void check_buf_size(temporary_buffer<char>& buf, size_t expected) {

@@ -8,12 +8,10 @@
 
 #pragma once
 
-#include <exception>
-#include <type_traits>
-#include <memory>
-#include <variant>
-#include <seastar/core/future.hh>
+import std.compat;
 #include "utils/variant_element.hh"
+#include "seastarx.hh"
+import fmt;
 
 namespace utils {
 

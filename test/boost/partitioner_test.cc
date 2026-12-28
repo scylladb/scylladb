@@ -6,13 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <limits>
 
-#include <boost/lexical_cast.hpp>
-#include <boost/range/combine.hpp>
-#include <boost/test/tools/old/interface.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
 #include "dht/token.hh"
@@ -30,6 +25,10 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/boost/total_order_check.hh"
+import fmt;
+import boost;
+import std.compat;
+import boost.test;
 
 static dht::token token_from_long(uint64_t value) {
     return dht::token(value);

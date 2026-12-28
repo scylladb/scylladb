@@ -8,16 +8,19 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
-#include <seastar/core/format.hh>
-#include <fmt/core.h>
-#include <string>
+import std.compat;
 
 #include "utils/double-decker.hh"
 #include "utils/logalloc.hh"
 #include "test/lib/random_utils.hh"
 
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 class compound_key {
 public:
     int key;

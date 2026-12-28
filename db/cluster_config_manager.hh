@@ -8,21 +8,8 @@
 
 #pragma once
 
-#include <functional>
-#include <optional>
-#include <string_view>
-#include <tuple>
-#include <cstdint>
-#include <vector>
 
-#include <absl/container/flat_hash_map.h>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shared_future.hh>
 
 #include "schema/schema_fwd.hh"
 #include "service/migration_listener.hh"
@@ -30,6 +17,8 @@
 #include "utils/UUID.hh"
 #include "utils/config_file.hh"
 #include "utils/hash.hh"
+import abseil;
+import std.compat;
 
 namespace cql3 {
 class query_processor;

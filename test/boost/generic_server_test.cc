@@ -6,19 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <chrono>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/with_timeout.hh>
-#include <seastar/testing/test_case.hh>
-#include <seastar/util/log.hh>
+#include "boost_test_macros.hh"
+import std.compat;
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "transport/generic_server.hh"
 #include "utils/assert.hh"
 
+import seastar;
+import seastar.testing;
+import boost.test;
+
 using namespace generic_server;
 using namespace logging;
-using namespace seastar;
 using namespace std::literals::chrono_literals;
 
 static logger test_logger("test_server");

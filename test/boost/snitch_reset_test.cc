@@ -7,13 +7,14 @@
  */
 
 
-#include <filesystem>
-#include <string>
-#include <boost/test/unit_test.hpp>
+import std.compat;
+#include "boost_test_macros.hh"
 #include "locator/snitch_base.hh"
 #include "gms/inet_address.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "seastarx.hh"
+
+import boost.test;
 
 namespace fs = std::filesystem;
 

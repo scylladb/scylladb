@@ -8,10 +8,8 @@
 
  #pragma once
 
-#include <vector>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/smp.hh>
+import std.compat;
+import seastar;
 
 namespace replica {
 

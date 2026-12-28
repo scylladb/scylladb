@@ -9,6 +9,7 @@
 #pragma once
 
 #include "utils/fragment_range.hh"
+import std.compat;
 #include "utils/managed_bytes.hh"
 #include "bytes_ostream.hh"
 

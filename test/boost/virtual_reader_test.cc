@@ -8,11 +8,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <stdint.h>
+#include "boost_test_macros.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
@@ -20,7 +18,10 @@
 #include "db/size_estimates_virtual_reader.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_builder.hh"
-#include <seastar/core/future-util.hh>
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(virtual_reader_test)
 

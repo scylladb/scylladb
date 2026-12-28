@@ -8,7 +8,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include "utils/assert.hh"
 
@@ -27,8 +26,8 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
 #include "utils/chunked_vector.hh"
+import std.compat;
 
-#include <seastar/coroutine/maybe_yield.hh>
 
 namespace db {
 

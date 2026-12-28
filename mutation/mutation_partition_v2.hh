@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include <boost/intrusive/parent_from_member.hpp>
-
 #include "mutation_partition.hh"
 
-#include <ranges>
+import boost;
+import std.compat;
 
 namespace db { class large_data_cache_tracker; }
 

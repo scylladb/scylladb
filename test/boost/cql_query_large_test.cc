@@ -7,19 +7,14 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
+#include "boost_test_macros.hh"
 
-#include <fmt/ranges.h>
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/test_utils.hh"
 
-#include <seastar/core/future-util.hh>
 #include "transport/messages/result_message.hh"
 #include "types/map.hh"
 #include "types/list.hh"
@@ -28,6 +23,11 @@
 #include "compaction/compaction_manager.hh"
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
+import fmt;
+import boost;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(cql_query_large_test)
 

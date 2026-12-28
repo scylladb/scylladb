@@ -6,20 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
+import fmt;
+import boost;
 
-#include <boost/test/unit_test.hpp>
-#include <limits>
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <fmt/ranges.h>
-#include <unordered_set>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
+import std.compat;
 
 #include "schema/schema_builder.hh"
 
 #include "locator/token_metadata.hh"
 
 #include "test/lib/test_utils.hh"
+
+import boost.test;
 
 using ring_position = dht::ring_position;
 

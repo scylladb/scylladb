@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include <seastar/core/sharded.hh>
+import seastar;
+
 
 namespace seastar::httpd {
 class routes;

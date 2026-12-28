@@ -11,20 +11,7 @@
 #include "replica/logstor/compaction_rate_controller.hh"
 #include "replica/logstor/segment_stats.hh"
 #include "utils/updateable_value.hh"
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <list>
-#include <optional>
-#include <vector>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/util/noncopyable_function.hh>
+import std.compat;
 
 namespace replica::logstor {
 

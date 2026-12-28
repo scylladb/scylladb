@@ -6,13 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdlib>
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/net/api.hh>
+import std.compat;
+#include <unistd.h>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
-#include <fmt/ranges.h>
 #include "utils/to_string.hh"
 
 #include "auth/saslauthd_authenticator.hh"
@@ -23,7 +22,10 @@
 #include "test/lib/test_utils.hh"
 #include "seastarx.hh"
 #include "auth/service.hh"
-#include <seastar/core/when_all.hh>
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 const auto sockpath = std::getenv("SASLAUTHD_MUX_PATH");
 

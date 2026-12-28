@@ -8,16 +8,14 @@
 
 #include "replica/logstor/column_mapping_registry.hh"
 
-#include <new>
-#include <stdexcept>
-#include <utility>
+import std.compat;
 
-#include <fmt/format.h>
-#include <seastar/util/log.hh>
+import fmt;
 
 #include "serializer_impl.hh"
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
+import seastar;
 
 namespace replica::logstor {
 

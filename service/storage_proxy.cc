@@ -8,16 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <random>
-#include <algorithm>
-#include <ranges>
 
-#include <fmt/ranges.h>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/util/later.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/util/defer.hh>
 #include "gms/inet_address.hh"
 #include "inet_address_vectors.hh"
 #include "locator/host_id.hh"
@@ -35,10 +26,8 @@
 #include "keys/clustering_key_filter.hh"
 #include "tombstone_gc.hh"
 #include "query/query_result_merger.hh"
-#include <seastar/core/do_with.hh>
 #include "message/messaging_service.hh"
 #include "gms/gossiper.hh"
-#include <seastar/core/future-util.hh>
 #include "db/config.hh"
 #include "db/batchlog.hh"
 #include "db/batchlog_manager.hh"
@@ -46,16 +35,12 @@
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "exceptions/exceptions.hh"
-#include <boost/intrusive/list.hpp>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/latency.hh"
 #include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_registry.hh"
-#include <seastar/util/lazy.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/execution_stage.hh>
 #include "db/timeout_clock.hh"
 #include "replica/multishard_query.hh"
 #include "replica/database.hh"
@@ -72,11 +57,6 @@
 #include "db/large_data_handler.hh"
 #include "service/topology_mutation.hh"
 #include "locator/token_metadata.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/all.hh>
-#include <type_traits>
 #include "locator/abstract_replication_strategy.hh"
 #include "service/paxos/cas_request.hh"
 #include "mutation/mutation_partition_view.hh"
@@ -103,6 +83,9 @@
 #include "locator/util.hh"
 #include "utils/labels.hh"
 #include "debug.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

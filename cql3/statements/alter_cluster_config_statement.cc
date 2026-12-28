@@ -6,12 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "cql3/statements/alter_cluster_config_statement.hh"
-
-#include <algorithm>
-#include <ranges>
-
-#include <seastar/core/coroutine.hh>
 
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
@@ -31,6 +27,7 @@
 #include "service/storage_proxy.hh"
 #include "utils/on_internal_error.hh"
 #include "auth/service.hh"
+#include "seastarx.hh"
 
 namespace cql3 {
 
@@ -80,7 +77,7 @@ void validate_object_storage_endpoints_in_use(query_processor& qp, const std::op
                     "Keyspace '{}' uses the object storage endpoint '{}': set a list that has it instead of removing the option",
                     metadata->name(), storage->endpoint));
         }
-        const auto type = storage->type | std::views::transform(&tolower) | std::ranges::to<std::string>();
+        const auto type = storage->type | std::views::transform([] (unsigned char c) { return ::tolower(c); }) | std::ranges::to<std::string>();
         const auto defined = std::ranges::any_of(endpoints, [&] (const db::object_storage_endpoint_param& ep) {
             return ep.key() == storage->endpoint && ep.is_storage_of_type(type);
         });

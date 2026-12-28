@@ -5,19 +5,16 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+import boost;
 
-#define BOOST_TEST_MODULE core
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
-#include <boost/test/unit_test.hpp>
-
-#include <boost/program_options.hpp>
-#include <map>
-#include <set>
-#include <sstream>
-#include <string>
-#include <unordered_map>
+import std.compat;
 
 #include "utils/enum_option.hh"
+
+import boost.test;
 
 namespace po = boost::program_options;
 

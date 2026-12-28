@@ -9,8 +9,9 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <boost/intrusive/list.hpp>
-#include <seastar/core/memory.hh>
+import std.compat;
+import boost;
+import seastar;
 
 class evictable {
     friend class lru;

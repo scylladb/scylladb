@@ -11,10 +11,7 @@
 
 #include "utils/UUID.hh"
 
-#include <seastar/util/noncopyable_function.hh>
-
-#include <exception>
-#include <variant>
+import std.compat;
 
 namespace locator {
 

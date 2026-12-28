@@ -9,15 +9,11 @@
  */
 #pragma once
 
-#include <vector>
-#include <random>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/metrics_registration.hh>
 #include "gc_clock.hh"
 #include "gms/inet_address.hh"
 #include "utils/log.hh"
 #include "tracing/tracing_fwd.hh"
+import std.compat;
 
 namespace service {
 class migration_manager;

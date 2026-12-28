@@ -20,10 +20,8 @@
 #include "utils/managed_bytes.hh"
 #include "utils/chunked_string.hh"
 #include "exceptions/exceptions.hh"
-#include <limits>
-#include <utility>
-#include <boost/algorithm/string/trim_all.hpp>
-#include <boost/algorithm/string.hpp>
+import boost;
+import std.compat;
 
 static inline bool is_control_char(char c) {
     return c >= 0 && c <= 0x1F;

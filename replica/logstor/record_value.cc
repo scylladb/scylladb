@@ -8,15 +8,7 @@
 
 #include "replica/logstor/record_value.hh"
 
-#include <algorithm>
-#include <optional>
-#include <stdexcept>
-
-#include <boost/variant/apply_visitor.hpp>
-#include <boost/variant/static_visitor.hpp>
-#include <fmt/format.h>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
+import fmt;
 
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/frozen_mutation.hh"
@@ -30,6 +22,8 @@
 #include "serializer_impl.hh"
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
+import boost;
+import std.compat;
 
 namespace replica::logstor {
 

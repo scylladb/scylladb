@@ -6,12 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <utility>
-#include <algorithm>
-#include <unordered_set>
-#include <boost/range/irange.hpp>
-#include <seastar/core/thread.hh>
-#include <seastar/core/metrics.hh>
 
 #include "cdc/log.hh"
 #include "cdc/generation.hh"
@@ -49,6 +43,8 @@
 #include "utils/labels.hh"
 #include "alternator/executor.hh"
 #include "service/query_state.hh"
+import boost;
+import std.compat;
 
 namespace std {
 
@@ -427,8 +423,8 @@ cdc::options::options(const std::map<sstring, sstring>& map) {
         auto key = p.first;
         auto val = p.second;
 
-        std::transform(key.begin(), key.end(), key.begin(), ::tolower);
-        std::transform(val.begin(), val.end(), val.begin(), ::tolower);
+        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c){ return std::tolower(c); });
+        std::transform(val.begin(), val.end(), val.begin(), [](unsigned char c){ return std::tolower(c); });
 
         auto is_true = val == "true" || val == "1";
         auto is_false = val == "false" || val == "0";

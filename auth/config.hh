@@ -8,12 +8,7 @@
 
 #pragma once
 
-#include <chrono>
-#include <string>
-#include <unordered_map>
-#include <vector>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "utils/updateable_value.hh"
 

@@ -9,11 +9,9 @@
 #pragma once
 
 #include "utils/on_internal_error.hh"
-#include <seastar/core/rwlock.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/noncopyable_function.hh>
+#include "seastarx.hh"
 
-#include <vector>
+import std.compat;
 
 // This class supports atomic removes (by using a lock and returning a
 // future) and non atomic insert and iteration (by using indexes).

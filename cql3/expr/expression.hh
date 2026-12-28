@@ -8,11 +8,6 @@
 
 #pragma once
 
-#include <fmt/core.h>
-#include <ostream>
-#include <seastar/core/shared_ptr.hh>
-#include <variant>
-#include <concepts>
 
 #include "cql3/column_identifier.hh"
 #include "cql3/cql3_type.hh"
@@ -20,6 +15,8 @@
 #include "seastarx.hh"
 #include "cql3/values.hh"
 #include "utils/chunked_string.hh"
+import fmt;
+import std.compat;
 
 class row;
 

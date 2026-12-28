@@ -6,23 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/rpc/rpc_types.hh>
 #include "inet_address_vectors.hh"
 #include "seastarx.hh"
 
-#include <seastar/testing/perf_tests.hh>
-#include <seastar/testing/test_runner.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 
 #include "locator/token_metadata.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/assert.hh"
+import std.compat;
+import seastar;
+import seastar.perf_testing;
 
 struct sort_by_proximity_topology {
     static constexpr size_t DCS = 1;

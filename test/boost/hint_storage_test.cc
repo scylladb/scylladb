@@ -6,22 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
 
-#include <algorithm>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <memory>
-#include <set>
-#include <string>
-#include <string_view>
 
-#include <boost/program_options.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-#include <seastar/core/smp.hh>
 
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
@@ -31,6 +19,10 @@
 #include "init.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/UUID_gen.hh"
+import fmt;
+import boost;
+import std.compat;
+import boost.test;
 
 namespace fs = std::filesystem;
 

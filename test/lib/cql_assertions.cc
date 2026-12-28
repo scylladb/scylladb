@@ -7,9 +7,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
+#include "boost_test_macros.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
@@ -20,6 +18,8 @@
 #include "cql3/query_result_printer.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
+import fmt;
+import boost.test;
 
 static inline void fail(std::string_view msg, std::source_location loc) {
     throw std::runtime_error(std::format("assertion at {}:{} failed: {}", loc.file_name(), loc.line(), msg));

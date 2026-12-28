@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/lexical_cast.hpp>
-#include <algorithm>
 #include "cql3/cql3_type.hh"
 #include "cql3/description.hh"
 #include "cql3/lists.hh"
@@ -15,30 +13,12 @@
 #include "cql3/sets.hh"
 #include "cql3/util.hh"
 #include "concrete_types.hh"
-#include <exception>
-#include <iterator>
-#include <seastar/core/format.hh>
-#include <seastar/core/shared_ptr.hh>
 #include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/serialization.hh"
 #include "vint-serialization.hh"
-#include <cmath>
-#include <chrono>
-#include <sstream>
-#include <string>
-#include <boost/regex.hpp>
-#include <concepts>
-#include <ctime>
-#include <cstdlib>
-#include <fmt/chrono.h>
-#include <boost/date_time/posix_time/posix_time.hpp>
-#include <boost/date_time/c_local_time_adjustor.hpp>
-#include <boost/locale/encoding_utf.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
-#include <seastar/net/inet_address.hh>
-#include <type_traits>
-#include <unordered_set>
+#include <time.h> // gmtime_r()
+#include <netinet/in.h>
 #include "utils/big_decimal.hh"
 #include "utils/date.h"
 #include "utils/utf8.hh"
@@ -56,6 +36,9 @@
 #include "types/list.hh"
 #include "types/set.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
+import fmt;
+import boost;
+import std.compat;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);
@@ -275,7 +258,7 @@ int64_t timestamp_from_string(std::string_view s) {
     try {
         std::string str;
         str.resize(s.size());
-        std::transform(s.begin(), s.end(), str.begin(), ::tolower);
+        std::transform(s.begin(), s.end(), str.begin(), [](unsigned char c){ return std::tolower(c); });
         if (str == "now") {
             return db_clock::now().time_since_epoch().count();
         }
@@ -3077,7 +3060,7 @@ struct from_string_visitor {
     managed_bytes operator()(const boolean_type_impl& t) {
         return s.with_linearized([&](std::string_view sv) {
             sstring s_lower(sv.begin(), sv.end());
-            std::transform(s_lower.begin(), s_lower.end(), s_lower.begin(), ::tolower);
+            std::transform(s_lower.begin(), s_lower.end(), s_lower.begin(), [](unsigned char c){ return std::tolower(c); });
             bool v;
             if (sv.empty() || s_lower == "false") {
                 v = false;

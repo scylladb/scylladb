@@ -8,10 +8,9 @@
 
 
 #include "utils/assert.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/thread.hh>
+#include <seastar/testing/macros.hh>
 #include "sstables/sstables.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/sstable_utils.hh"
@@ -22,6 +21,10 @@
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/random_schema.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace sstables;
 using namespace std::chrono_literals;

@@ -6,21 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cmath>
-#include <random>
-#include <algorithm>
-#include <numeric>
-#include <sstream>
-#include <json/json.h>
 
-#include <seastar/core/app-template.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/timer.hh>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/perf/perf.hh"
@@ -36,6 +22,8 @@
 #include "backlog_controller.hh"
 #include "types/map.hh"
 #include "transport/messages/result_message.hh"
+import jsoncpp;
+import std.compat;
 
 namespace {
 

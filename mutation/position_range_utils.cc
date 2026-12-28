@@ -10,10 +10,8 @@
 #include "utils/assert.hh"
 #include "utils/on_internal_error.hh"
 
-#include <algorithm>
+import std.compat;
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 position_range position_range::from_range(const query::clustering_range& range) {
     auto bv_range = bound_view::from_range(range);

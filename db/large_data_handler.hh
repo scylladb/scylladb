@@ -8,13 +8,7 @@
 
 #pragma once
 
-#include <concepts>
-#include <cstdint>
-#include <optional>
-#include <type_traits>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/future.hh>
-#include <boost/intrusive/set.hpp>
+#include "seastarx.hh"
 #include "bytes.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/fragment_range.hh"
@@ -26,6 +20,8 @@
 #include "utils/updateable_value.hh"
 #include "utils/pluggable.hh"
 #include "db/large_data_cache_tracker.hh"
+import boost;
+import std.compat;
 
 namespace sstables {
 class sstable;

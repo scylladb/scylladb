@@ -7,12 +7,10 @@
  */
 
 
-#include <seastar/core/thread.hh>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
-#include <fmt/ranges.h>
 
 #include "mutation/mutation.hh"
 #include "mutation/mutation_fragment.hh"
@@ -41,7 +39,10 @@
 #include "readers/forwardable.hh"
 #include "readers/compacting.hh"
 #include "readers/nonforwardable.hh"
-#include <seastar/core/reactor.hh>
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 struct mock_consumer {
     struct result {
@@ -223,7 +224,7 @@ SEASTAR_THREAD_TEST_CASE(test_fragmenting_and_freezing) {
         std::optional<bool> fragmented;
         fragment_and_freeze(make_mutation_reader_from_mutations(m.schema(), semaphore.make_permit(), mutation(m)), [&] (auto fm, bool frag) {
             BOOST_REQUIRE(!fragmented || *fragmented == frag);
-            *fragmented = frag;
+            fragmented = frag;
             fms.emplace_back(std::move(fm));
             return make_ready_future<stop_iteration>(stop_iteration::no);
         }, 1).get();

@@ -6,15 +6,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <map>
-#include <unordered_map>
-#include <tuple>
-#include <stdexcept>
-#include <regex>
-#include <algorithm>
-#include <ios>
 
-#include <string.h>
+#include <string.h> // strcasecmp()
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -22,16 +15,7 @@
 #include <openssl/sha.h>
 #include <openssl/hmac.h>
 
-#include <seastar/core/seastar.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/metrics.hh>
 
-#include <fmt/ranges.h>
-#include <fmt/ostream.h>
-#include <fmt/std.h>
 #include "utils/to_string.hh"
 
 #include "encryption.hh"
@@ -63,7 +47,10 @@
 #include "utils/UUID_gen.hh"
 #include "init.hh"
 #include "key_cache.hh"
+#include "seastarx.hh"
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
 
 static seastar::logger logg{"encryption"};
 

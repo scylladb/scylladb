@@ -12,14 +12,10 @@
 #include "types/types.hh"
 #include "utils/chunked_vector.hh"
 
-#include <limits>
-#include <seastar/net/byteorder.hh>
-#include <fmt/format.h>
-#include <functional>
-#include <utility>
-#include <compare>
 #include <byteswap.h>
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
 
 namespace dht {
 

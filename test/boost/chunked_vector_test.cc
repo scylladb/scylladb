@@ -6,24 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
+import fmt;
+import boost;
 
-#include <generator>
-#include <memory>
-#include <ranges>
-#include <stdexcept>
-#include <optional>
-#include <variant>
-#include <algorithm>
-#include <fmt/format.h>
+import std.compat;
 
-#include <boost/test/unit_test.hpp>
-#include <deque>
-#include <random>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/amortized_reserve.hh"
 
-#include <boost/range/algorithm/reverse.hpp>
+import boost.test;
 
 using disk_array = utils::chunked_vector<uint64_t, 1024>;
 

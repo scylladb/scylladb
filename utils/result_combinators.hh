@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include <utility>
-#include <seastar/core/future.hh>
+import std.compat;
 #include "utils/result.hh"
+#include "seastarx.hh"
 
 namespace utils {
 

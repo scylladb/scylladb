@@ -6,19 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <string>
-#include <memory>
-#include <regex>
-#include <iostream>
 
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/with_timeout.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/http/client.hh>
-#include <seastar/http/reply.hh>
-#include <seastar/http/request.hh>
-#include <seastar/util/short_streams.hh>
 
 #include "gcs_fixture.hh"
 #include "tmpdir.hh"
@@ -28,7 +16,9 @@
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/http.hh"
+#include "seastarx.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 namespace fs = std::filesystem;
 namespace tp = tests::proc;

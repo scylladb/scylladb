@@ -8,13 +8,9 @@
 
 #pragma once
 
-#include <array>
-#include <concepts>
-#include <functional>
-#include <type_traits>
-#include <utility>
 
 #include "serializer.hh"
+import std.compat;
 
 namespace replica::logstor::ondisk {
 

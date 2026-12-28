@@ -10,15 +10,7 @@
 
 #pragma once
 
-#include <string_view>
-#include <optional>
-#include <stdexcept>
-#include <tuple>
-#include <vector>
-#include <unordered_set>
 
-#include <fmt/core.h>
-#include <seastar/core/sstring.hh>
 
 #include "auth/permission.hh"
 #include "cql3/functions/function.hh"
@@ -26,6 +18,8 @@
 #include "utils/hash.hh"
 #include "utils/small_vector.hh"
 #include "cql3/cql3_type.hh"
+import fmt;
+import std.compat;
 
 namespace auth {
 

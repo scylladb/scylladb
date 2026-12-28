@@ -10,12 +10,7 @@
 
 #pragma once
 
-#include <functional>
-#include <optional>
-#include <string_view>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "auth/authenticated_user.hh"
 #include "bytes_fwd.hh"

@@ -6,13 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
 #include "utils/murmur_hash.hh"
 #include "bytes.hh"
-#include <seastar/core/format.hh>
+
+import boost.test;
 
 static const bytes full_sequence("012345678901234567890123456789012345678901234567890123456789");
 

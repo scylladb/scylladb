@@ -8,22 +8,10 @@
 
 #include "replica/logstor/segment_scanner.hh"
 
-#include <algorithm>
-#include <exception>
-#include <optional>
-#include <span>
-#include <stdexcept>
-
-#include <fmt/format.h>
-
-#include <seastar/core/align.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/memory-data-source.hh>
-
 #include "serializer_impl.hh"
 #include "utils/small_vector.hh"
+import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

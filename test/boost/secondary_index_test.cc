@@ -6,13 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "transport/messages/result_message.hh"
 #include "service/pager/paging_state.hh"
 #include "types/map.hh"
@@ -27,6 +26,10 @@
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "index/secondary_index.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(secondary_index_test)
 
@@ -2196,7 +2199,7 @@ SEASTAR_TEST_CASE(test_no_warnings_on_paged_index_query) {
 // allocations.
 //
 // The test is disabled in "sanitize" mode (ASAN interferes with memory allocations).
-#ifndef SEASTAR_ASAN_ENABLED
+#if !__has_feature(address_sanitizer)
 SEASTAR_TEST_CASE(test_large_allocations) {
     return do_with_cql_env([] (cql_test_env& e) -> future<> {
         co_await e.execute_cql("CREATE TABLE t (p int, c int, PRIMARY KEY (p, c));");

@@ -6,14 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
 #include "types/duration.hh"
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
 
-#include <string_view>
+import std.compat;
 #include "test/lib/exception_utils.hh"
+
+import boost.test;
 
 namespace {
 

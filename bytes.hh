@@ -9,16 +9,12 @@
 #pragma once
 
 #include "seastarx.hh"
-#include <fmt/format.h>
-#include <seastar/core/sstring.hh>
 #include "utils/hashing.hh"
-#include <optional>
-#include <iosfwd>
-#include <functional>
-#include <compare>
 #include "bytes_fwd.hh"
 #include "utils/mutable_view.hh"
 #include "utils/simple_hashers.hh"
+import fmt;
+import std.compat;
 
 using sstring_view = std::string_view;
 

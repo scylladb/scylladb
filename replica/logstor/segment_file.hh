@@ -7,34 +7,15 @@
  */
 #pragma once
 
-#include <chrono>
-#include <cstdint>
-#include <filesystem>
-#include <memory>
-#include <optional>
-#include <ranges>
-#include <string>
-#include <string_view>
-#include <vector>
 
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/log.hh>
 
-#include <fmt/format.h>
 
 #include "bytes_fwd.hh"
 #include "replica/logstor/segment_ref.hh"
 #include "replica/logstor/segment_types.hh"
 #include "seastarx.hh"
+import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

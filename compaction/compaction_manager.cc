@@ -14,18 +14,6 @@
 #include "sstables/exceptions.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
-#include <algorithm>
-#include <array>
-#include <memory>
-#include <ranges>
-#include <fmt/ranges.h>
-#include <seastar/core/future.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include "sstables/sstable_directory.hh"
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
@@ -34,8 +22,9 @@
 #include "db/system_keyspace.hh"
 #include "db/config.hh"
 #include "tombstone_gc-internals.hh"
-#include <cmath>
 #include "utils/labels.hh"
+import fmt;
+import std.compat;
 
 static logging::logger cmlog("compaction_manager");
 logging::logger compaction::compaction_rates_logger("compaction_rates");

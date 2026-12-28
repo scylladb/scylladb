@@ -10,13 +10,7 @@
 
 #include "vint-serialization.hh"
 
-#include <bit>
-#include <seastar/core/bitops.hh>
-#include <seastar/util/std-compat.hh>
-
-#include <algorithm>
-#include <array>
-#include <limits>
+import std.compat;
 
 static_assert(-1 == ~0, "Not a twos-complement architecture");
 
@@ -117,7 +111,7 @@ uint64_t unsigned_vint::deserialize(bytes_view v) {
     // src+1 would be wrong when src is the last byte of its page, since then src+1 lies
     // in the following page, which may be unmapped (e.g. the last page of shard memory).
     bool can_overread = (reinterpret_cast<uintptr_t>(src) ^ reinterpret_cast<uintptr_t>(src+sizeof(uint64_t))) < 4096;
-#ifdef SEASTAR_ASAN_ENABLED
+#if __has_feature(address_sanitizer)
     can_overread = false;
 #endif
 

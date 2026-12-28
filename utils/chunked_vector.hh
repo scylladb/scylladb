@@ -42,15 +42,9 @@
 
 #include "utils/small_vector.hh"
 
-#include <ranges>
-#include <memory>
-#include <type_traits>
-#include <iterator>
-#include <utility>
-#include <algorithm>
-#include <stdexcept>
+import std.compat;
 #include <malloc.h>
-#include <fmt/ostream.h>
+import fmt;
 
 namespace utils {
 

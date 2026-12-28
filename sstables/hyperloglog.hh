@@ -44,15 +44,7 @@
  * @author Hideaki Ohno
  */
 
-#include <vector>
-#include <bit>
-#include <cmath>
-#include <optional>
-#include <sstream>
-#include <stdexcept>
-#include <algorithm>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/temporary_buffer.hh>
+import std.compat;
 
 #include "seastarx.hh"
 

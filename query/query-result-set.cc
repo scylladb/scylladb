@@ -13,8 +13,7 @@
 #include "types/map.hh"
 #include "mutation_query.hh"
 
-#include <fmt/format.h>
-
+import fmt;
 namespace query {
 
 static_assert(std::is_nothrow_move_constructible_v<non_null_data_value>);

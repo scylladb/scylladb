@@ -7,24 +7,12 @@
  */
 
 
-#include <boost/test/unit_test.hpp>
-#include <boost/intrusive/parent_from_member.hpp>
-#include <algorithm>
-#include <chrono>
+#include "boost_test_macros.hh"
+import std.compat;
 
-#include <seastar/core/circular_buffer.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread_cputime_clock.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/with_timeout.hh>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
+#include <seastar/testing/macros.hh>
+import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
 #include "utils/phased_barrier.hh"
 #endif
@@ -34,6 +22,10 @@
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
 #include "utils/log.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 [[gnu::unused]]
 static auto x = [] {

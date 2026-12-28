@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <unordered_set>
-
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/smp.hh>
+import std.compat;
 
 #include "db/hints/sync_point.hh"
 #include "sync_point.hh"

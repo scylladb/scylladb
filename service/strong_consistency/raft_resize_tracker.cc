@@ -8,7 +8,6 @@
 
 #include "service/strong_consistency/raft_resize_tracker.hh"
 
-#include <seastar/core/on_internal_error.hh>
 
 namespace service::strong_consistency {
 

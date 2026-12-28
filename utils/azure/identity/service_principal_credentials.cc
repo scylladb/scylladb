@@ -6,18 +6,26 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+import boost;
 
-#define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
-#include <jwt/jwt.hpp>
-#include <boost/regex.hpp>
+import jwt_cpp;
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/file.hh>
+// <cstdlib> pulls <bits/c++config.h> in normal linkage before the OpenSSL
+// headers include it inside their extern "C" block (which would otherwise
+// re-declare __glibcxx_assert_fail etc. with C linkage, clashing with the
+// std module).
+#include <cstdlib>
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+
+#include "seastarx.hh"
 
 #include "db/config.hh"
 #include "types/types.hh"
 #include "utils/base64.hh"
 #include "utils/hashers.hh"
+#include "utils/http.hh"
 #include "utils/rest/client.hh"
 #include "exceptions.hh"
 #include "service_principal_credentials.hh"
@@ -217,8 +225,8 @@ future<> service_principal_credentials::refresh_with_secret(const resource_type&
     sstring body = seastar::format(
             "client_id={}&scope={}&client_secret={}&grant_type={}",
             _client_id,
-            seastar::http::internal::url_encode(scope),
-            seastar::http::internal::url_encode(_client_secret),
+            utils::http::url_encode(scope),
+            utils::http::url_encode(_client_secret),
             grant_type);
     auto resp = co_await with_retries([&] { return post(body); });
     _token = make_token(rjson::parse(resp), resource_uri);
@@ -322,8 +330,8 @@ future<> service_principal_credentials::refresh_with_certificate(const resource_
     sstring body = seastar::format(
             "client_id={}&scope={}&client_assertion_type={}&client_assertion={}&grant_type={}",
             _client_id,
-            seastar::http::internal::url_encode(scope),
-            seastar::http::internal::url_encode(client_assertion_type),
+            utils::http::url_encode(scope),
+            utils::http::url_encode(client_assertion_type),
             sign,
             grant_type);
     auto resp = co_await with_retries([&] { return post(body); });

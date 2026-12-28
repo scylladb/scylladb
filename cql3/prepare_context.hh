@@ -10,14 +10,11 @@
 
 #pragma once
 
-#include <seastar/core/shared_ptr.hh>
 #include "seastarx.hh"
 
-#include <optional>
-#include <vector>
-#include <stddef.h>
 #include "cql3/expr/expression.hh"
 #include "cql3/dialect.hh"
+import std.compat;
 
 class schema;
 

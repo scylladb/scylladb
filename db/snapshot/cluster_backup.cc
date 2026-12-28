@@ -7,17 +7,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <array>
-#include <filesystem>
-#include <set>
-#include <unordered_set>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/util/short_streams.hh>
+#include "seastarx.hh"
 
 #include "cluster_backup.hh"
 #include "manifest.hh"
@@ -46,6 +37,7 @@
 #include "utils/rjson.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 extern logging::logger snap_log;
 

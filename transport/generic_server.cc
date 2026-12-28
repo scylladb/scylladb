@@ -8,15 +8,9 @@
 
 #include "generic_server.hh"
 
-#include <exception>
-#include <fmt/ranges.h>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <utility>
+import fmt;
+import std.compat;
+#include <cerrno>
 
 namespace generic_server {
 

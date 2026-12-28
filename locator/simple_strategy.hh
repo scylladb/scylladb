@@ -9,8 +9,8 @@
 #pragma once
 
 #include "abstract_replication_strategy.hh"
+import std.compat;
 
-#include <optional>
 
 namespace locator {
 

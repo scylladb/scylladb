@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/util/log.hh>
+import std.compat;
 #include "writer_node.hh"
 #include "common.hh"
 

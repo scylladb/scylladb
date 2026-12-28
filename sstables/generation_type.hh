@@ -8,21 +8,12 @@
 
 #pragma once
 
-#include <charconv>
-#include <chrono>
-#include <fmt/core.h>
-#include <cstdint>
-#include <compare>
-#include <limits>
-#include <ranges>
-#include <stdexcept>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
 #include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/log.hh"
+import fmt;
 
 namespace sstables {
 

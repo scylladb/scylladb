@@ -8,25 +8,13 @@
 
 #pragma once
 
-#include <array>
-#include <deque>
-#include <optional>
-#include <span>
-#include <stdexcept>
-#include <vector>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/noncopyable_function.hh>
-
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_ref.hh"
 #include "replica/logstor/segment_scanner.hh"
 #include "replica/logstor/write_buffer.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/phased_barrier.hh"
+import std.compat;
 
 namespace replica::logstor {
 

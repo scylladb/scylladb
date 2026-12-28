@@ -6,23 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <bit>
-#include <ranges>
-#include <utility>
-#include <fmt/std.h>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/lazy.hh>
 
-#include <seastar/core/shard_id.hh>
 #include "utils/log.hh"
 #include "locator/topology.hh"
 #include "locator/production_snitch_base.hh"
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
+import fmt;
+import std.compat;
 
 struct node_printer {
     const locator::node* v;

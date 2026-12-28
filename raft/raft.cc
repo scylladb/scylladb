@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "raft.hh"
-#include <fmt/ranges.h>
 
+import fmt;
 namespace raft {
 
 seastar::logger logger("raft");

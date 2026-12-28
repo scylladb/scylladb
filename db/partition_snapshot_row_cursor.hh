@@ -12,8 +12,8 @@
 #include "db/row_cache.hh"
 #include "utils/assert.hh"
 #include "utils/small_vector.hh"
-#include <algorithm>
-#include <fmt/core.h>
+import fmt;
+import std.compat;
 
 class partition_snapshot_row_cursor;
 

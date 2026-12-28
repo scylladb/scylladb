@@ -9,11 +9,8 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
 #include "keys/keys.hh"
-#include <functional>
-#include <memory>
-#include <utility>
+import std.compat;
 #include "dht/token.hh"
 #include "dht/token-sharding.hh"
 #include "dht/decorated_key.hh"

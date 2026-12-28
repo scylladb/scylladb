@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <boost/intrusive/parent_from_member.hpp>
 
-#include <seastar/util/noncopyable_function.hh>
 
 #include "mutation/mutation_partition.hh"
 #include "utils/phased_barrier.hh"
@@ -23,6 +21,7 @@
 #include "readers/mutation_source.hh"
 #include "compaction/compaction_garbage_collector.hh"
 #include "tombstone_gc.hh"
+import boost;
 
 class row_cache;
 class cache_tracker;

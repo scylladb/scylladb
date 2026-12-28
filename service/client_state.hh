@@ -21,6 +21,7 @@
 #include "client_data.hh"
 
 #include "transport/cql_protocol_extension.hh"
+#include <netinet/in.h>
 #include "service/qos/qos_common.hh"
 
 namespace auth {

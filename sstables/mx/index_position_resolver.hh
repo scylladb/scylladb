@@ -10,11 +10,8 @@
 
 #include "sstables/sstable_position.hh"
 #include "utils/assert.hh"
+import std.compat;
 
-#include <algorithm>
-#include <cstdint>
-#include <deque>
-#include <optional>
 
 namespace sstables::mc {
 

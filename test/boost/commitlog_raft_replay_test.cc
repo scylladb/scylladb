@@ -6,20 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <functional>
-#include <unordered_set>
-#include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
+#include "boost_test_macros.hh"
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/on_internal_error.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/with_timeout.hh>
-#include <seastar/util/defer.hh>
+#include <seastar/testing/macros.hh>
 
 #include "clocks-impl.hh"
 #include "db/commitlog/commitlog.hh"
@@ -52,6 +41,11 @@
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 

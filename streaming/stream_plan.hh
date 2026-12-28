@@ -11,14 +11,13 @@
 #pragma once
 
 #include "utils/UUID_gen.hh"
-#include <seastar/core/sstring.hh>
 #include "gms/inet_address.hh"
 #include "query/query-request.hh"
 #include "streaming/stream_fwd.hh"
 #include "streaming/stream_coordinator.hh"
 #include "streaming/stream_detail.hh"
 #include "streaming/stream_reason.hh"
-#include <vector>
+import std.compat;
 
 namespace streaming {
 

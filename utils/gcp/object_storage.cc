@@ -11,20 +11,10 @@
 #include "gcp_credentials.hh"
 #include "object_storage_retry_strategy.hh"
 
-#include <algorithm>
-#include <numeric>
-#include <deque>
 
-#include <boost/regex.hpp>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/units.hh>
-#include <seastar/http/client.hh>
-#include <seastar/util/short_streams.hh>
+#include <sys/uio.h>
+#include <sys/stat.h>
 
 #include "utils/rest/client.hh"
 #include "utils/exponential_backoff_retry.hh"
@@ -35,6 +25,9 @@
 #include "utils/object_storage_metrics.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/assert.hh"
+import boost;
+import std.compat;
+#include <cerrno>
 
 static logger gcp_storage("gcp_storage");
 
@@ -407,7 +400,7 @@ class utils::gcp::storage::client::readable_file : public file_impl {
         if (_size != 0) {
             co_return;
         }
-        auto path = fmt::format("/storage/v1/b/{}/o/{}", _bucket, seastar::http::internal::url_encode(_object_name));
+        auto path = fmt::format("/storage/v1/b/{}/o/{}", _bucket, utils::http::url_encode(_object_name));
         auto res = co_await _impl->send_with_retry(path, GCP_OBJECT_SCOPE_READ_ONLY, ""s, ""s,
                 httpclient::method_type::GET, {}, _as);
         if (res.result() != seastar::http::reply::status_type::ok) {
@@ -447,7 +440,7 @@ public:
         }
         auto to_read = std::min<uint64_t>(len, _size - pos);
         auto path = fmt::format("/storage/v1/b/{}/o/{}?ifGenerationMatch={}&alt=media",
-                _bucket, seastar::http::internal::url_encode(_object_name), _generation);
+                _bucket, utils::http::url_encode(_object_name), _generation);
         auto range = fmt::format("bytes={}-{}", pos, pos + to_read - 1);
         size_t result = 0;
         co_await _impl->send_with_retry(path, GCP_OBJECT_SCOPE_READ_ONLY, ""s, ""s,
@@ -780,7 +773,7 @@ future<> utils::gcp::storage::client::object_data_sink::acquire_session() {
     }
     auto path = fmt::format("/upload/storage/v1/b/{}/o?uploadType=resumable&name={}"
         , _bucket
-        , seastar::http::internal::url_encode(_object_name)
+        , utils::http::url_encode(_object_name)
     );
 
     auto reply = co_await _impl->send_with_retry(path
@@ -1140,7 +1133,7 @@ future<temporary_buffer<char>> utils::gcp::storage::client::object_data_source::
             // Ensure we read from the same generation as we queried in read_info. Note: mock server ignores this.
             auto path = fmt::format("/storage/v1/b/{}/o/{}?ifGenerationMatch={}&alt=media"
                 , _bucket
-                , seastar::http::internal::url_encode(_object_name)
+                , utils::http::url_encode(_object_name)
                 , _generation
             );
             auto range = fmt::format("bytes={}-{}", s.position, s.position+to_read-1); // inclusive range
@@ -1308,7 +1301,7 @@ future<temporary_buffer<char>> utils::gcp::storage::client::object_data_source::
 future<> utils::gcp::storage::client::object_data_source::read_info() {
     gcp_storage.debug("Read info {}:{}", _bucket, _object_name);
 
-    auto path = fmt::format("/storage/v1/b/{}/o/{}", _bucket, seastar::http::internal::url_encode(_object_name));
+    auto path = fmt::format("/storage/v1/b/{}/o/{}", _bucket, utils::http::url_encode(_object_name));
 
     auto res = co_await _impl->send_with_retry(path
         , GCP_OBJECT_SCOPE_READ_ONLY
@@ -1537,7 +1530,7 @@ future<> utils::gcp::storage::client::delete_object(std::string_view bucket_in, 
 
     gcp_storage.debug("Delete object {}:{}", bucket, object_name);
 
-    auto path = fmt::format("/storage/v1/b/{}/o/{}", bucket, seastar::http::internal::url_encode(object_name));
+    auto path = fmt::format("/storage/v1/b/{}/o/{}", bucket, utils::http::url_encode(object_name));
 
     httpclient::result_type res;
     try {
@@ -1577,8 +1570,8 @@ future<> utils::gcp::storage::client::rename_object(std::string_view bucket_in, 
 
     auto path = fmt::format("/storage/v1/b/{}/o/{}/moveTo/o/{}"
         , bucket
-        , seastar::http::internal::url_encode(object_name)
-        , seastar::http::internal::url_encode(new_name)
+        , utils::http::url_encode(object_name)
+        , utils::http::url_encode(new_name)
     );
     auto res = co_await _impl->send_with_retry(path
         , GCP_OBJECT_SCOPE_READ_WRITE
@@ -1610,9 +1603,9 @@ future<> utils::gcp::storage::client::copy_object(std::string_view bucket_in, st
 
     auto path = fmt::format("/storage/v1/b/{}/o/{}/rewriteTo/b/{}/o/{}"
         , bucket
-        , seastar::http::internal::url_encode(object_name)
+        , utils::http::url_encode(object_name)
         , new_bucket
-        , seastar::http::internal::url_encode(to_name)
+        , utils::http::url_encode(to_name)
     );
     std::string body = resource.IsObject() ? rjson::print(resource) : "{}";
 
@@ -1670,7 +1663,7 @@ future<utils::gcp::storage::object_info> utils::gcp::storage::client::merge_obje
 
     std::string bucket(bucket_in), object_name(dest_object_name);
 
-    auto path = fmt::format("/storage/v1/b/{}/o/{}/compose", bucket, seastar::http::internal::url_encode(object_name));
+    auto path = fmt::format("/storage/v1/b/{}/o/{}/compose", bucket, utils::http::url_encode(object_name));
     auto body = rjson::print(compose);
 
     auto res = co_await _impl->send_with_retry(path
@@ -1754,7 +1747,7 @@ public:
 };
 
 auto utils::gcp::storage::client::ranged_download_source::request_body() -> future<body> {
-    auto path = fmt::format("/storage/v1/b/{}/o/{}?alt=media", _bucket, seastar::http::internal::url_encode(_object_name));
+    auto path = fmt::format("/storage/v1/b/{}/o/{}?alt=media", _bucket, utils::http::url_encode(_object_name));
     auto end = _end;
     // The injection asks for a byte less than the range, standing in for a
     // reply which is shorter than the range asked for.
@@ -1887,7 +1880,7 @@ seastar::file utils::gcp::storage::client::make_readable_file(std::string_view b
 future<bool> storage::client::object_exists(std::string_view bucket, std::string_view object_name, seastar::abort_source* as) const {
     gcp_storage.debug("Get object metadata {}:{}", bucket, object_name);
 
-    auto path = fmt::format("/storage/v1/b/{}/o/{}", bucket, seastar::http::internal::url_encode(object_name));
+    auto path = fmt::format("/storage/v1/b/{}/o/{}", bucket, utils::http::url_encode(object_name));
     try {
         auto res = co_await _impl->send_with_retry(path, GCP_OBJECT_SCOPE_READ_ONLY, ""s, ""s, httpclient::method_type::GET, {}, as);
         if (res.result() != status_type::ok) {
@@ -1907,7 +1900,7 @@ future<utils::gcp::storage::object_info> storage::client::get_object_info(std::s
     std::string bucket(bucket_in), object_name(object_name_in);
     gcp_storage.debug("Get object metadata {}:{}", bucket, object_name);
 
-    auto path = fmt::format("/storage/v1/b/{}/o/{}", bucket, seastar::http::internal::url_encode(object_name));
+    auto path = fmt::format("/storage/v1/b/{}/o/{}", bucket, utils::http::url_encode(object_name));
     auto res = co_await _impl->send_with_retry(path, GCP_OBJECT_SCOPE_READ_ONLY, ""s, ""s, httpclient::method_type::GET, {}, as);
     if (res.result() != status_type::ok) {
         throw failed_operation(

@@ -7,11 +7,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <boost/range/algorithm/set_algorithm.hpp>
-#include <functional>
-#include <ranges>
-#include <stdexcept>
 
 #include "cql3/expr/expression.hh"
 #include "cql3/expr/evaluate.hh"
@@ -31,6 +26,8 @@
 #include "db/schema_tables.hh"
 #include "types/tuple.hh"
 #include "utils/overloaded_functor.hh"
+import boost;
+import std.compat;
 
 namespace {
 struct maybe_column_definition {

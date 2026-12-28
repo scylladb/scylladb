@@ -10,13 +10,7 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-
-#include <optional>
-#include <cctype>
-#include <map>
-#include <set>
-#include <variant>
+import std.compat;
 
 #include "seastarx.hh"
 

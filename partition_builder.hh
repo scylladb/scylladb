@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "seastarx.hh"
+import std.compat;
 #include "schema/schema.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition.hh"

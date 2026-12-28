@@ -8,22 +8,14 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <unordered_set>
-#include <random>
+import std.compat;
 
-#include <boost/mp11/algorithm.hpp>
-#include <boost/implicit_cast.hpp>
-
-#include <fmt/std.h>
-
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/variant_utils.hh>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 
 #include "test/raft/future_set.hh"
+import fmt;
+import boost;
 
 namespace operation {
 

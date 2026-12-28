@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <iostream>
-
-#include <fmt/core.h>
+import std.compat;
+import fmt;
 
 namespace utils {
 

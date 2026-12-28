@@ -15,10 +15,9 @@
 #include "mutation/mutation.hh"
 #include "mutation/canonical_mutation.hh"
 #include "replica/database_fwd.hh"
+import std.compat;
 
-#include <seastar/core/future.hh>
 
-#include <vector>
 
 
 namespace cql3 {

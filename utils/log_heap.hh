@@ -9,10 +9,10 @@
 
 #pragma once
 
-#include <boost/intrusive/list.hpp>
-#include <limits>
-#include <seastar/core/bitops.hh>
+#include <sys/types.h> // ssize_t
+import std.compat;
 #include "seastarx.hh"
+import boost;
 
 namespace bi = boost::intrusive;
 

@@ -3,16 +3,18 @@
  *
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "test/lib/log.hh"
 #include "test/lib/tmpdir.hh"
 
 #include "utils/disk_space_monitor.hh"
 #include "utils/updateable_value.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(disk_space_monitor_test)
 

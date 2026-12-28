@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "db/config.hh"
 #include "test/lib/cql_test_env.hh"
@@ -29,10 +29,13 @@
 #include "cql3/untyped_result_set.hh"
 #include "test/lib/eventually.hh"
 
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
-#include <fmt/ranges.h>
+import std.compat;
+#include "seastarx.hh"
 #include "replica/database.hh"
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 BOOST_AUTO_TEST_SUITE(vnodes_to_tablets_migration_test)
 

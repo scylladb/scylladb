@@ -19,12 +19,16 @@
 ///    Use the dummy meta server on 127.0.0.8
 ///    $ sudo DUMMY_META_SERVER_IP="128.0.0.8" ./gce_snitch_test
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
+import std.compat;
 #include "locator/gce_snitch.hh"
-#include <seastar/testing/test_case.hh>
-#include <seastar/http/httpd.hh>
-#include <seastar/net/inet_address.hh>
-#include <seastar/util/std-compat.hh>
+#include "seastarx.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 namespace fs = std::filesystem;
 

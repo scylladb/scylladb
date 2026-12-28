@@ -6,11 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/test_case.hh>
-#include <seastar/testing/on_internal_error.hh>
-#include <deque>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
 #include "db/config.hh"
 #include "raft/raft.hh"
@@ -41,6 +39,10 @@
 #include "service/strong_consistency/state_machine.hh"
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 namespace raft{
 

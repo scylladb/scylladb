@@ -6,10 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/thread_test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
 
-#include <fmt/ranges.h>
-#include <ranges>
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/memory_data_sink.hh"
@@ -17,6 +17,11 @@
 #include "sstables/trie/bti_node_sink.hh"
 // For instantiation of `writer_node::recalc_sizes`.
 #include "sstables/trie/writer_node.impl.hh" // IWYU pragma: keep
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 // Calling BOOST_REQUIRE unconditionally is stupidly expensive.
 // Checking the condition first, and only calling the BOOST assertions

@@ -7,25 +7,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <optional>
-#include <unordered_map>
-#include <sstream>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim_all.hpp>
-#include <boost/program_options.hpp>
-#include <yaml-cpp/yaml.h>
 
-#include <fmt/ranges.h>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/json/json_elements.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/log-cli.hh>
-#include <seastar/net/tls.hh>
 
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
@@ -46,11 +30,12 @@
 #include "backlog_controller_fwd.hh"
 #include "utils/config_file_impl.hh"
 #include "exceptions/exceptions.hh"
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/relabel_config.hh>
 
 static logging::logger cfglogger("config");
-#include <seastar/util/file.hh>
+import fmt;
+import boost;
+import yaml_cpp;
+import std.compat;
 
 namespace utils {
 
@@ -2442,7 +2427,7 @@ future<> configure_tls_creds_builder(seastar::tls::credentials_builder& creds, d
         creds.set_priority_string(options.at("priority_string"));
     }
     auto require_client_auth_val = get_or_default(options, "require_client_auth", "false");
-    std::transform(require_client_auth_val.begin(), require_client_auth_val.end(), require_client_auth_val.begin(), ::tolower);
+    std::transform(require_client_auth_val.begin(), require_client_auth_val.end(), require_client_auth_val.begin(), [](unsigned char c){ return std::tolower(c); });
     if (is_true(require_client_auth_val)) {
         creds.set_client_auth(seastar::tls::client_auth::REQUIRE);
     } else if (require_client_auth_val == "optional") {

@@ -6,17 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <string_view>
-#include <fmt/ranges.h>
+import std.compat;
 
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/defer.hh>
-
-#undef SEASTAR_TESTING_MAIN
-#include <seastar/testing/test_case.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 #include "test/lib/test_utils.hh"
 
 #include "auth/authenticated_user.hh"
@@ -30,6 +23,10 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/exception_utils.hh"
 
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 BOOST_AUTO_TEST_SUITE(cql_auth_query_test)
 
 static const auto alice = std::string_view("alice");

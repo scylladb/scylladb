@@ -8,17 +8,7 @@
 
 #pragma once
 
-#include <array>
-#include <bit>
-#include <concepts>
-#include <cstdint>
-#include <iterator>
-#include <limits>
-#include <memory>
-#include <optional>
-#include <ranges>
-
-#include <seastar/core/loop.hh>
+import std.compat;
 
 #include "mutation/cell_hash.hh"
 #include "seastarx.hh"

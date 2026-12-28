@@ -6,16 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
 #include "enum_set.hh"
 
-#include <iterator>
-#include <unordered_set>
 
-#include <boost/test/unit_test.hpp>
-#include <fmt/ostream.h>
-#include <fmt/ranges.h>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
+import fmt;
+import std.compat;
+import boost.test;
 
 
 enum class fruit { apple = 3, pear = 7, banana = 8 };

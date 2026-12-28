@@ -8,13 +8,7 @@
 
 #pragma once
 
-#include <concepts>
-#include <map>
-#include <optional>
-#include <memory>
-#include <chrono>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
 #include "seastarx.hh"
 
 //

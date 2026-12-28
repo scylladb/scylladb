@@ -6,25 +6,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <deque>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
-
-#include <seastar/net/dns.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/json/formatter.hh>
-#include <seastar/http/url.hh>
 
 #include <rapidxml.h>
 
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include "utils/to_string.hh"
 
 #include "kms_host.hh"
@@ -44,6 +28,8 @@
 #include "marshal_exception.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace std::string_literals;
@@ -125,7 +111,7 @@ namespace kms_errors {
 
 static std::string to_lower(std::string_view s) {
     std::string tmp(s.size(), 0);
-    std::transform(s.begin(), s.end(), tmp.begin(), ::tolower);
+    std::transform(s.begin(), s.end(), tmp.begin(), [](unsigned char c){ return std::tolower(c); });
     return tmp;
 }
 
@@ -579,7 +565,7 @@ future<rjson::value> encryption::kms_host::impl::do_post(std::string_view target
             .service = "sts",
             .content_type = "application/x-www-form-urlencoded; charset=utf-8",
             .content = seastar::format("Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName={}",
-                seastar::http::internal::url_encode(aws_assume_role_arn), role_session),
+                utils::http::url_encode(aws_assume_role_arn), role_session),
             .aws_access_key_id = aws_access_key_id,
             .aws_secret_access_key = aws_secret_access_key,
             .security_token = session,

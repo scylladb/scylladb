@@ -12,11 +12,12 @@
 #ifdef __linux__
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 #include <net/if_arp.h>
 #endif // __linux__
 
-#include <atomic>
-#include <stdlib.h>
+import std.compat;
+#include <stdlib.h> // rand_r()
 #include "utils/hashers.hh"
 
 namespace utils {

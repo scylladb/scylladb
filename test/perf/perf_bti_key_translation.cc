@@ -6,13 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/testing/perf_tests.hh>
-#include <seastar/testing/test_runner.hh>
+#include <seastar/testing/perf_tests_macros.hh>
 
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/trie/bti_key_translation.hh"
+
+import seastar;
+import seastar.perf_testing;
 
 struct lcb_mismatch_test {
     schema_ptr _s;

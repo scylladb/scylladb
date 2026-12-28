@@ -11,9 +11,8 @@
 #include "mutation/position_in_partition.hh"
 #include "utils/chunked_vector.hh"
 
-#include <optional>
+import std.compat;
 
-#include <seastar/core/future.hh>
 
 // Assumes that the bounds of `r` are of 'clustered' type
 // and that `r` is non-empty (the left bound is smaller than the right bound).

@@ -6,13 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE utils
-#include <boost/test/unit_test.hpp>
-#include <fmt/core.h>
-#include <ranges>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
+import std.compat;
 
 #include "utils/lru_string_map.hh"
 
+import fmt;
+import boost.test;
 class mapped_object {
     int _v;
 public:

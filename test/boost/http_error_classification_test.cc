@@ -6,14 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/test/unit_test.hpp>
-#include <seastar/testing/test_case.hh>
-#include <seastar/http/reply.hh>
-#include <seastar/core/sleep.hh>
-#include <system_error>
+#include <cerrno>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
+#include <seastar/testing/main.hh>
+import std.compat;
+#include "seastarx.hh"
 
 #include "utils/http_client_error_processing.hh"
 #include "utils/exponential_backoff_retry.hh"
+
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::chrono_literals;
 

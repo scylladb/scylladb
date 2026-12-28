@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <cstddef>
-#include <seastar/core/scheduling.hh>
+import seastar;
+import std.compat;
 
 namespace replica {
 

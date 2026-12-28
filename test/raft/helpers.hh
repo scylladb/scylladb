@@ -13,13 +13,14 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "serializer_impl.hh"
-#include <limits>
 
 #include "raft/fsm.hh"
+import std.compat;
+import boost.test;
 
 using seastar::make_lw_shared;
 

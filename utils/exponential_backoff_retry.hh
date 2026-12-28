@@ -9,12 +9,8 @@
 
 #pragma once
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/do_with.hh>
+import std.compat;
 #include "seastarx.hh"
-#include <chrono>
 
 // Implements retry policy that exponentially increases sleep time between retries.
 class exponential_backoff_retry {

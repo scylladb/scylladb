@@ -7,9 +7,8 @@
  */
 
 #include "service/session.hh"
+import std.compat;
 #include "utils/log.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/timer.hh>
 
 namespace service {
 

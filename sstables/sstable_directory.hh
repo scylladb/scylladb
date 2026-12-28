@@ -8,14 +8,7 @@
 
 #pragma once
 
-#include <filesystem>
-#include <seastar/core/file.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/semaphore.hh>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-#include <functional>
+import std.compat;
 #include "seastarx.hh"
 #include "sstables/shared_sstable.hh"            // sstables::shared_sstable
 #include "sstables/table_storage_handle.hh"

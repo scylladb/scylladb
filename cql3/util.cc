@@ -4,6 +4,7 @@
 
 /* Copyright 2020-present ScyllaDB */
 
+import std.compat;
 #include "utils/assert.hh"
 #include "cql3/CqlParser.hpp"
 #include "cql3/parser.hh"
@@ -16,9 +17,7 @@
 
 #ifdef DEBUG
 
-#include <seastar/core/align.hh>
-#include <seastar/core/posix.hh>
-#include <seastar/core/stall_detector.hh>
+#include "seastarx.hh"
 
 #include <sys/mman.h>
 #include <ucontext.h>
@@ -105,13 +104,13 @@ class parser_stack {
     // mprotect() rounds the protected range up to a page boundary, so the
     // guard must be a whole number of pages or bottom() would land inside it.
     size_t _guard_size;
-    mmap_area _area;
+    seastar::mmap_area _area;
 public:
     parser_stack()
             : _guard_size(align_up(min_guard_size, size_t(getpagesize())))
-            , _area(mmap_anonymous(nullptr, _guard_size + usable_size,
-                                   PROT_READ | PROT_WRITE, MAP_PRIVATE)) {
-        throw_system_error_on(mprotect(_area.get(), _guard_size, PROT_NONE) != 0, "mprotect");
+            , _area(seastar::mmap_anonymous(nullptr, _guard_size + usable_size,
+                                            PROT_READ | PROT_WRITE, MAP_PRIVATE)) {
+        seastar::throw_system_error_on(mprotect(_area.get(), _guard_size, PROT_NONE) != 0, "mprotect");
     }
 
     // Lowest usable address, i.e. what makecontext(3) wants as ss_sp.
@@ -146,7 +145,7 @@ static void thunk(int p1, int p2) {
     // Complete stack switch started in do_with_parser_impl()
     __sanitizer_finish_switch_fiber(nullptr, &san.stack_bottom, &san.stack_size);
     // The switch is complete, so the stall detector may take backtraces again.
-    end_stall_detector_suppress_backtrace();
+    seastar::end_stall_detector_suppress_backtrace();
     try {
         do_with_parser_impl_impl(args->cql, args->d, std::move(args->func));
     } catch (...) {
@@ -158,7 +157,7 @@ static void thunk(int p1, int p2) {
     // pointer, and following it can crash. So tell the stall detector not to
     // take a backtrace during the switch, as Seastar does during
     // seastar::thread switches.
-    begin_stall_detector_suppress_backtrace();
+    seastar::begin_stall_detector_suppress_backtrace();
     // Switch back to original stack
     __sanitizer_start_switch_fiber(nullptr, san.stack_bottom, san.stack_size);
     setcontext(&args->caller_stack);
@@ -191,13 +190,13 @@ void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_
     // pointer, and following it can crash. So tell the stall detector not to
     // take a backtrace during the switch, as Seastar does during
     // seastar::thread switches.
-    begin_stall_detector_suppress_backtrace();
+    seastar::begin_stall_detector_suppress_backtrace();
     // Tell Address Sanitizer we are switching to another stack
     __sanitizer_start_switch_fiber(&san.fake_stack, stack.bottom(), stack.size());
     swapcontext(&args.caller_stack, &uc);
     // Completes stack switch started in thunk()
     __sanitizer_finish_switch_fiber(san.fake_stack, nullptr, 0);
-    end_stall_detector_suppress_backtrace();
+    seastar::end_stall_detector_suppress_backtrace();
     if (args.ex) {
         std::rethrow_exception(std::move(args.ex));
     }
@@ -259,6 +258,33 @@ sstring rename_columns_in_where_clause(const std::string_view& where_clause, std
     }
 
     return relations_to_where_clause(expr::conjunction{std::move(new_relations)});
+}
+
+
+std::unique_ptr<statements::raw::parsed_statement> parse_statement(utils::chunked_string_view cql, dialect d) {
+    return do_with_parser(cql, d, std::mem_fn(&cql3_parser::CqlParser::query));
+}
+
+std::vector<std::unique_ptr<statements::raw::parsed_statement>> parse_statements(utils::chunked_string_view cql, dialect d) {
+    return do_with_parser(cql, d, std::mem_fn(&cql3_parser::CqlParser::queries));
+}
+
+std::unique_ptr<statements::raw::select_statement> parse_select_statement(utils::chunked_string_view cql, dialect d) {
+    return do_with_parser(cql, d, std::mem_fn(&cql3_parser::CqlParser::selectStatement));
+}
+
+expr::expression parse_term(utils::chunked_string_view cql, dialect d) {
+    return do_with_parser(cql, d, std::mem_fn(&cql3_parser::CqlParser::term));
+}
+
+::shared_ptr<column_identifier::raw> parse_column_identifier(utils::chunked_string_view cql, dialect d) {
+    return do_with_parser(cql, d, std::mem_fn(&cql3_parser::CqlParser::cident));
+}
+
+::shared_ptr<cql3_type::raw> parse_internal_type(utils::chunked_string_view cql, dialect d) {
+    return do_with_parser(cql, d, [] (cql3_parser::CqlParser& parser) {
+        return parser.comparator_type(true);
+    });
 }
 
 }

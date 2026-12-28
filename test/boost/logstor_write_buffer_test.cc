@@ -7,25 +7,9 @@
  */
 
 // combined_tests has the main function.
-#undef SEASTAR_TESTING_MAIN
 
-#include <boost/test/unit_test.hpp>
-#include <algorithm>
-#include <chrono>
-#include <optional>
-#include <stdexcept>
-#include <vector>
-#include <fmt/format.h>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/memory-data-source.hh>
+#include "boost_test_macros.hh"
+#include <seastar/testing/macros.hh>
 
 #include "replica/logstor/ondisk.hh"
 #include "replica/logstor/segment_scanner.hh"
@@ -33,6 +17,11 @@
 #include "schema/schema_builder.hh"
 #include "test/lib/logstor_record_utils.hh"
 #include "test/lib/mutation_assertions.hh"
+import fmt;
+import std.compat;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

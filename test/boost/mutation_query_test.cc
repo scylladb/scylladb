@@ -8,14 +8,13 @@
 
 
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
 
-#include <boost/test/unit_test.hpp>
+#include "boost_test_macros.hh"
 #include "query/query-result-set.hh"
 #include "query/query-result-writer.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/macros.hh>
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/result_set_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
@@ -24,14 +23,16 @@
 
 #include "replica/querier.hh"
 #include "mutation_query.hh"
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
 #include "schema/schema_builder.hh"
 #include "partition_slice_builder.hh"
 #include "readers/from_mutations.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/frozen_mutation_consumer.hh"
 #include "readers/mutation_source.hh"
+import fmt;
+import seastar;
+import seastar.testing;
+import boost.test;
 
 using namespace std::literals::chrono_literals;
 

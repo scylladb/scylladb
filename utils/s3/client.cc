@@ -6,39 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/format.h>
-#include <exception>
-#include <algorithm>
-#include <cctype>
-#include <initializer_list>
-#include <memory>
-#include <ranges>
-#include <span>
-#include <stdexcept>
+#include <time.h> // strptime
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include "seastarx.hh"
 #if __has_include(<rapidxml.h>)
 #include <rapidxml.h>
 #else
 #include <rapidxml/rapidxml.hpp>
 #endif
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/pipe.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/units.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/lazy.hh>
-#include <seastar/http/request.hh>
-#include <seastar/http/url.hh>
-#include <seastar/http/exception.hh>
-#include <boost/algorithm/string/replace.hpp>
 #include "default_aws_retry_strategy.hh"
 #include "utils/s3/aws_throttling_controller.hh"
 #include "utils/s3/noop_throttling_controller.hh"
@@ -60,6 +36,10 @@
 #include "utils/base64.hh"
 #include "db_clock.hh"
 #include "utils/log.hh"
+import fmt;
+import boost;
+import std.compat;
+#include <cerrno>
 
 using namespace std::chrono_literals;
 using namespace aws;
@@ -287,7 +267,7 @@ future<> client::update_credentials_in_background(shared_ptr<client>) {
 // with e.g. '(' or '!' in it does not match. x-amz-copy-source takes the same form.
 static sstring uri_encode_path(std::string_view path) {
     // url_encode() encodes each '%' as "%25", so "%2F" in its result is always a '/'.
-    return boost::replace_all_copy(http::internal::url_encode(path), "%2F", "/");
+    return boost::replace_all_copy(utils::http::url_encode(path), "%2F", "/");
 }
 
 future<> client::authorize(http::request& req) {
@@ -354,7 +334,7 @@ void client::group_client::register_metrics(std::string class_name, std::string 
         auto method = static_cast<httpd::operation_type>(i);
         auto method_name = httpd::type2str(method);
         auto lower_method_name = method_name;
-        std::ranges::transform(method_name, lower_method_name.begin(), ::tolower);
+        std::ranges::transform(method_name, lower_method_name.begin(), [](unsigned char c){ return std::tolower(c); });
         auto ml = method_label(method_name);
         defs.emplace_back(sm::make_counter(format("total_{}_requests", lower_method_name),
                 [this, method] { return http.get_stats()[method].ops; },
@@ -697,7 +677,7 @@ future<object_info> client::get_object_info(sstring object_name, seastar::abort_
         for (const auto& [name, value] : rep._headers) {
             if (has_object_metadata_header_prefix(name)) {
                 auto key = name.substr(object_metadata_header_prefix.size());
-                std::ranges::transform(key, key.begin(), ::tolower);
+                std::ranges::transform(key, key.begin(), [](unsigned char c){ return std::tolower(c); });
                 info.metadata.emplace(std::move(key), value);
             }
         }

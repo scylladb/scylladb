@@ -19,13 +19,9 @@
 #include "types/map.hh"
 #include "query/query-result-set.hh"
 #include "db/view/base_info.hh"
+import std.compat;
 
-#include <seastar/core/sharded.hh>
 
-#include <vector>
-#include <map>
-#include <stdexcept>
-#include <string_view>
 
 namespace cql3 {
 class query_processor;

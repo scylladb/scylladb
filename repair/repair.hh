@@ -8,17 +8,7 @@
 
 #pragma once
 
-#include <stdexcept>
-#include <unordered_map>
-#include <exception>
-#include <fmt/core.h>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
 
 #include "gms/inet_address.hh"
 #include "service/topology_guard.hh"
@@ -33,6 +23,9 @@
 #include "repair/sync_boundary.hh"
 #include "tasks/types.hh"
 #include "gms/gossip_address_map.hh"
+#include "seastarx.hh"
+import fmt;
+import std.compat;
 
 struct tablets_unsupported : std::runtime_error {
     tablets_unsupported() : std::runtime_error("tablets are not supported for this operation") {}

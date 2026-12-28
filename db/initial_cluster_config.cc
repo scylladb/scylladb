@@ -8,12 +8,8 @@
 
 #include "db/initial_cluster_config.hh"
 
-#include <algorithm>
-#include <ranges>
-#include <stdexcept>
+import std.compat;
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/file.hh>
 
 #include "cql3/dialect.hh"
 #include "cql3/util.hh"

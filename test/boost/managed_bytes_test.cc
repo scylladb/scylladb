@@ -6,16 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
 #include "utils/managed_bytes.hh"
 #include "utils/chunked_string.hh"
 #include "utils/serialization.hh"
 #include "test/lib/random_utils.hh"
-#include <boost/test/unit_test.hpp>
-#include <iterator>
-#include <memory>
-#include <unordered_set>
+#include "boost_test_macros.hh"
+#include "test/lib/boost_test_main.hh"
+import std.compat;
+import boost.test;
 
 struct fragmenting_allocation_strategy : standard_allocation_strategy {
     size_t allocated_bytes = 0;

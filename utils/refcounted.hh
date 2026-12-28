@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdint>
-#include <cassert>
 #include "utils/assert.hh"
+import std.compat;
 
 #pragma once
 

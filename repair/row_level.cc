@@ -6,16 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
-#include <fmt/ranges.h>
-#include <seastar/util/defer.hh>
 #include "dht/auto_refreshing_sharder.hh"
 #include "db/view/view_building_worker.hh"
 #include "gms/endpoint_state.hh"
 #include "repair/repair.hh"
 #include "message/messaging_service.hh"
 #include "repair/task_manager_module.hh"
-#include <seastar/coroutine/exception.hh>
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "mutation/mutation_fragment.hh"
@@ -31,18 +27,6 @@
 #include "utils/UUID.hh"
 #include "replica/database.hh"
 #include "replica/compaction_group.hh"
-#include <seastar/util/bool_class.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <list>
-#include <vector>
-#include <algorithm>
-#include <random>
-#include <optional>
-#include <boost/intrusive/list.hpp>
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/gossiper.hh"
 #include "repair/row_level.hh"
@@ -50,9 +34,6 @@
 #include "utils/to_string.hh"
 #include "service/migration_manager.hh"
 #include "streaming/consumer.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/coroutine/as_future.hh>
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/system_keyspace.hh"
@@ -81,6 +62,9 @@
 #include "locator/tablets.hh"
 #include "gms/feature_service.hh"
 #include "db/hints/sync_point.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

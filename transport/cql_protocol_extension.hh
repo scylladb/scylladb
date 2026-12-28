@@ -7,8 +7,8 @@
  */
 #pragma once
 
-#include <seastar/core/sstring.hh>
 #include "enum_set.hh"
+import std.compat;
 
 namespace cql_transport {
 
