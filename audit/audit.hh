@@ -18,6 +18,7 @@
 #include "audit/preprocessed_audit_rules.hh"
 #include <seastar/core/sharded.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/scheduling.hh>
 #include <seastar/util/log.hh>
 
 #include "enum_set.hh"
@@ -70,6 +71,7 @@ public:
 };
 
 class storage_helper;
+class audit_rfc5424_storage_helper;
 class audit_schema_listener;
 
 class audit final : public seastar::async_sharded_service<audit> {
@@ -88,6 +90,8 @@ private:
     preprocessed_audit_rules _preprocessed_rules;
 
     std::unique_ptr<storage_helper> _storage_helper_ptr;
+    // the rfc5424 sink among the helpers of _storage_helper_ptr, if audit includes it
+    audit_rfc5424_storage_helper* _rfc5424_storage_helper = nullptr;
     // Guards only the startup window: set once when start_storage() finishes and
     // never reset. The pending-writes gate handles shutdown by draining and
     // rejecting writes, so this flag just prevents writes from reaching the
@@ -140,7 +144,12 @@ public:
     static audit& local_audit_instance() {
         return audit_instance().local();
     }
-    static future<> start_audit(const db::config& cfg, sharded<locator::shared_token_metadata>& stm, sharded<cql3::query_processor>& qp, sharded<service::migration_manager>& mm);
+    // `flush_group` is the scheduling group in which audit records are sent to a remote server.
+    static future<> start_audit(const db::config& cfg, sharded<locator::shared_token_metadata>& stm, sharded<cql3::query_processor>& qp, sharded<service::migration_manager>& mm,
+            seastar::scheduling_group flush_group);
+    // Fails with audit_exception if `cfg` has an `audit` value that cannot be parsed, or enables the rfc5424 sink and configures it so that
+    // start_storage() would fail. Unlike start_storage(), it can run before the node joins the cluster.
+    static future<> check_storage_config(const db::config& cfg);
     static future<> start_storage(const db::config& cfg);
     static future<> stop_storage();
     static future<> stop_audit();
@@ -152,7 +161,8 @@ public:
           audited_tables_t&& audited_tables,
           category_set&& audited_categories,
           std::vector<audit_rule>&& audit_rules,
-          const db::config& cfg);
+          const db::config& cfg,
+          seastar::scheduling_group flush_group);
     ~audit();
     future<> shutdown();
     bool will_log(statement_category cat, std::string_view keyspace = {}, std::string_view table = {}) const;

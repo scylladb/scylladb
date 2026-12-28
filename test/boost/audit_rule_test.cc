@@ -92,7 +92,7 @@ BOOST_AUTO_TEST_CASE(test_parse_audit_rules_json) {
 
 BOOST_AUTO_TEST_CASE(test_validate_audit_rule) {
     BOOST_CHECK_NO_THROW(audit::validate_audit_rule(
-        make_rule({"table", "syslog"}, {"QUERY", "DML", "DDL", "DCL", "AUTH", "ADMIN"},
+        make_rule({"table", "syslog", "rfc5424"}, {"QUERY", "DML", "DDL", "DCL", "AUTH", "ADMIN"},
                   {"ks.table", "ks.*", "!(system).*", "ks.table.extra", "", "table_only"},
                   {"admin", "admin_*", "user?", "user[0-9]", "admin\\*", "role\\?", "@(reader|writer)", "admin\\"})));
     BOOST_CHECK_NO_THROW(audit::validate_audit_rule(make_rule({"table"})));
@@ -292,6 +292,10 @@ BOOST_AUTO_TEST_CASE(test_rule_matching_and_sinks) {
     auto sinks = audit::rule_sinks(rule);
     BOOST_CHECK(sinks.contains(audit::audit_sink::table));
     BOOST_CHECK(sinks.contains(audit::audit_sink::syslog));
+    BOOST_CHECK(!sinks.contains(audit::audit_sink::rfc5424));
+    auto rfc5424_sinks = audit::rule_sinks(make_rule({"rfc5424"}));
+    BOOST_CHECK(rfc5424_sinks.contains(audit::audit_sink::rfc5424));
+    BOOST_CHECK(!rfc5424_sinks.contains(audit::audit_sink::syslog));
 }
 
 BOOST_AUTO_TEST_CASE(test_hash_consistency_for_transparent_lookups) {

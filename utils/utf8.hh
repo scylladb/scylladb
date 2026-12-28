@@ -52,6 +52,10 @@ inline std::optional<size_t> validate_with_error_position(bytes_view string) {
     return validate_with_error_position(data, len);	
 }
 
+// Returns the length in bytes of the UTF-8 encoded code point that data starts with,
+// or 0 if data does not start with a well-formed one. len must not be 0.
+size_t codepoint_length(const uint8_t* data, size_t len);
+
 inline std::optional<size_t> validate_with_error_position_fragmented(single_fragmented_view fv) {
     return validate_with_error_position(fv.current_fragment());
 }
