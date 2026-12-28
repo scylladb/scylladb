@@ -98,9 +98,12 @@ The current migration procedure has the following limitations:
 
 * Clusters with the ``enforce_rack_list`` option enabled are not yet
   supported: the migrated keyspace would keep its numeric replication factors,
-  which the option rejects. Disable the option, run the migration, convert the
-  replication factors to rack lists with ``ALTER KEYSPACE``, then enable it
-  again.
+  which the option rejects. Disable the option with
+  ``ALTER CLUSTER WITH enforce_rack_list = false``, run the migration, convert
+  the replication factors to rack lists with ``ALTER KEYSPACE``, then enable it
+  again with ``ALTER CLUSTER WITH enforce_rack_list = true``. ``ALTER CLUSTER``
+  rejects ``true`` while any tablet keyspace has a numeric replication factor,
+  so convert all of them, not only the migrated one.
 
 * **Limited schema changes** during the migration. Creating tables, views, or
   indexes, dropping the migrating keyspace, and dropping its last table are
@@ -166,6 +169,12 @@ Procedure
    The ``--no-continue`` option deletes the local snapshots of backup tasks.
    Otherwise, these snapshots would keep a copy of the pre-migration SSTables
    on disk throughout the migration, as resharding rewrites all SSTables.
+
+#. If the ``enforce_rack_list`` option is enabled, disable it (see `Limitations`_):
+
+   .. code-block:: cql
+
+      ALTER CLUSTER WITH enforce_rack_list = false;
 
 #. Prepare the keyspace for migration:
 
@@ -410,6 +419,15 @@ Procedure
          t2      converging   2176      2048
          t3      converged    2048      -
 
+#. If you disabled the ``enforce_rack_list`` option, convert every tablet keyspace with a
+   numeric replication factor, the migrated keyspace included, to rack lists with the procedure of
+   :ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`, then enable
+   the option again:
+
+   .. code-block:: cql
+
+      ALTER CLUSTER WITH enforce_rack_list = true;
+
 #. If you suspended ScyllaDB Manager in the first step, resume it:
 
    .. code-block:: console
@@ -642,6 +660,14 @@ following:
    .. code-block:: console
 
       nodetool migrate-to-tablets finalize <keyspace>
+
+#. If you disabled the ``enforce_rack_list`` option for the migration (see
+   `Limitations`_), convert every tablet keyspace with a numeric replication factor to rack
+   lists, then enable the option again:
+
+   .. code-block:: cql
+
+      ALTER CLUSTER WITH enforce_rack_list = true;
 
 #. If you suspended ScyllaDB Manager before starting the migration, resume it:
 

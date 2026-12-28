@@ -20,12 +20,15 @@
 #include <fmt/ranges.h>
 
 #include "cql3/query_processor.hh"
+#include "cql3/statements/cluster_config_read.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
+#include "service/storage_proxy.hh"
+#include "utils/error_injection.hh"
 #include "utils/on_internal_error.hh"
 
 namespace db {
@@ -258,6 +261,9 @@ future<> cluster_config_manager::refresh_fiber() {
         // (the backoff below) is not permitted inside a catch block.
         std::exception_ptr failure;
         try {
+            // Lets a test keep this node's applied values behind the committed ones.
+            co_await utils::get_local_injector().inject("pause-cluster-config-refresh",
+                    utils::wait_for_message(std::chrono::minutes(5), &_abort_source));
             // Read the config tables once, on this shard: every read is a full scan of a
             // schema table (the keyspace and table tables can hold thousands of rows), so
             // scanning from every shard would multiply the work by the shard count only to
@@ -708,6 +714,24 @@ std::optional<int64_t> cluster_config_manager::resolve_integer_config_no_default
 bool cluster_config_manager::resolve_boolean_config(const cluster_config_registry::option& opt, const lookup_context& ctx) const {
     check_not_db_config(opt);
     return cluster_config_registry::to_boolean(opt, resolve_config(opt.name, ctx));
+}
+
+future<bool> cluster_config_manager::read_cluster_scope_boolean_config(cql3::query_processor& qp, const service::group0_guard&,
+        std::string_view config_name) {
+    const auto& opt = find_registered_option(config_name);
+    check_not_db_config(opt);
+    std::optional<sstring> stored;
+    // Nothing can be stored before every node knows the option.
+    if (cluster_config_registry::is_supported(opt, qp.proxy().features())) {
+        const auto configs = co_await cql3::statements::read_configs_column(qp,
+                format("SELECT configs FROM system_schema.{} WHERE cluster_name = ?", schema_tables::SCYLLA_CLUSTERS),
+                {sstring(schema_tables::CLUSTER_CONFIG_SINGLETON_KEY)});
+        const auto it = configs.find(sstring(config_name));
+        if (it != configs.end()) {
+            stored = it->second;
+        }
+    }
+    co_return cluster_config_registry::to_boolean(opt, stored);
 }
 
 int64_t cluster_config_manager::resolve_integer_config(const cluster_config_registry::option& opt, const lookup_context& ctx) const {

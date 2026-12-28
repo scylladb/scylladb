@@ -692,6 +692,7 @@ public:
 
     named_value<bool> rf_rack_valid_keyspaces;
     named_value<bool> enforce_rack_list;
+    named_value<bool> ignore_rack_list_violations_at_startup;
 
     named_value<uint32_t> tablet_load_stats_refresh_interval_in_seconds;
     named_value<bool> force_capacity_based_balancing;

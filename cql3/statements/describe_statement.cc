@@ -1168,10 +1168,17 @@ future<std::vector<std::vector<managed_bytes_opt>>> schema_describe_statement::d
             // default dump silently lossy. The plain tier leads with it; under INTERNALS it
             // leads the block of config rows, which follows all keyspaces. An option that the
             // schema statements need is not config a restore can apply late, so under INTERNALS
-            // it goes into a schema_prerequisite row that leads the dump.
+            // it goes into a schema_prerequisite row that leads the dump. One of them,
+            // enforce_rack_list, decides whether CREATE KEYSPACE keeps a numeric replication
+            // factor: every tier lists it before the keyspaces, false when nothing is stored, so
+            // that the dump of a cluster that never set it keeps its numeric replication factors
+            // in a cluster that enforces rack lists. The plain tier gives it a row of its own.
             if (db::cluster_config_registry::enabled(db.features())) {
-                const auto& stored_configs = (co_await snapshot.cluster()).get();
-                std::map<sstring, sstring> prerequisites;
+                auto stored_configs = (co_await snapshot.cluster()).get();
+                const sstring enforce_rack_list(db::cluster_config_registry::option_name::enforce_rack_list);
+                auto stored_enforce_rack_list = stored_configs.extract(enforce_rack_list);
+                std::map<sstring, sstring> prerequisites{
+                        {enforce_rack_list, stored_enforce_rack_list ? stored_enforce_rack_list.mapped() : sstring("false")}};
                 std::map<sstring, sstring> deferrable_configs;
                 if (_with_internals) {
                     for (const auto& [option_name, value] : stored_configs) {
@@ -1179,10 +1186,9 @@ future<std::vector<std::vector<managed_bytes_opt>>> schema_describe_statement::d
                         (opt && opt->schema_prerequisite ? prerequisites : deferrable_configs).emplace(option_name, value);
                     }
                 }
-                if (!prerequisites.empty()) {
-                    schema_result.push_back(make_config_description(schema_prerequisite_type, std::nullopt, "cluster", "ALTER CLUSTER",
-                            db::cluster_config_registry::scope::cluster, config_origin::cluster, prerequisites));
-                }
+                schema_result.push_back(make_config_description(_with_internals ? schema_prerequisite_type : cluster_config_type,
+                        std::nullopt, "cluster", "ALTER CLUSTER", db::cluster_config_registry::scope::cluster, config_origin::cluster,
+                        prerequisites));
                 const auto& cluster_configs = _with_internals ? deferrable_configs : stored_configs;
                 if (!cluster_configs.empty()) {
                     std::vector<scope_chain_entry> chain{{config_origin::cluster, cluster_configs}};

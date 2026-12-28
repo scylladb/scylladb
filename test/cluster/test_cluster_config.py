@@ -552,9 +552,11 @@ async def test_describe_schema_internals_round_trips_stored_config(manager: Scyl
 
     dump = dump_schema()
 
-    # The config overrides of all scopes follow all keyspaces as config rows, led by the
-    # cluster row, and INTERNALS output is pure CQL (no comment lines).
+    # enforce_rack_list leads the dump, false since nothing is stored. The config overrides of
+    # all scopes follow all keyspaces as config rows, led by the cluster row, and INTERNALS
+    # output is pure CQL (no comment lines).
     config_types = ("cluster_config", "keyspace_config", "table_config")
+    assert dump[0] == (None, "schema_prerequisite", "cluster", "ALTER CLUSTER WITH enforce_rack_list = false;")
     config_rows = [row for row in dump if row[1] in config_types]
     assert config_rows[0] == (None, "cluster_config", "cluster", "ALTER CLUSTER WITH auto_repair_enabled = true;")
     assert [row for row in config_rows if (row[0] or "").startswith("ks_rt")] == [

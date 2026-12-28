@@ -39,6 +39,10 @@ namespace replica {
 class database;
 }
 
+namespace service {
+class group0_guard;
+}
+
 namespace db {
 
 class config;
@@ -97,6 +101,14 @@ public:
     // error, since there would be no default to give.
     int64_t resolve_integer_config(std::string_view config_name, table_id table) const;
     double resolve_floating_point_config(std::string_view config_name, table_id table) const;
+
+    // The counterpart of resolve_boolean_config(opt, {}) that reads the config table instead of
+    // this node's cache, which a background fiber updates after ALTER CLUSTER commits. A statement
+    // whose result depends on the option reads it here, under its group0 guard, so that it follows
+    // every ALTER CLUSTER committed before it. It reads only the CLUSTER scope, so it ignores
+    // values set for a datacenter, rack, node, keyspace or table.
+    static future<bool> read_cluster_scope_boolean_config(cql3::query_processor& qp, const service::group0_guard& guard,
+            std::string_view config_name);
 
     // A consumer registers a callback to be told the effective value of an option for each
     // target the option resolves for: once initially, and again whenever a refresh pass finds

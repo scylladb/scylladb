@@ -195,6 +195,12 @@ RF=3 is used on clusters with three or more nodes, and RF=1 is used for
 smaller clusters. Such smaller clusters are, of course, only recommended
 for tests because of the risk of data loss.
 
+If the cluster enforces rack lists, as new clusters do by default, each
+replica of a table that uses tablets needs its own rack. CreateTable then
+fails with RF=3 if a datacenter has fewer than three racks. To allow such
+a table, run `ALTER CLUSTER WITH enforce_rack_list = false` in CQL. See
+[Data Distribution with Tablets](../architecture/tablets.rst) for details.
+
 Each table in Alternator is stored as a ScyllaDB table in a separate
 keyspace. The DynamoDB key columns (hash and sort key) have known types,
 and become partition and clustering key columns of the ScyllaDB table.

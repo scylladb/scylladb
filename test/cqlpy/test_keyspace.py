@@ -119,6 +119,14 @@ def test_create_keyspace_if_not_exists(cql, this_dc, has_tablets):
     cql.execute("CREATE KEYSPACE IF NOT EXISTS test_create_keyspace_if_not_exists WITH REPLICATION = { 'class' : 'SimpleStrategy', 'replication_factor' : 2 }" + tablets_opts)
     cql.execute("DROP KEYSPACE test_create_keyspace_if_not_exists")
 
+# The ignored parameters may name a replication that cannot be built at all:
+# with tablets, Scylla turns a numeric replication factor into a list of
+# racks, and 3 replicas need 3 racks, more than the test cluster has.
+# Reproduces SCYLLADB-6548.
+def test_create_keyspace_if_not_exists_ignores_rf_3_with_1_rack(cql, this_dc):
+    with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}': 1 }}") as keyspace:
+        cql.execute(f"CREATE KEYSPACE IF NOT EXISTS {keyspace} WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}': 3 }}")
+
 # The following tests check the "rack list" replication factor - a list of
 # racks instead of a number. This is a Scylla extension, which is only
 # supported for keyspaces using tablets (see "Rack-list replication factor"

@@ -46,6 +46,15 @@ For example:
    rack=therackname
    # prefer_local=<false | true>
    # dc_suffix=<Data Center name suffix, used by EC2SnitchXXX snitches>
+
+.. note::
+
+   A cluster created with the installed ``/etc/scylla/initial-cluster-config.cql`` requires every
+   tablet keyspace to use a rack list, with one replica in each listed rack (see
+   :ref:`Enforcing Rack-List Replication <keyspace-rf-rack-valid-to-enforce-rack-list>`). If every
+   node is in one rack, as with ``SimpleSnitch``, a tablet keyspace can then have only one replica
+   in each datacenter. To allow more, remove ``enforce_rack_list`` from the file before you create
+   the cluster, or run ``ALTER CLUSTER WITH enforce_rack_list = false;`` after.
    
 4.  Start the nodes.
 

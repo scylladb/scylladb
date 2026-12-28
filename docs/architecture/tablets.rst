@@ -239,10 +239,107 @@ Requiring every tablet keyspace to use the rack list replication factor exclusiv
 :term:`RF-rack-valid <RF-rack-valid keyspace>`. It reduces restrictions and provides stronger guarantees compared
 to ``rf_rack_valid_keyspaces`` option.
 
-To enforce rack list in tablet keyspaces, use ``enforce_rack_list`` option. It can be set only if all tablet keyspaces use
-rack list. To ensure that, follow a procedure of :ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`.
-After that restart all nodes in the cluster, with ``enforce_rack_list`` enabled and ``rf_rack_valid_keyspaces`` disabled. Make
-sure to avoid setting or updating replication factor (with CREATE KEYSPACE or ALTER KEYSPACE) while nodes are being restarted.
+To enforce rack lists in tablet keyspaces, use the ``enforce_rack_list``
+:ref:`cluster configuration option <cql-cluster-config-options>`. A new cluster created with the installed
+:ref:`initial cluster configuration <cql-cluster-config-initial>` enforces rack lists from the start; to create one
+that does not, remove the option from ``/etc/scylla/initial-cluster-config.cql`` before you create the cluster.
+The ``enforce_rack_list`` option in ``scylla.yaml`` is ignored, and a node warns about it at startup.
+
+Other clusters, including clusters upgraded from a version without the ``enforce_rack_list`` cluster configuration
+option, do not enforce rack lists. To enforce them, convert every tablet keyspace to rack lists with the procedure of
+:ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`, then run:
+
+.. code-block:: cql
+
+    ALTER CLUSTER WITH enforce_rack_list = true;
+
+The statement is rejected while a tablet keyspace has a numeric replication factor. Every node applies the new value
+without a restart. You can then disable ``rf_rack_valid_keyspaces`` in ``scylla.yaml``, which takes a restart of each node.
+
+To stop enforcing rack lists, for example to :doc:`migrate a keyspace from vnodes to tablets
+</operating-scylla/procedures/config-change/migrate-vnodes-to-tablets>`, run:
+
+.. code-block:: cql
+
+    ALTER CLUSTER WITH enforce_rack_list = false;
+
+``DESCRIBE SCHEMA`` lists the value of the option, so a cluster restored from a schema dump enforces rack lists if
+the source cluster did. A dump from a version without the ``enforce_rack_list`` cluster configuration option does not
+have the value. How to restore such a dump into a new cluster depends on the source cluster:
+
+* If its nodes set ``enforce_rack_list: true`` in ``scylla.yaml``, its tablet keyspaces use rack lists. Restore the
+  dump as it is.
+* Otherwise, run ``ALTER CLUSTER WITH enforce_rack_list = false;`` before you restore the dump, so that the keyspaces
+  keep their numeric replication factors.
+
+.. _enforce-rack-list-startup-recovery:
+
+Recovering Nodes That Refuse to Start
+=====================================
+
+While ``enforce_rack_list`` is ``true``, a node refuses to start if a tablet keyspace has a numeric replication
+factor. The statements that create and alter keyspaces prevent such a keyspace, so only a bug can create one. If one
+exists, every node that restarts refuses to start, and once too few nodes run, no CQL statement can fix the keyspace.
+Maintenance mode cannot fix it either, because it cannot change the schema.
+
+The steps below do not help if the keyspace contains a materialized view or a secondary index and is not
+:term:`RF-rack-valid <RF-rack-valid keyspace>`. A node always refuses to start with such a keyspace.
+
+To recover:
+
+#. Set ``ignore_rack_list_violations_at_startup: true`` in ``scylla.yaml`` on every node that refuses to start. With
+   it, a node logs a warning that names the keyspaces instead of refusing to start. If ``rf_rack_valid_keyspaces`` is
+   enabled on the node, disable it too. It also makes a node refuse to start if a tablet keyspace is not RF-rack-valid.
+#. Start the nodes.
+#. Stop enforcing rack lists. While they are enforced, a numeric replication factor cannot be raised or lowered:
+
+   .. code-block:: cql
+
+       ALTER CLUSTER WITH enforce_rack_list = false;
+
+#. If a keyspace has a higher replication factor in a datacenter than the datacenter has racks, no rack list fits it.
+   Either add nodes in new racks, or lower the replication factor to the number of racks with ``ALTER KEYSPACE``, by 1
+   at a time.
+#. Convert the keyspaces to rack lists with the procedure of
+   :ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`.
+#. Enforce rack lists again:
+
+   .. code-block:: cql
+
+       ALTER CLUSTER WITH enforce_rack_list = true;
+
+#. Remove ``ignore_rack_list_violations_at_startup`` from ``scylla.yaml``. The nodes read it only at startup, so they
+   need no restart for this.
+
+.. _enforce-rack-list-upgrade:
+
+Upgrading a Cluster That Enforces Rack Lists in scylla.yaml
+===========================================================
+
+Versions without the ``enforce_rack_list`` cluster configuration option read it from ``scylla.yaml``. An upgraded node
+ignores the ``scylla.yaml`` value. An upgraded cluster does not enforce rack lists until you enable the cluster
+configuration option, whatever its ``scylla.yaml`` files say.
+
+If the nodes do not set ``enforce_rack_list: true`` in ``scylla.yaml``, upgrade and roll back as usual. The cluster does
+not enforce rack lists before or after the upgrade, so you do not need to convert keyspaces or change a configuration
+file.
+
+If the nodes set ``enforce_rack_list: true``, enable the cluster configuration option after the upgrade:
+
+#. Upgrade the nodes one at a time, leaving ``scylla.yaml`` as it is.
+#. When the last node is upgraded, run ``ALTER CLUSTER WITH enforce_rack_list = true;``. The tablet keyspaces already
+   use rack lists, except those created or altered during the upgrade. If the statement fails, its error names the
+   keyspaces to convert to rack lists before you run it again. If such a keyspace has a higher replication factor in a
+   datacenter than the datacenter has racks, first add nodes in new racks, or lower the replication factor to the number
+   of racks, by 1 at a time.
+#. Optionally, remove ``enforce_rack_list`` from ``scylla.yaml``.
+
+A rollback is possible while at least one node still runs the old version. To roll back:
+
+#. If a tablet keyspace was created or altered with a numeric replication factor during the upgrade,
+   convert it to rack lists. If its replication factor is higher than the number of racks, lower it first, by 1 at a
+   time. A node that runs the old version with ``enforce_rack_list: true`` refuses to start while such a keyspace exists.
+#. Roll back the nodes as usual, restoring their ``scylla.yaml`` backups.
 
 .. _tablets-limitations:
 

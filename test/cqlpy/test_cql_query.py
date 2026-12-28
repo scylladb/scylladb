@@ -375,18 +375,22 @@ def test_describe_schema_emits_cluster_config_block(cql, scylla_only):
     with new_config_test_keyspace(cql) as ks, cluster_config_cleanup(cql):
         cql.execute(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY)")
 
-        # Nothing stored at cluster scope: no cluster block at all.
-        for stmt in describe_create_statements(cql, "DESCRIBE SCHEMA"):
+        # Nothing stored at cluster scope: only enforce_rack_list, which every dump lists first,
+        # false when nothing is stored.
+        schema_stmts = describe_create_statements(cql, "DESCRIBE SCHEMA")
+        assert schema_stmts[0] == "ALTER CLUSTER WITH enforce_rack_list = false;"
+        for stmt in schema_stmts[1:]:
             assert "ALTER CLUSTER" not in stmt
 
         cql.execute("ALTER CLUSTER WITH auto_repair_enabled = false")
 
         schema_stmts = describe_create_statements(cql, "DESCRIBE SCHEMA")
-        assert schema_stmts
-        assert schema_stmts[0] == "ALTER CLUSTER WITH auto_repair_enabled = false;  -- from cluster (cluster=false)\n"
+        assert schema_stmts[:2] == ["ALTER CLUSTER WITH enforce_rack_list = false;",
+                                    "ALTER CLUSTER WITH auto_repair_enabled = false;  -- from cluster (cluster=false)\n"]
 
         internals_rows = [(row.keyspace_name, row.type, row.name, row.create_statement)
                           for row in cql.execute("DESCRIBE SCHEMA WITH INTERNALS")]
+        assert internals_rows[0] == (None, "schema_prerequisite", "cluster", "ALTER CLUSTER WITH enforce_rack_list = false;")
         cluster_rows = [i for i, row in enumerate(internals_rows) if row[1] == "cluster_config"]
         assert len(cluster_rows) == 1
         assert internals_rows[cluster_rows[0]] == (None, "cluster_config", "cluster", "ALTER CLUSTER WITH auto_repair_enabled = false;")
@@ -396,7 +400,8 @@ def test_describe_schema_emits_cluster_config_block(cql, scylla_only):
 # A cluster-scope option that a schema statement needs is not config a restore may apply late
 # or skip: CREATE KEYSPACE with object storage fails without object_storage_endpoints. DESC
 # SCHEMA WITH INTERNALS takes it out of the cluster_config row and leads the dump with it, in
-# a schema_prerequisite row. The plain tier keeps one cluster block, which leads already.
+# a schema_prerequisite row, together with enforce_rack_list. The plain tier keeps one cluster
+# block, right after the enforce_rack_list row.
 def test_describe_schema_with_internals_leads_with_schema_prerequisites(cql, scylla_only):
     endpoints = '[{"name":"store","type":"gs","uri":"default","credentials_file":"none"}]'
     with new_config_test_keyspace(cql) as ks, cluster_config_cleanup(cql):
@@ -404,13 +409,14 @@ def test_describe_schema_with_internals_leads_with_schema_prerequisites(cql, scy
         cql.execute("ALTER CLUSTER WITH auto_repair_enabled = false")
         cql.execute(f"ALTER CLUSTER WITH object_storage_endpoints = '{endpoints}'")
         try:
-            plain = describe_create_statements(cql, "DESCRIBE SCHEMA")[0]
+            plain = describe_create_statements(cql, "DESCRIBE SCHEMA")[1]
             assert "ALTER CLUSTER WITH auto_repair_enabled = false;" in plain
             assert f"ALTER CLUSTER WITH object_storage_endpoints = '{endpoints}';" in plain
 
             rows = [(row.keyspace_name, row.type, row.name, row.create_statement)
                     for row in cql.execute("DESCRIBE SCHEMA WITH INTERNALS")]
-            assert rows[0] == (None, "schema_prerequisite", "cluster", f"ALTER CLUSTER WITH object_storage_endpoints = '{endpoints}';")
+            assert rows[0] == (None, "schema_prerequisite", "cluster",
+                               f"ALTER CLUSTER WITH enforce_rack_list = false;\nALTER CLUSTER WITH object_storage_endpoints = '{endpoints}';")
             assert [row for row in rows if row[1] == "cluster_config"] == [
                 (None, "cluster_config", "cluster", "ALTER CLUSTER WITH auto_repair_enabled = false;")]
             assert [row[1] for row in rows].count("schema_prerequisite") == 1
@@ -451,7 +457,10 @@ def test_describe_schema_with_internals_emits_config_rows(cql, scylla_only):
         cql.execute(f"ALTER TABLE {ks}.tbl WITH auto_repair_enabled = true")
         cql.execute(f'ALTER TABLE {ks}."Quoted" WITH auto_repair_enabled = true')
 
+        # enforce_rack_list leads the dump in a schema_prerequisite row, so the checks below leave it out.
         rows = describe("DESCRIBE SCHEMA WITH INTERNALS")
+        assert rows[0] == (None, "schema_prerequisite", "cluster", "ALTER CLUSTER WITH enforce_rack_list = false;")
+        rows = rows[1:]
 
         # The config rows precede the auth and service level rows, which come last.
         auth_types = ("role", "grant_role", "grant_permission", "service_level", "service_level_attachment")
@@ -539,9 +548,10 @@ def test_describe_keeps_config_inline_except_schema_with_internals(cql, scylla_o
         def check(query, expected_objects, with_internals, cluster_row=False):
             rows = describe(query)
             if cluster_row:
-                assert rows[0] == (None, "cluster_config", "cluster",
-                                   "ALTER CLUSTER WITH auto_repair_enabled = true;  -- from cluster (cluster=true)\n"), query
-                rows = rows[1:]
+                assert rows[:2] == [(None, "cluster_config", "cluster", "ALTER CLUSTER WITH enforce_rack_list = false;"),
+                                    (None, "cluster_config", "cluster",
+                                     "ALTER CLUSTER WITH auto_repair_enabled = true;  -- from cluster (cluster=true)\n")], query
+                rows = rows[2:]
             assert not [row for row in rows if row[1] in config_types], query
             described = schema_rows(rows, ks)
             assert sorted(described) == sorted(expected_objects), query
@@ -566,7 +576,7 @@ def test_describe_keeps_config_inline_except_schema_with_internals(cql, scylla_o
             check(f"DESCRIBE {ks}{internals_suffix}", everything, with_internals)
             check(f"DESCRIBE {ks}.tbl{internals_suffix}", [("table", "tbl")], with_internals)
             check(f"DESCRIBE {ks}.inheriting{internals_suffix}", [("table", "inheriting")], with_internals)
-        # The plain-tier schema dump: the cluster row leads, the rest stays inline.
+        # The plain-tier schema dump: the cluster rows lead, the rest stays inline.
         check("DESCRIBE SCHEMA", everything, False, cluster_row=True)
 
 

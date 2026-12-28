@@ -20,6 +20,10 @@
 #include <seastar/core/sharded.hh>
 #include <seastar/util/bool_class.hh>
 
+namespace cql3 {
+class query_processor;
+}
+
 namespace db {
 class system_keyspace;
 class cluster_config_manager;
@@ -32,6 +36,7 @@ class network_topology_strategy;
 
 namespace service {
 
+class group0_guard;
 class topology;
 
 struct auto_repair_stats {
@@ -517,8 +522,10 @@ using rf_rack_valid = bool_class<class rf_rack_valid_tag>;
 /// tablets. Returns rf_rack_valid::no if the keyspace will not be RF-rack-valid but is
 /// allowed not to be, which the caller may warn about. Throws like
 /// validate_keyspace_for_migration().
-rf_rack_valid validate_rf_for_tablets_migration(const replica::database& db,
-        const locator::token_metadata_ptr& tmptr,
+future<rf_rack_valid> validate_rf_for_tablets_migration(const replica::database& db,
+        cql3::query_processor& qp,
+        const group0_guard& guard,
+        locator::token_metadata_ptr tmptr,
         const locator::network_topology_strategy& nts,
         const sstring& ks_name);
 
@@ -542,7 +549,8 @@ future<bool> requires_rack_list_colocation(
         replica::database& db,
         locator::token_metadata_ptr tmptr,
         db::system_keyspace* sys_ks,
-        utils::UUID request_id);
+        utils::UUID request_id,
+        bool enforce_rack_list);
 
 bool rf_count_per_dc_equals(const locator::replication_strategy_config_options& current, const locator::replication_strategy_config_options& next);
 std::unordered_map<sstring, std::vector<sstring>> subtract_replication(const std::unordered_map<sstring, std::vector<sstring>>& left, const std::unordered_map<sstring, std::vector<sstring>>& right);
