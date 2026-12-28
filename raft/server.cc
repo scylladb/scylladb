@@ -416,18 +416,18 @@ private:
     template <typename Committed>
     void resolve_waiters(waiter_queue& waiters, index_t upto, Committed committed);
 
-    // Wake up all waiter that wait for entries with idx smaller of equal to the one provided
-    // to be applied.
+    // Report the applied index to the persistence and wake up all waiter that wait for
+    // entries with idx smaller of equal to it to be applied.
     void signal_applied();
 
     // Processes FSM output by doing the following steps in order:
     //  - persist the current term and vote
     //  - persist unstable log entries on disk.
     //  - send out messages
-    future<> process_fsm_output(index_t& stable_idx, fsm_output&&);
+    future<> process_fsm_output(fsm_output&&);
 
     // Processes new FSM outputs as they appear.
-    future<> io_fiber(index_t stable_idx);
+    future<> io_fiber();
 
     // This fiber runs in the background and applies committed entries.
     future<> applier_fiber();
@@ -640,7 +640,7 @@ future<> server_impl::start() {
     _start_commit_idx = commit_idx;
 
     // start fiber to persist entries added to in-memory log
-    _io_status = io_fiber(stable_idx);
+    _io_status = io_fiber();
     // start fiber to apply committed entries
     _applier_status = applier_fiber();
 
@@ -1394,6 +1394,8 @@ void server_impl::resolve_waiters(waiter_queue& waiters, index_t upto, Committed
 }
 
 void server_impl::signal_applied() {
+    _persistence->on_applied(_applied_idx);
+
     auto it = _awaited_indexes.begin();
 
     while (it != _awaited_indexes.end()) {
@@ -1482,7 +1484,7 @@ static rpc_config_diff diff_address_sets(const server_address_set& prev, const c
     return result;
 }
 
-future<> server_impl::process_fsm_output(index_t& last_stable, fsm_output&& batch) {
+future<> server_impl::process_fsm_output(fsm_output&& batch) {
     if (batch.term_and_vote) {
         // Current term and vote are always persisted
         // together. A vote may change independently of
@@ -1585,19 +1587,16 @@ future<> server_impl::process_fsm_output(index_t& last_stable, fsm_output&& batc
     if (batch.log_entries.size()) {
         auto& entries = batch.log_entries;
 
-        if (last_stable >= entries[0]->idx) {
-            co_await _persistence->truncate_log(entries[0]->idx);
-            _stats->truncate_persisted_log++;
-        }
-
         utils::get_local_injector().inject("store_log_entries/test-failure",
             [] { throw std::runtime_error("store_log_entries/test-failure"); });
 
-        // Combine saving and truncating into one call?
-        // will require persistence to keep track of last idx
-        co_await _persistence->store_log_entries(entries);
+        // Set if the entries replace the end of the persisted log.
+        const log_truncation* truncation = batch.truncation ? &*batch.truncation : nullptr;
+        co_await _persistence->store_log_entries(entries, truncation);
+        if (truncation) {
+            _stats->truncate_persisted_log++;
+        }
 
-        last_stable = (*entries.crbegin())->idx;
         _stats->persisted_log_entries += entries.size();
 
         // Lets a test hold the io fiber on the batch that appends the non-joint
@@ -1606,7 +1605,7 @@ future<> server_impl::process_fsm_output(index_t& last_stable, fsm_output&& batc
         // (the messages go out below), so it can never commit on this server,
         // and neither can any successor of it -- which is the only way to reach
         // the window where a snapshot is what carries the change through.
-        if (_non_joint_conf_commit_promise && last_stable > _non_joint_conf_commit_promise->joint_idx) {
+        if (_non_joint_conf_commit_promise && entries.back()->idx > _non_joint_conf_commit_promise->joint_idx) {
             co_await utils::get_local_injector().inject("block_raft_io_fiber_at_non_joint_conf",
                     utils::wait_for_message(std::chrono::minutes(5)));
         }
@@ -1731,7 +1730,7 @@ future<> server_impl::process_fsm_output(index_t& last_stable, fsm_output&& batc
     }
 }
 
-future<> server_impl::io_fiber(index_t last_stable) {
+future<> server_impl::io_fiber() {
     logger.trace("[{}] io_fiber start", _tag);
     try {
         while (true) {
@@ -1744,7 +1743,7 @@ future<> server_impl::io_fiber(index_t last_stable) {
             _stats->polls++;
 
             auto batch = _fsm->get_output();
-            co_await process_fsm_output(last_stable, std::move(batch));
+            co_await process_fsm_output(std::move(batch));
         }
     } catch (seastar::broken_condition_variable&) {
         // Log fiber is stopped explicitly.

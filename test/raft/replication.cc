@@ -34,6 +34,10 @@ std::optional<raft::server_id> track_stored_commit_idx;
 raft::index_t stored_commit_idx{0};
 seastar::condition_variable stored_commit_idx_changed;
 
+std::optional<raft::server_id> track_applied_idx;
+std::vector<raft::index_t> applied_idxs;
+raft::log_entry_ptr last_stored_entry;
+
 std::vector<raft::server_id> to_raft_id_vec(std::vector<node_id> nodes) noexcept {
     std::vector<raft::server_id> ret;
     for (auto node: nodes) {

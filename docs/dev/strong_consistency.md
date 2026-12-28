@@ -258,41 +258,49 @@ Key points:
       the release moves it into the descriptor write. A later batch in the same segment
       only extends the record, and the reference of that batch is dropped.
     - `first_index`, `max_index`: the index range of the group's entries in the segment.
-    - `terms`, `configs`, `noncmd_indexes`: where the term changes, the configuration
-      entries, and the indexes of the entries that are not commands (dummies and
-      configurations). A release needs them, see Releasing a segment.
+    - `last_term`: the term of the entry at `max_index`.
+    - `config`: the configuration in force at `max_index`, if a configuration entry of
+      the record or a truncation set it. Empty otherwise.
+
+  A record's size does not depend on the number of entries its segment holds.
 
 #### Truncation
 
 Raft truncates the end of its log when a new leader's entries conflict with it. It calls
-`truncate_log(idx)` and then, right away, `store_log_entries()` with entries that start at
-`idx`. This first batch after a truncation is the *replacement batch*.
+`store_log_entries()` with entries that start at or below the last stored index, and
+passes the end of the log that stays (`raft::log_truncation`): the term of the entry right
+before the first new one, and the configuration in force there. This batch is the
+*replacement batch*.
 
-`truncate_log()` does nothing. The truncation happens inside `store_log_entries()`, in
-`account_batch()`, after the replacement batch is durable:
+The truncation happens in `account_batch()`, after the replacement batch is durable:
 
 ```
-store_log_entries(entries):
+store_log_entries(entries, end_before_cut):     // end_before_cut: set for a replacement batch
     ref = co_await write_raft_batch(commitlog, raft_groups_id, group_id, _commit_index, entries)
     // no preemption below
-    account_batch(queue, ref, entries)
+    account_batch(queue, ref, entries, end_before_cut)
+    maybe_release()
 
-account_batch(queue, ref, entries):
+account_batch(queue, ref, entries, end_before_cut):
     first = entries.front().idx
     while queue is not empty and queue.back().max_index >= first:
-        if queue.back().first_index >= first:
+        r = queue.back()
+        if r.first_index >= first:
             queue.pop_back()               // holds only replaced entries: its reference goes
         else:
-            queue.back().trim_from(first)  // max_index = first - 1
+            r.max_index = first - 1
+            r.last_term = end_before_cut.prev_term   // the term of the entry at first - 1
+            r.config = end_before_cut.prev_conf      // the configuration in force there
     if queue is empty or ref's segment is newer than queue.back()'s:
         queue.push_back(a new record {ref, first_index = first})
     // otherwise the newest record already references the segment, and ref is dropped
     record = queue.back()
     record.max_index = entries.back().idx
-    note the term changes, configurations and non-command indexes of entries in record
+    record.last_term = entries.back().term
+    record.config = the last configuration entry of entries, if there is one
 ```
 
-- **Why not in `truncate_log()`.** Until the replacement batch is on disk, the truncated
+- **Why after the write.** Until the replacement batch is on disk, the truncated
   entries are the only copy of that part of the log. Their records keep an old
   `max_index`, which is above the commit index, so no release can touch them. If the
   queue were trimmed first, a release during the write could let their segments go, and
@@ -302,6 +310,19 @@ account_batch(queue, ref, entries):
   appends.
 - **Nothing on disk marks the stale copies.** Replay does not need a mark, see Crash
   recovery.
+- **One term and one configuration per record.** A release writes the term of the entry
+  at the released index and the configuration in force there. Appending keeps both
+  right: they come from the batch's last entry and its last configuration entry. Only a
+  cut moves `max_index` to an older entry. The record does not keep that entry's term,
+  and the entry that set the configuration in force there may be in a record released
+  long ago. Raft passes both with the replacement batch.
+- **Raft still has them at the cut.** A cut replaces only uncommitted entries, so
+  `idx - 1` is at or above the commit index, and Raft trims its in-memory log only below
+  its own snapshot, which is at most the commit index. So `idx - 1` is an entry of the
+  in-memory log or the snapshot's index. The fsm reads the term and the configuration
+  when it hands the replacement entries to the io fiber
+  (`fsm_output::truncation`), because the log can be cut again before those
+  entries are stored.
 
 ### Apply path (connecting Raft commit to memtable flush)
 
@@ -311,7 +332,10 @@ segment record's reference and hands it to the memtable, which is the mechanism 
 writes use:
 
 ```
-state_machine::apply(), for the entry at index N:
+state_machine::apply(), for the command at index N:
+    each pin_*_for_apply(N) call first does:
+        _apply_index = max(_apply_index, N - 1)    // every entry below N is applied
+        maybe_release()                            // the front record now holds N
     a write:
         apply the mutation to the memtable of the tablet's table,
         with pin_target_table_for_apply(N)     // ref.clone(the tablet's table id)
@@ -320,7 +344,9 @@ state_machine::apply(), for the entry at index N:
         with pin_raft_groups_for_apply(N)      // ref.clone(the system.raft_groups id)
     a truncate:
         apply_truncate_command(..., pin_raft_groups_for_apply(N))   // see Truncate
-    note_applied(N)                            // may release segment records
+
+raft::server's applier fiber, after apply() returned for a batch of entries:
+    persistence::on_applied(the batch's last index)   // may release segment records
 ```
 
 - **A clone is counted under the table whose memtable gets it,** because a memtable flush
@@ -331,15 +357,25 @@ state_machine::apply(), for the entry at index N:
   reference of the entry's segment. The entry therefore stays on disk until its cell is
   in an sstable. After a crash either the cell is durable, or the entry is on disk and is
   applied again.
-- **The entry being applied is always in the front record.** Entries are applied in index
-  order, after `store_commit_idx()` has reported them committed. Every older record is by
-  then closed, because a newer record exists, and committed and applied, so it has been
-  released. `pin_target_table_for_apply()` and `pin_raft_groups_for_apply()` raise an
-  internal error for an index outside the front record.
+- **The entry being applied is in the front record.** When `apply()` reaches the command
+  at `N`, every entry below `N` is applied: Raft hands out commands in log order, and has
+  nothing to apply for the dummy and configuration entries it skips between them.
+  `pin_target_table_for_apply()` and `pin_raft_groups_for_apply()` advance the apply
+  index to `N - 1` and release the records that it now covers. Such a record has a newer
+  record after it, the one holding `N`, so it is closed. The reference then comes from
+  the front record, and an index that record does not hold is an internal error.
+- **A record is released as soon as `apply()` moves past it,** also in the middle of a
+  batch Raft handed to `apply()`.
+- **Raft reports what the state machine cannot see.** `apply()` is given commands only,
+  so it cannot tell that a dummy entry, which a new leader appends first, or a
+  configuration entry at the end of the log is applied. The applier fiber calls
+  `persistence::on_applied(idx)` after every batch of applied entries, also one that held
+  no command.
 - **An exception in `apply()` loses nothing.** The clone goes away with the failed
   apply. The record keeps its own reference, so the entry stays on disk.
-- **A batch that will never be applied** because its table or keyspace is gone is
-  reported as applied (`note_batch_discarded()`), so that it does not block the queue.
+- **A batch that will never be applied** because its table or keyspace is gone does not
+  block the queue: `apply()` returns without an error, so Raft counts the batch as
+  applied and reports it.
 
 ### Errors in a group's fibers
 
@@ -362,12 +398,15 @@ the client write path.
 ### Releasing a segment
 
 A segment record is the unit of release. `maybe_release()` releases the front record
-once all three hold:
+once both hold:
 
-- **Committed:** every index it covers is committed (`max_index <= commit index`).
-- **Applied:** every *command* it covers is applied (`last_cmd() <= apply index`).
-  Dummies and configurations never reach `apply()`, so the apply index never gets to
-  them. Waiting for `max_index` would block the queue.
+- **Applied:** the apply index has reached its last entry
+  (`max_index <= apply index`). The index follows Raft's applied index, which counts
+  every entry, so a record that ends with a dummy or a configuration entry does not wait
+  for a later command. Within a batch it also follows the commands as `apply()` reaches
+  them (see the apply path). An applied entry is
+  committed, so the commit index is not checked: Raft calls `store_commit_idx()` before
+  it applies. The commit index is kept for the batch headers.
 - **Closed:** no further entry of the group can land in its segment (see the next
   section).
 
@@ -377,11 +416,15 @@ snapshot descriptor, then drops the record:
 ```
 store_commit_idx(idx):                  // no IO
     _commit_index = idx
-    maybe_release()
 
-note_applied(idx):
+on_applied(idx) noexcept:               // from raft's applier fiber
     _apply_index = max(_apply_index, idx)
     maybe_release()
+
+pin_*_for_apply(idx):                   // from state_machine::apply()
+    _apply_index = max(_apply_index, idx - 1)
+    maybe_release()
+    return queue.front().ref.clone(...)
 
 mark_segment_closed(pos) noexcept:      // from a flush round
     _closed_up_to = max(_closed_up_to, pos)
@@ -391,14 +434,13 @@ maybe_release() noexcept:
     while the queue is not empty:
         r = queue.front()
         closed = queue.size() > 1 or r.segment() <= _closed_up_to.id
-        if not closed or r.max_index > _commit_index: return
-        if r.last_cmd() exists and r.last_cmd() > _apply_index: return
+        if not closed or r.max_index > _apply_index: return
         write_snapshot_descriptor(r)
         queue.pop_front()               // destroys r and its reference
 
 write_snapshot_descriptor(r) noexcept:
-    _snapshot_config = r.last_conf(), or unchanged if r holds no configuration
-    m = {snapshot_idx = r.max_index, snapshot_term = r.max_term(),
+    _snapshot_config = r.config, or unchanged if r has none
+    m = {snapshot_idx = r.max_index, snapshot_term = r.last_term,
          snapshot_config = _snapshot_config}        // at the shard's local timestamp
     apply m to the system.raft_groups memtable, with r.ref moved in
 ```
@@ -413,11 +455,9 @@ write_snapshot_descriptor(r) noexcept:
   commitlog only to move and drop references. This makes it safe to run inside a flush
   round.
 - **A release cannot fail.** `maybe_release()` and `write_snapshot_descriptor()` are
-  `noexcept`, and nothing retries a release: a record left at the front after its
-  commands were applied would break the rule that the command being applied is in the
-  front record. A release takes no new segment reference. The steps that can still
-  throw are the allocations of the descriptor mutation and of its cells in the
-  memtable, and an exception there terminates the process.
+  `noexcept`, and nothing retries a release. A release takes no new segment reference.
+  The steps that can still throw are the allocations of the descriptor mutation and of
+  its cells in the memtable, and an exception there terminates the process.
 - **`snapshot_idx` is always a committed index,** by the first condition. It is usually
   behind what the group has committed: it advances one segment at a time.
 - **`store_snapshot_descriptor()` does nothing.** Raft still calls it when its own
@@ -446,8 +486,10 @@ Details:
   the segment names that table. A round that names only the tablet's table says nothing:
   a segment can hold Raft entries of a group while the tablet's table has nothing in it.
 - **The group remembers the report** (`_closed_up_to`). A record that is closed but not
-  yet committed or applied is released later, by the `store_commit_idx()` or
-  `note_applied()` call that completes the conditions.
+  yet applied is released later, by the `on_applied()` or `pin_*_for_apply()` call that
+  completes the conditions.
+  A record that is applied but not closed is released once a newer record follows it,
+  by the `store_log_entries()` call that adds it, or by a flush round.
 - **After its releases, the handler flushes `system.raft_groups`.** The commitlog calls
   its flush handlers in no fixed order. If the database's handler runs first, the
   memtable holds nothing at or below `pos` yet, so it skips the flush, and the releases
@@ -455,7 +497,7 @@ Details:
   them in the same round. If the database's handler already requested a flush, the call
   joins it.
 - **A later release or apply waits for a later round.** A release completed by
-  `store_commit_idx()` or `note_applied()` can put a row into the `system.raft_groups`
+  `store_log_entries()` or `on_applied()` can put a row into the `system.raft_groups`
   memtable after the round for its segment has passed, and an apply can do the same for
   the tablet's table. The commitlog guarantee covers this: the oldest segment is asked
   about again on every round.

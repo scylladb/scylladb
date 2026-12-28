@@ -66,6 +66,11 @@ struct fsm_output {
     };
     std::optional<std::pair<term_t, server_id>> term_and_vote;
     log_entry_ptr_list log_entries;
+    // Engaged if log_entries replace entries of an earlier output, which
+    // truncates the persisted log: the end of the log right before the first
+    // of log_entries. Taken together with the entries, since the log can be
+    // cut again, below them, before they are persisted.
+    std::optional<log_truncation> truncation;
     utils::chunked_vector<std::pair<server_id, rpc_message>> messages;
     // Empty when the commit index did not advance. Only the entry ids are
     // reported: the entries themselves stay in the log, the consumer reads
@@ -415,6 +420,9 @@ class fsm {
 
     // The next state that will be returned by get_output();
     fsm_output _output;
+    // The index of the last log entry get_output() returned, or of the last
+    // entry of the log the fsm started with.
+    index_t _output_last_idx;
 
     logical_clock _clock;
     // Start of the current election epoch - a time point relative

@@ -117,7 +117,6 @@ future<> raft_groups_storage::store_commit_idx(raft::index_t idx) {
     // No IO: the commit index reaches the row through the record releases, and
     // after a crash through the commit_idx in the batch headers.
     _commit_index = idx;
-    maybe_release();
     return make_ready_future<>();
 }
 
@@ -212,13 +211,11 @@ future<> raft_groups_storage::store_snapshot_descriptor(const raft::snapshot_des
     return make_ready_future<>();
 }
 
-future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries) {
-    return _raft_commitlog.store_log_entries(entries, _commit_index);
-}
-
-future<> raft_groups_storage::truncate_log(raft::index_t idx) {
-    // Nothing to do: see the declaration.
-    return make_ready_future<>();
+future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation) {
+    co_await _raft_commitlog.store_log_entries(entries, _commit_index, truncation);
+    // A record after the front one closes it, and a replacement can cut the
+    // front record back to applied entries.
+    maybe_release();
 }
 
 future<> raft_groups_storage::abort() {
@@ -226,14 +223,18 @@ future<> raft_groups_storage::abort() {
 }
 
 db::rp_handle raft_groups_storage::pin_target_table_for_apply(raft::index_t idx) {
+    // Every entry below `idx` is applied: release the records they fill.
+    on_applied(idx - raft::index_t{1});
     return _raft_commitlog.pin_target_table_for_apply(idx);
 }
 
 db::rp_handle raft_groups_storage::pin_raft_groups_for_apply(raft::index_t idx) {
+    // Every entry below `idx` is applied: release the records they fill.
+    on_applied(idx - raft::index_t{1});
     return _raft_commitlog.pin_raft_groups_for_apply(idx);
 }
 
-void raft_groups_storage::note_applied(raft::index_t idx) {
+void raft_groups_storage::on_applied(raft::index_t idx) noexcept {
     _apply_index = std::max(_apply_index, idx);
     maybe_release();
 }
@@ -248,18 +249,18 @@ void raft_groups_storage::mark_segment_closed(db::replay_position pos) noexcept 
 }
 
 void raft_groups_storage::maybe_release() noexcept {
-    while (auto* record = _raft_commitlog.front_releasable(_commit_index, _apply_index)) {
-        write_snapshot_descriptor(*record);
+    while (auto* record = _raft_commitlog.front_releasable(_apply_index)) {
+        write_snapshot_descriptor(std::move(*record));
         _raft_commitlog.pop_released();
     }
 }
 
-void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noexcept {
+void raft_groups_storage::write_snapshot_descriptor(segment_record&& record) noexcept {
     // A record carrying no configuration of its own re-persists the current one:
     // the descriptor is written whole, and a group's membership stays known even
     // when the last segment held no configuration entry.
-    if (const auto* last_configuration = record.last_conf()) {
-        _snapshot_config = *last_configuration;
+    if (record.config) {
+        _snapshot_config = std::move(*record.config);
     }
 
     auto schema = db::system_keyspace::raft_groups();
@@ -268,7 +269,7 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
     const auto ckey = clustering_key::make_empty();
     const api::timestamp_type ts = next_raft_groups_row_timestamp();
     m.set_clustered_cell(ckey, "snapshot_idx", data_value(int64_t(record.max_index.value())), ts);
-    m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(record.max_term().value())), ts);
+    m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(record.last_term.value())), ts);
     m.set_clustered_cell(ckey, "snapshot_config", data_value(serialize_config(_snapshot_config)), ts);
     m.partition().clustered_row(*schema, ckey).apply(row_marker(ts));
 
@@ -278,7 +279,7 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
     // frees the reference.
     _db.find_column_family(_raft_groups_table_id).apply(m, std::move(record.ref));
     rgslog.debug("released record for group_id={}: segment={}, snapshot=({}, {})",
-            _group_id, segment, record.max_index, record.max_term());
+            _group_id, segment, record.max_index, record.last_term);
 }
 
 future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_storage::load_descriptor(

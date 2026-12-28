@@ -86,17 +86,6 @@ public:
     {
     }
 
-    // Report a batch as applied when it never will be, because its table or
-    // keyspace is gone. A record is released only once its last command applies,
-    // so without the report the record stays at the front of the queue for good.
-    // Releases are front-first, so the whole queue freezes behind it and every segment
-    // the group holds stays dirty. Safe: no memtable holds this batch's data.
-    void note_batch_discarded(const raft::log_entry_ptr_list& command) {
-        if (!command.empty()) {
-            _persistence.note_applied(command.back()->idx);
-        }
-    }
-
     // A committed write cannot be skipped, and an error out of apply() stops the
     // group's applier for good, so the barrier is retried until it succeeds or the
     // state machine is aborted.
@@ -148,7 +137,6 @@ public:
                     co_await _db.apply_in_memory(m, m.schema()->table(),
                             _persistence.pin_raft_groups_for_apply(command[i]->idx), db::no_timeout);
                     _resize_tracker.mark_resize_phase(_group_id, *marker);
-                    _persistence.note_applied(command[i]->idx);
                     continue;
                 }
                 if (const auto* tc = std::get_if<truncate_command>(&cmd.change)) {
@@ -164,7 +152,6 @@ public:
                         return apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record,
                                 _persistence.pin_raft_groups_for_apply(command[i]->idx));
                     });
-                    _persistence.note_applied(command[i]->idx);
                     continue;
                 }
                 auto& mut = std::get<write_mutation>(cmd.change).mutation;
@@ -187,7 +174,6 @@ public:
                 }
                 ++_db.get_stats().total_writes;
                 _stats->apply_latency.add(lc.stop().latency());
-                _persistence.note_applied(command[i]->idx);
             }
         } catch (replica::no_such_column_family&) {
             // If the table doesn't exist, it means it was already dropped.
@@ -195,8 +181,11 @@ public:
             // because the state machine is created only after the table is created
             // (see `schema_applier::commit_on_shard()` and `storage_service::commit_token_metadata_change()`).
             // In this case, we should just ignore mutations without throwing an error.
+            //
+            // Returning normally lets raft count the batch as applied and report it to
+            // the persistence, so the segment records of its entries are released. No
+            // memtable holds the batch's data.
             logger.log(log_level::warn, rate_limit, "apply(): table {} was already dropped, ignoring mutations", _tablet.table);
-            note_batch_discarded(command);
         } catch (replica::no_such_keyspace&) {
             // Thrown when DROP KEYSPACE races with the raft applier fiber.
             // The path: schema_store::resolve_and_upgrade() calls
@@ -209,15 +198,14 @@ public:
             // Safe to ignore: the table's raft group is about to be destroyed
             // by schedule_raft_group_deletion() anyway.
             logger.log(log_level::warn, rate_limit, "apply(): keyspace for table {} was already dropped, ignoring mutations", _tablet.table);
-            note_batch_discarded(command);
         } catch (const abort_requested_exception& ex) {
             // The exception can be thrown by schema_store::resolve_and_upgrade.
             // It means that the Raft group is being removed.
             //
-            // No note_batch_discarded() here, unlike the two arms above. abort() is
-            // called only while the group is torn down, and the teardown gives up the
-            // whole queue (raft_commitlog::release_all(), or the destructor), so no
-            // record is left waiting for the batch.
+            // The batch is not reported as applied, unlike in the two arms above.
+            // abort() is called only while the group is torn down, and the teardown
+            // gives up the whole queue (raft_commitlog::release_all(), or the
+            // destructor), so no record is left waiting for the batch.
             //
             // Technically, throwing an exception from a state machine
             // may result in killing the corresponding Raft instance:

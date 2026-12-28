@@ -30,6 +30,7 @@ fsm::fsm(server_id id, sstring tag, term_t current_term, server_id voted_for, lo
     if (id == raft::server_id{}) {
         throw std::invalid_argument("raft::fsm: raft instance cannot have id zero");
     }
+    _output_last_idx = _log.stable_idx();
     // The snapshot can not contain uncommitted entries
     _commit_idx = _log.get_snapshot().idx;
     _observed.advance(*this);
@@ -540,6 +541,17 @@ fsm_output fsm::get_output() {
             // copy-on-write.
             output.log_entries.emplace_back(_log[i.value()]);
         }
+
+        const index_t first_idx = output.log_entries.front()->idx;
+        if (_output_last_idx >= first_idx) {
+            const index_t prev_idx = first_idx - index_t{1};
+            // The log starts at or below prev_idx: it is stable_idx(), which is
+            // never below the snapshot.
+            output.truncation = log_truncation{
+                .prev_term = _log.term_for(prev_idx).value(),
+                .prev_conf = _log.last_conf_for(prev_idx),
+            };
+        }
     }
 
     if (_observed._current_term != _current_term || _observed._voted_for != _voted_for) {
@@ -599,6 +611,7 @@ fsm_output fsm::get_output() {
         // never be called again, so any new state that assumes that
         // the entries are stable will not be observed.
         advance_stable_idx(output.log_entries.back()->idx);
+        _output_last_idx = output.log_entries.back()->idx;
     }
 
     return output;

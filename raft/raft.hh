@@ -742,6 +742,16 @@ public:
     void set_rpc_server(class rpc *rpc) { rpc->_client = this; }
 };
 
+// A replacement of the end of the log. Describes the last entry that stays,
+// the one right before the first replacing entry.
+struct log_truncation {
+    // The term of that entry, or of the snapshot if no entry stays.
+    term_t prev_term;
+    // The configuration in force at that entry: the last configuration
+    // entry at or below it, or the snapshot's configuration.
+    configuration prev_conf;
+};
+
 // This class represents persistent storage state for the internal fsm. If any of the
 // function returns an error the Raft instance will be aborted.
 class persistence {
@@ -804,20 +814,36 @@ public:
     // but internally all writes should be serialized into forming
     // one contiguous log that holds entries in order of the
     // function invocation.
-    virtual future<> store_log_entries(const log_entry_ptr_list& entries) = 0;
+    //
+    // If truncation is set, the entries replace the end of
+    // the persisted log: all persisted entries with an index greater
+    // or equal than the index of the first given entry are dropped,
+    // and the truncation is persisted together with the entries. It
+    // describes the end of the log that stays, the entry right before
+    // the first given one. Otherwise the entries continue the
+    // persisted log.
+    virtual future<> store_log_entries(const log_entry_ptr_list& entries, const log_truncation* truncation = nullptr) = 0;
 
     // Load saved Raft log. Called during Raft server
     // initialization only, should not run in parallel with store.
     virtual future<log_entries> load_log() = 0;
 
-    // Truncate all entries with an index greater or equal than
-    // the given index in the log and persist the truncation. Can be
-    // called in parallel with store_log_entries() but internally
-    // should be linearized vs store_log_entries():
-    // store_log_entries() called after truncate_log() should wait
-    // for truncation to complete internally before persisting its
-    // entries.
-    virtual future<> truncate_log(index_t idx) = 0;
+    // Raft's applied index reached idx. Every entry at or below idx is
+    // applied: each command was passed to state_machine::apply() and that
+    // call returned, every other entry was passed over, or a loaded snapshot
+    // covers it. Dummy and configuration entries advance the index like
+    // commands do.
+    //
+    // idx never goes down. For entries applied from the log,
+    // store_commit_idx() was called with an index at or above idx before
+    // this call; a loaded snapshot can be above it. There is no call for the
+    // index the server starts with, which is the index of the snapshot
+    // load_snapshot_descriptor() returned, and none after the server stops
+    // applying.
+    //
+    // Called between two state_machine::apply() calls. Must not yield, throw
+    // or call the server.
+    virtual void on_applied(index_t idx) noexcept {}
 
     // Stop the persistence instance by aborting the work that can be
     // aborted and waiting for all the rest to complete. Any

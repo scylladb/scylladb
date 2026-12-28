@@ -5157,3 +5157,123 @@ BOOST_AUTO_TEST_CASE(test_server_which_declines_leadership_starts_no_election) {
     BOOST_CHECK(A.is_follower());
     BOOST_CHECK_EQUAL(A.get_current_term(), term);
 }
+
+// Entries of a follower's log, and a leader that replaces its end.
+struct truncation_fixture {
+    server_id A = id(), B = id(), C = id();
+
+    static raft::log_entry_ptr entry(term_t term, index_t idx, auto data) {
+        return seastar::make_lw_shared<const raft::log_entry>(raft::log_entry{term, idx, std::move(data)});
+    }
+
+    // B, a leader of `term`, sends `entries` on top of the entry (prev_idx, prev_term).
+    void replace(fsm_debug& fsm, term_t term, index_t prev_idx, term_t prev_term, raft::log_entry_ptr_list entries) {
+        fsm.step(B, raft::append_request{
+            .current_term = term,
+            .prev_log_idx = prev_idx,
+            .prev_log_term = prev_term,
+            .leader_commit_idx = index_t{0},
+            .entries = std::move(entries),
+        });
+    }
+};
+
+static bool same_configuration(const raft::configuration& a, const raft::configuration& b) {
+    return a.current == b.current && a.previous == b.previous;
+}
+
+// fsm_output::truncation describes the end of the log right before the first
+// entry of an output that replaces entries of an earlier one: the term of the entry
+// there and the configuration in force, for a persistence which cuts its log there
+// and has to know its new end.
+BOOST_AUTO_TEST_CASE(test_output_truncation) {
+    truncation_fixture f;
+    const auto snap_cfg = config_from_ids({f.A, f.B, f.C});
+    const auto cfg_1 = config_from_ids({f.A, f.B});
+    const auto joint_3 = raft::configuration{config_set({f.A}), config_set({f.A, f.B})};
+
+    // idx 1 (term 1): configuration {A,B}
+    // idx 2 (term 2): dummy
+    // idx 3 (term 3): joint configuration curr={A} prev={A,B}
+    // idx 4 (term 4): dummy
+    raft::log_entries entries;
+    entries.push_back(f.entry(term_t{1}, index_t{1}, cfg_1));
+    entries.push_back(f.entry(term_t{2}, index_t{2}, raft::log_entry::dummy{}));
+    entries.push_back(f.entry(term_t{3}, index_t{3}, joint_3));
+    entries.push_back(f.entry(term_t{4}, index_t{4}, raft::log_entry::dummy{}));
+    raft::log log(raft::snapshot_descriptor{.idx = index_t{0}, .config = snap_cfg}, std::move(entries));
+    auto fsm = create_follower(f.A, std::move(log));
+
+    // Entries past the end of the log replace nothing.
+    f.replace(fsm, term_t{5}, index_t{4}, term_t{4}, {f.entry(term_t{5}, index_t{5}, raft::log_entry::dummy{})});
+    auto output = fsm.get_output();
+    BOOST_REQUIRE_EQUAL(output.log_entries.size(), 1);
+    BOOST_CHECK(!output.truncation);
+
+    // A cut at 4, above the joint configuration entry: the joint configuration
+    // is in force at 3.
+    f.replace(fsm, term_t{6}, index_t{3}, term_t{3}, {f.entry(term_t{6}, index_t{4}, raft::log_entry::dummy{})});
+    output = fsm.get_output();
+    BOOST_REQUIRE_EQUAL(output.log_entries.front()->idx, index_t{4});
+    BOOST_REQUIRE(output.truncation);
+    BOOST_CHECK_EQUAL(output.truncation->prev_term, term_t{3});
+    BOOST_CHECK(output.truncation->prev_conf.is_joint());
+    BOOST_CHECK(same_configuration(output.truncation->prev_conf, joint_3));
+
+    // A cut at 3 removes the joint configuration entry: the one at 1 is in
+    // force at 2.
+    f.replace(fsm, term_t{7}, index_t{2}, term_t{2}, {f.entry(term_t{7}, index_t{3}, raft::log_entry::dummy{})});
+    output = fsm.get_output();
+    BOOST_REQUIRE_EQUAL(output.log_entries.front()->idx, index_t{3});
+    BOOST_REQUIRE(output.truncation);
+    BOOST_CHECK_EQUAL(output.truncation->prev_term, term_t{2});
+    BOOST_CHECK(same_configuration(output.truncation->prev_conf, cfg_1));
+
+    // A cut at 1, right after the snapshot: the snapshot's term and configuration.
+    f.replace(fsm, term_t{8}, index_t{0}, term_t{0}, {f.entry(term_t{8}, index_t{1}, raft::log_entry::dummy{})});
+    output = fsm.get_output();
+    BOOST_REQUIRE_EQUAL(output.log_entries.front()->idx, index_t{1});
+    BOOST_REQUIRE(output.truncation);
+    BOOST_CHECK_EQUAL(output.truncation->prev_term, term_t{0});
+    BOOST_CHECK(same_configuration(output.truncation->prev_conf, snap_cfg));
+}
+
+// The end of the log travels with the output, because the log can be cut again,
+// below the output's first entry, before the output is persisted. Reading it
+// from the log when the entries are persisted would then be reading below the
+// end of the log.
+BOOST_AUTO_TEST_CASE(test_output_truncation_survives_a_later_cut) {
+    truncation_fixture f;
+    const auto snap_cfg = config_from_ids({f.A, f.B, f.C});
+    const auto cfg_2 = config_from_ids({f.A, f.B});
+
+    // idx 1 (term 1): dummy
+    // idx 2 (term 2): configuration {A,B}
+    // idx 3 (term 2): dummy
+    // idx 4 (term 2): dummy
+    raft::log_entries entries;
+    entries.push_back(f.entry(term_t{1}, index_t{1}, raft::log_entry::dummy{}));
+    entries.push_back(f.entry(term_t{2}, index_t{2}, cfg_2));
+    entries.push_back(f.entry(term_t{2}, index_t{3}, raft::log_entry::dummy{}));
+    entries.push_back(f.entry(term_t{2}, index_t{4}, raft::log_entry::dummy{}));
+    raft::log log(raft::snapshot_descriptor{.idx = index_t{0}, .config = snap_cfg}, std::move(entries));
+    auto fsm = create_follower(f.A, std::move(log));
+
+    f.replace(fsm, term_t{3}, index_t{3}, term_t{2}, {f.entry(term_t{3}, index_t{4}, raft::log_entry::dummy{})});
+    const auto first = fsm.get_output();
+
+    // The first output is not persisted yet, and the log is cut at 2.
+    f.replace(fsm, term_t{4}, index_t{1}, term_t{1}, {f.entry(term_t{4}, index_t{2}, raft::log_entry::dummy{})});
+    const auto second = fsm.get_output();
+    BOOST_REQUIRE_EQUAL(fsm.get_log().last_idx(), index_t{2});
+
+    BOOST_REQUIRE_EQUAL(first.log_entries.front()->idx, index_t{4});
+    BOOST_REQUIRE(first.truncation);
+    BOOST_CHECK_EQUAL(first.truncation->prev_term, term_t{2});
+    BOOST_CHECK(same_configuration(first.truncation->prev_conf, cfg_2));
+
+    BOOST_REQUIRE_EQUAL(second.log_entries.front()->idx, index_t{2});
+    BOOST_REQUIRE(second.truncation);
+    BOOST_CHECK_EQUAL(second.truncation->prev_term, term_t{1});
+    BOOST_CHECK(same_configuration(second.truncation->prev_conf, snap_cfg));
+}

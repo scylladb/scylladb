@@ -95,10 +95,13 @@ class raft_groups_storage : public raft::persistence {
     // The group's raft log in the commitlog; see raft_commitlog's class comment.
     raft_commitlog _raft_commitlog;
 
-    // Highest index raft has reported committed. In memory only; seeded from
-    // the row's snapshot_idx when the descriptor is loaded.
+    // Highest index raft has reported committed, which goes into the header of
+    // every batch. In memory only; seeded from the row's snapshot_idx when the
+    // descriptor is loaded.
     raft::index_t _commit_index{0};
-    // Highest index whose command has been handed to a memtable by apply().
+    // Every entry at or below it is applied. Advanced by raft through on_applied(),
+    // and by apply() when it takes a reference for a command: the entries below
+    // that command are applied. Seeded like _commit_index.
     raft::index_t _apply_index{0};
     // The configuration the last release persisted, so that a record carrying
     // no configuration of its own re-persists it.
@@ -119,13 +122,13 @@ public:
     // A no-op: the record releases write the descriptor, from the indexes the
     // group has made durable.
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
-    // Also drops what the entries replace: the entries raft truncated right before
-    // the call. See account_batch().
-    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override;
-    // A no-op. Raft calls it only right before store_log_entries() with entries
-    // starting at `idx`, and the truncated entries must stay referenced until those
-    // are durable: a crash in between must find the old end of the log on disk.
-    future<> truncate_log(raft::index_t idx) override;
+    // Also drops what the entries replace, once the entries are durable: until
+    // then a crash must find the old end of the log on disk. See account_batch().
+    // May release records, once the entries are durable.
+    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation = nullptr) override;
+    // May release records: a record waits for raft's applied index to reach its
+    // last entry, which need not be a command.
+    void on_applied(raft::index_t idx) noexcept override;
     future<> abort() override;
 
     // Persist the initial descriptor of a new raft group. To be called before
@@ -134,16 +137,18 @@ public:
 
     // Take a reference for the command at `idx`, for the mutation apply() puts
     // in the target table's memtable: the segment lives until that flush.
+    //
+    // To be called when apply() reaches the command at `idx`. Raft hands out
+    // commands in log order, and the entries it skips between two commands have
+    // nothing to apply, so every entry below `idx` is applied. The records they
+    // fill are released first, which leaves the record holding `idx` at the front
+    // of the queue.
     db::rp_handle pin_target_table_for_apply(raft::index_t idx);
     // The same for a resize marker or a truncate, whose cells apply() puts in the
     // system.raft_groups memtable. The entry then stays on disk until its cells are
     // in an sstable, so after a crash either the cells are durable or the entry is
     // replayed and writes them again.
     db::rp_handle pin_raft_groups_for_apply(raft::index_t idx);
-
-    // Tell the storage that the command at `idx` has been handed to a memtable.
-    // May release records, so call it after the apply.
-    void note_applied(raft::index_t idx);
 
     // Give up every segment reference this group holds, for a group being destroyed
     // deliberately; see raft_commitlog::release_all().
@@ -153,14 +158,12 @@ public:
     // newest record needs it.
     void mark_segment_closed(db::replay_position pos) noexcept;
 
-    // Release every record that is now committed, applied and closed. Synchronous,
-    // and it does not call into the commitlog except to move references, so it is
-    // safe inside a flush round.
+    // Release every record that is now applied and closed. Synchronous, and it
+    // does not call into the commitlog except to move references, so it is safe
+    // inside a flush round and in on_applied().
     //
-    // A release cannot fail: a record that stays at the front after its commands
-    // were applied would break the rule that the command being applied is in the
-    // front record. It takes no new segment reference, it moves the record's
-    // ref. What is left to fail is the allocation of the descriptor
+    // A release cannot fail. It takes no new segment reference, it moves the
+    // record's ref. What is left to fail is the allocation of the descriptor
     // mutation and of its cells in the memtable, and a failure there terminates the
     // process.
     void maybe_release() noexcept;
@@ -229,7 +232,7 @@ private:
     // the commitlog, with the record's ref moved in. One memtable flush
     // then makes the descriptor durable and lets the segment go, so the two cannot
     // come apart in a crash.
-    void write_snapshot_descriptor(segment_record& record) noexcept;
+    void write_snapshot_descriptor(segment_record&& record) noexcept;
 };
 
 } // namespace service::strong_consistency
