@@ -17,8 +17,7 @@ from cassandra.query import SimpleStatement, ConsistencyLevel
 from test.pylib.rest_client import ScyllaMetricsClient
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
-from test.pylib.object_storage import format_tuples, keyspace_options
-from test.cqlpy.rest_api import scylla_inject_error
+from test.pylib.object_storage import format_tuples, keyspace_options, server_faults
 from test.cluster.test_alternator import alternator_config, get_alternator, unique_table_name
 from test.cluster.test_config import wait_for_config
 from test.cluster.util import new_test_keyspace, wait_for_token_ring_and_group0_consistency
@@ -204,7 +203,7 @@ async def test_garbage_collect(manager: ScyllaClusterManager, object_storage):
         # Must be empty as no sstables should have been picked up
         assert not have_res, f'Sstables not cleaned, got {have_res}'
         # Make sure objects also disappeared
-        objects = object_storage.get_resource().Bucket(object_storage.bucket_name).objects.all()
+        objects = object_storage.list_objects()
         print(f'Found objects: {[ objects ]}')
         for o in objects:
             for ent in sstable_entries:
@@ -315,7 +314,7 @@ async def test_memtable_flush_retries(manager: ScyllaClusterManager, tmpdir, obj
         res = cql.execute(f"SELECT * FROM {ks}.test;")
         rows = {x.name: x.value for x in res}
 
-        with scylla_inject_error(cql, "s3_client_fail_authorization"):
+        with server_faults(object_storage, {'status': 403, 'count': None}):
             print(f'Flush keyspace')
             flush = asyncio.create_task(manager.api.flush_keyspace(server.ip_addr, ks))
             print(f'Wait few seconds')
@@ -911,14 +910,10 @@ async def test_stream_sink_abort_on_object_storage(manager: ScyllaClusterManager
         assert result == expected, f"Data mismatch: {result}"
 
         def get_components_and_refs():
-            objects = object_storage.get_resource().Bucket(
-                object_storage.bucket_name).objects.all()
+            objects = object_storage.list_objects()
             components = {}
             refs = {}
             for o in objects:
-                if o.key.endswith("/"):
-                    # the "sstables/" folder object
-                    continue
                 generation, has_refs, ref = o.key.rpartition("/refs/")
                 if has_refs:
                     refs.setdefault(generation, set()).add(ref)
@@ -1233,8 +1228,7 @@ async def test_scylla_sstable_layout_of_object_storage_table(manager: ScyllaClus
         def bucket_contents():
             if object_storage.type != 's3':
                 return []
-            return sorted((o.key, o.size, o.e_tag) for o in
-                          object_storage.get_resource().Bucket(object_storage.bucket_name).objects.all())
+            return sorted((o.key, o.size, o.etag) for o in object_storage.list_objects())
 
         before = bucket_contents()
 
