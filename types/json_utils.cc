@@ -330,7 +330,7 @@ struct from_json_object_visitor {
             throw marshal_exception("Blob JSON strings must start with 0x");
         }
         try {
-            return to_bytes(bytes_type->from_string(string_v.substr(2)));
+            return ::from_hex(string_v.substr(2));
         } catch (const std::invalid_argument& e) {
             throw marshal_exception(fmt::format("Value '{}' is not a valid blob representation: {}", string_v, e.what()));
         }
