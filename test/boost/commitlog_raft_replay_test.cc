@@ -52,6 +52,8 @@
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
+#include "tracing/trace_state.hh"
+#include "tracing/tracing.hh"
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 
@@ -1668,6 +1670,38 @@ SEASTAR_TEST_CASE(test_read_trace_info_of_a_serialized_command) {
                 .mutation = freeze(m)}})));
         BOOST_REQUIRE(!read_trace_info(serialize({.change = service::strong_consistency::truncate_command{
                 .truncated_at = 1, .request_id = utils::UUID_gen::get_time_UUID()}})));
+    });
+}
+
+// A replica that was down gets the writes it missed long after they ended. Slow query
+// logging must not record their events. Reproduces SCYLLADB-7859.
+SEASTAR_TEST_CASE(test_old_write_is_not_a_slow_query) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& tracing = tracing::tracing::tracing_instance();
+        tracing.start(sstring("trace_keyspace_helper")).get();
+        auto stop_tracing = defer([&tracing] noexcept { tracing.stop().get(); });
+        tracing.invoke_on_all(&tracing::tracing::start, std::ref(env.qp()), std::ref(env.migration_manager())).get();
+
+        const auto hour_ago = std::chrono::system_clock::now() - std::chrono::hours(1);
+        const uint64_t start_ts_us = std::chrono::duration_cast<std::chrono::microseconds>(hour_ago.time_since_epoch()).count();
+        // Returns the number of events kept for writing after the session ends.
+        const auto trace_one_event = [&] (tracing::trace_state_props prop, std::chrono::microseconds slow_query_threshold) {
+            tracing::trace_state_props_set props;
+            props.set(prop);
+            const tracing::trace_info info(utils::UUID_gen::get_time_UUID(), tracing::trace_type::QUERY, false, props,
+                    slow_query_threshold.count(), 60, tracing::span_id(1), start_ts_us);
+            const auto before = *tracing.local().get_pending_records_ptr();
+            {
+                const auto trace_state = service::strong_consistency::detail::join_trace_session(info);
+                BOOST_REQUIRE(trace_state);
+                tracing::trace(trace_state, "event");
+            }
+            return *tracing.local().get_pending_records_ptr() - before;
+        };
+
+        BOOST_REQUIRE_EQUAL(trace_one_event(tracing::trace_state_props::log_slow_query, std::chrono::minutes(30)), 0u);
+        BOOST_REQUIRE_EQUAL(trace_one_event(tracing::trace_state_props::log_slow_query, std::chrono::microseconds(0)), 1u);
+        BOOST_REQUIRE_EQUAL(trace_one_event(tracing::trace_state_props::full_tracing, std::chrono::minutes(30)), 1u);
     });
 }
 

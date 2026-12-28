@@ -25,6 +25,8 @@
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
+#include "tracing/trace_state.hh"
+#include "tracing/tracing.hh"
 #include "utils/latency.hh"
 #include "utils/exponential_backoff_retry.hh"
 
@@ -167,8 +169,18 @@ public:
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
-                auto& mut = std::get<write_mutation>(cmd.change).mutation;
-                auto schema = co_await schemas.resolve_and_upgrade(mut);
+                auto& write = std::get<write_mutation>(cmd.change);
+                auto& mut = write.mutation;
+                const auto trace_state = detail::join_trace_session(write.trace_info);
+                tracing::trace(trace_state, "Applying raft entry {} of group {}, term {}",
+                        command[i]->idx, _group_id, command[i]->term);
+                schema_ptr schema;
+                try {
+                    schema = co_await schemas.resolve_and_upgrade(mut, trace_state);
+                } catch (...) {
+                    tracing::trace(trace_state, "Resolving the schema of the mutation failed: {}", std::current_exception());
+                    throw;
+                }
                 // Taken after the schema resolution, which may yield on the
                 // group0 barrier.
                 auto commitlog_pin = _persistence.pin_target_table_for_apply(command[i]->idx);
@@ -179,12 +191,15 @@ public:
                 // (suspended at run_when_memory_available()), making mutations visible out of Raft log order.
                 // Therefore we must await each apply_in_memory() sequentially to preserve Raft log order.
                 // apply_in_memory() skips the write counters of database::apply(), so count here.
+                tracing::trace(trace_state, "Applying the mutation to the memtable");
                 try {
                     co_await _db.apply_in_memory(mut, std::move(schema), std::move(commitlog_pin), db::no_timeout, db::noop_large_data_guardrail::instance());
                 } catch (...) {
                     ++_db.get_stats().total_writes_failed;
+                    tracing::trace(trace_state, "Applying the mutation failed: {}", std::current_exception());
                     throw;
                 }
+                tracing::trace(trace_state, "The mutation was applied to the memtable");
                 ++_db.get_stats().total_writes;
                 _stats->apply_latency.add(lc.stop().latency());
                 _persistence.note_applied(command[i]->idx);
@@ -320,7 +335,7 @@ schema_store::schema_store(replica::database& db, db::system_keyspace& sys_ks, s
 {
 }
 
-future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
+future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m, tracing::trace_state_ptr trace_state) {
     const auto schema_version = m.schema_version();
 
     auto it = _schema_mappings.find(schema_version);
@@ -331,7 +346,9 @@ future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
             if (const auto trigger = std::exchange(_barrier_trigger, nullptr)) {
                 logger.debug("Table {} has no local schema version {}, running a group0 read barrier.",
                     table, schema_version);
+                tracing::trace(trace_state, "No local schema version {}, running a group0 read barrier", schema_version);
                 co_await trigger();
+                tracing::trace(trace_state, "The group0 read barrier completed");
                 std::tie(schema, cm_ptr) = co_await get_schema(table, schema_version);
                 if (schema) {
                     logger.debug("Table {} has schema version {} after the group0 read barrier.", table, schema_version);
@@ -356,6 +373,7 @@ future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
 
     const auto& [schema, cm_ptr] = it->second;
     if (cm_ptr) {
+        tracing::trace(trace_state, "Upgrading the mutation from schema version {} to {}", schema_version, schema->version());
         m = freeze(m.unfreeze_upgrading(schema, *cm_ptr));
     }
     co_return schema;
@@ -410,6 +428,19 @@ std::optional<tracing::trace_info> read_trace_info(const raft::command& cmd) {
     }
     ser::deserialize(in, std::type_identity<ser::size_type>());
     return ser::deserialize(in, std::type_identity<std::optional<tracing::trace_info>>());
+}
+
+tracing::trace_state_ptr join_trace_session(const std::optional<tracing::trace_info>& info) {
+    if (!info) {
+        return nullptr;
+    }
+    auto session_info = *info;
+    // An entry can reach a replica long after its request ended, for example when the
+    // replica was down. That must not make the write look like a slow query.
+    session_info.start_ts_us = 0;
+    auto trace_state = tracing::tracing::get_local_tracing_instance().create_session(session_info);
+    tracing::begin(trace_state);
+    return trace_state;
 }
 
 } // namespace detail

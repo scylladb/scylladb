@@ -780,7 +780,8 @@ async def test_no_schema_when_apply_write(manager: ScyllaClusterManager):
         s2_mark = await s2_log.mark()
 
         await manager.api.enable_injection(servers[2].ip_addr, "disable_raft_drop_append_entries_for_specified_group", one_shot=True)
-        await cql.run_async(f"INSERT INTO {ks}.test (pk, c, new_col) VALUES (10, 20, 30)", host=leader_host)
+        result = await asyncio.to_thread(cql.execute, f"INSERT INTO {ks}.test (pk, c, new_col) VALUES (10, 20, 30)",
+                                         host=leader_host, trace=True)
 
         await s2_log.wait_for(f"Column definitions for {ks}.test changed", timeout=60, from_mark=s2_mark)
         rows = await cql.run_async(f"SELECT * FROM {ks}.test WHERE pk = 10;", host=hosts[2])
@@ -792,6 +793,13 @@ async def test_no_schema_when_apply_write(manager: ScyllaClusterManager):
 
         metrics = await manager.metrics.query(servers[2].ip_addr)
         assert metrics.get(f'{SC_APPLY_METRICS_PREFIX}schema_barrier_waits', {'ks': ks, 'cf': 'test'}) == 1
+
+        logger.info("Checking that the trace of the write shows the wait for the group0 barrier (SCYLLADB-7859)")
+        await wait_for_trace_events(cql, result.response_future.get_query_trace_ids()[0], {
+            (servers[2].ip_addr, text) for text in (
+                "running a group0 read barrier",
+                "The group0 read barrier completed",
+                "The mutation was applied to the memtable")})
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_old_schema_when_apply_write(manager: ScyllaClusterManager):
@@ -879,6 +887,24 @@ async def test_forward_cql_prepared_with_bound_values(manager: ScyllaClusterMana
             for event in trace.events:
                 logger.info(f"Trace event: {event.description}")
                 assert "Prepared statement not found on target" not in event.description
+
+async def wait_for_trace_events(cql, session_id, expected: set[tuple[str, str]],
+                                consistency_level=ConsistencyLevel.ALL, timeout: float = 60):
+    """Wait until the session has, for each (source, text) in `expected`, an event from
+    `source` whose description contains `text`. The driver's get_query_trace() is not
+    enough here: replicas add events after the request's row appears in
+    system_traces.sessions, which is what the driver waits for."""
+    query = SimpleStatement(f"SELECT source, activity FROM system_traces.events WHERE session_id = {session_id}",
+                            consistency_level=consistency_level)
+
+    async def all_present():
+        events = [(str(row.source), row.activity) for row in await cql.run_async(query)]
+        missing = {(source, text) for source, text in expected
+                   if not any(source == s and text in activity for s, activity in events)}
+        logger.info(f"Session {session_id}: {len(events)} events, still missing {missing}")
+        return None if missing else True
+    await wait_for(all_present, time.time() + timeout, label=f"trace events of session {session_id}")
+
 
 async def test_forward_cql_cache_invalidation(manager: ScyllaClusterManager):
     """
@@ -1937,7 +1963,8 @@ async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClu
         mark = await log.mark()
 
         # We won't wait for the follower to apply the state, so we can await this right away.
-        await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (0, 13)", host=leader_host)
+        result = await asyncio.to_thread(cql.execute, f"INSERT INTO {table} (pk, v) VALUES (0, 13)",
+                                         host=leader_host, trace=True)
 
         # The follower doesn't find the schema of the mutation, so apply()
         # waits for the group0 barrier, which is blocked.
@@ -1958,6 +1985,10 @@ async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClu
                            from_mark=mark, timeout=120)
         await manager.api.message_injection(target_server.ip_addr, block_barrier_injection)
         await manager.api.disable_injection(target_server.ip_addr, block_barrier_injection)
+
+        logger.info("Checking that the trace of the write shows that the target failed to apply it (SCYLLADB-7859)")
+        await wait_for_trace_events(cql, result.response_future.get_query_trace_ids()[0], {
+            (target_server.ip_addr, "Resolving the schema of the mutation failed")})
 
 
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
@@ -4318,14 +4349,16 @@ async def test_write_paused_across_leadership_change(manager: ScyllaClusterManag
                                       from_mark=mark, timeout=60)
 
             # Assert that no forwarding to a different node took place
-            # and everything was executed within the coordinator
+            # and everything was executed within the coordinator. The other
+            # replica is in the trace too: it persists and applies the entry.
             # Trace events are written at CL=ANY, so right after the query only one
             # replica of system_traces may have them. Read them at CL=ALL: the
             # driver's default CL=LOCAL_ONE may read a replica that doesn't have
             # them yet, and see no events.
             trace = paused_write_result.response_future.get_query_trace(query_cl=ConsistencyLevel.ALL)
-            sources = frozenset(event.source for event in trace.events)
-            assert sources == frozenset([leader_server.ip_addr])
+            assert not [event.description for event in trace.events if "Forwarding CQL request" in event.description]
+            adding_sources = {event.source for event in trace.events if event.description.startswith("Adding an entry")}
+            assert adding_sources == {leader_server.ip_addr}
 
 
 async def test_forwarding_to_leader_with_disabled_cql(manager: ScyllaClusterManager):

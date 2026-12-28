@@ -156,7 +156,7 @@ public:
     // Returns the schema that `m` should be applied with. If `m` was written with an
     // older schema, it is upgraded in place to the returned schema, using the column
     // mapping fetched from `system.scylla_table_schema_history`.
-    future<schema_ptr> resolve_and_upgrade(frozen_mutation& m);
+    future<schema_ptr> resolve_and_upgrade(frozen_mutation& m, tracing::trace_state_ptr trace_state);
 };
 
 namespace detail {
@@ -166,6 +166,10 @@ raft_command deserialize_raft_command(const raft::log_entry_ptr& entry);
 // Returns write_mutation::trace_info of a serialized raft_command, or nullopt if the
 // command is not a write. Does not read the bytes of the mutation.
 std::optional<tracing::trace_info> read_trace_info(const raft::command& cmd);
+
+// Joins the tracing session described by `info`, or returns null if `info` is empty.
+// Slow query logging counts the time from this call, not from the start of the request.
+tracing::trace_state_ptr join_trace_session(const std::optional<tracing::trace_info>& info);
 } // namespace detail
 } // namespace service::strong_consistency
 

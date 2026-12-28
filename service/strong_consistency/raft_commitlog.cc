@@ -26,6 +26,7 @@
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/state_machine.hh"
+#include "tracing/trace_state.hh"
 
 #include "raft_commitlog.hh"
 
@@ -384,7 +385,7 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         auto m = make_resize_marker_mutation(group_id, this_shard_id(), *marker);
         co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
     } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
-        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
+        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation, nullptr);
         co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
     } else {
