@@ -2631,7 +2631,7 @@ def cmake_input_files(cmake_build_dir):
 def real_relpath(path, start):
     return os.path.relpath(os.path.realpath(path), os.path.realpath(start))
 
-def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
+def configure_seastar(build_dir, mode, mode_config, compiler_cache=None, import_modules=False):
     seastar_cxx_ld_flags = mode_config['cxx_ld_flags']
     # We want to "undo" coverage for seastar if we have it enabled.
     if args.coverage:
@@ -2666,6 +2666,18 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
     # case where the user passes an absolute --build-dir too.)
     abs_seastar_build_dir = os.path.join(curdir, seastar_build_dir)
     extra_file_prefix_map = f' -ffile-prefix-map={abs_seastar_build_dir}=. -ffile-prefix-map={abs_seastar_build_dir}/=seastar/'
+    module_flags = ''
+    if import_modules:
+        # Have Seastar's sources, including its modules, import our fmt module
+        # rather than include fmt's headers, so that Seastar's modules don't
+        # bring further copies of the declarations of fmt and of the standard
+        # library to their importers. build.ninja builds the modules before it
+        # runs Seastar's build. The stamp is an empty header that it touches
+        # whenever they change: Seastar's build tracks headers, but not the
+        # modules. All paths are relative to seastar_build_dir, so that
+        # compiler cache hits don't depend on the location of the checkout.
+        module_flags = ' -DSEASTAR_IMPORT_FMT -include ../modules/seastar-imports-stamp.hh'
+        module_flags += ''.join(f' -fmodule-file={name}=../modules/{name}.pcm' for name in seastar_module_imports)
     seastar_cmake_args = [
         '-DCMAKE_BUILD_TYPE={}'.format(mode_config['cmake_build_type']),
         '-DCMAKE_C_COMPILER={}'.format(args.cc),
@@ -2673,7 +2685,7 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         '-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON',
         '-DCMAKE_CXX_STANDARD=26',
         '-DCMAKE_CXX_EXTENSIONS=ON',
-        '-DSeastar_CXX_FLAGS=SHELL:{}'.format(mode_config['lib_cflags'] + extra_file_prefix_map),
+        '-DSeastar_CXX_FLAGS=SHELL:{}'.format(mode_config['lib_cflags'] + extra_file_prefix_map + module_flags),
         # Resolve fmt to the bundled submodule we build in configure_fmt()
         # rather than whatever version happens to be installed on the host.
         '-Dfmt_ROOT={}'.format(fmt_build_dir(build_dir, mode)),
@@ -2710,6 +2722,17 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         seastar_cmake_args += [f'-U{package}_ROOT', f'-U{package}_LIBRARY', f'-U{package}_INCLUDE_DIR']
         if package in package_roots:
             seastar_cmake_args += [f'-D{package}_ROOT={package_roots[package]}']
+
+    if import_modules:
+        # Importing a module references its initializer, so executables need
+        # the modules' objects. Scylla's binaries link them anyway; this is for
+        # those that Seastar's build links (iotune). The variable is the one
+        # for this build type because CMake's configure-time checks, which run
+        # before the objects exist, don't use it. It also places the objects
+        # ahead of the static libfmt, whose contents fmt's module object
+        # duplicates, so that nothing is taken from the library.
+        module_objs = ' '.join(f'../modules/{name}.o' for name in seastar_module_imports)
+        seastar_cmake_args += ['-DCMAKE_EXE_LINKER_FLAGS_{}={}'.format(mode_config['cmake_build_type'].upper(), module_objs)]
 
     if compiler_cache:
         seastar_cmake_args += [f'-DCMAKE_CXX_COMPILER_LAUNCHER={compiler_cache}',
@@ -2750,6 +2773,10 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         print(" \\\n  ".join(seastar_cmd))
     os.makedirs(seastar_build_dir, exist_ok=True)
     subprocess.check_call(seastar_cmd, shell=False, cwd=cmake_dir)
+
+
+# The modules that Seastar's sources import, directly or not.
+seastar_module_imports = ['std', 'fmt']
 
 
 def fmt_build_dir(build_dir, mode):
@@ -3134,6 +3161,9 @@ def write_build_file(f,
         rule run
             command = $in > $out
             description = GEN $out
+        rule touch
+            command = touch $out
+            description = TOUCH $out
         rule copy
             command = cp --reflink=auto $in $out
             description = COPY $out
@@ -3404,15 +3434,15 @@ def write_build_file(f,
         # seastar module — built by Seastar's own CMake (Seastar_MODULE=ON in
         # configure_seastar()), which puts its object into libseastar.
         seastar_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar.dir/seastar.pcm'
-        add_library_module('seastar', seastar_pcm, obj=None)
+        add_library_module('seastar', seastar_pcm, obj=None, imports=['fmt'])
 
         # seastar.testing and seastar.perf_testing modules — likewise, but their
         # objects are in libseastar_testing and libseastar_perf_testing, so only
         # binaries that link those can import them.
         seastar_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_testing.dir/seastar.testing.pcm'
-        add_library_module('seastar.testing', seastar_testing_pcm, obj=None)
+        add_library_module('seastar.testing', seastar_testing_pcm, obj=None, imports=['fmt'])
         seastar_perf_testing_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar_perf_testing.dir/seastar.perf_testing.pcm'
-        add_library_module('seastar.perf_testing', seastar_perf_testing_pcm, obj=None)
+        add_library_module('seastar.perf_testing', seastar_perf_testing_pcm, obj=None, imports=['fmt'])
 
         # boost.test module — separate from the boost module, so that only tests
         # link the test framework. Its macros go to a generated header.
@@ -3685,11 +3715,14 @@ def write_build_file(f,
                                   order_only=gen_headers_dep, scan_in=f'$builddir/{mode}/gen/empty.cc', scan_flags=f'-include {hh}')
 
         seastar_testing_dep = f'$builddir/{mode}/seastar/libseastar_testing.{seastar_lib_ext}'
-        f.write(f'build {seastar_dep} {seastar_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        # See configure_seastar().
+        seastar_imports_stamp = f'$builddir/{mode}/modules/seastar-imports-stamp.hh'
+        f.write(f'build {seastar_imports_stamp}: touch ' + ' '.join(library_modules[name]['pcm'] for name in seastar_module_imports) + '\n')
+        f.write(f'build {seastar_dep} {seastar_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {seastar_imports_stamp} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar\n')
-        f.write(f'build {seastar_testing_dep} {seastar_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        f.write(f'build {seastar_testing_dep} {seastar_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {seastar_imports_stamp} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar_testing\n')
@@ -3701,7 +3734,7 @@ def write_build_file(f,
         f.write(f'  target = fmt\n')
         f.write(f'  profile_dep = {profile_dep}\n')
 
-        f.write(f'build {seastar_perf_testing_dep} {seastar_perf_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        f.write(f'build {seastar_perf_testing_dep} {seastar_perf_testing_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {seastar_imports_stamp} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar_perf_testing\n')
@@ -3714,7 +3747,8 @@ def write_build_file(f,
             f.write(f'  target = {lib}\n')
             f.write(f'  profile_dep = {profile_dep}\n')
 
-        f.write(f'build $builddir/{mode}/seastar/apps/iotune/iotune: ninja $builddir/{mode}/seastar/build.ninja | $builddir/{mode}/seastar/libseastar.{seastar_lib_ext}\n')
+        seastar_module_objs = ' '.join(library_modules[name]['obj'] for name in seastar_module_imports)
+        f.write(f'build $builddir/{mode}/seastar/apps/iotune/iotune: ninja $builddir/{mode}/seastar/build.ninja | $builddir/{mode}/seastar/libseastar.{seastar_lib_ext} {seastar_module_objs}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = iotune\n')
@@ -3961,7 +3995,7 @@ def create_build_system(args):
             # fmt must be configured before Seastar is, so that Seastar's
             # find_package(fmt) resolves fmt's build tree (via fmt_ROOT).
             configure_fmt(outdir, mode, mode_config, compiler_cache)
-            configure_seastar(outdir, mode, mode_config, compiler_cache)
+            configure_seastar(outdir, mode, mode_config, compiler_cache, import_modules=True)
             configure_abseil(outdir, mode, mode_config, compiler_cache)
         user_cflags += ' -isystem abseil'
         # Compile against the bundled fmt submodule headers rather than
