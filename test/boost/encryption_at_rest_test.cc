@@ -935,6 +935,77 @@ SEASTAR_THREAD_TEST_CASE(test_encrypted_commitlog_read_back_recycled_segment_pas
     check_read_back_recycled_encrypted_segment(10, 30);
 }
 
+static void check_archive_encrypted_commitlog_segment(const tmpdir& tmp, const db::extensions& exts) {
+    BOOST_REQUIRE(!exts.commitlog_file_extensions().empty());
+
+    struct moving_archiver : public db::commitlog::segment_archiver {
+        std::vector<sstring> moved;
+        action on_segment_released(db::segment_id_type, uint64_t) noexcept override {
+            return action::move;
+        }
+        void on_segment_moved(db::segment_id_type, const sstring& path, uint64_t) noexcept override {
+            moved.push_back(path);
+        }
+        void on_segment_move_failed(db::segment_id_type) noexcept override {}
+    } archiver;
+
+    const fs::path dir = tmp.path() / "log";
+    fs::create_directories(dir);
+    db::commitlog::config cfg;
+    cfg.commit_log_location = dir.native();
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_total_space_in_mb = 100 * this_smp_shard_count();
+    cfg.extensions = &exts;
+    auto cl = db::commitlog::create_commitlog(std::move(cfg)).get();
+    auto stop_log = defer([&cl] () noexcept {
+        cl.shutdown().get();
+        cl.clear().get();
+    });
+    cl.set_archiver(&archiver);
+
+    // Check that new entries can be read while the segment is being written.
+    const auto table = table_id(utils::UUID_gen::get_time_UUID());
+    const size_t entries = 5;
+    db::rp_set handles;
+    db::commitlog::replay_state state;
+    uint64_t read_until = 0;
+    for (size_t i = 0; i < entries; ++i) {
+        const std::string data(1000 * (i + 1), 'a' + i);
+        handles.put(cl.add_mutation(table, data.size(), db::commitlog::force_sync::yes, [&data] (db::commitlog::output& out) {
+            out.write(data.data(), data.size());
+        }).get());
+        const auto segment = cl.synced_segments().front();
+        BOOST_REQUIRE_GT(segment.synced_size, read_until);
+        std::vector<std::string> found;
+        db::commitlog::read_log_file_range(state, segment.path, db::commitlog::descriptor::FILENAME_PREFIX,
+                [&found] (db::commitlog::buffer_and_replay_position entry) {
+            auto& s = found.emplace_back();
+            for (auto& frag : entry.buffer) {
+                s.append(frag.get(), frag.size());
+            }
+            return make_ready_future<>();
+        }, read_until, segment.synced_size, &exts).get();
+        BOOST_REQUIRE(found == std::vector{data});
+        read_until = segment.synced_size;
+    }
+
+    // Check that the segment can still be read after it was moved to the
+    // archive directory, with its encryption options.
+    cl.force_new_active_segment().get();
+    cl.discard_completed_segments(table, handles);
+    cl.wait_for_pending_deletes().get();
+    BOOST_REQUIRE_EQUAL(archiver.moved.size(), 1);
+    const fs::path moved = std::string(archiver.moved[0]);
+    BOOST_REQUIRE(fs::exists(encryption_options_file(moved)));
+    BOOST_REQUIRE_EQUAL(count_commitlog_entries(moved, &exts), entries);
+}
+
+// An encrypted segment can be read while it is being written, and can be kept
+// for an archiver.
+SEASTAR_THREAD_TEST_CASE(test_archive_encrypted_commitlog_segment) {
+    do_test_rename_commitlog_segment(check_archive_encrypted_commitlog_segment);
+}
+
 static std::string local_key_options(const fs::path& keyfile) {
     return fmt::format("'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{}', 'cipher_algorithm':'AES/CBC/PKCS5Padding', 'secret_key_strength': 128", keyfile.string());
 }

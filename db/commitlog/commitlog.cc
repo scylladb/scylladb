@@ -384,6 +384,7 @@ public:
         uint64_t wasted_size = 0;
         // See commitlog::synced_segment.
         uint64_t synced_size = 0;
+        bool from_before_start = false;
         // The first write time of each table in the segment. A crash replays
         // the file until it is removed or renamed, so min_gc_time() counts
         // these times until the slot is removed, also after the segment left
@@ -413,6 +414,7 @@ public:
     // disposed of any more: a newer file must not go while an older one may
     // come back.
     std::exception_ptr _unknown_state_error;
+    segment_archiver* _archiver = nullptr;
 
     void account_memory_usage(size_t size) noexcept {
         _request_controller.consume(size);
@@ -543,6 +545,9 @@ public:
     sstring filename(const descriptor& d) const {
         return cfg.commit_log_location + "/" + d.filename();
     }
+    sstring archive_directory() const {
+        return cfg.commit_log_location + "/archive";
+    }
 
     future<> clear();
     future<> sync_all_segments();
@@ -565,6 +570,10 @@ public:
     // Runs dispose_files() in the background: an error goes to
     // commit_error_handler, not to the caller.
     future<> do_pending_deletes();
+    // Moves a segment's file to the archive directory. Throws if it failed,
+    // and then sets _unknown_state_error unless it is certain that the file is
+    // still in place (see unlink_left_file_in_place()).
+    future<> move_to_archive(segment_id_type id, sstring from, uint64_t size);
     // Whether a disposal round would find a file to dispose of.
     bool has_file_to_dispose() const noexcept {
         return !_files_to_dispose.empty() || (!_slots.empty() && _slots.front().file);
@@ -617,6 +626,9 @@ public:
 
 private:
     class shutdown_marker{};
+    // Wakes the allocations that wait for a recycled segment, when a segment
+    // was moved to the archive directory instead.
+    class space_freed_marker{};
 
     future<> clear_reserve_segments();
     void abort_recycled_list(std::exception_ptr);
@@ -2337,6 +2349,14 @@ future<> db::commitlog::segment_manager::init() {
     for (auto& d : descs) {
         id = std::max(id, replay_position(d.id).base_id());
     }
+    // An id is never used again while its segment is in the archive directory,
+    // even if the clock was set back. So a segment moved there never replaces
+    // another.
+    if (co_await file_exists(archive_directory())) {
+        for (auto& d : co_await list_descriptors(archive_directory())) {
+            id = std::max(id, replay_position(d.id).base_id());
+        }
+    }
 
     // base id counter is [ <shard> | <base> ]
     _ids = replay_position(this_shard_id(), id).id;
@@ -2352,6 +2372,7 @@ future<> db::commitlog::segment_manager::init() {
         std::ranges::sort(replay_ids);
         for (auto replay_id : replay_ids) {
             auto& slot = _slots.emplace_back(replay_id);
+            slot.from_before_start = true;
             _replay_slots.emplace(replay_id, &slot);
         }
     }
@@ -2760,8 +2781,14 @@ future<db::commitlog::segment_manager::sseg_ptr> db::commitlog::segment_manager:
                 co_await std::move(f);
             } catch (shutdown_marker&) {
                 throw;
+            } catch (space_freed_marker&) {
             } catch (...) {
                 clogger.warn("Exception while waiting for segments {:t}. Will retry allocation...", std::current_exception());
+            }
+            // The shutdown wakes this wait only once. If something else woke it
+            // just before that, it must not wait again.
+            if (_shutdown) {
+                throw shutdown_marker{};
             }
             continue;
         }
@@ -3119,6 +3146,7 @@ future<> db::commitlog::segment_manager::delete_segments(std::vector<sstring> fi
 
         if (auto it = id ? _replay_slots.find(*id) : _replay_slots.end(); it != _replay_slots.end()) {
             it->second->file.emplace(std::move(f), dispose_mode::Delete);
+            it->second->synced_size = size;
             _replay_slots.erase(it);
         } else if (cfg.wait_for_replay_cleanup) {
             on_internal_error(clogger, format("delete_segments: {} was not found on disk at start", s));
@@ -3229,6 +3257,35 @@ static bool unlink_left_file_in_place(std::exception_ptr ep) {
     }
 }
 
+future<> db::commitlog::segment_manager::move_to_archive(segment_id_type id, sstring from, uint64_t size) {
+    auto to = archive_directory() + "/" + std::filesystem::path(std::string_view(from)).filename().native();
+    clogger.debug("Moving segment file {} -> {}", from, to);
+    co_await touch_directory(archive_directory());
+
+    std::exception_ptr ep;
+    try {
+        co_await rename_segment(from, to, cfg.extensions);
+    } catch (...) {
+        ep = std::current_exception();
+    }
+    if (ep) {
+        bool in_place = false;
+        try {
+            in_place = unlink_left_file_in_place(ep) && co_await file_exists(from);
+        } catch (...) {
+        }
+        if (!in_place) {
+            _unknown_state_error = ep;
+        }
+        co_await coroutine::return_exception_ptr(std::move(ep));
+    }
+
+    totals.total_size_on_disk -= size;
+    if (_archiver) {
+        _archiver->on_segment_moved(id, to, size);
+    }
+}
+
 future<std::exception_ptr> db::commitlog::segment_manager::dispose_files() {
     promise<> deleting_done;
     auto pending_deletes = std::exchange(_pending_deletes, deleting_done.get_future());
@@ -3302,6 +3359,40 @@ future<std::exception_ptr> db::commitlog::segment_manager::dispose_files() {
 
             // The name the file is replayed under until it is removed or renamed.
             auto name = f.name();
+
+            // A segment with nothing in it is of no interest to the archiver.
+            if (slot && slot->synced_size && _archiver) {
+                using enum segment_archiver::action;
+                auto action = _archiver->on_segment_released(slot->id, slot->synced_size);
+                if (action == wait && !slot->from_before_start) {
+                    clogger.debug("Segment file {} waits for the archiver", name);
+                    break;
+                }
+                if (action != release) {
+                    try {
+                        co_await move_to_archive(slot->id, name, size);
+                    } catch (...) {
+                        delete_error = std::current_exception();
+                        clogger.error("Could not move segment {} to the archive directory, {}: {:t}", name,
+                                _unknown_state_error ? "no segment file will be deleted any more" : "will retry", delete_error);
+                        if (_archiver) {
+                            _archiver->on_segment_move_failed(slot->id);
+                        }
+                        break;
+                    }
+                    pop(slot);
+                    // No file was recycled, but a new one can be created now.
+                    if (_allocations_waiting_for_space > 0 && _recycled_segments.empty()) {
+                        abort_recycled_list(std::make_exception_ptr(space_freed_marker()));
+                    }
+                    continue;
+                }
+            }
+            if (slot) {
+                // The file is about to go, so synced_segments() must not return
+                // it any more.
+                slot->synced_size = 0;
+            }
 
             // Nothing is changed on disk yet, so the next round retries the
             // file.
@@ -4476,6 +4567,18 @@ db::commitlog::do_read_log_file(const replay_state& state, sstring filename, sst
 
 std::vector<db::commitlog::synced_segment> db::commitlog::synced_segments() const {
     return _segment_manager->synced_segments();
+}
+
+db::commitlog::segment_archiver* db::commitlog::archiver() const noexcept {
+    return _segment_manager->_archiver;
+}
+
+void db::commitlog::set_archiver(segment_archiver* archiver) noexcept {
+    _segment_manager->_archiver = archiver;
+}
+
+sstring db::commitlog::archive_directory() const {
+    return _segment_manager->archive_directory();
 }
 
 std::vector<sstring> db::commitlog::get_active_segment_names() const {

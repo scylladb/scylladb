@@ -261,7 +261,8 @@ public:
 
     /**
      * Disposes of the segment files released up until now that no older file
-     * holds back, and fails if one of them could not be disposed of.
+     * (or an archiver) holds back, and fails if one of them could not be
+     * disposed of.
      * Segment delete is done when a segment no longer is active or dirty,
      * thus most often by calls to `discard_completed_segments` above.
     */
@@ -436,7 +437,8 @@ public:
     /**
      * Returns the segment files of this shard that have synced entries, from
      * the oldest to the newest. This includes the segment that is being written
-     * now, and segments that were released but whose files are still on disk.
+     * now, and segments that the commitlog doesn't need any more but are kept
+     * for the archiver (see segment_archiver).
      * An entry that is spread over several segments is not part of the synced
      * size until all of it is written, because if it fails, it is rolled back.
      * So the result has either all the parts of an entry, or none of them.
@@ -451,6 +453,80 @@ public:
      * more entries are added to the segment.
      */
     std::vector<synced_segment> synced_segments() const;
+
+    /**
+     * Someone who copies the segments elsewhere, and needs the commitlog to
+     * keep a segment until its copy is complete.
+     */
+    class segment_archiver {
+    public:
+        enum class action {
+            // The file isn't needed any more: it is deleted or recycled. The
+            // archiver isn't asked about it again.
+            release,
+            // Move the file to the archive directory. It then belongs to the
+            // archiver, which has to delete it. It isn't replayed on restart,
+            // and doesn't count in the commitlog's disk usage, so writes can
+            // continue.
+            move,
+            // Keep the file where it is, together with all the newer ones. They
+            // count in the disk usage, so in the end writes have to wait.
+            // The commitlog asks again on each tick of its timer (every
+            // commitlog_sync_period_in_ms), and when wait_for_pending_deletes()
+            // is called: call it when the answer changes. A segment from before
+            // start can't wait, because after delete_segments() it must not be
+            // replayed again, so it is moved instead.
+            wait,
+        };
+
+        virtual ~segment_archiver() = default;
+
+        // Called when the commitlog doesn't need a segment any more, to ask
+        // what to do with its file. Segments are passed from the oldest to the
+        // newest, and nothing is written to them any more. A segment may be
+        // passed again if it waited, or if moving it failed. The entries are
+        // all before `synced_size`, and what is after it should not be read.
+        // For a segment from before start, `synced_size` isn't known, and is
+        // the size of the file. Reading it may then fail after the last entry,
+        // as in a replay.
+        virtual action on_segment_released(segment_id_type id, uint64_t synced_size) noexcept = 0;
+
+        // Called after a segment's file was moved to `path`. `size` is the size
+        // of the file, which can be larger than the segment's synced size.
+        virtual void on_segment_moved(segment_id_type id, const sstring& path, uint64_t size) noexcept = 0;
+
+        // Called if moving the file failed. Usually it is still where it was,
+        // and on_segment_released() is called again later. But after some
+        // errors, for example an I/O error, it isn't known where the file is,
+        // and the commitlog doesn't dispose of any more segments.
+        virtual void on_segment_move_failed(segment_id_type id) noexcept = 0;
+
+        // The archive is a sequence of objects, and the archiver numbers them.
+        // Returns a number such that no object with a lower one will ever have
+        // entries that are added, on any shard, after this was called. Returns
+        // nullopt if that isn't known now. Called only on shard 0.
+        virtual future<std::optional<uint64_t>> first_object_of_new_entries() {
+            return make_ready_future<std::optional<uint64_t>>();
+        }
+    };
+
+    /**
+     * Sets the archiver, or removes it (nullptr). To get the segments from
+     * before start, set it before delete_segments() is called. Unless it is
+     * removed, it must stay valid as long as the commitlog exists: files are
+     * disposed of also during the shutdown, and after it. Without an archiver,
+     * the files are deleted or recycled as if it returned `release`.
+     */
+    void set_archiver(segment_archiver*) noexcept;
+    // May be null.
+    segment_archiver* archiver() const noexcept;
+
+    /**
+     * The directory that segments are moved to for the archiver: a
+     * sub-directory of the commitlog directory, so that a move is only a
+     * rename. It is created on the first move.
+     */
+    sstring archive_directory() const;
 
     // For testing only. Returns the active segments current position
     // (ignoring chunk overhead etc)

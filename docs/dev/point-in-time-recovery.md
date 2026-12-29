@@ -217,6 +217,29 @@ it. So it isn't counted as synced until all of it is written.
 `commitlog::read_log_file_range()` reads only what was added since the previous
 time.
 
+When the commitlog doesn't need a segment any more, because all its writes are
+in sstables, it deletes or recycles the file. If the backup is late, for example
+because the object storage is unreachable, the writes in this file would be
+missing from it. So before the commitlog disposes of a segment, it asks a
+`commitlog::segment_archiver`, if one is set, what to do with it:
+
+* **release**: delete or recycle the file as usual. This is the normal case,
+  since a memtable is usually flushed long after its writes were archived.
+* **move** the file to the `archive` sub-directory of the commitlog directory,
+  where it belongs to the archiver. It is not replayed when the node restarts,
+  and it doesn't count in the commitlog's disk usage, so writes continue as
+  usual. If the move fails, the archiver is told, and can still read the file
+  where it was.
+* **wait**: keep the file, and all the newer ones, in the commitlog. In the end
+  the commitlog reaches its size limit, and writes wait too. Before that, when
+  the commitlog reaches its flush threshold, it starts to flush memtables
+  often, although this can't free the space.
+
+The segments that are found on disk when a node starts go through the same check
+after they are replayed. These include segments that still waited for the
+archiver when the node was shut down. They can't wait, because the commitlog
+must not replay them a second time, so they are moved instead.
+
 ## Archived commitlog
 
 The writes that were recorded in the commitlog are archived in objects of our
@@ -326,7 +349,8 @@ wrong by one microsecond:
 ## Not implemented yet
 
 * Nothing is backed up yet: enabling PITR only records the settings. Nothing
-  follows the commitlog, and the archive format is used only by its tests.
+  follows the commitlog or sets a `segment_archiver`, and the archive format is
+  used only by its tests.
   `DescribeContinuousBackups` doesn't return `EarliestRestorableDateTime` and
   `LatestRestorableDateTime`.
 * The archive format doesn't support encryption yet, so the writes of a table
