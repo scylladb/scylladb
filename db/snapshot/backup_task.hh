@@ -100,6 +100,7 @@ class backup_state {
         future<> upload_component(sstring name);
     };
     sharded<worker> _sharded_worker;
+    named_gate _abort_gate{"backup_state::abort_workers"};
     std::vector<utils::upload_progress> _progress_per_shard{this_smp_shard_count()};
 
     future<> do_backup(abort_source& as);
@@ -108,6 +109,9 @@ class backup_state {
     std::optional<std::string> dequeue();
     void dequeue_sstable();
     void on_sstable_deletion(sstables::generation_type gen);
+    void abort_workers();
+    // Called on the backup shard by a worker whose upload failed.
+    void on_upload_failure(std::exception_ptr ex);
 
 public:
     backup_state(snapshot_ctl& ctl,

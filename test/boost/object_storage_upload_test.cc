@@ -149,6 +149,50 @@ SEASTAR_FIXTURE_TEST_CASE(test_sstable_object_attributes_gs, gcs_fixture, *check
     return test_sstable_attributes(test_env_config{ .storage = make_test_object_storage_options("GS") });
 }
 
+// Reproducer for https://scylladb.atlassian.net/browse/SCYLLADB-7322: a local read error
+// after a piece's first 8 MiB chunk went to the background must fail the upload, not
+// destroy the sink while that chunk is still uploading.
+SEASTAR_FIXTURE_TEST_CASE(test_large_file_upload_read_error_gs, gcs_fixture, *check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    BOOST_TEST_MESSAGE("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).");
+    return make_ready_future<>();
+#else
+    auto cfg = test_env_config{ .storage = make_test_object_storage_options("GS") };
+    auto bucket = cfg.storage.to_map()["bucket"];
+    return test_env::do_with_async([bucket] (test_env& env) {
+        auto ep = env.db_config().object_storage_endpoints().front().key();
+        auto client = env.manager().get_endpoint_client(ep);
+
+        tmpdir tmp;
+        sstring test_file_name = fmt::format("testfile-read-error-{}-{}", std::chrono::system_clock::now().time_since_epoch().count(), tests::random::get_int(0, 1000000));
+        auto path = tmp.path() / test_file_name;
+        create_file_of_size(path, large_size).get();
+
+        constexpr auto injection = "gcs_upload_file_read_error";
+        utils::get_local_injector().enable(injection);
+        auto disable = defer([&] () noexcept { utils::get_local_injector().disable(injection); });
+
+        utils::upload_progress up;
+        BOOST_REQUIRE_THROW(client->upload_file(path, object_name(bucket, test_file_name), up).get(), std::system_error);
+
+        // A piece cut short by the error must not be committed: uploading the same file
+        // again skips the pieces it finds by name and would merge a truncated one.
+        auto prefix = test_file_name + "-temp-";
+        auto lister = client->make_object_lister(bucket, prefix, {});
+        auto close_lister = defer([&] () noexcept { lister.close().get(); });
+        while (auto e = lister.get().get()) {
+            auto dash = e->name.find('-');
+            auto off = std::stoull(e->name.substr(0, dash));
+            auto end = std::stoull(e->name.substr(dash + 1));
+            auto f = client->make_readable_file(object_name(bucket, prefix + e->name));
+            auto size = f.size().get();
+            f.close().get();
+            BOOST_REQUIRE_EQUAL(size, end - off);
+        }
+    }, std::move(cfg));
+#endif
+}
+
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // Dropping an endpoint from the config erases its client without close(), while the
 // client's background credentials refresh may still be in flight.
