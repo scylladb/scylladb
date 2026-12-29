@@ -1568,7 +1568,8 @@ CREATE TABLE system.table_restores (
 ```
 
 **Columns:**
-- `keyspace_name`, `table_name`, `table_id`: The new table
+- `keyspace_name`, `table_name`, `table_id`: The new table. `table_id` is also the
+  id of the restore in the task manager
 - `status`: `RESTORING`, `DONE`, `FAILED` or `ABORTED`
 - `error`: Why the restore failed or was aborted
 - `source_keyspace_name`, `source_table_name`, `source_table_id`: The table that

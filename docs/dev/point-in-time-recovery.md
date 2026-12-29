@@ -679,6 +679,12 @@ To abort a restore, drop its table with `DROP TABLE ks.new`. This needs only the
 usual permission to drop the table. Dropping its keyspace also aborts the
 restore. The status changes to `ABORTED` shortly after that.
 
+A restore is also a task of the module `table_restore` in the
+[task manager](task_manager.md), on every node. The id of the task is the
+`table_id` in `system.table_restores`. The restore can be waited for there.
+Aborting the task also drops the table, and sets the status to `ABORTED`. The
+task manager has no such state, so it shows an aborted restore as failed.
+
 When a restore fails, its table is dropped, because a table with only a part of
 its data could be mistaken for a complete one. No snapshot of it is taken, even
 if `auto_snapshot` is enabled. Errors that may be temporary don't fail the
@@ -788,10 +794,11 @@ crashes:
   leader changes between the two commands, the new one only sends the second.
 * If the restore failed, one group0 command drops the table and sets the status
   to `FAILED`. If a user dropped the table, the leader notices this and sets the
-  status to `ABORTED`.
-* These commands do nothing if the restore already ended, for example because the
-  previous leader ended it at the same time. They never drop a table that was
-  already made an ordinary one, because users may have written to it.
+  status to `ABORTED`. Aborting the task, from any node, does both in one group0
+  command.
+* These commands do nothing if the restore already ended, for example because it
+  was aborted at the same time. Aborting does nothing after the table was made
+  an ordinary one, because users may have written to it.
 
 ### Permissions to restore
 

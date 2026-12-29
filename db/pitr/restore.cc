@@ -41,6 +41,8 @@
 #include "service/raft/raft_group0.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_proxy.hh"
+#include "tasks/task_handler.hh"
+#include "tasks/virtual_task_hint.hh"
 #include "tombstone_gc_extension.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/error_injection.hh"
@@ -256,12 +258,97 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     co_return r;
 }
 
-restorer::restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth)
+// Shows the restores as tasks, on every node.
+class restore_virtual_task final : public tasks::task_manager::virtual_task::impl {
+    restorer& _restorer;
+public:
+    restore_virtual_task(tasks::task_manager::module_ptr module, restorer& r)
+        : tasks::task_manager::virtual_task::impl(std::move(module))
+        , _restorer(r)
+    {}
+
+    tasks::task_manager::task_group get_group() const noexcept override {
+        return tasks::task_manager::task_group::table_restore_group;
+    }
+
+    future<std::optional<tasks::virtual_task_hint>> contains(tasks::task_id id) const override {
+        if (id.uuid().is_timestamp() && co_await _restorer.find(table_id(id.uuid()))) {
+            co_return tasks::virtual_task_hint{};
+        }
+        co_return std::nullopt;
+    }
+
+    future<tasks::is_abortable> is_abortable(tasks::virtual_task_hint) const override {
+        return make_ready_future<tasks::is_abortable>(tasks::is_abortable::yes);
+    }
+
+    future<std::optional<tasks::task_status>> get_status(tasks::task_id id, tasks::virtual_task_hint hint) override {
+        const auto r = co_await _restorer.find(table_id(id.uuid()));
+        if (!r) {
+            co_return std::nullopt;
+        }
+        const auto stats = make_stats(*r);
+        co_return tasks::task_status{
+            .task_id = stats.task_id,
+            .type = stats.type,
+            .kind = stats.kind,
+            .scope = stats.scope,
+            .state = stats.state,
+            .is_abortable = tasks::is_abortable::yes,
+            .start_time = stats.start_time,
+            .end_time = stats.end_time,
+            .error = r->error,
+            .parent_id = tasks::task_id::create_null_id(),
+            .sequence_number = stats.sequence_number,
+            .shard = stats.shard,
+            .keyspace = stats.keyspace,
+            .table = stats.table,
+        };
+    }
+
+    future<std::optional<tasks::task_status>> wait(tasks::task_id id, tasks::virtual_task_hint hint) override {
+        co_await _restorer.wait(table_id(id.uuid()), get_module()->abort_source());
+        co_return co_await get_status(id, std::move(hint));
+    }
+
+    future<> abort(tasks::task_id id, tasks::virtual_task_hint) noexcept override {
+        return _restorer.abort(table_id(id.uuid()));
+    }
+
+    future<std::vector<tasks::task_stats>> get_stats() override {
+        co_return co_await _restorer.list() | std::views::transform(make_stats) | std::ranges::to<std::vector>();
+    }
+
+private:
+    static tasks::task_stats make_stats(const restore& r) {
+        using enum tasks::task_manager::task_state;
+        return tasks::task_stats{
+            .task_id = tasks::task_id(r.table.uuid()),
+            .type = "restore",
+            .kind = tasks::task_kind::cluster,
+            .scope = "table",
+            .state = r.state == restore::status::restoring ? running : r.state == restore::status::done ? done : failed,
+            .sequence_number = 0,
+            .keyspace = r.keyspace_name,
+            .table = r.table_name,
+            .shard = 0,
+            .start_time = r.start_time,
+            .end_time = r.end_time,
+        };
+    }
+};
+
+restorer::restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth, tasks::task_manager& tm)
     : _qp(qp)
     , _mm(mm)
     , _group0(group0)
     , _auth(auth)
-{}
+    , _task_module(tm.make_module("table_restore"))
+{
+    if (this_shard_id() == 0) {
+        _task_module->make_virtual_task<restore_virtual_task>(*this);
+    }
+}
 
 restorer::~restorer() = default;
 
@@ -281,6 +368,7 @@ future<> restorer::start_coordinator() {
 }
 
 future<> restorer::stop() {
+    co_await _task_module->stop();
     if (this_shard_id() != 0) {
         co_return;
     }
@@ -504,6 +592,51 @@ future<bool> restorer::end(const restore& r, restore_result result, sstring erro
         } catch (const service::group0_concurrent_modification&) {
             rlogger.debug("Concurrent change of group0 while ending the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
         }
+    }
+}
+
+future<std::optional<restore>> restorer::find(table_id table) {
+    auto holder = _gate.hold();
+    std::optional<restore> found;
+    co_await for_each_restore(_qp, [&] (restore r) {
+        if (r.table == table) {
+            found = std::move(r);
+        }
+    });
+    co_return found;
+}
+
+future<std::vector<restore>> restorer::list() {
+    auto holder = _gate.hold();
+    std::vector<restore> restores;
+    co_await for_each_restore(_qp, [&] (restore r) {
+        restores.push_back(std::move(r));
+    });
+    co_return restores;
+}
+
+future<> restorer::wait(table_id table, abort_source& as) {
+    auto holder = _gate.hold();
+    auto sub = as.subscribe([this] () noexcept { _changed.broadcast(); });
+    while (true) {
+        as.check();
+        const auto r = co_await find(table);
+        if (!r || r->state != restore::status::restoring) {
+            co_return;
+        }
+        try {
+            // The end of a restore usually changes the schema, which wakes us
+            // up. Not if the user dropped the table before.
+            co_await _changed.when(std::chrono::seconds(1));
+        } catch (const condition_variable_timed_out&) {
+        }
+    }
+}
+
+future<> restorer::abort(table_id table) {
+    auto holder = _gate.hold();
+    if (auto r = co_await find(table)) {
+        co_await end(*r, restore_result::aborted, "aborted by the user", _as);
     }
 }
 

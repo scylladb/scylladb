@@ -23,6 +23,7 @@
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
 #include "service/migration_listener.hh"
+#include "tasks/task_manager.hh"
 #include "utils/observable.hh"
 
 /// Restores of tables to a point in time: their state, how one is started, and
@@ -67,7 +68,8 @@ struct restore {
         done,
         // There was an error. The table was dropped.
         failed,
-        // The user dropped the table before the restore ended.
+        // The user dropped the table before the restore ended, or aborted the
+        // task. The table was dropped.
         aborted,
     };
 
@@ -101,14 +103,25 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
 
 /// Runs the restores. Only shard 0 of the group0 leader does this. The state of
 /// the restores is in group0, so when the leader changes, the new one continues
-/// them. See docs/dev/point-in-time-recovery.md.
+/// them. The other shards only have the module of the task manager. See
+/// docs/dev/point-in-time-recovery.md.
 class restorer final : private service::migration_listener::empty_listener {
 public:
-    restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth);
+    restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth, tasks::task_manager& tm);
     ~restorer();
 
     future<> start_coordinator();
     future<> stop();
+
+    // The restore of this table, if it is running or ended lately.
+    future<std::optional<restore>> find(table_id table);
+    // Waits until the restore ends. Can be called on every node.
+    future<> wait(table_id table, abort_source& as);
+    // Stops the restore and drops its table. Can be called on every node.
+    // Does nothing if the restore already ended, or if its table is ready.
+    future<> abort(table_id table);
+    // The restores that are running or ended lately.
+    future<std::vector<restore>> list();
 
 private:
     // migration_listener. A restore starts with the creation of its table, and
@@ -127,15 +140,17 @@ private:
     enum class restore_result {
         success,
         failure,
+        // The user aborted the task.
+        aborted,
         // There is no table.
         dropped,
     };
     // Makes the table an ordinary table, and waits until all the live nodes
     // know this.
     future<> make_table_ready(const restore& r, abort_source& as);
-    // Ends the restore, unless it already ended. If it failed, also drops the
-    // table, and `error` says why it failed. But does nothing if it failed
-    // after the table was made ready. Returns false if the result was
+    // Ends the restore, unless it already ended. If it failed or was aborted,
+    // also drops the table, and `error` says why. But does nothing if this
+    // happened after the table was made ready. Returns false if the result was
     // `dropped`, but there is a table.
     future<bool> end(const restore& r, restore_result result, sstring error, abort_source& as);
     // The current state of the restore, or nullopt if it ended. Called with a
@@ -147,6 +162,7 @@ private:
     service::migration_manager& _mm;
     service::raft_group0& _group0;
     const auth::service& _auth;
+    tasks::task_manager::module_ptr _task_module;
 
     bool _is_leader = false;
     std::optional<utils::observer<bool>> _leadership_observer;

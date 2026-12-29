@@ -13,13 +13,17 @@
 # any data.
 
 import asyncio
+import glob
 import json
 import time
 
 import pytest
 from cassandra.protocol import InvalidRequest
 
+from test.cluster.tasks.task_manager_client import TaskManagerClient
+from test.cluster.tasks.task_manager_types import State
 from test.cluster.util import ensure_group0_leader_on, new_test_keyspace
+from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_feature
 
@@ -62,6 +66,11 @@ async def wait_for_status(cql, ks: str, host, status: str):
         rows = await cql.run_async(f"SELECT * FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = 'dst'", host=host)
         return rows[0] if rows and rows[0].status == status else None
     return await wait_for(has_status, time.time() + 60)
+
+
+# The id that the restore, which must not end yet, has in the task manager.
+async def restore_task_id(cql, ks: str, host) -> str:
+    return str((await wait_for_status(cql, ks, host, 'RESTORING')).table_id)
 
 
 async def wait_until_paused(manager: ScyllaClusterManager, server, injection: str = PAUSE, from_mark: int | None = None) -> None:
@@ -109,7 +118,8 @@ async def test_restore_survives_crashes(manager: ScyllaClusterManager) -> None:
 # Check that when the leader changes without a crash, the old leader stops the
 # restore, and that it continues it if it becomes the leader again. If the
 # leader changes after the table is ready, check that the new leader doesn't
-# restore the data again, because users may have changed it.
+# restore the data again and that aborting the restore doesn't drop the table,
+# because users may have changed it.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_restore_leader_changes(manager: ScyllaClusterManager) -> None:
     servers = await add_servers(manager, 3, [PAUSE, PAUSE_WHEN_READY, REPLAY_NOTHING])
@@ -119,6 +129,7 @@ async def test_restore_leader_changes(manager: ScyllaClusterManager) -> None:
     logs = [await manager.server_open_log(server.server_id) for server in servers]
     async with keyspace(manager, 1) as ks:
         await start_restore(cql, ks)
+        task_id = await restore_task_id(cql, ks, hosts[0])
         await wait_until_paused(manager, servers[0])
         mark = await logs[0].mark()
         await ensure_group0_leader_on(manager, servers[1])
@@ -132,6 +143,8 @@ async def test_restore_leader_changes(manager: ScyllaClusterManager) -> None:
         await wait_until_paused(manager, servers[0], PAUSE_WHEN_READY)
         await wait_for_status(cql, ks, hosts[0], 'RESTORING')
         await cql.run_async(f'INSERT INTO {ks}.dst (p) VALUES (1)', host=hosts[0])
+        # Aborting the restore now must not drop the table.
+        await TaskManagerClient(manager.api).abort_task(servers[2].ip_addr, task_id)
         mark = await logs[1].mark()
         await ensure_group0_leader_on(manager, servers[1])
         # It would wait in PAUSE first if it restored the data again.
@@ -144,6 +157,55 @@ async def test_restore_leader_changes(manager: ScyllaClusterManager) -> None:
             assert await cql.run_async(f'SELECT p FROM {ks}.dst', host=host) == [(1,)]
         for host in hosts:
             await wait_for_status(cql, ks, host, 'DONE')
+
+
+# Check that a restore is a task, which can be listed, waited for and aborted
+# from every node, and that the table of an aborted restore is dropped, without
+# leaving a snapshot of it.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_task(manager: ScyllaClusterManager) -> None:
+    servers = await add_servers(manager, 2, [PAUSE, REPLAY_NOTHING], {'auto_snapshot': True})
+    await ensure_group0_leader_on(manager, servers[0])
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    tasks = TaskManagerClient(manager.api)
+    async with keyspace(manager, 1) as ks:
+        await start_restore(cql, ks)
+        task_id = await restore_task_id(cql, ks, hosts[0])
+        await wait_until_paused(manager, servers[0])
+        for server, host in zip(servers, hosts):
+            await wait_for_status(cql, ks, host, 'RESTORING')
+            listed = await tasks.list_tasks(server.ip_addr, 'table_restore')
+            assert [(t.task_id, t.state, t.keyspace, t.table) for t in listed] == [(task_id, State.running, ks, 'dst')]
+            assert (await tasks.get_task_status(server.ip_addr, task_id)).state == State.running
+        waiting = [asyncio.create_task(tasks.wait_for_task(s.ip_addr, task_id)) for s in servers]
+        # Abort from the node that isn't running it.
+        await tasks.abort_task(servers[1].ip_addr, task_id)
+        for status in await asyncio.gather(*waiting):
+            assert status.state == State.failed
+            assert 'aborted' in status.error
+        assert (await wait_for_status(cql, ks, hosts[0], 'ABORTED')).error == status.error
+        # Wait until all the nodes finish to drop the table. A node that is in
+        # the middle of it already has the new status.
+        for server in servers:
+            await read_barrier(manager.api, server.ip_addr)
+        with pytest.raises(InvalidRequest, match='does not exist'):
+            await cql.run_async(f'SELECT * FROM {ks}.dst')
+        for server in servers:
+            workdir = await manager.server_get_workdir(server.server_id)
+            assert glob.glob(f'{workdir}/data/{ks}/src-*')
+            assert not glob.glob(f'{workdir}/data/{ks}/dst-*/snapshots/*')
+        # Check that the same name can be used again, and that waiting for a
+        # restore that succeeds works too.
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+        task_id = await restore_task_id(cql, ks, hosts[0])
+        waiting = asyncio.create_task(tasks.wait_for_task(servers[1].ip_addr, task_id))
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, PAUSE)
+        assert (await waiting).state == State.done
+        # Check that aborting a restore that ended does nothing.
+        await tasks.abort_task(servers[0].ip_addr, task_id)
+        assert await cql.run_async(f'SELECT * FROM {ks}.dst') == []
 
 
 # Check that an error that may be temporary doesn't fail the restore, and that a
