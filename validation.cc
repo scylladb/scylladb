@@ -12,6 +12,7 @@
 #include "schema/schema.hh"
 #include "keys/keys.hh"
 #include "data_dictionary/data_dictionary.hh"
+#include "db/pitr/restore_mark.hh"
 #include "exceptions/exceptions.hh"
 
 namespace validation {
@@ -64,7 +65,9 @@ validate_column_family(data_dictionary::database db, const sstring& keyspace_nam
         throw exceptions::table_not_defined_exception(keyspace_name, cf_name);
     }
 
-    return t->schema();
+    auto s = t->schema();
+    db::pitr::check_not_being_restored(*s);
+    return s;
 }
 
 void validate_keyspace(data_dictionary::database db, const sstring& keyspace_name) {

@@ -51,6 +51,7 @@ target_sources(db
     pitr/archive_storage.cc
     pitr/archiver.cc
     pitr/pitr.cc
+    pitr/restore_mark.cc
     pitr/node_object.cc
     pitr/trim.cc
     rate_limiter.cc

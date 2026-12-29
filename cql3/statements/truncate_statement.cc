@@ -14,6 +14,7 @@
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/cql_statement.hh"
 #include "data_dictionary/data_dictionary.hh"
+#include "db/pitr/restore_mark.hh"
 #include "cql3/query_processor.hh"
 #include "service/storage_proxy.hh"
 #include <optional>
@@ -95,7 +96,11 @@ void truncate_statement::validate(query_processor&, const service::client_state&
 future<::shared_ptr<cql_transport::messages::result_message>>
 truncate_statement::execute(query_processor& qp, service::query_state& state, const query_options& options, std::optional<service::group0_guard> guard) const
 {
-    if (qp.db().find_schema(keyspace(), column_family())->is_view()) {
+    const auto schema = qp.db().find_schema(keyspace(), column_family());
+    // Unlike other statements, a prepared TRUNCATE isn't invalidated when the
+    // table is dropped. So this may be another table with the same name.
+    db::pitr::check_not_being_restored(*schema);
+    if (schema->is_view()) {
         throw exceptions::invalid_request_exception("Cannot TRUNCATE materialized view directly; must truncate base table instead");
     }
     auto timeout_in_ms = std::chrono::duration_cast<std::chrono::milliseconds>(get_timeout(state.get_client_state(), options));

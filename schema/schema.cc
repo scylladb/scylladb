@@ -33,6 +33,7 @@
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
+#include "db/pitr/restore_mark.hh"
 #include "utils/rjson.hh"
 #include "tombstone_gc_options.hh"
 #include "db/per_partition_rate_limit_extension.hh"
@@ -1275,6 +1276,11 @@ fragmented_ostringstream& schema::schema_properties(const schema_describe_helper
     }
 
     for (auto& [type, ext] : extensions()) {
+        // The statement must not create a table that seems to be in the middle
+        // of a restore. Such a table has no tags of the user.
+        if (type == db::tags_extension::NAME && db::pitr::is_being_restored(*this)) {
+            continue;
+        }
         os << "\n    AND " << type << " = " << ext->options_to_string();
     }
     if (helper.type == schema_describe_helper::type::view || helper.type == schema_describe_helper::type::index) {

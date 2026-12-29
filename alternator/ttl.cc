@@ -51,6 +51,7 @@
 #include "alternator/ttl_tag.hh"
 #include "dht/sharder.hh"
 #include "db/config.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/tags/utils.hh"
 #include "utils/labels.hh"
 #include "utils/error_injection.hh"
@@ -816,6 +817,13 @@ static future<bool> scan_table(
     // FIXME: the setting of the TTL may change in the middle of a long scan!
     std::optional<std::string> attribute_name = db::find_tag(*s, TTL_TAG_KEY);
     if (!attribute_name) {
+        co_return false;
+    }
+    // A row of a table that is being restored may seem to have expired only
+    // because a newer write, with a later expiration time, wasn't restored yet.
+    // The deletion would have the current time as its timestamp, so it would
+    // also delete that write, which is restored with its original timestamp.
+    if (db::pitr::is_being_restored(*s)) {
         co_return false;
     }
     // attribute_name may be one of the schema's columns (in Alternator, this

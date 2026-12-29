@@ -46,7 +46,6 @@
 #include "types/user.hh"
 #include "utils/managed_string.hh"
 #include "view_info.hh"
-#include "validation.hh"
 #include "index/secondary_index_manager.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
@@ -795,12 +794,11 @@ future<utils::chunked_vector<description>> table(config_snapshot& snapshot, cons
         throw exceptions::invalid_request_exception(format("Table '{}' not found in keyspace '{}'", name, ks_meta->name()));
     }
     
-    auto s = validation::validate_column_family(db, ks_meta->name(), name);
-    if (s->is_view()) { 
+    auto schema = table->schema();
+    if (schema->is_view()) {
         throw exceptions::invalid_request_exception("Cannot use DESC TABLE on materialized View. (Did you mean DESC MATERIALIZED VIEW)?");
     }
 
-    auto schema = table->schema();
     auto idxs = table->get_index_manager().list_indexes();
     auto views = table->views();
     utils::chunked_vector<description> result;
