@@ -159,6 +159,8 @@ On any node, run:
 
 Repeat the ``--location`` option for each datacenter the keyspace replicates to. If the snapshot does not exist yet, ``nodetool cluster backup`` takes it,
 so the first command is optional. A backup that failed part-way can be run again with the same parameters; SSTables that were already uploaded are skipped.
+If a node no longer has the files of an SSTable of the snapshot, the backup fails again. This occurs after the snapshot is cleared, or if ScyllaDB 2026.4.2
+or an earlier version deleted the files with ``--move-files``, but did not mark the SSTable as uploaded. To back up the data, take a new snapshot.
 With ``--move-files``, each node deletes the SSTable files it uploaded from its local disk. Unlike the per-node backup, the other snapshot files,
 such as ``manifest.json`` and ``schema.cql``, stay in the snapshot directory until the snapshot is cleared.
 
