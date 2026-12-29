@@ -18,13 +18,16 @@
 #include <seastar/core/file.hh>
 #include <seastar/core/fstream.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/shared_future.hh>
 #include <seastar/http/exception.hh>
+#include <seastar/http/httpd.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/core/units.hh>
 #include <seastar/core/metrics_api.hh>
 #include "test/lib/scylla_test_case.hh"
+#include "test/lib/error_injection.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
@@ -43,7 +46,10 @@
 #include "utils/s3/credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
+#include "db/object_storage_endpoint_param.hh"
 #include "sstables/checksum_utils.hh"
+#include "sstables/object_storage_client.hh"
+#include "sstables/storage.hh"
 #include "gc_clock.hh"
 
 using namespace std::string_view_literals;
@@ -426,6 +432,22 @@ public:
     const char* what() const noexcept override { return "upload_cancelled_marker"; }
 };
 
+static bool reports_the_abort(const std::exception& ex) {
+    testlog.info("Aborted upload reported: {}", ex.what());
+    // Either the abort exception itself, or the storage_io_error that
+    // map_s3_client_exception() turns a failed request into, which names it.
+    return std::string_view(ex.what()).contains("upload_cancelled_marker");
+}
+
+// Writes one minimum part and more than the 128 KiB that output_stream can hold back, so
+// that the sink gave a full part to a multipart upload when this returns.
+static void write_part(output_stream<char>& out) {
+    const auto chunk = tests::random::get_sstring(1_MiB);
+    for (size_t written = 0; written <= s3::minimum_part_size; written += chunk.size()) {
+        out.write(chunk).get();
+    }
+}
+
 // Cancelling an upload has to stop it and reach the caller as the cancellation
 // itself.
 //
@@ -446,29 +468,10 @@ void do_test_client_multipart_upload_abort(const client_maker_function& client_m
                          : cln->make_upload_sink(name, s3::object_metadata{}, &as)
     );
 
-    // A part's worth of data plus 1Mb, which is more than the 128Kb the
-    // output_stream may still be holding back, so that by the time this returns
-    // the sink has certainly handed a full part over to the upload and started
-    // collecting the next one.
-    static constexpr size_t chunk_size = 1_MiB;
-    auto rnd = tests::random::get_bytes(chunk_size);
-    auto write_part = [&] {
-        for (size_t written = 0; written <= s3::minimum_part_size; written += chunk_size) {
-            out.write(reinterpret_cast<char*>(rnd.begin()), rnd.size()).get();
-        }
-    };
-
-    auto reports_the_abort = [](const std::exception& ex) {
-        testlog.info("Aborted upload reported: {}", ex.what());
-        // Either the abort exception itself, or the storage_io_error that
-        // map_s3_client_exception() turns a failed request into, which names it.
-        return std::string_view(ex.what()).find("upload_cancelled_marker") != std::string_view::npos;
-    };
-
     // The first part starts the multipart upload while the abort source is still
     // clean, so nothing below can simply be the sink's own upload-initiating
     // request coming back aborted.
-    write_part();
+    write_part(out);
 
     testlog.info("Abort the upload (with copy = {})\n", with_copy_upload);
     as.request_abort_ex(upload_cancelled_marker{});
@@ -483,11 +486,11 @@ void do_test_client_multipart_upload_abort(const client_maker_function& client_m
         // source reaching the piece sink the piece uploads happily and only the
         // finalization below ever notices that the upload was cancelled.
         testlog.info("Write into the aborted upload\n");
-        BOOST_REQUIRE_EXCEPTION(write_part(), std::exception, reports_the_abort);
+        BOOST_REQUIRE_EXCEPTION(write_part(out), std::exception, reports_the_abort);
     } else {
         // The plain sink issues its part uploads in the background, so a write
         // cannot report their cancellation -- only the flush below can.
-        write_part();
+        write_part(out);
     }
 
     testlog.info("Flush the aborted upload\n");
@@ -513,6 +516,265 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_copy_upload_abort_minio) {
 
 SEASTAR_THREAD_TEST_CASE(test_client_multipart_copy_upload_abort_proxy) {
     do_test_client_multipart_upload_abort(make_proxy_client, true);
+}
+
+// Waits 100 ms before each retry. The endpoint is on the same machine, so the tests do not
+// need the longer backoff of the default strategy.
+class fixed_delay_retry_strategy : public seastar::http::retry_strategy {
+public:
+    static constexpr std::chrono::milliseconds delay = 100ms;
+
+    future<bool> should_retry(std::exception_ptr error, unsigned) const override {
+        if (aws::aws_error::from_exception_ptr(error).is_retryable() != utils::http::retryable::yes) {
+            co_return false;
+        }
+        co_await seastar::sleep(delay);
+        co_return true;
+    }
+};
+
+// An S3 endpoint that takes the parts of a multipart upload, copies a piece into it, and
+// completes it. But it does not complete a DELETE: of an aborted upload, or of a copied
+// piece. It refuses the first `refused_deletes` DELETEs with a 503, which the client
+// retries. It does not answer the other DELETEs. It does not answer a GET or a HEAD.
+class stalling_s3_server : public httpd::handler_base {
+    using http_method = httpd::operation_type;
+
+    // The parts of the S3 protocol that this server uses. They do not come from the client on purpose: a test must find
+    // a wrong name in the client.
+    static inline const sstring query_uploads = "uploads";
+    static inline const sstring query_upload_id = "uploadId";
+    static inline const sstring query_part_number = "partNumber";
+    static inline const sstring header_copy_source = "x-amz-copy-source";
+    static inline const sstring header_etag = "ETag";
+    static inline const sstring part_etag = "\"test-part\"";
+    static inline const sstring initiate_upload_reply =
+            "<InitiateMultipartUploadResult><UploadId>test-upload</UploadId></InitiateMultipartUploadResult>";
+    static inline const sstring complete_upload_reply =
+            "<CompleteMultipartUploadResult><ETag>\"test-object\"</ETag></CompleteMultipartUploadResult>";
+    static inline const sstring copy_part_reply = "<CopyPartResult><ETag>\"test-copy\"</ETag></CopyPartResult>";
+
+    httpd::http_server _server{"s3_test_stalling"};
+    abort_source _stopping;
+    shared_promise<> _request_arrived;
+    const unsigned _refused_deletes;
+    unsigned _deletes = 0;
+    bool _request_timed_out = false;
+
+    future<std::unique_ptr<http::reply>> handle(const sstring&, std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) override {
+        const auto method = httpd::str2type(req->_method);
+        if (method == http_method::POST && req->has_query_param(query_uploads)) {
+            rep->write_body("xml", initiate_upload_reply);
+        } else if (method == http_method::POST && req->has_query_param(query_upload_id)) {
+            rep->write_body("xml", complete_upload_reply);
+        } else if (method == http_method::PUT && req->has_query_param(query_part_number) && !req->get_header(header_copy_source).empty()) {
+            rep->write_body("xml", copy_part_reply);
+        } else if (method == http_method::PUT) {
+            rep->add_header(header_etag, part_etag);
+        } else if (method == http_method::DELETE || method == http_method::GET || method == http_method::HEAD) {
+            if (!_request_arrived.available()) {
+                _request_arrived.set_value();
+            }
+            if (method == http_method::DELETE && ++_deletes <= _refused_deletes) {
+                rep->set_status(http::reply::status_type::service_unavailable);
+                co_return rep;
+            }
+            // Answer after 10 s, so that a test of a request that does not end fails and
+            // does not hang. stop() aborts this sleep.
+            co_await seastar::sleep_abortable(10s, _stopping);
+            _request_timed_out = true;
+            rep->set_status(http::reply::status_type::no_content);
+        } else {
+            rep->set_status(http::reply::status_type::bad_request);
+        }
+        co_return rep;
+    }
+
+public:
+    static inline const sstring address = "127.0.0.1";
+    static inline const sstring bucket_name = "test-bucket";
+    static inline const sstring object_path = format("/{}/test-object", bucket_name);
+
+    explicit stalling_s3_server(unsigned refused_deletes = 0) : _refused_deletes(refused_deletes) {}
+
+    future<> start() {
+        _server._routes.add_default_handler(this);
+        // The server only runs on this shard, so all its connections have to land here.
+        listen_options lo;
+        lo.set_fixed_cpu(this_shard_id());
+        return _server.listen(socket_address(net::inet_address(address), 0), lo);
+    }
+
+    future<> stop() noexcept {
+        _stopping.request_abort();
+        return _server.stop();
+    }
+
+    uint16_t port() const {
+        return _server.listening_addresses().front().port();
+    }
+
+    // A client of this endpoint, with a short delay before each retry.
+    shared_ptr<s3::client> make_client() const {
+        s3::endpoint_config cfg = {
+            .port = port(),
+            .use_https = false,
+            .region = "local",
+        };
+        return s3::client::make(address, make_lw_shared<s3::endpoint_config>(std::move(cfg)), std::make_unique<fixed_delay_retry_strategy>());
+    }
+
+    future<> request_arrived() {
+        return _request_arrived.get_shared_future(lowres_clock::now() + 10s);
+    }
+
+    unsigned deletes() const noexcept {
+        return _deletes;
+    }
+
+    bool request_timed_out() const noexcept {
+        return _request_timed_out;
+    }
+};
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// The DELETE that aborts a multipart upload must end soon after its time limit, also if the
+// endpoint does not answer it. Otherwise the close of the sink and client::close() do not
+// end (SCYLLADB-6244). The client must send the DELETE also after the caller's abort source
+// fired (the usual case on shutdown), or the parts stay in the bucket.
+// Returns the number of DELETEs that the endpoint got.
+static unsigned do_test_client_multipart_upload_abort_time_limit(unsigned refused_deletes) {
+    scoped_error_injection short_limit("s3_cleanup_delete_timeout_ms", {{"value", "1000"}});
+    stalling_s3_server server(refused_deletes);
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    // Static credentials, so that the client does not ask IMDS for them.
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    seastar::abort_source as;
+    auto out = output_stream<char>(cln->make_upload_sink(stalling_s3_server::object_path, s3::object_metadata{}, &as));
+    write_part(out);
+    as.request_abort_ex(upload_cancelled_marker{});
+    // The flush fails. The flush or the close sends the DELETE.
+    auto aborted = out.flush().finally([&out] { return out.close(); });
+    // client::close() waits for the DELETE, so close the client before the DELETE ends.
+    // This check does not end the test, because the upload still uses `out`.
+    BOOST_CHECK_NO_THROW(server.request_arrived().get());
+    close_client.close_now();
+
+    BOOST_REQUIRE_EXCEPTION(aborted.get(), std::exception, reports_the_abort);
+    BOOST_REQUIRE(!server.request_timed_out());
+    return server.deletes();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_multipart_upload_abort_unresponsive_endpoint) {
+    BOOST_REQUIRE_EQUAL(do_test_client_multipart_upload_abort_time_limit(0), 1);
+}
+
+// The limit is for all attempts together. Here it passes while the first retry waits for an
+// answer.
+SEASTAR_THREAD_TEST_CASE(test_client_multipart_upload_abort_unresponsive_endpoint_in_retry) {
+    BOOST_REQUIRE_EQUAL(do_test_client_multipart_upload_abort_time_limit(1), 2);
+}
+
+// Here the endpoint refuses each DELETE, so the limit usually passes during the delay before a
+// retry. After the limit, the client must not send the DELETE again. Without a limit, it sends
+// all the DELETEs that the endpoint refuses.
+SEASTAR_THREAD_TEST_CASE(test_client_multipart_upload_abort_time_limit_in_backoff) {
+    constexpr unsigned refused_deletes = 100;
+    const auto deletes = do_test_client_multipart_upload_abort_time_limit(refused_deletes);
+    BOOST_REQUIRE_GT(deletes, 1);
+    BOOST_REQUIRE_LT(deletes, refused_deletes);
+}
+
+// The DELETE of a copied piece must also end soon after the time limit, if the endpoint does
+// not answer it. Otherwise the flush of the jumbo sink, which waits for the DELETE, does not
+// end (SCYLLADB-6244).
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_unresponsive_piece_delete) {
+    scoped_error_injection short_limit("s3_cleanup_delete_timeout_ms", {{"value", "1000"}});
+    stalling_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    // Each piece holds one part. The first part fills the first piece, and the remaining data goes to a second piece.
+    auto out = output_stream<char>(cln->make_upload_jumbo_sink(stalling_s3_server::object_path, s3::object_metadata{}, 1));
+    write_part(out);
+    out.flush().get();
+    out.close().get();
+
+    BOOST_REQUIRE_EQUAL(server.deletes(), 2);
+    BOOST_REQUIRE(!server.request_timed_out());
+}
+#endif // SCYLLA_ENABLE_ERROR_INJECTION
+
+// An abort must stop the listing of the references of an SSTable, also if the endpoint does not
+// answer it. The caller gets the exception of its abort source.
+SEASTAR_THREAD_TEST_CASE(test_reference_listing_aborted_in_request) {
+    stalling_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+    seastar::semaphore memory(1);
+    auto client = sstables::make_object_storage_client(db::object_storage_endpoint_param::s3_storage{
+        .endpoint = fmt::format("http://{}:{}", stalling_s3_server::address, server.port()),
+        .region = "local",
+        .legacy_format = false,
+    }, memory, [] { return shared_ptr<sstables::object_storage_client>(); });
+    auto close_client = defer([&client] () noexcept { client->close().get(); });
+
+    seastar::abort_source as;
+    auto listing = sstables::list_object_storage_references(*client, stalling_s3_server::bucket_name, "test-prefix", sstables::sstable_id(utils::make_random_uuid()), &as);
+    BOOST_CHECK_NO_THROW(server.request_arrived().get());
+    as.request_abort_ex(upload_cancelled_marker{});
+    BOOST_REQUIRE_THROW(listing.get(), upload_cancelled_marker);
+    BOOST_REQUIRE(!server.request_timed_out());
+}
+
+// An abort must stop a size request (HEAD), also if the endpoint does not answer it.
+static void do_test_client_size_request_aborted(std::function<future<>(shared_ptr<s3::client>, seastar::abort_source*)> request_size) {
+    stalling_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    seastar::abort_source as;
+    auto requested = request_size(cln, &as);
+    BOOST_CHECK_NO_THROW(server.request_arrived().get());
+    as.request_abort();
+    // The client reports the abort as a storage_io_error.
+    BOOST_REQUIRE_EXCEPTION(requested.get(), storage_io_error, [] (const storage_io_error& e) {
+        return std::string(e.what()).contains("abort requested");
+    });
+    BOOST_REQUIRE(!server.request_timed_out());
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_readable_file_size_aborted) {
+    do_test_client_size_request_aborted([] (shared_ptr<s3::client> cln, seastar::abort_source* as) -> future<> {
+        auto f = cln->make_readable_file(stalling_s3_server::object_path, as);
+        co_await f.size().discard_result().finally([&f] { return f.close(); });
+    });
+}
+
+// A copy first requests the size of the source object.
+SEASTAR_THREAD_TEST_CASE(test_client_copy_object_size_aborted) {
+    do_test_client_size_request_aborted([] (shared_ptr<s3::client> cln, seastar::abort_source* as) {
+        return cln->copy_object(stalling_s3_server::object_path, stalling_s3_server::object_path + "-copy", s3::object_metadata{}, std::nullopt, std::nullopt, as);
+    });
 }
 
 // A zero-byte component is not hypothetical. BTI's Rows.db is empty for an
