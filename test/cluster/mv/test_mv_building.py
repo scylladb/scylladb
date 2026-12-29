@@ -243,7 +243,8 @@ async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_befor
     cmdline_before = ['--smp', str(smp_before), '--logger-log-level', 'view=debug']
     cmdline_after = ['--smp', str(smp_after)]
 
-    server = await manager.server_add(cmdline=cmdline_before)
+    # A node with tablet replicas cannot start with fewer shards, so keep the system keyspaces on vnodes.
+    server = await manager.server_add(cmdline=cmdline_before, config={"tablets_mode_for_new_keyspaces": "disabled"})
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:

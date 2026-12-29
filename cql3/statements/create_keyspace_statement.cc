@@ -20,6 +20,7 @@
 #include "mutation/mutation.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
+#include "service/rack_list_system_keyspaces.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
 #include "db/config.hh"
@@ -126,6 +127,15 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
             tmptr->get_topology());
         if (rs->uses_tablets() && ksm->initial_tablets().value()) {
             warnings.push_back("Keyspace `initial` tablets option is deprecated.  Use per-table tablet options instead.");
+        }
+
+        // Checked against the current schema and topology. An RF change of a tablets keyspace which is
+        // queued but not applied yet is not seen, so two concurrent statements can each pass the check.
+        if (auto problem = service::check_system_keyspace_racks(qp.db(), *tmptr, *ksm)) {
+            if (qp.system_keyspace_rack_check_error()) {
+                throw exceptions::invalid_request_exception(*problem);
+            }
+            warnings.push_back(std::move(*problem));
         }
 
         // If RF-rack-validity must be enforced for the keyspace according to `enforce_rf_rack_validity_for_keyspace`,

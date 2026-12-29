@@ -192,7 +192,7 @@ async def test_split_bypass_race_with_repair_after_merge(manager: ScyllaClusterM
             await _enable(manager, servers, "tablet_force_tablet_count_decrease")
             try:
                 await _wait_for_pattern_any(
-                    logs, marks, "Detected tablet merge for table", timeout=120)
+                    logs, marks, f"Detected tablet merge for table {ks}.test", timeout=120)
                 logger.info("Merge detected")
             except asyncio.TimeoutError:
                 skip_env("Could not trigger merge in this run")

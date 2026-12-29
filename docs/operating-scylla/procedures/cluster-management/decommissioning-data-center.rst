@@ -141,6 +141,10 @@ Procedure
 
       Failure to do so will result in decommission errors such as "zero replica after the removal".
 
+      Where ``audit`` and ``system_traces`` use tablets, remove the racks of the decommissioned data center from
+      both, after the user keyspaces, with ``'<dc>' : []``. See
+      :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
+
    .. warning::
 
          Removal of replicas from a datacenter cannot be aborted. To get back to the previous replication, wait until the ALTER KEYSPACE finishes and then add the replicas back by running another ALTER KEYSPACE statement.

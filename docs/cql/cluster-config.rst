@@ -394,6 +394,16 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``system_keyspace_rack_check``
+     - text
+     - ``CLUSTER``
+     - What ``CREATE KEYSPACE`` and ``ALTER KEYSPACE`` do when a user keyspace on tablets would
+       start replicating to a rack that the system keyspaces on tablets, ``audit`` and
+       ``system_traces``, do not replicate to, and when an ``ALTER KEYSPACE`` of one of those
+       system keyspaces would remove a rack that a user keyspace on tablets replicates to:
+       ``warn`` executes the statement and returns a warning, ``error`` rejects it. Default:
+       ``warn``. See
+       :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
 
 .. _cql-cluster-config-yaml-options:
 

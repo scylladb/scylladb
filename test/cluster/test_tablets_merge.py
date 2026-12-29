@@ -95,7 +95,7 @@ async def test_tablet_merge_simple(manager: ScyllaClusterManager, storage_config
         await check()
         time.sleep(2) # Give load balancer some time to do work
 
-        await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+        await s1_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s1_mark)
 
         # The table is capped at 8 tablets, so this is its last split. Without the cap, the average size
         # of its 8 tablets could exceed twice the 30000 target, and the table could split again after this
@@ -146,7 +146,7 @@ async def test_tablet_merge_simple(manager: ScyllaClusterManager, storage_config
         await inject_error_on(manager, "replica_merge_completion_wait", servers)
         await disable_injection_on(manager, "tablet_merge_completion_bypass", servers)
 
-        await s1_log.wait_for('Detected tablet merge for table', from_mark=s1_mark)
+        await s1_log.wait_for(f'Detected tablet merge for table {ks}.test', from_mark=s1_mark)
 
         tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
         assert tablet_count < old_tablet_count
@@ -265,7 +265,7 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
 
             logger.info("Waiting for split")
             await disable_injection_on(manager, "tablet_allocator_shuffle", servers)
-            await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+            await s1_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s1_mark)
 
             logger.info("Waiting for topology ops")
             await topology_ops_task
@@ -322,7 +322,7 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
             await disable_injection_on(manager, "tablet_merge_completion_bypass", servers)
             await disable_injection_on(manager, "tablet_allocator_shuffle", servers)
 
-            await s1_log.wait_for('Detected tablet merge for table', from_mark=s1_mark)
+            await s1_log.wait_for(f'Detected tablet merge for table {ks}.test', from_mark=s1_mark)
             await s1_log.wait_for('Merge completion fiber finished', from_mark=s1_mark)
 
             logger.info("Waiting for topology ops")
@@ -377,6 +377,12 @@ async def test_tablet_merge_cross_rack_migrations(manager: ScyllaClusterManager,
     # Give enough time for split to happen in debug mode
     await wait_for(finished_splitting, time.time() + scale_timeout(120))
 
+    # A tablet which migrates while the nodes are compacted one by one can reach a node after its major
+    # compaction, from a node which has not compacted yet, and keep the deleted rows. A few such tablets keep
+    # the table above the merge threshold. Keep tablets in place until every node has compacted.
+    await manager.api.disable_tablet_balancing(servers[0].ip_addr)
+    await manager.api.quiesce_topology(servers[0].ip_addr)
+
     delete_keys = range(total_keys - 1)
     await asyncio.gather(*[cql.run_async(f"DELETE FROM {ks}.test WHERE pk={k};") for k in delete_keys])
     keys = range(total_keys - 1, total_keys)
@@ -386,6 +392,9 @@ async def test_tablet_merge_cross_rack_migrations(manager: ScyllaClusterManager,
     for server in servers:
         await manager.api.flush_keyspace(server.ip_addr, ks)
         await manager.api.keyspace_compaction(server.ip_addr, ks)
+
+    # The balancer also makes the merge decision.
+    await manager.api.enable_tablet_balancing(servers[0].ip_addr)
 
     async def finished_merging():
         tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')

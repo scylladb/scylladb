@@ -1227,6 +1227,10 @@ async def test_topology_barrier_aborts_vnode_repair_pinning_stale_versions(manag
     Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-93
     """
     injection = "repair_shard_repair_task_impl_do_repair_ranges"
+    # Keep the system keyspaces on tablets in the rack of servers[0]. Shrinking them off the rack of
+    # servers[2] before the decommission would wait for the paused repair: a tablet migration
+    # does not abort a repair which blocks its barrier, only a node operation does.
+    manager.manage_system_keyspaces = False
     servers = await manager.servers_add(3, auto_rack_dc="dc1")
 
     cql = manager.get_cql()

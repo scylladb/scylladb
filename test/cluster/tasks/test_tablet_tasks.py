@@ -228,7 +228,7 @@ async def test_tablet_repair_wait(manager: ScyllaClusterManager, scale_timeout):
         # Merge tablets.
         coord = await manager.find_server_by_host_id(servers, await get_topology_coordinator(manager))
         log2 = await manager.server_open_log(coord.server_id)
-        await trigger_tablet_merge(manager, servers, [log2])
+        await trigger_tablet_merge(manager, servers, [log2], ks)
 
         await read_barrier(manager.api, servers[0].ip_addr)
         await message_injection(manager, servers, "tablet_virtual_task_wait")
@@ -286,7 +286,8 @@ async def test_tablet_auto_repair_task_is_internal(manager: ScyllaClusterManager
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
 
     await inject_error_on(manager, injection, servers)
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=True, auto_repair_threshold=1)
+    # Per table, so that auto repairs of the system keyspaces on tablets do not take the paused repair slots.
+    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=True, auto_repair_threshold=1, config_per_table=True)
 
     def repair_tasks(tasks: list[TaskStats]) -> list[TaskStats]:
         return [t for t in tasks if t.type == "repair" and t.keyspace == ks]
@@ -318,7 +319,7 @@ async def test_tablet_auto_repair_task_is_internal(manager: ScyllaClusterManager
         child = await find_running_auto_repair_child()
     assert child.type == "repair"
     assert child.keyspace == ks
-    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
+    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1, config_per_table=True)
     await disable_injection(manager, servers, injection)
 
 async def prepare_migration_test(manager: ScyllaClusterManager):
@@ -540,7 +541,7 @@ async def test_tablet_resize_task(manager: ScyllaClusterManager):
         total_keys = 60
         keys = range(total_keys)
         await prepare_split(manager, servers[0], keyspace, table1, keys)
-        await enable_tablet_balancing_and_wait(manager, servers[0], "Detected tablet split for table")
+        await enable_tablet_balancing_and_wait(manager, servers[0], f"Detected tablet split for table {keyspace}.{table1}")
         await wait_tasks_created(tm, servers[0], module_name, 0, "split", keyspace, table1)
 
         await prepare_split(manager, servers[0], keyspace, table2, keys)

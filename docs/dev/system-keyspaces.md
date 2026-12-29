@@ -60,8 +60,12 @@ Internal tracing keyspace used for query tracing and slow-query logging records 
 
 This keyspace is written by Scylla's tracing subsystem for diagnostics and observability. It is operational metadata, not user application data (historically created with `SimpleStrategy` and RF=2).
 
+Where new keyspaces use tablets by default, it is created on tablets with `NetworkTopologyStrategy` and a single replica, in the rack of the node which creates it. The operator extends it to the other racks with `ALTER KEYSPACE`; see "System Keyspaces on Tablets" in `docs/architecture/tablets.rst`.
+
 ## `system_audit`/`audit`
 
 Internal audit-logging keyspace used to persist audit events when table-backed auditing is enabled.
 
 Scylla's audit table storage is implemented as an internal audit keyspace for audit records (for example, auth/admin/DCL activity depending on audit configuration). In current code this keyspace is named `audit`, while operational material may refer to it as its historical name (`system_audit`). It is intended for security/compliance observability, not for application data.
+
+Like `system_traces`, it is created on tablets with a single replica where new keyspaces use tablets by default, and on vnodes with `NetworkTopologyStrategy` and RF=3 per DC otherwise.

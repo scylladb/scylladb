@@ -157,6 +157,10 @@ async def test_raft_recovery_entry_loss(manager: ScyllaClusterManager):
     logging.info(f'Deleting persistent data of group 0 {first_group0_id} on {live_servers}')
     await gather_safely(*(delete_raft_group_data(first_group0_id, cql, h) for h in hosts))
 
+    # A migration of a tablet of the system keyspaces changes system.topology, which
+    # check_system_topology_and_cdc_generations_v3_consistency reads from one node after another.
+    await manager.disable_tablet_balancing()
+
     logging.info('Performing consistency checks after the recovery procedure')
     await wait_for_cdc_generations_publishing(cql, hosts, time.time() + 60)
     await check_token_ring_and_group0_consistency(manager)
