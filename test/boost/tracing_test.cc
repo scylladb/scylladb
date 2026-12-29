@@ -60,6 +60,31 @@ SEASTAR_TEST_CASE(tracing_respect_events) {
     });
 }
 
+// A session can stay open after shutdown(). Its later events must not block stop().
+// Reproduces SCYLLADB-7879.
+SEASTAR_TEST_CASE(tracing_stops_with_a_session_open_at_shutdown) {
+    return do_with_cql_env_thread([](cql_test_env& env) {
+        sharded<tracing::tracing>& tracing = tracing::tracing::tracing_instance();
+        tracing.start(sstring("trace_keyspace_helper")).get();
+        tracing.invoke_on_all(&tracing::tracing::start, std::ref(env.qp()), std::ref(env.migration_manager())).get();
+
+        tracing::trace_state_props_set trace_props;
+        trace_props.set(tracing::trace_state_props::full_tracing);
+        auto trace_state = tracing.local().create_session(tracing::trace_type::QUERY, trace_props);
+        BOOST_REQUIRE(trace_state);
+        tracing::begin(trace_state, "begin", gms::inet_address());
+
+        tracing.invoke_on_all(&tracing::tracing::shutdown).get();
+        // Enough events to queue the records of the session.
+        for (int i = 0; i < tracing::tracing::exp_trace_events_per_session; ++i) {
+            tracing::trace(trace_state, "recorded after shutdown");
+        }
+        trace_state = nullptr;
+
+        tracing.stop().get();
+    });
+}
+
 SEASTAR_TEST_CASE(tracing_slow_query_fast_mode) {
     return do_with_tracing_env([](auto &e) {
         tracing::tracing &t = tracing::tracing::get_local_tracing_instance();

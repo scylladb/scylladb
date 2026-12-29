@@ -451,7 +451,8 @@ public:
     }
 
     void schedule_for_write(lw_shared_ptr<one_session_records> records) {
-        if (records->is_pending_for_write()) {
+        // After shutdown() nothing writes the queue, and queued records block stop().
+        if (_down || records->is_pending_for_write()) {
             return;
         }
 
