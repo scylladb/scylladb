@@ -667,6 +667,13 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
     }
 
     auto [s, view_updates] = prepare_schema_update(db, options);
+    // Not checked in prepare_schema_update(), which also loads the schemas of existing tables in the tools.
+    auto old_schema = db.find_schema(keyspace(), column_family());
+    for (auto&& column : s->all_columns()) {
+        if (!old_schema->get_column_definition(column.name())) {
+            util::validate_new_name("Column", column.name_as_text());
+        }
+    }
     auto m = co_await service::prepare_column_family_update_announcement(qp.proxy(), std::move(s), std::move(view_updates), ts);
     if (config_mutation) {
         m.push_back(std::move(*config_mutation));

@@ -33,6 +33,8 @@ CQL uses database roles to represent users and groups of users. Syntactically, a
    
    role_name: `identifier` | `string`
 
+The name of a new role or user can be up to 192 bytes long, and can't have a ``/`` or ASCII control characters.
+
 .. _create-role-statement:
 
 CREATE ROLE

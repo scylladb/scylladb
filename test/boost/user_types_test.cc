@@ -22,6 +22,8 @@
 
 #include <fmt/ranges.h>
 #include "replica/database.hh"
+#include "service/migration_manager.hh"
+#include "service/raft/raft_group0_client.hh"
 
 BOOST_AUTO_TEST_SUITE(user_types_test)
 
@@ -718,6 +720,23 @@ SEASTAR_TEST_CASE(test_cql3_name_without_frozen) {
         const sstring list_type_name = seastar::format("list<{}>", frozen_type_name);
         const auto list_type_ptr = list_type_impl::get_instance(type_ptr->freeze(), false);
         BOOST_REQUIRE(list_type_ptr->cql3_type_name_without_frozen() == list_type_name);
+    });
+}
+
+SEASTAR_TEST_CASE(test_create_type_if_not_exists_with_a_name_which_is_not_allowed_now) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const sstring name(200, 'a');
+        auto& mm = e.migration_manager().local();
+        auto guard = mm.start_group0_operation().get();
+        const auto ts = guard.write_timestamp();
+        auto type = user_type_impl::get_instance("ks", to_bytes(name), {to_bytes(name)}, {int32_type}, true);
+        mm.announce(service::prepare_new_type_announcement(mm.get_storage_proxy(), type, ts).get(), std::move(guard), "").get();
+
+        const auto create = seastar::format("CREATE TYPE IF NOT EXISTS ks.{} ({} int)", name, name);
+        cquery_nofail(e, create);
+        cquery_nofail(e, seastar::format("ALTER TYPE ks.{} ADD b int", name));
+        cquery_nofail(e, seastar::format("DROP TYPE ks.{}", name));
+        BOOST_REQUIRE_THROW(e.execute_cql(create).get(), exceptions::invalid_request_exception);
     });
 }
 

@@ -51,6 +51,15 @@ std::unique_ptr<cql3::statements::raw::select_statement> build_select_statement(
         bool select_all_columns,
         const utils::chunked_vector<column_definition>& selected_columns);
 
+/// Throws invalid_request_exception if a new object can't have this name: if it is longer
+/// than schema::NAME_LENGTH bytes, or has ASCII control characters.
+/// "what" is the kind of the object, for the error message.
+void validate_new_name(std::string_view what, std::string_view name);
+
+/// Like validate_new_name(), but refuses also a '/', which separates the parts of the
+/// name of an auth resource, such as "roles/<name>".
+void validate_new_resource_name(std::string_view what, std::string_view name);
+
 /// maybe_quote() takes an identifier - the name of a column, table or
 /// keyspace name - and transforms it to a string which can be used in CQL
 /// commands. Namely, if the identifier is not entirely lower-case (including

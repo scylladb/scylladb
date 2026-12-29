@@ -491,6 +491,24 @@ def test_scylla_sstable_write_cql_query_file_reader(cql, test_keyspace, scylla_p
         assert keys == {0, 1, 2, 3}
 
 
+# The tool creates a copy of the table, also if CREATE TABLE refuses its column names now.
+def test_scylla_sstable_write_and_query_long_column_name(cql, scylla_path):
+    name = "a" * 200
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file = os.path.join(tmp_dir, 'schema.cql')
+        with open(schema_file, 'w') as f:
+            f.write(f"CREATE TABLE ks.tbl (pk int PRIMARY KEY, {name} int)")
+        input_file = os.path.join(tmp_dir, 'input.cql')
+        with open(input_file, 'w') as f:
+            f.write(f"INSERT INTO scylla_sstable.tbl (pk, {name}) VALUES (0, 1);")
+
+        generation = subprocess.check_output([scylla_path, "sstable", "write", "--schema-file", schema_file, "--input-format", "cql",
+                                              "--input-file", input_file, "--output-dir", tmp_dir], text=True).strip()
+        sstable_file, = glob.glob(os.path.join(tmp_dir, f"*-{generation}-big-Data.db"))
+        result = json.loads(subprocess.check_output([scylla_path, "sstable", "query", "--schema-file", schema_file, "--output-format", "json", sstable_file], text=True))
+        assert result == [{"pk": 0, name: 1}]
+
+
 def test_scylla_sstable_write_cql(cql, test_keyspace, scylla_path):
     col_defs = "pk int, ck int, v int, PRIMARY KEY (pk, ck)"
     with util.new_test_table(cql, test_keyspace, col_defs) as table, tempfile.TemporaryDirectory() as tmp_dir:

@@ -27,6 +27,7 @@
 #include "cql3/statements/list_roles_statement.hh"
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/request_validations.hh"
+#include "cql3/util.hh"
 #include "exceptions/exceptions.hh"
 #include "service/storage_proxy.hh"
 #include "transport/messages/result_message.hh"
@@ -122,6 +123,8 @@ create_role_statement::execute(query_processor&,
     service::group0_batch mc{std::move(guard)};
     try {
         co_await auth::create_role(as, _role, config, extract_authentication_options(_options), mc);
+        // The role is new, and nothing is committed yet. Don't call exists() before: with LDAP it can create the role.
+        util::validate_new_resource_name("Role", _role);
         co_await grant_permissions_to_creator(cs, mc);
     } catch (const auth::role_already_exists& e) {
         if (!_if_not_exists) {

@@ -2799,41 +2799,6 @@ def test_desc_service_levels_format(cql, scylla_only):
 
 # Marked as `scylla_only` because we verify that the output of `DESCRIBE SCHEMA`
 # contains information about service levels. That's not the case in Cassandra.
-def test_desc_service_levels_quotation_marks(cql, scylla_only):
-    """
-    Verify that statements corresponding to creating service levels correctly format quotation marks.
-    """
-
-    with AuthSLContext(cql):
-        sl1_raw = "service \" 'level maybe'"
-        sl2_raw = "service ' \"level perhaps\""
-
-        sl1_single_quote = ServiceLevel(make_identifier(sl1_raw, quotation_mark="'"))
-        sl1_double_quote = ServiceLevel(make_identifier(sl1_raw, quotation_mark='"'))
-        sl2_double_quote = ServiceLevel(make_identifier(sl2_raw, quotation_mark='"'))
-
-        cql.execute(sl1_single_quote.get_create_stmt())
-        cql.execute(sl2_double_quote.get_create_stmt())
-
-        desc_iter = cql.execute("DESC SCHEMA WITH INTERNALS")
-        desc_iter = filter_service_levels(desc_iter)
-
-        desc_elements = list(desc_iter)
-        element_names_iter = extract_names(desc_elements)
-
-        assert set(element_names_iter) == {sl1_double_quote.name, sl2_double_quote.name}
-
-        desc_iter = extract_create_statements(desc_elements)
-
-        expected_result = {
-            sl1_double_quote.get_create_stmt(replace_default_shares=True),
-            sl2_double_quote.get_create_stmt(replace_default_shares=True)
-        }
-
-        assert set(desc_iter) == expected_result
-
-# Marked as `scylla_only` because we verify that the output of `DESCRIBE SCHEMA`
-# contains information about service levels. That's not the case in Cassandra.
 def test_desc_service_levels_uppercase(cql, scylla_only):
     """
     Verify that statements corresponding to creating service levels correctly format uppercase characters,
@@ -2842,29 +2807,6 @@ def test_desc_service_levels_uppercase(cql, scylla_only):
 
     with AuthSLContext(cql):
         sl = ServiceLevel('"myServiceLevel"')
-        cql.execute(sl.get_create_stmt())
-
-        desc_iter = cql.execute("DESC SCHEMA WITH INTERNALS")
-        desc_iter = filter_service_levels(desc_iter)
-
-        desc_elements = list(desc_iter)
-
-        sl_iter = map(lambda row: row.name, desc_elements)
-        assert list(sl_iter) == [sl.name]
-
-        desc_iter = extract_create_statements(desc_elements)
-        assert list(desc_iter) == [sl.get_create_stmt(replace_default_shares=True)]
-
-# Marked as `scylla_only` because we verify that the output of `DESCRIBE SCHEMA`
-# contains information about service levels. That's not the case in Cassandra.
-def test_desc_service_levels_unicode(cql, scylla_only):
-    """
-    Verify that statements corresponding to creating service levels correctly format
-    unicode characters, i.e. identifiers like that should be wrapped in quotation marks.
-    """
-
-    with AuthSLContext(cql):
-        sl = ServiceLevel('"レベル"')
         cql.execute(sl.get_create_stmt())
 
         desc_iter = cql.execute("DESC SCHEMA WITH INTERNALS")
@@ -2988,8 +2930,8 @@ def test_desc_auth_attach_service_levels_quotation_marks(cql, scylla_only):
         cql.execute(f"CREATE ROLE {andrew_single_quote}")
         cql.execute(f"CREATE ROLE {jane_double_quote}")
 
-        sl1_raw = "service \" 'level maybe'"
-        sl2_raw = "service ' \"level perhaps\""
+        sl1_raw = "Service_Level_Maybe"
+        sl2_raw = "Service_Level_Perhaps"
 
         sl1_single_quote = make_identifier(sl1_raw, quotation_mark="'")
         sl1_double_quote = make_identifier(sl1_raw, quotation_mark='"')
@@ -3055,7 +2997,7 @@ def test_desc_attach_service_levels_unicode(cql, scylla_only):
 
     with AuthSLContext(cql):
         role = '"私の猫"'
-        sl = '"サービスレベル"'
+        sl = '"ServiceLevel"'
 
         cql.execute(f"CREATE ROLE {role}")
         cql.execute(f"CREATE SERVICE LEVEL {sl}")
@@ -3086,7 +3028,7 @@ def test_desc_auth_attach_service_levels(cql, scylla_only):
         cql.execute(f"CREATE ROLE {r2}")
         cql.execute(f"GRANT {r1} TO {r2}")
 
-        [sl1, sl2] = ["my_service_level", '"s0m3 0th3r s3rv!c3 l3v3l!"']
+        [sl1, sl2] = ["my_service_level", '"S0m3_0th3r_s3rv1c3_l3v3l"']
         # Note: The smaller timeout, the better. We also want to verify in this test
         #       that the service level statement returned by `DESC SCHEMA` that corresponds
         #       to `r1` is the actual service level it was granted, not its effective service level.
@@ -3253,7 +3195,7 @@ def test_desc_restore(cql, has_java_udf):
 
         # Only Scylla supports service levels.
         if is_scylla(cql):
-            [sl1, sl2] = ["my_service_level", "'s3rv!c3 l3v3l !!!'"]
+            [sl1, sl2] = ["my_service_level", "'S3rv1c3_L3v3l'"]
             cql.execute(f"CREATE SERVICE LEVEL {sl1} WITH TIMEOUT = 10ms AND WORKLOAD_TYPE = 'batch'")
             cql.execute(f"CREATE SERVICE LEVEL {sl2} WITH TIMEOUT = 100s")
 

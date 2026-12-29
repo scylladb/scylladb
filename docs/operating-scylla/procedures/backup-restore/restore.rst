@@ -45,6 +45,8 @@ The following steps and notes apply to all restore methods.
 
 | **Only** a superuser should perform it.
 
+| A schema from an older version can have names which are not allowed for new objects. See :doc:`DESCRIBE SCHEMA </cql/describe-schema>` for what to do with them.
+
 | If the tables you are restoring already exist and contain data, truncate each of them, so that the existing data does not overwrite the restored data. Truncating a base table also truncates its materialized views and secondary indexes, no extra action is needed for them.
 
 ``cqlsh -e "TRUNCATE <keyspace_name>.<table_name>"``

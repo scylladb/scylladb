@@ -484,6 +484,7 @@ Creating a new user-defined type is done using a ``CREATE TYPE`` statement defin
 
 A UDT has a name (``udt_name``), which is used to declare columns of that type and is a set of named and typed fields. The ``udt_name`` can be any
 type, including collections or other UDTs.
+The names of a new UDT and of its fields can be up to 192 bytes long each, and can't have ASCII control characters.
 Similar to collections, a UDT can be frozen or non-frozen. A frozen UDT is immutable and can only be updated as a whole. Nested UDTs or UDTs used in keys must always be frozen.
 
 For example::

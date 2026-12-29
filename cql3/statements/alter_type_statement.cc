@@ -14,6 +14,7 @@
 #include "cql3/column_identifier.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
+#include "cql3/util.hh"
 #include "prepared_statement.hh"
 #include "schema/schema_builder.hh"
 #include "mutation/mutation.hh"
@@ -149,6 +150,7 @@ alter_type_statement::add_or_alter::add_or_alter(const ut_name& name, bool is_ad
 
 user_type alter_type_statement::add_or_alter::do_add(data_dictionary::database db, user_type to_update) const
 {
+    util::validate_new_name("Field", _field_name->text());
     if (to_update->idx_of_field(_field_name->name())) {
         throw exceptions::invalid_request_exception(format("Cannot add new field {} to type {}: a field of the same name already exists",
             _field_name->to_string(), _name.to_cql_string()));
@@ -242,6 +244,7 @@ user_type alter_type_statement::renames::make_updated_type(data_dictionary::data
         if (!idx) {
             throw exceptions::invalid_request_exception(format("Unknown field {} in type {}", from->to_string(), _name.to_cql_string()));
         }
+        util::validate_new_name("Field", rename.second->text());
         new_names[*idx] = rename.second->name();
     }
     auto updated = user_type_impl::get_instance(to_update->_keyspace, to_update->_name, std::move(new_names), to_update->field_types(), to_update->is_multi_cell());

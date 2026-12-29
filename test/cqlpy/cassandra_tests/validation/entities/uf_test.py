@@ -729,7 +729,7 @@ def testEmptyString(cql, test_keyspace):
 def testRejectInvalidFunctionNamesOnCreation(cql):
     with create_keyspace(cql, REPLICATION) as KEYSPACE_PER_TEST:
         for funcName in ["my/fancy/func", "my_other[fancy]func"]:
-            # Scylla only forbids '/' in function names. Unlike Cassandra, it
+            # Of these, Scylla only forbids the '/'. Unlike Cassandra, it
             # deliberately allows '[' and ']', which are safe in its encoding
             # of a function's auth resource (test_permissions.py's
             # test_udf_permissions_quoted_names checks such a function).

@@ -63,6 +63,7 @@ class create_table_statement : public schema_altering_statement {
     ::shared_ptr<column_identifier> _ttl_column; // for row-based TTL
     const ::shared_ptr<cf_prop_defs> _properties;
     const bool _if_not_exists;
+    bool _limit_column_names = true;
     std::optional<table_id> _id;
 public:
     create_table_statement(cf_name name,

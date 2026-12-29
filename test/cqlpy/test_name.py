@@ -4,7 +4,7 @@
 
 #############################################################################
 # Tests for limitations on the *names* of keyspaces, tables, indexes, views,
-# functions and columns.
+# functions, columns, user-defined types, roles and service levels.
 #############################################################################
 
 import pytest
@@ -161,19 +161,36 @@ def test_index_name_length_500(cql, test_keyspace, cassandra_bug):
             with new_secondary_index(cql, table, "x", name):
                 pass
 
-# Test verifies that column names are not restricted by schema::NAME_LENGTH or filesystem constraints.
-def test_function_name_500(cql, test_keyspace):
-    # ScyllaDB by default supports Lua functions while Cassandra Java only.
-    # In this test we only want to verify function name, hence function body is not important.
-    lang = "lua" if is_scylla(cql) else "java"
-    with new_function(cql, test_keyspace, f"() CALLED ON NULL INPUT RETURNS int LANGUAGE {lang} AS 'return 0;'",
-                      name=padded_name(500)):
-        pass
+# The names of functions and aggregates. Cassandra doesn't limit their length.
+def test_function_name(cql, scylla_only, test_keyspace):
+    good = [padded_name(192), 'my-func', 'a b', 'a[b]', '\u00e9']
+    bad = [padded_name(193), 'a/b', 'a\nb', 'a\x7f']
+    check_new_names(cql, f"""CREATE FUNCTION {test_keyspace}."@@" (i int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 0;'""",
+        f'DROP FUNCTION {test_keyspace}."@@"', good, bad)
+    with new_function(cql, test_keyspace, "(s int, i int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 0;'") as f:
+        check_new_names(cql, f'CREATE AGGREGATE {test_keyspace}."@@" (int) SFUNC {f} STYPE int',
+            f'DROP AGGREGATE {test_keyspace}."@@"', good, bad)
 
-# Test verifies that column names are not restricted by schema::NAME_LENGTH or filesystem constraints.
-def test_column_name_500(cql, test_keyspace):
-    with new_test_table(cql, test_keyspace, "p int primary key, " + padded_name(500) + " int"):
-        pass
+# Cassandra has no limits.
+def test_column_name(cql, scylla_only, test_keyspace):
+    good = [padded_name(192), '\u00e9', 'a b', ':attrs', 'a/b', 'a{}']
+    bad = [padded_name(193), 'a\nb', 'a\x7f']
+    t = f'{test_keyspace}.{unique_name()}'
+    check_new_names(cql, f'CREATE TABLE {t} ("@@" int PRIMARY KEY)', f'DROP TABLE {t}', good, bad)
+    check_new_names(cql, f'CREATE TABLE {t} (p int PRIMARY KEY, "@@" int)', f'DROP TABLE {t}', good, bad)
+    with new_test_table(cql, test_keyspace, 'a int PRIMARY KEY') as table:
+        check_new_names(cql, f'ALTER TABLE {table} ADD "@@" int', f'ALTER TABLE {table} DROP "@@"', good, bad)
+        check_new_names(cql, f'ALTER TABLE {table} RENAME a TO "@@"', f'ALTER TABLE {table} RENAME "@@" TO a', good, bad)
+
+# When CDC is disabled, DESCRIBE SCHEMA has the log as a table, whose column
+# names can be longer than those of the base table. It must be restorable.
+def test_cdc_log_column_name(cql, scylla_only, test_keyspace):
+    t = f'{test_keyspace}.{unique_name()}'
+    name = padded_name(192)
+    cql.execute(f'CREATE TABLE {t}_scylla_cdc_log (p int PRIMARY KEY, "{name}" int, "cdc$deleted_{name}" boolean)')
+    cql.execute(f'DROP TABLE {t}_scylla_cdc_log')
+    with pytest.raises(InvalidRequest, match="shouldn't be more than"):
+        cql.execute(f'CREATE TABLE {t} (p int PRIMARY KEY, "cdc$deleted_{name}" boolean)')
 
 # Test that column names containing hyphens work when double-quoted.
 # Hyphens are not valid in unquoted identifiers (the '-' is parsed as
@@ -295,3 +312,62 @@ def test_access_table_forbidden_chars(cql, test_keyspace):
         cql.execute(f'SELECT * FROM {test_keyspace}."{bad_name}"')
     with pytest.raises(InvalidRequest, match='does not exist|doesn\'t exist|unconfigured table'):
         cql.execute(f'ALTER TABLE {test_keyspace}."{bad_name}" WITH COMMENT=\'hi\'')
+
+# Check that "create" (a CQL statement with @@ in the place of the name) works
+# with the good names, and is refused with the bad names.
+def check_new_names(cql, create, drop, good, bad):
+    for name in good:
+        cql.execute(create.replace('@@', name))
+        cql.execute(drop.replace('@@', name))
+    for name in bad:
+        with pytest.raises(InvalidRequest, match="shouldn't be more than|control characters|can have only|may not contain"):
+            cql.execute(create.replace('@@', name))
+
+# Service levels don't exist in Cassandra. Their names can have only ASCII
+# letters, digits and underscores, and can't end with an underscore.
+# Refs SCYLLADB-7728.
+def test_service_level_name(cql, scylla_only):
+    check_new_names(cql, 'CREATE SERVICE LEVEL "@@"', 'DROP SERVICE LEVEL "@@"',
+        good=[padded_name(192), 'Sl_1' + unique_name()],
+        bad=[padded_name(193), 'a b', 'a-b', 'a/b', 'a{}', 'a\nb', '\u00e9', unique_name() + '_'])
+
+# An application which runs CREATE ... IF NOT EXISTS at every start must still
+# work after an upgrade. CQL can't create such a service level, so add its row.
+def test_existing_service_level_with_forbidden_name(cql, scylla_only):
+    name = 'a b ' + unique_name()
+    cql.execute(f"INSERT INTO system.service_levels_v2 (service_level) VALUES ('{name}')")
+    try:
+        cql.execute(f'CREATE SERVICE LEVEL IF NOT EXISTS "{name}"')
+    finally:
+        cql.execute(f'DROP SERVICE LEVEL "{name}"')
+    with pytest.raises(InvalidRequest, match='can have only'):
+        cql.execute(f'CREATE SERVICE LEVEL IF NOT EXISTS "{name}"')
+
+# CREATE ROLE and CREATE USER have the same limits. Cassandra has no limits.
+# Refs SCYLLADB-1140.
+@pytest.mark.parametrize("create", ['CREATE ROLE "@@"', "CREATE ROLE '@@'", "CREATE USER '@@'"])
+def test_role_name(cql, scylla_only, create):
+    u = unique_name()
+    check_new_names(cql, create, 'DROP ROLE "@@"',
+        good=[padded_name(192), f'{u}.a-b+c@example.com', f'DB Admins {u}', f'\u00e9 {u}'],
+        bad=[padded_name(193), 'a/b', 'a\nb', 'a\x7f'])
+
+# The names of user-defined types and their fields. Cassandra has no limits.
+def test_type_name(cql, scylla_only, test_keyspace):
+    check_new_names(cql, f'CREATE TYPE {test_keyspace}."@@" (a int)', f'DROP TYPE {test_keyspace}."@@"',
+        good=[padded_name(192), 'my-type', 'a b', '\u00e9'],
+        bad=[padded_name(193), 'a\nb', 'a\x7f'])
+
+def test_type_field_name(cql, scylla_only, test_keyspace):
+    t = f'{test_keyspace}.{unique_name()}'
+    good = [padded_name(192), 'my-field', '\u00e9', 'a b']
+    bad = [padded_name(193), 'a\nb', 'a\x7f']
+    check_new_names(cql, f'CREATE TYPE {t} ("@@" int)', f'DROP TYPE {t}', good, bad)
+    cql.execute(f'CREATE TYPE {t} (a int)')
+    try:
+        check_new_names(cql, f'ALTER TYPE {t} RENAME a TO "@@"', f'ALTER TYPE {t} RENAME "@@" TO a', good, bad)
+        # A field can't be dropped, so rename it for the next name.
+        check_new_names(cql, f'ALTER TYPE {t} ADD "@@" int', f'ALTER TYPE {t} RENAME "@@" TO "x@@"',
+            ['my-field', '\u00e9'], bad)
+    finally:
+        cql.execute(f'DROP TYPE {t}')

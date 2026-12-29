@@ -147,7 +147,22 @@ The rows of type ``schema_prerequisite``, ``keyspace_config``, ``table_config``,
 ``*_config`` types are the cluster configuration; they can be selected or skipped as a group, e.g. to apply the
 configuration only after the data is restored.
 
-Every ``create_statement`` in the output can be executed. Objects that ScyllaDB creates automatically are not
+Every ``create_statement`` in the output can be executed, except for objects which were
+created by an older version, or through Alternator, with a name which is not allowed for new objects: change such a
+name in the statements before executing them. The limits are described with the statement which creates each kind of
+object.
+
+Don't rename a regular or static column this way if you restore the data from SSTables: they have the old name of the
+column, so the table can't be read. Copy the data to a new table with allowed names before you take the backup.
+Dropping the column isn't enough, because the output has the dropped columns too.
+
+Don't rename a key column of an Alternator table either: it has the name of the key attribute, so requests of the
+application would fail. Copy the data to a new table with an allowed name, and change the application.
+
+ScyllaDB can also create a role with such a name by itself, for an LDAP user. If you change the name of this role,
+change it in the LDAP server too.
+
+Objects that ScyllaDB creates automatically are not
 listed: the materialized view backing a secondary index (restored by restoring the index), the CDC log table
 (created with its base table, and followed by an ``ALTER TABLE`` statement restoring its properties) and the paxos
 tables. A direct ``DESCRIBE`` of such an object returns its statement as an informational CQL comment, which must

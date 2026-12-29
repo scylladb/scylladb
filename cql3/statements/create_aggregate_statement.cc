@@ -27,6 +27,9 @@ namespace cql3 {
 namespace statements {
 
 seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement::create(query_processor& qp, db::functions::function* old) const {
+    if (!old) {
+        validate_name("Aggregate");
+    }
     if (!qp.proxy().features().user_defined_aggregates) {
         throw exceptions::invalid_request_exception("Cluster does not support user-defined aggregates, upgrade the whole cluster in order to use UDA");
     }
@@ -90,7 +93,6 @@ seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement:
 }
 
 std::unique_ptr<prepared_statement> create_aggregate_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
-    validate_name("Aggregate");
     return std::make_unique<prepared_statement>(audit_info(), make_shared<create_aggregate_statement>(*this));
 }
 
