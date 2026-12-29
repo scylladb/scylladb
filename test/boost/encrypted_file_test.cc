@@ -731,6 +731,40 @@ SEASTAR_TEST_CASE(test_encrypted_sink_data_large) {
     return test_random_data_sink({ 4096, 4096, 4096, 4096, 8192, 1232, 32, 4096, 134 });
 }
 
+// If the size of the data isn't a multiple of the key's block size, the
+// encrypted sink appends to the file as many bytes as a key block, which a
+// reader discards. Check that when the data ends so close to the end of a
+// 4 KiB block that these bytes extend beyond it, those which are written
+// after the block - not encrypted - are zeros, and not whatever was in the
+// memory which was allocated for them.
+SEASTAR_TEST_CASE(test_encrypted_sink_padding_is_initialized) {
+    constexpr size_t block_size = 4096;
+    for (size_t size : {block_size - 1, block_size - 8, block_size - 15}) {
+        auto k = ::make_shared<symmetric_key>(key_info{"AES/CBC", 256});
+        std::vector<temporary_buffer<char>> bufs;
+        data_sink sink(make_encrypted_sink(create_memory_sink(bufs), k));
+        co_await sink.put(generate_random<char>(size));
+        // Fill and free some memory, so memory which the sink allocates and
+        // doesn't initialize isn't zero by chance.
+        {
+            std::vector<temporary_buffer<char>> garbage;
+            for (int i = 0; i < 100; i++) {
+                garbage.emplace_back(k->block_size());
+                std::fill_n(garbage.back().get_write(), garbage.back().size(), 'x');
+            }
+        }
+        co_await sink.close();
+
+        std::string encrypted;
+        for (const auto& buf : bufs) {
+            encrypted.append(buf.get(), buf.size());
+        }
+        BOOST_REQUIRE_EQUAL(encrypted.size(), size + k->block_size());
+        bytes after_block(encrypted.begin() + block_size, encrypted.end());
+        BOOST_REQUIRE_EQUAL(to_hex(after_block), sstring(2 * after_block.size(), '0'));
+    }
+}
+
 static future<> test_random_data_source(std::vector<size_t> sizes) {
     testlog.info("test_random_data_source with sizes: {} ({})", sizes, std::accumulate(sizes.begin(), sizes.end(), size_t(0), std::plus{}));
 
