@@ -227,7 +227,7 @@ Notes, Limitations and Known Issues
 Adjusting an Exported Schema
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-A schema exported with ``DESC SCHEMA`` from Apache Cassandra 4.x or 5.x includes table properties that ScyllaDB doesn't accept, and the import fails on the first one it finds. Edit ``orig_schema.cql`` as follows before importing it:
+A schema exported with ``DESC SCHEMA`` from Apache Cassandra includes table properties that ScyllaDB doesn't accept, and the import fails on the first one it finds. The ``compression`` change applies to exports from Cassandra 3.x and later; the other rows apply to Cassandra 4.x and 5.x. Copy ``orig_schema.cql`` to ``adjusted_schema.cql`` and edit it as follows before importing it:
 
 .. list-table::
    :header-rows: 1
