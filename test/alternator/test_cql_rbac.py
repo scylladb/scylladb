@@ -699,8 +699,8 @@ def test_rbac_updatetable_gsi(dynamodb, cql):
                 wait_for_gsi_gone(tab, 'hello')
 
 # Test the "autogrant" feature of UpdateTable's GSI Create feature: If a role
-# is allowed to create a GSI, this role is automatically given full (SELECT)
-# permissions to the newly-created GSI.
+# is allowed to create a GSI, this role is automatically given the same
+# permissions on the newly-created GSI that it has on the base table.
 def test_rbac_updatetable_gsi_autogrant(dynamodb, cql):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
@@ -724,13 +724,16 @@ def test_rbac_updatetable_gsi_autogrant(dynamodb, cql):
                 # Without ALTER permissions, UpdateTable GSI Create won't work:
                 unauthorized(lambda: tab.meta.client.update_table(
                     TableName=tab.name, **create_gsi))
-                # Adding ALTER permissions, it should work
-                with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                # Adding ALTER permissions, it should work. The role also has
+                # SELECT permissions on the table, so it gets them on the GSI.
+                with temporary_grant(cql, 'SELECT', cql_table_name(tab), role), \
+                        temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
                     authorized(lambda: tab.meta.client.update_table(
                         TableName=tab.name, **create_gsi))
                 # Check that after being allowed to create the GSI, this role
                 # is automatically granted permissions to SELECT from this
-                # GSI.
+                # GSI. It keeps them although its permissions on the table
+                # itself were revoked above.
                 # To make the read test more realistic, let's add some data
                 # to the table (we need to write the data through "table",
                 # the superuser role, because "tab" lacks the permissions)
@@ -741,6 +744,71 @@ def test_rbac_updatetable_gsi_autogrant(dynamodb, cql):
                 table.put_item(Item=item)
                 authorized(lambda: assert_index_query(tab, 'hello', [item],
                     KeyConditions={'x': {'AttributeValueList': [x], 'ComparisonOperator': 'EQ'}}))
+
+# In the test above, a role which can read a table and adds a GSI to it can
+# also read the GSI. But a role which has only the ALTER permission on the
+# table - enough to add a GSI - must not be able to use a new GSI to read the
+# table's data, which it isn't allowed to read. The role should get on the GSI
+# only the ALTER permission that it has on the table.
+# Reproduces SCYLLADB-7885.
+def test_rbac_updatetable_gsi_autogrant_with_only_alter(dynamodb, cql):
+    schema = {
+        'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
+    }
+    create_gsi = {
+        'AttributeDefinitions': [{'AttributeName': 'x', 'AttributeType': 'S'}],
+        'GlobalSecondaryIndexUpdates': [
+            {'Create': {
+                'IndexName': 'hello',
+                'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}],
+                'Projection': {'ProjectionType': 'ALL'},
+            }},
+        ],
+    }
+    with new_test_table(dynamodb, **schema) as table:
+        item = {'p': random_string(), 'x': random_string(), 'v': random_string()}
+        table.put_item(Item=item)
+        with new_role(cql) as (role, key), new_dynamodb(dynamodb, role, key) as d:
+            tab = d.Table(table.name)
+            query = {'IndexName': 'hello', 'KeyConditions': {
+                'x': {'AttributeValueList': [item['x']], 'ComparisonOperator': 'EQ'}}}
+            with temporary_grant(cql, 'ALTER', cql_table_name(tab), role):
+                # Check that the role can add a GSI, but can't read the table.
+                authorized(lambda: tab.update(**create_gsi))
+                wait_for_gsi(tab, 'hello')
+                unauthorized(lambda: tab.get_item(Key={'p': item['p']}))
+                # Check that the role can't read the table's data from the GSI
+                # it added.
+                unauthorized(lambda: tab.query(**query))
+                permissions = cql.execute(f"LIST ALL PERMISSIONS ON {cql_gsi_name(tab, 'hello')} OF {maybe_quote(role)} NORECURSIVE")
+                # For example, SELECT and AUTHORIZE were not added.
+                assert {'ALTER'} == {p.permission for p in permissions}
+            # Check that an administrator can still allow the role to read
+            # the GSI.
+            with temporary_grant(cql, 'SELECT', cql_gsi_name(tab, 'hello'), role):
+                assert [item] == authorized(lambda: tab.query(**query))['Items']
+
+# Check that a role which can read and alter a table, and adds a GSI to it, gets
+# on the GSI only these permissions. In particular, not AUTHORIZE, which would
+# allow it to let other roles read the table's data from the GSI.
+# Reproduces SCYLLADB-7885.
+def test_rbac_updatetable_gsi_autogrant_same_permissions(dynamodb, cql):
+    with new_test_table(dynamodb,
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]) as table:
+        with new_role(cql) as (role, key), new_dynamodb(dynamodb, role, key) as d:
+            with temporary_grant(cql, 'SELECT', cql_table_name(table), role), \
+                    temporary_grant(cql, 'ALTER', cql_table_name(table), role):
+                authorized(lambda: d.Table(table.name).update(
+                    AttributeDefinitions=[{'AttributeName': 'x', 'AttributeType': 'S'}],
+                    GlobalSecondaryIndexUpdates=[{'Create': {
+                        'IndexName': 'hello',
+                        'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}],
+                        'Projection': {'ProjectionType': 'ALL'},
+                    }}]))
+            permissions = cql.execute(f"LIST ALL PERMISSIONS ON {cql_gsi_name(table, 'hello')} OF {maybe_quote(role)} NORECURSIVE")
+            assert {'ALTER', 'SELECT'} == {p.permission for p in permissions}
 
 # Test the "autorevoke" feature of UpdateTable's GSI Delete feature: If a role
 # had SELECT permissions on some GSI, and this GSI is deleted, the permissions
