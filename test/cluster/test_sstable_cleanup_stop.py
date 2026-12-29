@@ -42,6 +42,9 @@ async def test_cleanup_stop(manager: ScyllaClusterManager):
 
         await check(keys)
 
+        # The new node takes a part of the token ranges, so cleanup has something to remove on the first one.
+        await manager.server_add(cmdline=cmdline)
+
         await inject_error_one_shot(manager.api, servers[0].ip_addr, "sstable_cleanup_wait")
         cleanup_task = asyncio.create_task(manager.api.cleanup_keyspace(servers[0].ip_addr, ks))
 

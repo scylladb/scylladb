@@ -698,10 +698,10 @@ future<> test_env_compaction_manager::reevaluate_automatic_scrub() {
     return _cm.do_one_automatic_scrub_reevaluation();
 }
 
-void test_env_compaction_manager::mark_sstables_requiring_cleanup(compaction::compaction_group_view& t, const std::vector<shared_sstable>& sstables, compaction::owned_ranges_ptr owned_ranges) {
+future<> test_env_compaction_manager::mark_sstables_requiring_cleanup(compaction::compaction_group_view& t, const std::vector<shared_sstable>& sstables, compaction::owned_ranges_ptr owned_ranges) {
     auto& cs = _cm.get_compaction_state(&t);
     for (const auto& sst : sstables) {
-        _cm.update_sstable_cleanup_state(cs, sst, owned_ranges);
+        co_await _cm.update_sstable_cleanup_state(cs, t, sst, owned_ranges);
     }
 }
 

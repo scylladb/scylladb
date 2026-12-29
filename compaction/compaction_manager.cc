@@ -23,6 +23,7 @@
 #include <seastar/core/metrics.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/all.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -33,6 +34,8 @@
 #include "db/compaction_history_entry.hh"
 #include "db/system_keyspace.hh"
 #include "db/config.hh"
+#include "readers/multi_range.hh"
+#include "readers/mutation_source.hh"
 #include "tombstone_gc-internals.hh"
 #include <cmath>
 #include "utils/labels.hh"
@@ -3188,13 +3191,7 @@ private:
     }
 };
 
-bool needs_cleanup(const sstables::shared_sstable& sst,
-                   const dht::token_range_vector& sorted_owned_ranges) {
-    // Finish early if the keyspace has no owned token ranges (in this data center)
-    if (sorted_owned_ranges.empty()) {
-        return true;
-    }
-
+bool is_contained_in_one_range(const sstables::shared_sstable& sst, const dht::token_range_vector& sorted_owned_ranges) {
     auto first_token = sst->get_first_decorated_key().token();
     auto last_token = sst->get_last_decorated_key().token();
     dht::token_range sst_token_range = dht::token_range::make(first_token, last_token);
@@ -3205,21 +3202,53 @@ bool needs_cleanup(const sstables::shared_sstable& sst,
         return a.after(b, dht::token_comparator());
     });
 
-    // return true iff sst partition range isn't fully contained in any of the owned ranges.
+    // return true iff sst partition range is fully contained in one of the owned ranges.
     if (r != sorted_owned_ranges.end()) {
         if (r->contains(sst_token_range, dht::token_comparator())) {
-            return false;
+            return true;
         }
     }
-    return true;
+    return false;
 }
 
-void compaction_manager::update_sstable_cleanup_state(compaction_state& cs, const sstables::shared_sstable& sst, const owned_ranges_ptr& sorted_owned_ranges) {
+future<bool> needs_cleanup(sstables::shared_sstable sst, const dht::token_range_vector& sorted_owned_ranges, reader_permit permit) {
+    // Finish early if the keyspace has no owned token ranges (in this data center)
+    if (sorted_owned_ranges.empty()) {
+        co_return true;
+    }
+
+    if (is_contained_in_one_range(sst, sorted_owned_ranges)) {
+        co_return false;
+    }
+
+    // The sstable spans several owned ranges. Use the index to check if it has partitions between them.
+    // sharding_metadata can't tell that. It's calculated from the first and the last key and the sharder,
+    // so it includes the parts of the unowned ranges which map to this shard, even if there are no partitions there.
+    const auto s = sst->get_schema();
+    utils::chunked_vector<dht::partition_range> sst_range;
+    sst_range.push_back(dht::partition_range::make({sst->get_first_decorated_key(), true}, {sst->get_last_decorated_key(), true}));
+    auto owned_ranges = co_await dht::to_partition_ranges_chunked(sorted_owned_ranges);
+    const auto unowned_ranges = co_await dht::subtract_ranges(*s, std::move(sst_range), std::move(owned_ranges));
+
+    // Don't let a one-off scan of the index evict what user reads have cached.
+    auto slice = s->full_slice();
+    slice.options.set<query::partition_slice::option::bypass_cache>();
+
+    auto it = unowned_ranges.begin();
+    auto reader = make_multi_range_reader(s, std::move(permit), sst->as_mutation_source(),
+            [&] { return it != unowned_ranges.end() ? std::make_optional(*it++) : std::nullopt; },
+            slice);
+    auto first_fragment = co_await coroutine::as_future(reader.peek());
+    co_await reader.close();
+    co_return first_fragment.get() != nullptr;
+}
+
+future<> compaction_manager::update_sstable_cleanup_state(compaction_state& cs, compaction_group_view& t, const sstables::shared_sstable& sst, const owned_ranges_ptr& sorted_owned_ranges) {
     if (sst->is_shared()) {
         throw std::runtime_error(format("Shared SSTable {} cannot be marked as requiring cleanup, as it can only be processed by resharding",
                                         sst->get_filename()));
     }
-    if (needs_cleanup(sst, *sorted_owned_ranges)) {
+    if (co_await needs_cleanup(sst, *sorted_owned_ranges, t.make_compaction_reader_permit())) {
         cs.insert_sstable_requiring_cleanup(sst, sorted_owned_ranges);
     } else {
         cs.erase_sstable_requiring_cleanup(sst);
@@ -3299,11 +3328,13 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
     auto& cs = get_compaction_state(&t);
     co_await run_with_compaction_disabled(t, [&] () -> future<> {
         auto update_sstables_cleanup_state = [&] (lw_shared_ptr<const sstables::sstable_set> set) -> future<> {
+            // Checking if an sstable needs cleanup reads from the disk.
+            co_await coroutine::switch_to(maintenance_sg());
             co_await set->for_each_sstable_gently([&] (const sstables::shared_sstable& sst) {
                 // Some sstables may remain in sstables_requiring_cleanup
                 // for later processing if they can't be cleaned up right now.
                 // They are erased from sstables_requiring_cleanup by compacting.release_compacting
-                update_sstable_cleanup_state(cs, sst, sorted_owned_ranges);
+                return update_sstable_cleanup_state(cs, t, sst, sorted_owned_ranges);
             });
         };
         // No need to treat repaired and unrepaired sstables separately here,

@@ -1404,7 +1404,7 @@ SEASTAR_TEST_CASE(ics_splice_requiring_cleanup_test) {
         auto owned_ranges = make_lw_shared<const dht::token_range_vector>(dht::token_range_vector{
                 dht::token_range::make_starting_with({keys[8].token(), true})});
         auto& view = cf->compaction_group_view_for_sstable(*left->all().begin());
-        env.test_compaction_manager().mark_sstables_requiring_cleanup(view, left->all() | std::ranges::to<std::vector>(), owned_ranges);
+        env.test_compaction_manager().mark_sstables_requiring_cleanup(view, left->all() | std::ranges::to<std::vector>(), owned_ranges).get();
         BOOST_REQUIRE_EQUAL(cm.sstables_requiring_cleanup(view).size(), left->all().size());
 
         run_regular_compaction(cf);

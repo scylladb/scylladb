@@ -206,10 +206,6 @@ distributed_loader::process_upload_dir(sharded<replica::database>& db, sharded<d
                                      db_clock::now(), &error_handler_gen_for_upload_dir);
         };
         // Pass owned_ranges_ptr to reshard to piggy-back cleanup on the resharding compaction.
-        // Note that needs_cleanup() is inaccurate and may return false positives,
-        // maybe triggering resharding+cleanup unnecessarily for some sstables.
-        // But this is resharding on refresh (sstable loading via upload dir),
-        // which will usually require resharding anyway.
         //
         // FIXME: take multiple compaction groups into account
         // - segregate resharded tables into compaction groups
