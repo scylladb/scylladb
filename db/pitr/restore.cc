@@ -1,0 +1,510 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#include "db/pitr/restore.hh"
+
+#include <algorithm>
+#include <map>
+#include <ranges>
+#include <stdexcept>
+
+#include <fmt/format.h>
+#include <fmt/std.h>
+#include <seastar/core/coroutine.hh>
+#include <seastar/core/sleep.hh>
+
+#include "alternator/executor_util.hh"
+#include "auth/resource.hh"
+#include "auth/service.hh"
+#include "cdc/cdc_extension.hh"
+#include "cql3/query_processor.hh"
+#include "cql3/untyped_result_set.hh"
+#include "data_dictionary/data_dictionary.hh"
+#include "data_dictionary/keyspace_metadata.hh"
+#include "data_dictionary/user_types_metadata.hh"
+#include "db/pitr/pitr.hh"
+#include "db/pitr/restore_mark.hh"
+#include "db/system_keyspace.hh"
+#include "db/tags/extension.hh"
+#include "db/tags/utils.hh"
+#include "alternator/ttl_tag.hh"
+#include "exceptions/exceptions.hh"
+#include "gms/feature_service.hh"
+#include "replica/database.hh"
+#include "schema/schema_builder.hh"
+#include "service/migration_manager.hh"
+#include "service/raft/raft_group0.hh"
+#include "service/raft/raft_group0_client.hh"
+#include "service/storage_proxy.hh"
+#include "tombstone_gc_extension.hh"
+#include "utils/UUID_gen.hh"
+#include "utils/error_injection.hh"
+#include "utils/log.hh"
+#include "utils/overloaded_functor.hh"
+#include "utils/rjson.hh"
+
+namespace db::pitr {
+
+static logging::logger rlogger("pitr_restore");
+
+// How long the result of a restore can still be read after it ended.
+static constexpr std::chrono::seconds ended_restore_ttl = std::chrono::days(7);
+
+// An error that trying again won't solve.
+class restore_error : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+static sstring status_name(restore::status s) {
+    switch (s) {
+    case restore::status::restoring: return "RESTORING";
+    case restore::status::done: return "DONE";
+    case restore::status::failed: return "FAILED";
+    case restore::status::aborted: return "ABORTED";
+    }
+    throw std::logic_error("unknown status of a restore");
+}
+
+static restore::status parse_status(std::string_view name) {
+    for (auto s : {restore::status::restoring, restore::status::done, restore::status::failed, restore::status::aborted}) {
+        if (name == status_name(s)) {
+            return s;
+        }
+    }
+    throw std::runtime_error(fmt::format("system.{} has an unknown status: {}", db::system_keyspace::TABLE_RESTORES, name));
+}
+
+static restore parse_restore(const cql3::untyped_result_set_row& row) {
+    return restore{
+        .state = parse_status(row.get_as<sstring>("status")),
+        .error = row.get_or<sstring>("error", ""),
+        .keyspace_name = row.get_as<sstring>("keyspace_name"),
+        .table_name = row.get_as<sstring>("table_name"),
+        .table = table_id(row.get_as<utils::UUID>("table_id")),
+        .source_keyspace_name = row.get_as<sstring>("source_keyspace_name"),
+        .source_table_name = row.get_as<sstring>("source_table_name"),
+        .source_table = table_id(row.get_as<utils::UUID>("source_table_id")),
+        .restore_timestamp = row.get_as<int64_t>("restore_writetime"),
+        .start_time = row.get_as<db_clock::time_point>("start_time"),
+        .end_time = row.get_or<db_clock::time_point>("end_time", db_clock::time_point{}),
+    };
+}
+
+static future<std::optional<restore>> find_restore(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
+    auto rows = co_await qp.execute_internal(
+            fmt::format("SELECT * FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
+            {keyspace_name, table_name}, cql3::query_processor::cache_internal::yes);
+    if (rows->empty()) {
+        co_return std::nullopt;
+    }
+    co_return parse_restore(rows->one());
+}
+
+static future<> for_each_restore(cql3::query_processor& qp, noncopyable_function<void(restore)> f) {
+    co_await qp.query_internal(fmt::format("SELECT * FROM system.{}", db::system_keyspace::TABLE_RESTORES),
+            [&] (const cql3::untyped_result_set_row& row) {
+        f(parse_restore(row));
+        return make_ready_future<stop_iteration>(stop_iteration::no);
+    });
+}
+
+// Replaces the whole row of the table, if there is one.
+static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r, service::group0_batch& mc) {
+    static thread_local service::client_state cs(service::client_state::internal_tag{});
+    service::query_state state(cs, empty_service_permit());
+    const bool ended = r.state != restore::status::restoring;
+    const data_value null_text = data_value::make_null(utf8_type);
+    auto muts = co_await qp.get_mutations_internal(
+            fmt::format("INSERT INTO system.{} (keyspace_name, table_name, table_id, status, error, "
+                    "source_keyspace_name, source_table_name, source_table_id, restore_writetime, "
+                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
+            state, mc.write_timestamp(), {
+                r.keyspace_name, r.table_name, r.table.uuid(), status_name(r.state),
+                r.error.empty() ? null_text : data_value(r.error),
+                r.source_keyspace_name, r.source_table_name, r.source_table.uuid(), r.restore_timestamp,
+                r.start_time,
+                ended ? data_value(r.end_time) : data_value::make_null(timestamp_type),
+                ended ? int32_t(ended_restore_ttl.count()) : int32_t(0),
+            });
+    mc.add_mutations(std::move(muts));
+}
+
+// The schema of the new table while it is being restored: that of the source,
+// except for what a restore doesn't copy, and tombstone_gc. The source's
+// tombstone_gc is kept in the value of the tag until the restore ends.
+static schema_ptr make_restored_schema(const schema_ptr& source, const restore& r) {
+    schema_builder builder(source);
+    builder.set_uuid(r.table);
+    builder.set_name(r.keyspace_name, r.table_name);
+    builder.without_indexes();
+
+    auto extensions = source->extensions();
+    extensions.erase(cdc::cdc_extension::NAME);
+    auto final_options = rjson::empty_object();
+    rjson::add_with_string_name(final_options, tombstone_gc_extension::NAME, rjson::from_string_map(source->tombstone_gc_options().to_map()));
+    std::map<sstring, sstring> tags{{RESTORING_TAG_KEY, rjson::print(final_options)}};
+    // The only tag to keep is a part of the table's definition: the TTL column.
+    if (auto ttl_column = db::find_tag(*source, TTL_TAG_KEY)) {
+        tags.emplace(TTL_TAG_KEY, *ttl_column);
+    }
+    extensions[db::tags_extension::NAME] = ::make_shared<db::tags_extension>(std::move(tags));
+    // The writes will not be restored in the order of their timestamps. If a
+    // tombstone could be purged before an older write that it deletes was
+    // restored, that write would come back to life.
+    extensions[tombstone_gc_extension::NAME] = ::make_shared<tombstone_gc_extension>(tombstone_gc_options(tombstone_gc_mode::disabled));
+    builder.set_extensions(std::move(extensions));
+    return builder.build();
+}
+
+// The schema of the table after it was restored.
+static schema_ptr make_ready_schema(const schema_ptr& restoring) {
+    using string_map = std::map<sstring, sstring>;
+    schema_builder builder(restoring);
+    auto extensions = restoring->extensions();
+    string_map tags = *db::get_tags_of_table(restoring);
+    const auto final_options = rjson::parse_to_map<string_map>(tags.at(RESTORING_TAG_KEY));
+    tags.erase(RESTORING_TAG_KEY);
+    if (tags.empty()) {
+        extensions.erase(db::tags_extension::NAME);
+    } else {
+        extensions[db::tags_extension::NAME] = ::make_shared<db::tags_extension>(std::move(tags));
+    }
+    extensions[tombstone_gc_extension::NAME] = ::make_shared<tombstone_gc_extension>(tombstone_gc_options(
+            rjson::parse_to_map<string_map>(final_options.at(tombstone_gc_extension::NAME))));
+    builder.set_extensions(std::move(extensions));
+    return builder.build();
+}
+
+static exceptions::invalid_request_exception cannot_restore(std::string_view reason) {
+    return exceptions::invalid_request_exception(fmt::format("Cannot restore the table: {}", reason));
+}
+
+future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
+        sstring keyspace_name, sstring table_name, std::optional<api::timestamp_type> restore_timestamp, service::group0_batch& mc) {
+    const auto db = qp.db();
+    if (!db.features().point_in_time_recovery) {
+        throw cannot_restore("not all the nodes in the cluster support it yet");
+    }
+
+    if (alternator::is_alternator_keyspace(source_keyspace_name) || alternator::is_alternator_keyspace(keyspace_name)) {
+        throw cannot_restore("Alternator tables are not supported yet");
+    }
+
+    // The source.
+    const auto source_ks = db.try_find_keyspace(source_keyspace_name);
+    const auto source_table = db.try_find_table(source_keyspace_name, source_table_name);
+    if (!source_ks || !source_table) {
+        throw cannot_restore(fmt::format("the table {}.{} doesn't exist", source_keyspace_name, source_table_name));
+    }
+    const auto source = source_table->schema();
+    check_not_being_restored(*source);
+    if (auto reason = unsupported_reason(*source_ks->metadata(), *source)) {
+        throw cannot_restore(fmt::format("{}.{} can't have a continuous backup: {}", source_keyspace_name, source_table_name, *reason));
+    }
+    if (!(co_await read_table_settings(qp, *source_ks->metadata(), *source)).enabled) {
+        throw cannot_restore(fmt::format("continuous backup is not enabled for {}.{}", source_keyspace_name, source_table_name));
+    }
+
+    // The new table.
+    const auto ks = db.try_find_keyspace(keyspace_name);
+    if (!ks) {
+        throw cannot_restore(fmt::format("the keyspace {} doesn't exist", keyspace_name));
+    }
+    // Also if it is being restored.
+    if (db.has_schema(keyspace_name, table_name)) {
+        throw exceptions::already_exists_exception(keyspace_name, table_name);
+    }
+    if (source_keyspace_name != keyspace_name) {
+        for (const auto& [name, type] : source_ks->metadata()->user_types().get_all_types()) {
+            if (std::ranges::any_of(source->all_columns(), [&] (const column_definition& c) {
+                return c.type->references_user_type(source_keyspace_name, name);
+            })) {
+                throw cannot_restore(fmt::format("{}.{} uses the type {}, so it can only be restored to the same keyspace",
+                        source_keyspace_name, source_table_name, type->get_name_as_string()));
+            }
+        }
+    }
+
+    const auto now = api::new_timestamp();
+    if (restore_timestamp && *restore_timestamp > now) {
+        throw cannot_restore("the time to restore to is in the future");
+    }
+
+    restore r{
+        .state = restore::status::restoring,
+        .keyspace_name = keyspace_name,
+        .table_name = table_name,
+        .table = table_id(utils::UUID_gen::get_time_UUID()),
+        .source_keyspace_name = source_keyspace_name,
+        .source_table_name = source_table_name,
+        .source_table = source->id(),
+        .restore_timestamp = restore_timestamp.value_or(now),
+        .start_time = db_clock::now(),
+    };
+    const auto s = make_restored_schema(source, r);
+    if (auto reason = unsupported_reason(*ks->metadata(), *s)) {
+        throw cannot_restore(fmt::format("the new table can't have a continuous backup: {}", *reason));
+    }
+    mc.add_mutations(co_await service::prepare_new_column_family_announcement(qp.proxy(), s, mc.write_timestamp()));
+    co_await add_restore_mutation(qp, r, mc);
+    co_return r;
+}
+
+restorer::restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth)
+    : _qp(qp)
+    , _mm(mm)
+    , _group0(group0)
+    , _auth(auth)
+{}
+
+restorer::~restorer() = default;
+
+future<> restorer::start_coordinator() {
+    _mm.get_notifier().register_listener(this);
+    _leadership_observer.emplace(_group0.observe_leadership([this] (bool is_leader) {
+        _is_leader = is_leader;
+        if (!is_leader) {
+            for (auto& [id, as] : _running) {
+                as.request_abort();
+            }
+        }
+        wake_up();
+    }));
+    _coordinator_fiber = coordinator_fiber();
+    return make_ready_future<>();
+}
+
+future<> restorer::stop() {
+    if (this_shard_id() != 0) {
+        co_return;
+    }
+    _leadership_observer.reset();
+    co_await _mm.get_notifier().unregister_listener(this);
+    _as.request_abort();
+    for (auto& [id, as] : _running) {
+        as.request_abort();
+    }
+    wake_up();
+    co_await std::move(_coordinator_fiber);
+    co_await _gate.close();
+}
+
+void restorer::wake_up() noexcept {
+    _update_needed = true;
+    _changed.broadcast();
+}
+
+void restorer::on_create_column_family(const sstring& ks_name, const sstring& cf_name) {
+    wake_up();
+}
+
+void restorer::on_update_column_family(const sstring& ks_name, const sstring& cf_name, bool columns_changed) {
+    wake_up();
+}
+
+void restorer::on_drop_column_family(const sstring& ks_name, const sstring& cf_name) {
+    wake_up();
+}
+
+future<> restorer::coordinator_fiber() {
+    while (true) {
+        co_await _changed.when([this] { return _as.abort_requested() || (_is_leader && _update_needed); });
+        if (_as.abort_requested()) {
+            co_return;
+        }
+        _update_needed = false;
+        try {
+            co_await update_running();
+            continue;
+        } catch (...) {
+            rlogger.warn("Failed to read the state of the restores, will try again: {}", std::current_exception());
+        }
+        _update_needed = true;
+        try {
+            co_await sleep_abortable(std::chrono::seconds(1), _as);
+        } catch (const sleep_aborted&) {
+        }
+    }
+}
+
+future<> restorer::update_running() {
+    std::vector<restore> restoring;
+    co_await for_each_restore(_qp, [&] (restore r) {
+        if (r.state == restore::status::restoring) {
+            restoring.push_back(std::move(r));
+        }
+    });
+    const auto db = _qp.db();
+    for (auto& [table, as] : _running) {
+        auto it = std::ranges::find(restoring, table, &restore::table);
+        if (it == restoring.end() || !db.try_find_table(it->table)) {
+            as.request_abort();
+        }
+    }
+    for (auto& r : restoring) {
+        if (!_is_leader || _as.abort_requested()) {
+            break;
+        }
+        auto [it, added] = _running.try_emplace(r.table);
+        if (!added) {
+            continue;
+        }
+        auto holder = _gate.hold();
+        // Waited for by _gate. Doesn't fail.
+        (void)run(std::move(r), it->second).finally([this, table = it->first, holder = std::move(holder)] {
+            _running.erase(table);
+            // It may have been stopped because this node stopped to be the
+            // leader, and now it is again.
+            wake_up();
+        });
+    }
+}
+
+future<> restorer::run(restore r, abort_source& as) {
+    // Let the caller finish with _running.
+    co_await yield();
+    rlogger.info("Restoring {}.{} from {}.{} to the write timestamp {} (table id {})", r.keyspace_name, r.table_name,
+            r.source_keyspace_name, r.source_table_name, r.restore_timestamp, r.table);
+    bool replayed = false;
+    while (!as.abort_requested()) {
+        auto result = restore_result::success;
+        sstring error;
+        try {
+            // A new leader may not have applied yet the last commands of the
+            // previous one, which may have made the table ready.
+            co_await _group0.group0_server_with_timeouts().read_barrier(&as, service::raft_timeout{});
+            const auto table = _qp.db().try_find_table(r.table);
+            if (!table) {
+                result = restore_result::dropped;
+            } else if (!replayed && is_being_restored(*table->schema())) {
+                // Otherwise, another leader already made the table ready, and
+                // users may have written to it.
+                try {
+                    co_await replay(r, as);
+                    replayed = true;
+                } catch (const restore_error& e) {
+                    result = restore_result::failure;
+                    error = e.what();
+                }
+            }
+            if (result == restore_result::success) {
+                co_await make_table_ready(r, as);
+            }
+            if (co_await end(r, result, std::move(error), as)) {
+                co_return;
+            }
+        } catch (...) {
+            if (as.abort_requested()) {
+                break;
+            }
+            rlogger.warn("Failed to restore {}.{} (table id {}), will try again: {}", r.keyspace_name, r.table_name, r.table, std::current_exception());
+        }
+        try {
+            co_await sleep_abortable(std::chrono::seconds(1), as);
+        } catch (const sleep_aborted&) {
+        }
+    }
+    rlogger.info("Stopped restoring {}.{} on this node (table id {})", r.keyspace_name, r.table_name, r.table);
+}
+
+future<> restorer::replay(const restore& r, abort_source& as) {
+    co_await utils::get_local_injector().inject("pitr_restore_pause", utils::wait_for_message(std::chrono::minutes(5), &as));
+    utils::get_local_injector().inject("pitr_restore_temporary_failure", [] { throw std::runtime_error("injected failure"); });
+    if (utils::get_local_injector().enter("pitr_restore_replay_nothing")) {
+        co_return;
+    }
+    throw restore_error("restoring the data is not implemented yet");
+}
+
+future<std::optional<restore>> restorer::find_unended(const restore& r) {
+    auto current = co_await find_restore(_qp, r.keyspace_name, r.table_name);
+    if (current && (current->table != r.table || current->state != restore::status::restoring)) {
+        current.reset();
+    }
+    co_return current;
+}
+
+future<> restorer::commit(service::group0_batch mc, const restore& r, std::string_view what, abort_source& as) {
+    auto [muts, guard] = co_await std::move(mc).extract();
+    co_await _mm.announce(std::move(muts), std::move(guard), fmt::format("{} {}.{}", what, r.keyspace_name, r.table_name), std::nullopt, &as);
+}
+
+future<> restorer::make_table_ready(const restore& r, abort_source& as) {
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            const auto table = _qp.db().try_find_table(r.table);
+            if (!table || !is_being_restored(*table->schema()) || !co_await find_unended(r)) {
+                break;
+            }
+            mc.add_mutations(co_await service::prepare_column_family_update_announcement(_mm.get_storage_proxy(),
+                    make_ready_schema(table->schema()), {}, mc.write_timestamp()));
+            co_await commit(std::move(mc), r, "Make ready the restored table", as);
+            break;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while making the restored table {}.{} ready, trying again", r.keyspace_name, r.table_name);
+        }
+    }
+    co_await utils::get_local_injector().inject("pitr_restore_pause_when_ready", utils::wait_for_message(std::chrono::minutes(5), &as));
+    // A user who sees that the restore is done can use the table immediately,
+    // on any node.
+    co_await _group0.client().send_group0_read_barrier_to_live_members();
+}
+
+future<bool> restorer::end(const restore& r, restore_result result, sstring error, abort_source& as) {
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            auto current = co_await find_unended(r);
+            if (!current) {
+                co_return true;
+            }
+            const auto table = _qp.db().try_find_table(r.table);
+            if (table && result == restore_result::dropped) {
+                // The caller saw the state in the middle of applying the
+                // command that created the table.
+                co_return false;
+            }
+            if (table && result != restore_result::success && !is_being_restored(*table->schema())) {
+                // Too late: the table is ready, and users may have written to
+                // it. The leader will soon end the restore successfully.
+                co_return true;
+            }
+            if (!table) {
+                result = restore_result::dropped;
+                error = "the table was dropped";
+            }
+            const bool success = result == restore_result::success;
+            current->state = success ? restore::status::done
+                    : result == restore_result::failure ? restore::status::failed
+                    : restore::status::aborted;
+            current->error = error;
+            current->end_time = db_clock::now();
+            if (table && !success) {
+                mc.add_mutations(co_await service::prepare_column_family_drop_announcement(_mm.get_storage_proxy(),
+                        r.keyspace_name, r.table_name, mc.write_timestamp()));
+                co_await auth::revoke_all(_auth, auth::make_data_resource(r.keyspace_name, r.table_name), mc);
+            }
+            co_await add_restore_mutation(_qp, *current, mc);
+            co_await commit(std::move(mc), r, "End the restore of", as);
+            if (success) {
+                rlogger.info("Restored {}.{} (table id {})", r.keyspace_name, r.table_name, r.table);
+            } else if (current->state == restore::status::aborted) {
+                rlogger.info("Aborted the restore of {}.{} (table id {}): {}", r.keyspace_name, r.table_name, r.table, error);
+            } else {
+                rlogger.warn("Failed to restore {}.{} (table id {}): {}", r.keyspace_name, r.table_name, r.table, error);
+            }
+            co_return true;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while ending the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
+        }
+    }
+}
+
+}

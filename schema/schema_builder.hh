@@ -95,6 +95,12 @@ public:
     const data_type& regular_column_name_type() const {
         return _raw._regular_column_name_type;
     }
+    // Together with set_uuid(), makes the built schema that of another table.
+    schema_builder& set_name(sstring ks_name, sstring cf_name) {
+        _raw._ks_name = std::move(ks_name);
+        _raw._cf_name = std::move(cf_name);
+        return *this;
+    }
     const sstring& ks_name() const {
         return _raw._ks_name;
     }

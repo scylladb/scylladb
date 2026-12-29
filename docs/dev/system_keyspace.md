@@ -52,6 +52,7 @@ This section describes the layouts and usage of `system.*` tables.
 - [system.snapshots](#systemsnapshots)
 - [system.sstables](#systemsstables)
 - [system.sstables_registry](#systemsstables_registry)
+- [system.table_restores](#systemtable_restores)
 - [system.tablet_sizes](#systemtablet_sizes)
 - [system.tablets](#systemtablets)
 - [system.token_ring](#systemtoken_ring)
@@ -77,6 +78,7 @@ This section describes the layouts and usage of `system.*` tables.
 | **Lightweight Transactions (Paxos)** | [paxos](#systempaxos) |
 | **Compaction** | [compaction_history](#systemcompaction_history) |
 | **Repair** | [repair_history](#systemrepair_history), [repair_tasks](#systemrepair_tasks) |
+| **Backup** | [table_restores](#systemtable_restores) |
 | **Diagnostic and Monitoring** | [large_partitions](#systemlarge_partitions), [large_rows](#systemlarge_rows), [large_cells](#systemlarge_cells), [clients](#systemclients), [client_routes](#systemclient_routes), [corrupt_data](#systemcorrupt_data), [custom_indexes](#systemcustom_indexes), [protocol_servers](#systemprotocol_servers), [runtime_info](#systemruntime_info) |
 | **Configuration** | [config](#systemconfig), [versions](#systemversions) |
 | **Batchlog** | [batchlog](#systembatchlog), [batchlog_v2](#systembatchlog_v2) |
@@ -1538,6 +1540,45 @@ CREATE TABLE system.sstables_registry (
 - `state`: State of the SSTable
 - `version`: SSTable format version
 - `format`: SSTable format
+
+---
+
+## system.table_restores
+
+The restores that `RESTORE TABLE` started, each into a new table. See
+[Point-in-time recovery](point-in-time-recovery.md#restoring-a-table). Restores
+of snapshots into existing tables, such as `nodetool restore`, are not here.
+
+Schema:
+```cql
+CREATE TABLE system.table_restores (
+    keyspace_name text,
+    table_name text,
+    end_time timestamp,
+    error text,
+    restore_writetime bigint,
+    source_keyspace_name text,
+    source_table_id uuid,
+    source_table_name text,
+    start_time timestamp,
+    status text,
+    table_id uuid,
+    PRIMARY KEY (keyspace_name, table_name)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`, `table_id`: The new table
+- `status`: `RESTORING`, `DONE`, `FAILED` or `ABORTED`
+- `error`: Why the restore failed or was aborted
+- `source_keyspace_name`, `source_table_name`, `source_table_id`: The table that
+  is restored
+- `restore_writetime`: The time that it is restored to, as a write timestamp in
+  microseconds. Writes with this timestamp or an earlier one are restored
+- `start_time`, `end_time`: When the restore started and ended
+
+**Note:** This table is replicated through group0. A row expires 7 days after its
+restore ended.
 
 ---
 

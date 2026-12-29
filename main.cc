@@ -74,6 +74,7 @@
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/pitr/archiver.hh"
+#include "db/pitr/restore.hh"
 #include "db/view/view_builder.hh"
 #include "utils/error_injection.hh"
 #include "utils/runtime.hh"
@@ -3039,6 +3040,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             utils::get_local_injector().inject("stop_after_starting_auth_service",
                 [] { std::raise(SIGSTOP); });
+
+            static sharded<db::pitr::restorer> pitr_restorer;
+            pitr_restorer.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(auth_service)).get();
+            auto stop_pitr_restorer = defer_verbose_shutdown("point-in-time restores", [] {
+                pitr_restorer.stop().get();
+            });
+            pitr_restorer.invoke_on(0, &db::pitr::restorer::start_coordinator).get();
 
             api::set_server_authorization_cache(ctx, auth_service).get();
             auto stop_authorization_cache_api = defer_verbose_shutdown("authorization cache api", [&ctx] {

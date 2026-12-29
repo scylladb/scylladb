@@ -7540,6 +7540,9 @@ void storage_service::init_messaging_service() {
                 if (ss._feature_service.client_routes) {
                     additional_tables.push_back(db::system_keyspace::client_routes()->id());
                 }
+                if (ss._feature_service.point_in_time_recovery) {
+                    additional_tables.push_back(db::system_keyspace::table_restores()->id());
+                }
             }
 
             for (const auto& table : std::views::concat(params.tables, additional_tables)) {
