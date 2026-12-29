@@ -637,7 +637,7 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
     mutable_static_effective_replication_map_ptr new_erm;
 
     const vnode_effective_replication_map* reuse_vnode = reuse_from ? reuse_from->maybe_as_vnode_effective_replication_map() : nullptr;
-    if (reuse_vnode && this_shard_id() == 0 && !rs->is_local()
+    if (reuse_vnode && !rs->is_local()
             && reuse_vnode->get_replication_strategy().get_type() == rs->get_type()
             && reuse_vnode->get_replication_strategy().get_config_options() == rs->get_config_options()) {
         rslogger.debug("create_static_effective_replication_map: reusing the replicas of ring version {} for {}",

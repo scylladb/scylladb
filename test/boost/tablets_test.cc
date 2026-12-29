@@ -1557,14 +1557,19 @@ SEASTAR_TEST_CASE(test_topology_state_load_tablets_only_reload_with_left_nodes_r
 }
 
 // A reload of a command which changed at most the versions in system.topology reuses
-// the vnode replicas instead of calculating them.
+// the vnode replicas on every shard instead of calculating them.
 SEASTAR_TEST_CASE(test_topology_state_load_reuses_vnode_replicas) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
         e.execute_cql("CREATE KEYSPACE vnode_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
                 " AND tablets = {'enabled': false}").get();
 
         auto& ss = e.get_storage_service().local();
-        auto& stats = ss.get_erm_factory().get_stats();
+        // Of every shard.
+        auto get_stats = [&] {
+            return e.get_storage_service().map([] (service::storage_service& ss) {
+                return ss.get_erm_factory().get_stats();
+            }).get();
+        };
         abort_source as;
         auto holder = e.get_raft_group0_client().hold_read_apply_mutex(as).get();
 
@@ -1577,20 +1582,26 @@ SEASTAR_TEST_CASE(test_topology_state_load_reuses_vnode_replicas) {
 
         for (auto scope : {topology_change_hint::scope::versions_only, topology_change_hint::scope::tablets_only}) {
             auto old_erm = vnode_erm();
-            auto before = stats;
+            auto before = get_stats();
             reload(scope);
             auto new_erm = vnode_erm();
-            BOOST_REQUIRE_GT(stats.vnode_maps_reused, before.vnode_maps_reused);
-            BOOST_REQUIRE_EQUAL(stats.vnode_maps_calculated, before.vnode_maps_calculated);
+            auto after = get_stats();
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE_GT(after[shard].vnode_maps_reused, before[shard].vnode_maps_reused);
+                BOOST_REQUIRE_EQUAL(after[shard].vnode_maps_calculated, before[shard].vnode_maps_calculated);
+            }
             // A new map over the new token_metadata, not the old one.
             BOOST_REQUIRE_NE(new_erm.get(), old_erm.get());
             BOOST_REQUIRE_GT(new_erm->get_token_metadata().get_ring_version(), old_erm->get_token_metadata().get_ring_version());
         }
 
-        auto before = stats;
+        auto before = get_stats();
         reload(topology_change_hint::scope::full);
-        BOOST_REQUIRE_EQUAL(stats.vnode_maps_reused, before.vnode_maps_reused);
-        BOOST_REQUIRE_GT(stats.vnode_maps_calculated, before.vnode_maps_calculated);
+        auto after = get_stats();
+        for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+            BOOST_REQUIRE_EQUAL(after[shard].vnode_maps_reused, before[shard].vnode_maps_reused);
+        }
+        BOOST_REQUIRE_GT(after[0].vnode_maps_calculated, before[0].vnode_maps_calculated);
     }, tablet_cql_test_config());
 }
 
