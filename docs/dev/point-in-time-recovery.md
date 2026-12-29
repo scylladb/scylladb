@@ -553,14 +553,270 @@ wrong by one microsecond:
   to a replica that missed both. In the case of read repair, the other replicas
   have the deletion as a separate write, which is restored.
 
+## Restoring a table
+
+```cql
+RESTORE TABLE ks.new FROM TABLE ks.old WITH restore_timestamp = '2026-12-27T10:00:00Z';
+RESTORE TABLE ks.new FROM TABLE ks.old USING TIMESTAMP 1798365600000000;
+RESTORE TABLE ks.new FROM TABLE ks.old;
+```
+
+restores the table `ks.old`, as it was at the given time, into the new table
+`ks.new`. The new table has the writes whose write timestamp is at or before
+this time. The time can be given in one of two ways:
+
+* `WITH restore_timestamp` has a **date and a time**, with up to 3 digits after
+  the second, for example `'2026-12-27T10:00:00.123Z'`. It should always have a
+  time zone, such as `Z` (UTC) or `+0200`. Without it, CQL uses the local time
+  zone of the node that received the statement, so the restored time may be
+  wrong by hours. This is the syntax of Amazon Keyspaces.
+* `USING TIMESTAMP` has a write timestamp: a **number of microseconds**, as in
+  `INSERT ... USING TIMESTAMP` and as `writetime()` returns. This is an
+  extension of Scylla. As in `DELETE ... USING TIMESTAMP`, it says which of the
+  existing writes the statement is about. The restored writes keep their
+  original timestamps.
+
+**A number of microseconds can't be used in `restore_timestamp`.** No number
+can: CQL takes a number that is given as a `timestamp` as milliseconds, not
+microseconds, and this would be too easy to confuse.
+
+Without a time, the table is restored to the latest possible time.
+
+**Restoring the data itself is not implemented yet.** Everything else that is
+described here is, so for now every restore fails, and says so.
+
+The statement only starts the restore, and returns nothing, like `CREATE TABLE`.
+It is an error if `ks.new` exists, also if it is being restored. So when a
+client doesn't know whether the statement succeeded, it can safely send it
+again: a table is never restored twice.
+
+The source must exist and have PITR enabled when the restore starts. After that
+it isn't needed: the restore continues even if the source is dropped. The new
+table can be in another keyspace, unless the table uses user-defined types. The
+keyspace must support PITR: for example, it must use tablets.
+
+### Write timestamps must be real times
+
+A restore decides which writes were made until the given time only by their
+write timestamps. So PITR needs these to be the times when the writes were
+really made, and the clocks of the nodes and of the clients to be synchronized.
+This is so by default, when the driver or Scylla chooses the timestamp. But an
+application that writes with `USING TIMESTAMP` can choose any other number, and
+then the restored table may not be what the table was at that time:
+
+* A write with an earlier timestamp is restored as if it was made at that time.
+  For example, a `DELETE` that was sent by mistake today, with a timestamp of
+  yesterday, can't be undone by restoring to a time before it was sent today. It
+  can be undone only by restoring to a time before its timestamp.
+* A write with a timestamp in the future is missing from a table that is
+  restored to an earlier time than that, although reads of the original table
+  already returned it.
+* If the timestamps aren't times at all, for example if they are version numbers
+  1, 2, 3 and so on, the table can't be restored to an earlier state. All its
+  writes seem to be older than any real time, so all are restored.
+
+It doesn't help to give such a version number in the `USING TIMESTAMP` of
+`RESTORE TABLE`. Finding the writes isn't the problem: the index of each archive
+object has the range of write timestamps of each table, so a restore can find
+the writes until any number, no matter when they were made. The problem is that
+a backup can't keep every write forever. In the end it must rely on snapshots of
+the table, and delete old archive objects (both are not implemented yet), and a
+snapshot has only the newest value of each cell. With real times, a snapshot
+that was taken before the given time, and the writes that were archived since
+then, are all that is needed. With version numbers there may be no such
+snapshot: one that was taken when some row was at version 1000 no longer has
+version 5 of this row, even if another row is still at version 3.
+
+We decided to assume that this doesn't happen, and not to try to handle it,
+because Scylla has no other record of when a write was made. A write that was
+back-dated looks exactly like a write that was made at that time but reached the
+replica late, for example by a hint. The time when a replica received the write
+could be archived too, but it can't tell the two apart. If a restore ignored
+writes that were received after the given time, it could lose good data: for
+example, when the only replica that received a write in time was lost before it
+uploaded it, and only the late copy from a hint remains.
+
+Repair also brings old data to a replica late, but it isn't a problem:
+
+* Repair doesn't change the write timestamps, so the data still has the times
+  when it was really written.
+* Repair writes sstables, and not to the commitlog, so what it brings isn't in
+  the archive of the replica that was repaired. It doesn't need to be: a restore
+  uses the archives of all the replicas, and the write is in the archive of a
+  replica that received it when it was written.
+* Hints and read repair do write to the commitlog, so the archives can have the
+  same write more than once, also in objects that were uploaded much later. All
+  the copies have the same timestamp, so a restore treats them in the same way,
+  and restoring a write twice has no effect.
+
+### The state of a restore
+
+The table `system.table_restores` has one row for each restored table:
+
+```cql
+SELECT status, error FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
+```
+
+* `RESTORING`: the table exists, but can't be used yet.
+* `DONE`: the table is ready.
+* `FAILED`: there was an error, and `error` describes it. The table was dropped,
+  so the same statement can be tried again.
+* `ABORTED`: a user aborted the restore, so there is no such table.
+
+The column `restore_writetime` has the time that was chosen, also if the
+statement didn't have it. It is a write timestamp, in microseconds, so it is
+exact, and can be used in `USING TIMESTAMP`. To see it as a date, remove its
+last 6 digits and use `date`, for example `date -d @1798365600`.
+
+The row is deleted 7 days after the restore ended, or replaced by the next
+restore into a table with this name. Every user can read
+`system.table_restores`. This table is specific to Scylla. Amazon Keyspaces
+shows the status of a restored table in `system_schema_mcs.tables`, which Scylla
+doesn't have. Restores of snapshots into existing tables, such as
+`nodetool restore`, are not listed in `system.table_restores`.
+
+To abort a restore, drop its table with `DROP TABLE ks.new`. This needs only the
+usual permission to drop the table. Dropping its keyspace also aborts the
+restore. The status changes to `ABORTED` shortly after that.
+
+When a restore fails, its table is dropped, because a table with only a part of
+its data could be mistaken for a complete one. No snapshot of it is taken, even
+if `auto_snapshot` is enabled. Errors that may be temporary don't fail the
+restore: it is tried again until it succeeds or is aborted.
+
+### A table that is being restored
+
+The new table is created when the restore starts, but until it ends CQL
+statements can't read, write or change it: they fail with an error that says
+that the table is being restored. This prevents reading partial data, and mixing
+new writes with the restored ones. The table can be described and dropped, also
+together with its keyspace, and permissions on it can be granted.
+
+This doesn't protect from administrative operations that aren't CQL. For
+example, `nodetool refresh` can still add data to the table.
+
+Such a table has the internal tag `system:restoring` in its schema.
+`validation::validate_column_family()` checks it when a statement is prepared,
+so executing a prepared statement has no additional cost. There can be no
+statement that was prepared earlier, because preparing it failed, and statements
+that were prepared for an older table with the same name were invalidated when
+that table was dropped. The exception is `TRUNCATE`, which isn't invalidated, so
+it also checks the tag when it is executed. At the end of the restore, a schema
+change removes the tag.
+
+The value of the tag is a JSON object with the options that the table gets when
+the restore ends. For now this is only the `tombstone_gc` of the source. It is
+kept there and not read from the source at the end, because the source may be
+altered or dropped before that.
+
+The new table has the source's current schema, except for these:
+
+* It has no CDC, even if the source has. This is also what DynamoDB (for its
+  streams) and Amazon Keyspaces do. CDC can be enabled after the restore.
+* It has no materialized views and no indexes.
+* PITR isn't enabled for it, as in DynamoDB, and unlike in Amazon Keyspaces. If
+  PITR is enabled for its keyspace or for the cluster, it applies to this table
+  too.
+* Other [cluster configuration options](cluster_config.md) that were set for the
+  source table itself, such as `auto_repair_enabled`, are not copied either.
+  They are not a part of the backup, so they need to be set again on the new
+  table. Options of its keyspace and of the cluster apply to it as usual.
+* Tags, other than the one that marks a TTL column, are not copied.
+* While it is being restored, `tombstone_gc` is `disabled`. The writes will not
+  be restored in the order of their timestamps, so a tombstone that is purged
+  too early could let older data that it deletes come back to life. At the end
+  of the restore it gets the source's `tombstone_gc`.
+
+### Expiration during a restore
+
+The two kinds of TTL behave differently while a table is being restored:
+
+* Per-row TTL, where a column has the expiration time of the row, is paused.
+  The background scan that deletes expired rows skips the table until the
+  restore ends. The writes are not restored in order, so a row may seem to have
+  expired only because a newer write, which sets a later expiration time, wasn't
+  restored yet. The scan would delete the row with the current time as the
+  deletion's timestamp, and this would also delete the newer write when it is
+  restored, because it keeps its original, older, timestamp.
+* The TTL of a cell (`USING TTL` and `default_time_to_live`) isn't paused, and
+  doesn't need to be. The expiration time is a part of the cell, and an expired
+  cell is like a tombstone with the cell's own timestamp. So a newer write wins,
+  also if it is restored later. As for other tombstones, `tombstone_gc` being
+  `disabled` prevents purging the expired cell before older data that it
+  overwrites is restored.
+
+### Data with an expiration time
+
+A restore doesn't change expiration times. So data that existed at the given
+time, but whose expiration time has passed since then, is lost:
+
+* A value that was written with `USING TTL`, or in a table that has a
+  `default_time_to_live`, can't be read after its expiration time. Currently
+  there is no way to restore it.
+* In a table with a TTL column, the expired rows are deleted after the restore
+  ends, as in any such table. DynamoDB doesn't restore the TTL setting, so there
+  they remain until the user enables TTL on the new table.
+
+For example, if everything in a table expires after a day, restoring it to its
+state of two days ago gives an empty table.
+
+### How a restore runs
+
+The state of the restores is in group0, so a restore continues when any node
+crashes:
+
+* `RESTORE TABLE` commits one group0 command, which creates the table and its
+  row in `system.table_restores`. After this, the node that received the
+  statement has no special role.
+* The group0 leader runs the restore (`db::pitr::restorer`). If the leader
+  changes, the old one stops, and the new one finds the row and starts the
+  restore again.
+* If the table is dropped and then the same name is restored again, the second
+  restore replaces the row of the first. The leader may not have stopped running
+  the first restore yet. So before it changes the row, it checks that the row
+  still has the `table_id` of the restore that it runs. Otherwise the first
+  restore, whose table was dropped, would set the status of the second one to
+  `ABORTED`.
+* After all the data was restored, one group0 command makes the table an
+  ordinary one. When all the live nodes have applied it, another command sets
+  the status to `DONE`. So a user who sees `DONE` can use the table immediately,
+  on any of these nodes. A node that was down gets both changes when it starts,
+  because it catches up with group0 before it serves requests. There are two
+  exceptions, in which a node may refuse statements that use the table until it
+  catches up, as after any schema change: a node that started when group0 had no
+  quorum, and a running node that didn't answer the leader for a minute. If the
+  leader changes between the two commands, the new one only sends the second.
+* If the restore failed, one group0 command drops the table and sets the status
+  to `FAILED`. If a user dropped the table, the leader notices this and sets the
+  status to `ABORTED`.
+* These commands do nothing if the restore already ended, for example because the
+  previous leader ended it at the same time. They never drop a table that was
+  already made an ordinary one, because users may have written to it.
+
+### Permissions to restore
+
+`RESTORE TABLE` needs the CREATE permission on the keyspace of the new table,
+and SELECT on ALL OBJECT STORAGE. The user gets all the permissions on the new
+table.
+
+**These permissions are enough to read every table that is backed up.** The
+permission on object storage can't be limited to a table, an endpoint or a
+bucket. A user that has it, even if it was given for another purpose, and that
+can create tables in any keyspace, can restore any table that has PITR and read
+the copy, including tables that this user has no permission to read. The
+permissions on the source table are deliberately not checked: such a check would
+have no meaning for a table that no longer exists.
+
 ## Not implemented yet
 
 * The only thing that is backed up is the commitlog, from the time PITR was
   enabled. There are no copies of the sstables, so the data that a table had
   before that is not in the backup.
-* There is no restore: no `RestoreTableToPointInTime`, and no CQL
-  `RESTORE TABLE`. `DescribeContinuousBackups` doesn't return
-  `EarliestRestorableDateTime` and `LatestRestorableDateTime`.
+* The data can't be restored: `RESTORE TABLE` always fails. The allowed range of
+  times to restore to isn't checked, except that it can't be in the future, and
+  the latest possible time is taken to be the current time.
+* There is no `RestoreTableToPointInTime`, and `DescribeContinuousBackups`
+  doesn't return `EarliestRestorableDateTime` and `LatestRestorableDateTime`.
 * When the files that wait to be uploaded reach
   `continuous_backup_max_pending_mb`, writes stop. There is no option to let
   them continue and accept a gap in the backup.

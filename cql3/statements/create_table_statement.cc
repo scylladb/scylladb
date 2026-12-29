@@ -246,6 +246,16 @@ future<> create_table_statement::grant_permissions_to_creator(const service::cli
     }
 }
 
+void validate_new_table_name(const sstring& cf_name) {
+    boost::regex name_regex("\\w+");
+    if (!boost::regex_match(std::string(cf_name), name_regex)) {
+        throw exceptions::invalid_request_exception(format("\"{}\" is not a valid table name (must be alphanumeric character only: [0-9A-Za-z]+)", cf_name.c_str()));
+    }
+    if (cf_name.size() > size_t(schema::NAME_LENGTH)) {
+        throw exceptions::invalid_request_exception(format("Table names shouldn't be more than {:d} characters long (got \"{}\")", schema::NAME_LENGTH, cf_name.c_str()));
+    }
+}
+
 create_table_statement::raw_statement::raw_statement(cf_name name, bool if_not_exists)
     : cf_statement{std::move(name)}
     , _if_not_exists{if_not_exists}
@@ -254,13 +264,7 @@ create_table_statement::raw_statement::raw_statement(cf_name name, bool if_not_e
 std::unique_ptr<prepared_statement> create_table_statement::raw_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
     // Column family name
     const sstring& cf_name = _cf_name->get_column_family();
-    boost::regex name_regex("\\w+");
-    if (!boost::regex_match(std::string(cf_name), name_regex)) {
-        throw exceptions::invalid_request_exception(format("\"{}\" is not a valid table name (must be alphanumeric character only: [0-9A-Za-z]+)", cf_name.c_str()));
-    }
-    if (cf_name.size() > size_t(schema::NAME_LENGTH)) {
-        throw exceptions::invalid_request_exception(format("Table names shouldn't be more than {:d} characters long (got \"{}\")", schema::NAME_LENGTH, cf_name.c_str()));
-    }
+    validate_new_table_name(cf_name);
 
     // Check for duplicate column names
     auto i = std::ranges::adjacent_find(_defined_names, [] (auto&& e1, auto&& e2) {

@@ -99,6 +99,9 @@ private:
     ::shared_ptr<event_t> created_event() const;
 };
 
+/// Throws if there can be no table with this name.
+void validate_new_table_name(const sstring& name);
+
 class create_table_statement::raw_statement : public raw::cf_statement {
 private:
     using defs_type = std::unordered_map<::shared_ptr<column_identifier>,
