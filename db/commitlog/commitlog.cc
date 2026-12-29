@@ -3946,6 +3946,8 @@ public:
     // SCYLLADB-4657 - make the state per-shard
     std::unordered_map<shard_id, std::unordered_map<uint32_t, std::vector<entry_fragment>>>
         fragment_states;
+    // The shards whose last entry that was read is not complete.
+    std::unordered_set<shard_id> incomplete;
 };
 
 db::commitlog::replay_state::replay_state()
@@ -3954,6 +3956,10 @@ db::commitlog::replay_state::replay_state()
 
 db::commitlog::replay_state::~replay_state()
 {}
+
+bool db::commitlog::replay_state::has_incomplete_entry(shard_id shard) const {
+    return _impl->incomplete.contains(shard);
+}
 
 future<>
 db::commitlog::read_log_file(sstring filename, sstring pfx, commit_load_reader_func next, position_type off, const db::extensions* exts) {
@@ -4463,6 +4469,7 @@ db::commitlog::do_read_log_file(const replay_state& state, sstring filename, sst
                 }
 
                 frag_states.emplace_back(std::move(frag));
+                state.incomplete.insert(shard);
 
                 std::ranges::sort(frag_states, std::less(), std::mem_fn(&entry_fragment::offset));
 
@@ -4478,6 +4485,7 @@ db::commitlog::do_read_log_file(const replay_state& state, sstring filename, sst
                 if (frag_states.size() == 1 && frag_states.front().rem == 0 && frag_states.front().offset == 0) {
                     co_await func(std::move(frag_states.front().rpbuf));
                     shard_states.erase(id);
+                    state.incomplete.erase(shard);
                 }
 
                 co_return;
@@ -4495,6 +4503,9 @@ db::commitlog::do_read_log_file(const replay_state& state, sstring filename, sst
             }
 
             buf = co_await read_data(size - entry_header_size);
+            // Nothing is written between the parts of an entry, so if one is
+            // incomplete, the rest of it was never written.
+            state.incomplete.erase(db::replay_position(d.id, 0).shard_id());
 
             co_await func({std::move(buf), rp});
         }

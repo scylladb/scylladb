@@ -588,6 +588,11 @@ public:
     public:
         replay_state();
         ~replay_state();
+
+        // Whether the last thing that was read of the segments that this shard
+        // wrote is a part of an oversized entry, and the rest of the entry
+        // wasn't read yet.
+        bool has_incomplete_entry(shard_id shard) const;
     private:
         friend class commitlog;
         class impl;

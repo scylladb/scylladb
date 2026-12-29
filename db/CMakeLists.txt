@@ -46,6 +46,7 @@ target_sources(db
     snapshot/backup_task.cc
     snapshot/manifest.cc
     snapshot/cluster_backup.cc
+    pitr/archive_builder.cc
     pitr/archive_format.cc
     pitr/pitr.cc
     pitr/trim.cc
