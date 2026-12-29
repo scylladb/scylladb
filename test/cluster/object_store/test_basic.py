@@ -608,10 +608,9 @@ async def test_tablet_move_updates_registry(manager: ScyllaClusterManager, s3_st
                 f"Destination entry {entry.generation} has status '{entry.status}', expected 'sealed'"
         logger.info(f"Destination {dst_host_id} has {len(dst_entries)} sealed registry entries")
 
-        # Verify source entries are cleaned up
-        src_entries_after = await get_registry_entries(cql, table_id, src_host_id, host=driver_host[src_server])
-        assert len(src_entries_after) == 0, \
-            f"Source {src_host_id} should have no registry entries after move, got {len(src_entries_after)}"
+        # Verify source entries are cleaned up. This happens in the background, so it may
+        # complete after move_tablet() returns.
+        await assert_registry_empty_on_all_nodes(cql, [driver_host[src_server]], table_id, 'tablet move')
         logger.info("Source registry entries cleaned up successfully")
 
 
