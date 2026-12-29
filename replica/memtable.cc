@@ -633,7 +633,7 @@ static mutation_reader make_partition_snapshot_reader_from_snp_schema(
         logalloc::allocating_section& read_section,
         std::any pointer_to_container,
         streamed_mutation::forwarding fwd, memtable& memtable) {
-    if (is_reversed) {
+    if (is_reversed) [[unlikely]] {
         // Reuse the query's schema: building one for every partition is expensive.
         schema_ptr rev_snp_schema = query_schema->version() == reversed(snp->schema()->version()) ? query_schema : snp->schema()->make_reversed();
         return make_partition_snapshot_reader<true, partition_snapshot_read_accounter>(std::move(rev_snp_schema), std::move(permit), std::move(dk), std::move(crr), std::move(snp), digest_requested, region, read_section, pointer_to_container, fwd, memtable);

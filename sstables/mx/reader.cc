@@ -549,7 +549,7 @@ public:
                     // always returns whole rows.
                     // Hence we must again check what the filtering result for this row was, even though we already
                     // checked it in `consume_row_start`; otherwise we would incorrectly emit rows that were filtered out.
-                    _mf_filter->apply(_in_progress_row->position()).action != mutation_fragment_filter::result::emit) {
+                    _mf_filter->apply(_in_progress_row->position()).action != mutation_fragment_filter::result::emit) [[unlikely]] {
                 return data_consumer::proceed(!_reader->is_buffer_full() && !need_preempt());
             }
             _reader->push_mutation_fragment(mutation_fragment_v2(
@@ -1323,7 +1323,7 @@ public:
             , _monitor(mon)
             , _integrity(integrity) {
         sstlog.trace("mx_sstable_mutation_reader {}: init with _pr={}", fmt::ptr(this), _pr.get());
-        if (reversed()) {
+        if (reversed()) [[unlikely]] {
             if (!_single_partition_read) {
                 on_internal_error(sstlog, format(
                         // Not only in the reader, they are disabled in CQL.
@@ -1478,7 +1478,7 @@ private:
             }
             return make_ready_future();
         }().then([this, pos = *pos] {
-            if (reversed()) {
+            if (reversed()) [[unlikely]] {
                 // The position `pos` conforms to the query schema (it is the start of a reversed range),
                 // which is reversed w.r.t. the table schema. We use the table schema in index_reader,
                 // so we need to unreverse `pos` before passing it into index_reader.
@@ -1581,7 +1581,7 @@ private:
             co_await _index_reader->advance_upper_past(pos);
 
             _sst->get_filter_tracker().add_true_positive();
-            if (reversed()) {
+            if (reversed()) [[unlikely]] {
                 co_await _index_reader->advance_reverse_to_next_partition();
             }
         } else {
@@ -1605,7 +1605,7 @@ private:
 
         if (_single_partition_read) {
             _read_enabled = (begin != *end);
-            if (reversed()) {
+            if (reversed()) [[unlikely]] {
                 if (_integrity) {
                     on_internal_error(sstlog, "mx reader: integrity checking not supported for single-partition reversed reads");
                 }
@@ -1661,7 +1661,7 @@ public:
         }
     }
     virtual future<> fast_forward_to(const dht::partition_range& pr) override {
-        if (reversed()) {
+        if (reversed()) [[unlikely]] {
             // FIXME
             on_internal_error(sstlog, "mx reader: fast_forward_to(partition_range) not supported for reversed queries");
         }

@@ -64,7 +64,7 @@ static bool ring_position_matches(const schema& s, const dht::partition_range& r
         pos.position.region() == partition_region::clustered;
     const auto comparator = dht::ring_position_comparator(s);
 
-    if (is_reversed && !range.is_singular()) {
+    if (is_reversed && !range.is_singular()) [[unlikely]] {
         const auto& end = range.end();
         return end && comparator(end->value(), expected_start) == 0 && end->is_inclusive() == expected_inclusiveness;
     }
@@ -254,7 +254,7 @@ void querier_cache::insert_querier(
     // In reverse mode mutation_reader drops any remaining rows of the
     // current partition when the page ends so it cannot be reused across
     // pages.
-    if (q.is_reversed()) {
+    if (q.is_reversed()) [[unlikely]] {
         (void)with_gate(_closing_gate, [q = std::move(q)] () mutable {
             return q.close().finally([q = std::move(q)] {});
         });

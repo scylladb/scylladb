@@ -753,7 +753,7 @@ void mutation_partition_v2::for_each_row(const schema& schema, const query::clus
 {
     check_schema(schema);
     auto r = range(schema, row_range);
-    if (!reversed) {
+    if (!reversed) [[likely]] {
         for (const auto& e : r) {
             if (func(e) == stop_iteration::yes) {
                 break;

@@ -3735,7 +3735,7 @@ sstable::make_reader(
         return rd;
     }
 
-    if (reversed) {
+    if (reversed) [[unlikely]] {
         // The kl reader does not support reversed queries at all.
         // Perform a forward query on it, then reverse the result.
         auto rd = make_reversing_reader(kl::make_reader(shared_from_this(), query_schema->make_reversed(), std::move(permit),

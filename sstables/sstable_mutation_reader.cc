@@ -181,7 +181,7 @@ position_in_partition_view get_slice_upper_bound(const schema& s, const query::p
     if (ranges.empty()) {
         return position_in_partition_view::for_static_row();
     }
-    if (slice.is_reversed()) {
+    if (slice.is_reversed()) [[unlikely]] {
         return position_in_partition_view::for_range_end(ranges.front());
     }
     return position_in_partition_view::for_range_end(ranges.back());
@@ -192,7 +192,7 @@ position_in_partition_view get_slice_lower_bound(const schema& s, const query::p
     if (ranges.empty()) {
         return position_in_partition_view::for_static_row();
     }
-    if (slice.is_reversed()) {
+    if (slice.is_reversed()) [[unlikely]] {
         return position_in_partition_view::for_range_start(ranges.back());
     }
     return position_in_partition_view::for_range_start(ranges.front());

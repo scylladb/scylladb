@@ -899,7 +899,7 @@ filter_sstable_for_reader_by_ck(std::vector<shared_sstable>&& sstables, replica:
     // `sstable::may_contain_rows()` interprets the ranges using the table (non-reversed)
     // schema, so a native-reversed slice must have its range bounds put back in table order.
     auto ck_filtering_all_ranges = slice.get_all_ranges();
-    if (slice.is_reversed()) {
+    if (slice.is_reversed()) [[unlikely]] {
         for (auto& r : ck_filtering_all_ranges) {
             r = query::reverse(r);
         }
@@ -1041,7 +1041,7 @@ time_series_sstable_set::create_single_key_sstable_reader(
     auto pk_filter = make_pk_filter(pos, hash, *schema);
     // See the comment in `filter_sstable_for_reader_by_ck()`.
     auto ck_ranges = slice.get_all_ranges();
-    if (slice.is_reversed()) {
+    if (slice.is_reversed()) [[unlikely]] {
         for (auto& r : ck_ranges) {
             r = query::reverse(r);
         }

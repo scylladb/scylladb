@@ -189,7 +189,7 @@ class partition_snapshot_row_cursor final {
         _range_tombstone_for_row = _background_rt;
         _dummy = true;
         if (_heap.empty()) {
-            if (_reversed) {
+            if (_reversed) [[unlikely]] {
                 _position = position_in_partition::before_all_clustered_rows();
             } else {
                 _position = position_in_partition::after_all_clustered_rows();
@@ -656,7 +656,7 @@ public:
                 }
             }();
             rows_entry& re = *e;
-            if (_reversed) { // latest_i is not reliably a successor
+            if (_reversed) [[unlikely]] { // latest_i is not reliably a successor
                 re.set_continuous(false);
                 e->set_range_tombstone(range_tombstone_for_row());
                 rows_entry::tri_compare cmp(*_snp.schema());
@@ -700,7 +700,7 @@ public:
     // The cursor must not be a reversed-order cursor.
     // Use only with evictable snapshots.
     std::optional<ensure_result> ensure_entry_if_complete(position_in_partition_view pos) {
-        if (_reversed) { // latest_i is unreliable
+        if (_reversed) [[unlikely]] { // latest_i is unreliable
             throw_with_backtrace<std::logic_error>("ensure_entry_if_complete() called on reverse cursor");
         }
         position_in_partition::less_compare less(_schema);
