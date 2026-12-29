@@ -77,6 +77,7 @@ class shared_tombstone_gc_state {
     lw_shared_ptr<const std::unordered_set<table_id>> _built_views;
 
     std::unordered_map<table_id, utils::chunked_vector<range_repair_time>> _pending_updates;
+    std::unordered_set<table_id> _pending_history_drops;
 
 private:
     void mutate_repair_history(std::function<void(per_table_history_maps&)>);
@@ -142,6 +143,8 @@ public:
     void drop_repair_history_for_table(const table_id& id);
 
     void insert_pending_repair_time_update(table_id id, const dht::token_range& range, gc_clock::time_point repair_time, shard_id shard);
+    // Applied on every shard by the next flush, before the pending repair time updates.
+    void insert_pending_repair_history_drop(table_id id);
     future<> flush_pending_repair_time_update(sharded<replica::database>&, sharded<db::system_keyspace>&);
 };
 

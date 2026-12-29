@@ -46,6 +46,9 @@ gc_clock::time_point tombstone_gc_state::get_gc_before_for_group0(schema_ptr s) 
 }
 
 void shared_tombstone_gc_state::drop_repair_history_for_table(const table_id& id) {
+    if (!_reconcile_history_maps->contains(id)) {
+        return;
+    }
     mutate_repair_history([id] (per_table_history_maps& maps) {
         maps.erase(id);
     });
@@ -320,12 +323,20 @@ static known_repair_time find_repair_time(const repair_history_map& history, con
     return {missing.empty(), has_position};
 }
 
+void shared_tombstone_gc_state::insert_pending_repair_history_drop(table_id id) {
+    _pending_history_drops.insert(id);
+}
+
 future<> shared_tombstone_gc_state::flush_pending_repair_time_update(sharded<replica::database>& db, sharded<db::system_keyspace>& sys_ks) {
     auto pending_updates = std::exchange(_pending_updates, {});
+    auto pending_history_drops = std::exchange(_pending_history_drops, {});
 
-    co_await sys_ks.invoke_on_all([&pending_updates, &db] (db::system_keyspace& local_sys_ks) -> future<> {
+    co_await sys_ks.invoke_on_all([&pending_updates, &pending_history_drops, &db] (db::system_keyspace& local_sys_ks) -> future<> {
         auto& localdb = db.local();
         auto& shared_gc_state = localdb.get_compaction_manager().get_shared_tombstone_gc_state();
+        for (const auto& table : pending_history_drops) {
+            shared_gc_state.drop_repair_history_for_table(table);
+        }
         struct history_update {
             table_id table;
             const range_repair_time* update;
