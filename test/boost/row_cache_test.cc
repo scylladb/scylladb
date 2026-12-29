@@ -25,6 +25,8 @@
 #include "test/lib/simple_schema.hh"
 #include "db/row_cache.hh"
 #include <seastar/core/thread.hh>
+#include "db/config.hh"
+#include "replica/compaction_group.hh"
 #include "replica/memtable.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/mutation_rebuilder.hh"
@@ -37,6 +39,8 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_utils.hh"
+#include "test/lib/test_utils.hh"
+#include "test/boost/sstable_test.hh"
 #include "utils/assert.hh"
 #include "utils/throttle.hh"
 #include "utils/rjson.hh"
@@ -5615,6 +5619,63 @@ SEASTAR_TEST_CASE(test_populating_reader_tombstone_gc_with_data_in_memtable) {
             .is_rows()
             .is_empty();
     });
+}
+
+// In split mode, writes go to the memtables of the split-ready groups, while the main group still
+// holds the sstables to be split. So a tombstone can be in an sstable of the main group, and the data
+// it covers in the memtable of a split-ready one, e.g. when a hint for the data is replayed late.
+SEASTAR_TEST_CASE(test_populating_reader_tombstone_gc_with_data_in_memtable_of_split_ready_group) {
+    cql_test_config cfg;
+    cfg.db_config->tablets_mode_for_new_keyspaces(db::tablets_mode_t::mode::enabled);
+
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        const auto keyspace_name = get_name();
+        const auto table_name = "tbl";
+
+        env.execute_cql(std::format("CREATE KEYSPACE {}"
+                " WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}"
+                " AND tablets = {{'initial': 1}}",
+                keyspace_name)).get();
+        env.execute_cql(std::format("CREATE TABLE {}.{} (pk int PRIMARY KEY, c int)"
+                " WITH compaction = {{'class': 'NullCompactionStrategy'}}"
+                " AND tombstone_gc = {{'mode': 'repair', 'propagation_delay_in_seconds': 0}}",
+                keyspace_name, table_name)).get();
+
+        const auto schema = env.local_db().find_column_family(keyspace_name, table_name).schema();
+        const int32_t key = 7;
+        const auto dk = dht::decorate_key(*schema, partition_key::from_exploded(*schema, { int32_type->decompose(key) }));
+
+        // With RF=1, tombstones expire without a repair. Tablets of a single node can't have a
+        // higher RF, so make tombstone gc treat the table as if it had one.
+        env.db().invoke_on_all([&] (replica::database& db) {
+            db.get_compaction_manager().get_shared_tombstone_gc_state().remove_table_from_rf_registry(schema->id());
+        }).get();
+
+        env.execute_cql(format("DELETE FROM {}.{} USING timestamp 10 WHERE pk = {}", keyspace_name, table_name, key)).get();
+        replica::database::flush_table_on_all_shards(env.db(), schema->id()).get();
+
+        // From now on writes go to the split-ready groups, while the sstable stays in the main one.
+        env.db().invoke_on_all([&] (replica::database& db) {
+            auto& sgm = column_family_test::get_storage_group_manager(db.find_column_family(schema->id()));
+            sgm->for_each_storage_group([] (size_t, replica::storage_group& sg) {
+                sg.set_split_mode();
+                THREADSAFE_BOOST_REQUIRE_EQUAL(sg.split_ready_compaction_groups().size(), 2);
+            });
+        }).get();
+
+        env.execute_cql(format("INSERT INTO {}.{} (pk, c) VALUES ({}, 0) USING timestamp 9", keyspace_name, table_name, key)).get();
+
+        // The tombstone has to expire after the memtable was created. Otherwise it is allowed to be
+        // purged regardless of the data in the memtable. The repair is in the future to avoid sleeps.
+        repair_table(env, schema->id(), gc_clock::now() + std::chrono::seconds(10));
+        check_tombstone_is_gc_candidate(env, schema, dk, fmt::to_string(key), "sstable:\%", partition_region::partition_start);
+
+        replica::database::drop_cache_for_table_on_all_shards(env.db(), schema->id()).get();
+
+        assert_that(env.execute_cql(format("SELECT pk, c FROM {}.{} WHERE pk = {}", keyspace_name, table_name, key)).get())
+            .is_rows()
+            .is_empty();
+    }, std::move(cfg));
 }
 
 SEASTAR_TEST_CASE(test_cache_tombstone_gc_memtable_overlap_check_elision) {
