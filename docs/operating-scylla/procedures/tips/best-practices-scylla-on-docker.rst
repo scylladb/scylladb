@@ -40,6 +40,41 @@ The ``docker run`` command starts a new Docker instance in the background named 
 
 As seen from the ``docker ps`` output, the image exposes ports **7000-7001** (Inter-node RPC), **9042** (CQL), and **10000** (REST API).
 
+Connecting from Your Host Machine
+++++++++++++++++++++++++++++++++++
+To connect to ScyllaDB from an application or driver running on your machine (not in a container), publish the CQL port with ``-p``:
+
+.. code-block:: console
+
+ docker run --name some-scylla -p 9042:9042 -d scylladb/scylla
+
+Then connect to ``127.0.0.1:9042``. This is required on macOS and Windows, where Docker Desktop runs containers in a virtual machine, so the container IP addresses shown by ``nodetool status`` can't be reached from the host.
+
+Fixing "Could not setup Async I/O" at Startup
++++++++++++++++++++++++++++++++++++++++++++++
+If the node exits right after it starts, and ``docker logs some-scylla`` shows:
+
+.. code-block:: console
+
+ FATAL: Exception during startup, aborting: std::runtime_error (Could not setup Async I/O: Resource temporarily unavailable. The most common cause is not enough request capacity in /proc/sys/fs/aio-max-nr. Try increasing that number or reducing the amount of logical CPUs available for your application)
+
+the host doesn't allow enough asynchronous I/O requests for ScyllaDB. Each ScyllaDB shard (one per CPU) needs about 51,000 of them, and many systems default to 65,536 in total, which is enough for only one shard. Running several nodes on the same machine multiplies the need.
+
+``aio-max-nr`` is a setting of the host kernel, shared by all containers, so it can't be set with ``docker run --sysctl`` or in a Docker Compose file. Use one of these options:
+
+* **Raise the limit on the host** (Linux):
+
+  .. code-block:: console
+
+     cat /proc/sys/fs/aio-max-nr
+     sudo sysctl -w fs.aio-max-nr=1048576
+
+  To keep the setting after a reboot, add ``fs.aio-max-nr = 1048576`` to a file in ``/etc/sysctl.d/``. The exact value needed depends on the number of CPUs; see the formula on `Docker Hub <https://hub.docker.com/r/scylladb/scylla/>`__.
+
+* **Use fewer CPUs per node**: start each node with ``--smp 1`` (or another small number) so it needs fewer requests.
+
+* **On macOS**: start ScyllaDB with ``--reactor-backend=epoll``, as described above.
+
 
 Viewing ScyllaDB Server Logs
 ++++++++++++++++++++++++++++++

@@ -45,6 +45,24 @@ Which yields, for `/proc/sys/fs/aio-max-nr`:
 
     aio_max_nr >= aio_nr + 51026 * ncpus
 
+If this value is too low, the node exits at startup with
+`Could not setup Async I/O: Resource temporarily unavailable`. `aio-max-nr` is a
+host kernel setting, so it can't be set per container with `--sysctl`. Raise it
+on the host (for example, `sudo sysctl -w fs.aio-max-nr=1048576`), or start
+ScyllaDB with fewer cores (`--smp 1`).
+
+### Connect from your host machine
+
+To connect from an application or driver running on your machine, publish the
+CQL port and connect to `127.0.0.1:9042`:
+
+```console
+$ docker run --name some-scylla --hostname some-scylla -p 9042:9042 -d scylladb/scylla --smp 1
+```
+
+This is required on macOS and Windows, where Docker Desktop runs containers in
+a virtual machine and their IP addresses can't be reached from the host.
+
 ## How to use this image
 
 ### Start a `scylla` server instance
