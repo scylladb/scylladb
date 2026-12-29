@@ -42,6 +42,7 @@
 #include "client_data.hh"
 #include "utils/updateable_value.hh"
 #include "utils/exceptions.hh"
+#include "utils/utf8.hh"
 #include <zlib.h>
 #include "alternator/http_compression.hh"
 
@@ -315,7 +316,43 @@ static void authentication_error(alternator::stats& stats, bool enforce_authoriz
     }
 }
 
-future<std::string> server::verify_signature(const request& req, const chunked_content& content) {
+future<std::string> server::authenticate(const request& req, const chunked_content& content) {
+    auto client_ip = req.get_client_address().addr();
+    std::string claimed_role;
+    // If authentication isn't enforced, an unauthenticated request is allowed,
+    // so we have no logins to audit.
+    if (!_enforce_authorization.get()) {
+        co_return co_await verify_signature(req, content, claimed_role);
+    }
+    auto f = co_await coroutine::as_future(verify_signature(req, content, claimed_role));
+    if (f.failed()) {
+        auto ex = f.get_exception();
+        // The name comes from a client which we failed to authenticate, so it
+        // can be anything. The audit log can only hold valid UTF-8.
+        if (!utils::utf8::validate(to_bytes_view(claimed_role))) {
+            claimed_role.clear();
+        }
+        audited_login login(claimed_role, client_ip);
+        // If this was an attempt to guess the role's key, we want a later
+        // success to be audited, even if the role was already in use from the
+        // same address.
+        _audited_logins.remove(login);
+        co_await audit::inspect_login(login.first, client_ip, true);
+        co_return coroutine::exception(std::move(ex));
+    }
+    auto username = f.get();
+    audited_login login(username, client_ip);
+    if (audit::login_will_be_logged(login.first)) {
+        co_await _audited_logins.get_ptr(login, [] (const audited_login& login) {
+            return audit::inspect_login(login.first, login.second, false).then([] {
+                return true;
+            });
+        });
+    }
+    co_return username;
+}
+
+future<std::string> server::verify_signature(const request& req, const chunked_content& content, std::string& claimed_role_out) {
     if (!_enforce_authorization.get() && !_warn_authorization.get()) {
         slogger.debug("Skipping authorization");
         co_return std::string();
@@ -325,7 +362,7 @@ future<std::string> server::verify_signature(const request& req, const chunked_c
     // to map the subject DN or SAN to a CQL role name).
     // Only if the connection does *not* have a client certificate at all, do
     // we fall through to the SigV4 signature verification below.
-    if (auto role = co_await try_mtls_authentication(req)) {
+    if (auto role = co_await try_mtls_authentication(req, claimed_role_out)) {
         co_return std::move(*role);
     }
     auto host_it = req._headers.find("Host");
@@ -389,6 +426,7 @@ future<std::string> server::verify_signature(const request& req, const chunked_c
         co_return std::string();
     }
     std::string user(credential_split[0]);
+    claimed_role_out = user;
     std::string datestamp(credential_split[1]);
     std::string region(credential_split[2]);
     std::string service(credential_split[3]);
@@ -467,7 +505,7 @@ future<std::string> server::verify_signature(const request& req, const chunked_c
     co_return user;
 }
 
-future<std::optional<std::string>> server::try_mtls_authentication(const request& req) {
+future<std::optional<std::string>> server::try_mtls_authentication(const request& req, std::string& claimed_role_out) {
     if (!req.tls_dn) {
         co_return std::nullopt;
     }
@@ -493,6 +531,7 @@ future<std::optional<std::string>> server::try_mtls_authentication(const request
         }
         if (boost::regex_search(*source_str, m, expr) && m.size() > 1) {
             std::string role = m[1].str();
+            claimed_role_out = role;
             // Before returning "role", verify that the role really exists
             // and has can_login=true. This check is cached (see
             // _mtls_role_cache) since on a long-lived connection it would
@@ -829,7 +868,7 @@ future<executor::request_return_type> server::handle_api_request(std::unique_ptr
         size_t new_mem_estimate = content_length * 2 + 8000;
         units.return_units(mem_estimate - new_mem_estimate);
     }
-    auto username = co_await verify_signature(*req, content);
+    auto username = co_await authenticate(*req, content);
     // If the request is compressed, uncompress it now, after we checked
     // the signature (the signature is computed on the compressed content).
     // We apply the request_content_length_limit again to the uncompressed
@@ -981,6 +1020,7 @@ server::server(executor& exec, service::storage_proxy& proxy, gms::gossiper& gos
             }
             return patterns;
         }())
+        , _audited_logins(10000, 10min, slogger)
         , _max_users_query_size_in_trace_output(1024)
         , _enabled_servers{}
         , _pending_requests("alternator::server::pending_requests")

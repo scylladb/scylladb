@@ -14,12 +14,15 @@
 #include <seastar/core/condition-variable.hh>
 #include <seastar/http/httpd.hh>
 #include <seastar/net/tls.hh>
+#include <seastar/net/inet_address.hh>
 #include <optional>
 #include "alternator/auth.hh"
 #include "timeout_config.hh"
 #include "service/qos/service_level_controller.hh"
 #include "utils/small_vector.hh"
 #include "utils/updateable_value.hh"
+#include "utils/loading_cache.hh"
+#include "utils/hash.hh"
 #include <seastar/core/units.hh>
 #include <boost/regex.hpp>
 
@@ -66,6 +69,17 @@ class server : public peering_sharded_service<server> {
         boost::regex regex;
     };
     std::vector<cert_pattern> _cert_patterns;
+    // Pairs of role and client IP address whose successful authentication was
+    // recently audited. Alternator has no concept of a login, and every
+    // request is authenticated, so we use this cache to audit a login only
+    // when a role begins to use this shard from some address, and not on
+    // every request. An entry expires when it isn't used for a while, so
+    // when the role comes back later, this is audited as another login.
+    // If the cache is too small for all active clients we audit too much, but
+    // never miss a login.
+    using audited_login = std::pair<sstring, net::inet_address>;
+    utils::loading_cache<audited_login, bool, 1, utils::loading_cache_reload_enabled::no,
+            utils::simple_entry_size<bool>, utils::tuple_hash> _audited_logins;
     utils::updateable_value<bool> _enforce_authorization;
     utils::updateable_value<bool> _warn_authorization;
     utils::updateable_value<uint64_t> _max_users_query_size_in_trace_output;
@@ -137,9 +151,17 @@ public:
     future<utils::chunked_vector<foreign_ptr<std::unique_ptr<client_data>>>> get_client_data();
 private:
     void set_routes(seastar::httpd::routes& r);
+    // Authenticate the request with verify_signature(), and audit the result
+    // as a login. Returns or throws whatever verify_signature() does.
+    future<std::string> authenticate(const seastar::http::request&, const chunked_content&);
     // If verification succeeds, returns the authenticated user's username.
     // Throws an api_error if the verification fails.
-    future<std::string> verify_signature(const seastar::http::request&, const chunked_content&);
+    // claimed_role_out is an output parameter: if the request claims to come
+    // from some role, it is set to the role's name before the role is verified.
+    // So if the verification fails, the caller can still know which role was
+    // tried. If it succeeds, use the returned name instead. The referenced
+    // string must outlive the returned future.
+    future<std::string> verify_signature(const seastar::http::request&, const chunked_content&, std::string& claimed_role_out);
     // Attempt to authenticate via mTLS certificate matching. Returns the role
     // name if a client certificate was presented and a valid role could be
     // extracted using auth_certificate_role_queries patterns. Returns
@@ -148,7 +170,8 @@ private:
     // valid role could not be extracted, throws an authentication error when
     // alternator_enforce_authorization is true, and otherwise returns an
     // empty string (indicating an unauthenticated request).
-    future<std::optional<std::string>> try_mtls_authentication(const seastar::http::request&);
+    // claimed_role_out is set as in verify_signature().
+    future<std::optional<std::string>> try_mtls_authentication(const seastar::http::request&, std::string& claimed_role_out);
     future<executor::request_return_type> handle_api_request(std::unique_ptr<http::request> req);
 };
 

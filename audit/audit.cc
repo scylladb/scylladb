@@ -532,8 +532,12 @@ future<> audit::log_login(const sstring& username, socket_address client_ip, boo
     });
 }
 
+bool login_will_be_logged(const sstring& username) {
+    return audit::audit_instance().local_is_initialized() && audit::local_audit_instance().should_log_login(username);
+}
+
 future<> inspect_login(const sstring& username, socket_address client_ip, bool error) {
-    if (!audit::audit_instance().local_is_initialized() || !audit::local_audit_instance().should_log_login(username)) {
+    if (!login_will_be_logged(username)) {
         return make_ready_future<>();
     }
     return audit::local_audit_instance().log_login(username, client_ip, error);

@@ -61,7 +61,7 @@ audit_categories parameter description
 =========  =========================================================================================  ====================
 Parameter  Logs Description                                                                           Applies To
 =========  =========================================================================================  ====================
-AUTH       Logs login events                                                                           CQL
+AUTH       Logs login events                                                                           CQL, Alternator
 ---------  -----------------------------------------------------------------------------------------  --------------------
 DML        Logs insert, update, delete, and other data manipulation language (DML) events              CQL, Alternator
 ---------  -----------------------------------------------------------------------------------------  --------------------
@@ -109,8 +109,24 @@ QUERY      GetItem, BatchGetItem, Query, Scan, DescribeTable, ListTables, Descri
            ListStreams, DescribeStream, GetShardIterator, GetRecords
 =========  ====================================================================================================
 
-.. note:: AUTH, DCL, and ADMIN categories do not apply to Alternator operations. These categories
-   are specific to CQL authentication, authorization, and service-level management.
+.. note:: DCL and ADMIN categories do not apply to Alternator operations. These categories
+   are specific to CQL authorization and service-level management.
+
+Alternator Logins
+"""""""""""""""""
+
+The AUTH category audits the authentication of Alternator clients, if it is enforced
+with ``alternator_enforce_authorization``. As for CQL logins, the ``operation`` field is ``LOGIN``.
+
+Alternator has no login operation, and authenticates each request separately:
+
+* Every request whose authentication fails is audited, with ``error`` set to true. ``username`` is
+  the role name that the client claimed, or empty if it did not provide a valid one.
+* Successful authentication is not audited for every request. It is audited when a role starts
+  using a node from some IP address, and again if the role returns after not using the node from
+  this address for some time (between 10 and 20 minutes), or after a failed authentication. Each
+  shard of the node does this separately, so one client using several connections can cause several
+  entries.
 
 Operation Field Format
 """""""""""""""""""""""

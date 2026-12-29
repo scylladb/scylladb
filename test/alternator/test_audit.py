@@ -11,10 +11,12 @@ import time
 
 from botocore.exceptions import ClientError
 import pytest
+import requests
 from cassandra import ConsistencyLevel, InvalidRequest
 from cassandra.query import SimpleStatement
 
-from test.alternator.util import new_test_table, unique_table_name
+from test.alternator.util import get_cert, get_signed_request, new_dynamodb, new_role, new_test_table, unique_table_name
+from test.pylib.skip_types import skip_env
 from test.alternator.test_import import delete_table_afterwards
 from test.alternator.test_vector import need_vector_search_in_botocore, need_tablets_for_vector_search
 
@@ -43,23 +45,25 @@ HASH_ONLY_SCHEMA = {
 }
 
 
-# Returns the number of entries in the audit log table.
-def _get_audit_log_count(cql):
-    try:
-        row = cql.execute(SimpleStatement("SELECT count(*) FROM audit.audit_log",
-                                         consistency_level=ConsistencyLevel.ONE)).one()
-    except InvalidRequest:
-        return 0
-    return row[0]
-
-
-def _get_audit_log_rows(cql):
+def _get_all_audit_log_rows(cql):
     try:
         return list(cql.execute(SimpleStatement("SELECT * FROM audit.audit_log",
                                                consistency_level=ConsistencyLevel.ONE)))
     except InvalidRequest:
         # Auditing table may not exist yet
         return []
+
+
+# Returns the audit log without the login (AUTH) entries. The tests' own
+# clients can log in - to CQL or to Alternator - at any time, so the tests
+# which check the auditing of operations need to ignore these entries.
+def _get_audit_log_rows(cql):
+    return [row for row in _get_all_audit_log_rows(cql) if row.category != 'AUTH']
+
+
+# Returns the number of entries in the audit log, without the logins.
+def _get_audit_log_count(cql):
+    return len(_get_audit_log_rows(cql))
 
 
 # Waits until the audit log has grown by at least `min_delta` entries, or fails after `timeout` seconds.
@@ -971,3 +975,71 @@ def test_audit_rules_batch_filtering(dynamodb, cql, alternator_audit_enabled):
             _assert_no_audit_entries_for(new_rows, table_name=table_b.name, category="DML")
             for row in new_rows:
                 _assert_audit_operation_excludes(row, [table_b.name, "batch_b_only"])
+
+
+# Returns, for each login audited for the given role name, whether it failed.
+def _get_logins(cql, role):
+    rows = [row for row in _get_all_audit_log_rows(cql)
+            if row.category == 'AUTH' and row.operation == 'LOGIN' and row.username == role]
+    return [bool(row.error) for row in sorted(rows, key=lambda row: row.event_time.time)]
+
+
+# Check that a role which uses Alternator is audited as a successful login -
+# but only once, not for each of its requests, although Alternator needs to
+# authenticate each request. After a failed login, a success is audited again.
+# Reproduces SCYLLADB-7887.
+def test_audit_login_success(dynamodb, cql, alternator_audit_enabled):
+    # Use the same connection for all requests, so they reach the same shard.
+    # Different shards audit a login separately.
+    with new_role(cql) as (role, key), requests.Session() as session:
+        def list_tables(key, expected_status):
+            with new_dynamodb(dynamodb, role, key) as d:
+                req = get_signed_request(d, 'ListTables', '{}')
+            r = session.post(req.url, headers=req.headers, data=req.body, verify=False)
+            assert r.status_code == expected_status
+        for _ in range(3):
+            list_tables(key, 200)
+        assert _get_logins(cql, role) == [False]
+        list_tables('wrong', 400)
+        for _ in range(3):
+            list_tables(key, 200)
+        assert _get_logins(cql, role) == [False, True, False]
+
+
+# Check that every failed authentication is audited, with the role name that
+# the client claimed - whether or not this role really exists.
+# Reproduces SCYLLADB-7887.
+def test_audit_login_failure(dynamodb, cql, alternator_audit_enabled):
+    def check_refused(role, key):
+        with new_dynamodb(dynamodb, role, key) as d:
+            with pytest.raises(ClientError, match='UnrecognizedClientException'):
+                d.meta.client.list_tables()
+    with new_role(cql) as (role, key):
+        # Check that each request with a wrong key is audited
+        check_refused(role, 'wrong')
+        check_refused(role, 'wrong')
+        assert _get_logins(cql, role) == [True, True]
+    # Check that a role which isn't allowed to log in is audited
+    with new_role(cql, login=False) as (role, key):
+        check_refused(role, key)
+        assert _get_logins(cql, role) == [True]
+    # Check that a role which doesn't exist is audited
+    role = unique_table_name()
+    check_refused(role, 'key')
+    assert _get_logins(cql, role) == [True]
+
+
+# Check that a failed authentication is audited with an empty role name, if
+# the request doesn't have a role name, or has one which isn't valid UTF-8 so
+# can't be written to the audit log.
+# Reproduces SCYLLADB-7887.
+def test_audit_login_failure_no_role(dynamodb, cql, alternator_audit_enabled):
+    if get_cert(dynamodb):
+        skip_env('Under mTLS, the role name comes from the certificate')
+    url = dynamodb.meta.client._endpoint.host
+    headers = {'X-Amz-Target': 'DynamoDB_20120810.ListTables'}
+    for authorization in [None, b'AWS4-HMAC-SHA256 Credential=\xff\xfe/20260101/us-east-1/dynamodb/aws4_request, SignedHeaders=host, Signature=0']:
+        before = len(_get_logins(cql, ''))
+        r = requests.post(url, headers=headers | {'Authorization': authorization}, data='{}', verify=False)
+        assert r.status_code == 400
+        assert _get_logins(cql, '')[before:] == [True]
