@@ -7,6 +7,19 @@
 # "configure.py --no-conan" links the system's version of each library instead.
 # conanfile.py checks this file before using it.
 #
+# A version alone does not identify a package: a changed recipe can be uploaded
+# under the same version, as a new recipe revision. conan.lock pins the revision
+# of every package, and so its sources, patches and build script. After adding,
+# removing or changing the version of a package here, update conan.lock with the
+# command below. It uses the profile that an earlier configure.py run created.
+#
+#   conan lock create conanfile.py --profile:all=build/conan/profile \
+#       --lockfile-clean --lockfile-out=conan.lock
+#
+# which keeps the pinned revisions of the packages that did not change. To take
+# a new revision of an unchanged version, delete its line from conan.lock first,
+# and add --update to the command.
+#
 # Each entry has:
 #   name:    Conan package name.
 #   version: Conan package version. Always quoted: an unquoted 1.10 is the

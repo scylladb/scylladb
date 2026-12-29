@@ -2279,6 +2279,9 @@ ConanDependencies = Union[ConanPkgConfigDependencies, ConanCMakeDependencies]
 CONAN_EXECUTABLE = 'conan'
 # The packages that Conan provides, read by conanfile.py and by --no-conan.
 CONAN_DATA_FILE = 'conandata.yml'
+# The recipe revision of every package, including transitive ones. conandata.yml
+# says how to update it.
+CONAN_LOCKFILE = 'conan.lock'
 # Subdirectory of the build directory that holds the files Conan generates.
 CONAN_BUILD_SUBDIR = 'conan'
 # Lock file in the Conan home, serializing concurrent configure.py runs.
@@ -2342,12 +2345,33 @@ def configure_conan_home(conan: str, conan_home: Path, conan_environment: dict) 
     marker.touch()
 
 
+def check_conan_lockfile() -> None:
+    """Exit with an error unless conan.lock pins the revision of every package that it lists.
+
+    Conan itself rejects a package, direct, transitive or a build tool, that
+    the lockfile does not list. But it accepts an entry without a revision,
+    and then takes whichever revision is cached or newest.
+    """
+    with open(Path(curdir) / CONAN_LOCKFILE) as lockfile:
+        lock = json.load(lockfile)
+    unpinned = [entry
+                for kind in ('requires', 'build_requires', 'python_requires', 'config_requires')
+                for entry in lock.get(kind, [])
+                if not re.fullmatch(r'[^#]+#[0-9a-f]+(%[0-9.]+)?', entry)]
+    if unpinned:
+        print(f'{CONAN_LOCKFILE}: no recipe revision for: {", ".join(unpinned)}. '
+              f'{CONAN_DATA_FILE} says how to update the file.', file=sys.stderr)
+        sys.exit(1)
+
+
 def install_conan_dependencies() -> ConanDependencies:
     """Install Conan dependencies for every requested library build type."""
     conan = which(CONAN_EXECUTABLE)
     if not conan:
         print('Conan 2 is required. Run ./install-dependencies.sh first.', file=sys.stderr)
         sys.exit(1)
+
+    check_conan_lockfile()
 
     generators_dir = (Path(outdir) / CONAN_BUILD_SUBDIR).resolve() 
     generators_dir.mkdir(parents=True, exist_ok=True)
@@ -2387,6 +2411,9 @@ def install_conan_dependencies() -> ConanDependencies:
                 CONAN_CPPSTD_ARGUMENT,
                 *conan_package_arguments(conan_data_requirements),
                 '--build=missing',
+                # Named explicitly, so that a missing lockfile is an error. A
+                # package that is not in the lockfile is an error too.
+                f'--lockfile={CONAN_LOCKFILE}',
                 f'--output-folder={output_folder}',
                 '--format=json',
             ]
@@ -3788,7 +3815,7 @@ def write_build_file(f,
           command = ./configure.py --out={buildfile_final_name}.new --out-final-name={buildfile_final_name} $configure_args && mv {buildfile_final_name}.new {buildfile_final_name}
           generator = 1
           description = CONFIGURE $configure_args
-        build {buildfile_final_name} {build_ninja_list}: configure | configure.py scripts/conan_package_arguments.py conanfile.py conandata.yml SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list}
+        build {buildfile_final_name} {build_ninja_list}: configure | configure.py scripts/conan_package_arguments.py conanfile.py conandata.yml conan.lock SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list}
         rule cscope
             command = find -name '*.[chS]' -o -name "*.cc" -o -name "*.hh" | cscope -bq -i-
             description = CSCOPE
