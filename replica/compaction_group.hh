@@ -533,6 +533,9 @@ protected:
 public:
     virtual ~storage_group_manager();
 
+    // Starts background work. The table calls it once, from table::start().
+    virtual void start() {}
+
     //    How concurrent loop and updates on the group map works without a lock:
     //
     //    Firstly, all yielding loops will work on a copy of map, to prevent a
