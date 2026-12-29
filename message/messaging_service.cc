@@ -517,10 +517,10 @@ void messaging_service::do_start_listen() {
     // Do this on just cpu 0, to avoid duplicate logs.
     if (this_shard_id() == 0) {
         if (_server_tls[0]) {
-            mlogger.info("Starting Encrypted Messaging Service on SSL address {} port {}", _cfg.ip, _cfg.ssl_port);
+            mlogger.info("Starting Encrypted Messaging Service on TLS address {} port {}", _cfg.ip, _cfg.ssl_port);
         }
         if (_server_tls[1]) {
-            mlogger.info("Starting Encrypted Messaging Service on SSL broadcast address {} port {}", broadcast_address, _cfg.ssl_port);
+            mlogger.info("Starting Encrypted Messaging Service on TLS broadcast address {} port {}", broadcast_address, _cfg.ssl_port);
         }
         if (_server[0]) {
             mlogger.info("Starting Messaging Service on address {} port {}", _cfg.ip, _cfg.port);

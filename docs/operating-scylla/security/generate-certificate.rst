@@ -121,7 +121,7 @@ When node-to-node encryption is active:
 
 .. code-block:: console
 
-   Starting Encrypted Messaging Service on SSL address 192.0.2.10 port 7001
+   Starting Encrypted Messaging Service on TLS address 192.0.2.10 port 7001
 
 When client to node encryption is active:
 
