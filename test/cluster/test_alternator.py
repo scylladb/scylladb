@@ -1926,10 +1926,12 @@ async def test_alternator_mtls_role_checks(manager: ScyllaClusterManager, tmp_pa
        auth_certificate_role_queries pattern cannot extract a role name.
     All three should be rejected with UnrecognizedClientException when
     alternator_enforce_authorization=true.
+    Also test that setting a role to LOGIN=FALSE stops a client which is
+    already using it.
     """
     # Generate a CA and one client certificate per test role.
     make_ca(tmp_path)
-    for cn in ['nonexistent_user', 'no_login_user']:
+    for cn in ['nonexistent_user', 'no_login_user', 'login_user']:
         make_client_cert(tmp_path, cn, cn)
     # A cert whose subject has no CN field at all, so the default
     # auth_certificate_role_queries pattern (CN=([^,]+)) cannot extract a role.
@@ -1981,6 +1983,16 @@ async def test_alternator_mtls_role_checks(manager: ScyllaClusterManager, tmp_pa
     # to SigV4 (which was the pre-fix behaviour).
     with pytest.raises(ClientError, match='UnrecognizedClientException'):
         get_alternator_mtls('no_cn').meta.client.list_tables()
+
+    # Test 4: A role which has LOGIN=TRUE can be used, but not after it is
+    # changed to LOGIN=FALSE - even by a client which was already using it.
+    # Reproduces SCYLLADB-7886.
+    cql.execute("CREATE ROLE login_user WITH LOGIN=TRUE")
+    login_user = get_alternator_mtls('login_user')
+    login_user.meta.client.list_tables()
+    cql.execute("ALTER ROLE login_user WITH LOGIN=FALSE")
+    with pytest.raises(ClientError, match='UnrecognizedClientException'):
+        login_user.meta.client.list_tables()
 
     # Repeat Tests 1-3 with connections that carry the problematic client
     # certificate but also have the potential to sign the requests with valid

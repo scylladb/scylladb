@@ -157,6 +157,9 @@ When a client signs a request, it uses the name of this role as the access
 key ID, and the _salted hash_ of the role's password is the secret key.
 This secret key for role XYZ can be retrieved by the CQL request
 `SELECT salted_hash from system.roles WHERE role = XYZ;`.
+Changing the role's password with "ALTER ROLE" also changes its secret key,
+and requests signed with the old key are then refused. Requests are also
+refused after the role is changed to have `LOGIN = false`, or is dropped.
 
 Alternator also supports mutual TLS (mTLS) as an alternative authentication
 method. When the HTTPS port is configured with `require_client_auth=true` or

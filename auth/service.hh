@@ -130,6 +130,17 @@ public:
     void reset_authorization_cache();
 
     ///
+    /// Look up a role in the auth cache. The cache holds all the roles, and is
+    /// updated whenever a role changes, so there is no need to also check the
+    /// roles table.
+    ///
+    /// \returns null if the named role does not exist.
+    ///
+    lw_shared_ptr<const cache::role_record> get_cached_role(std::string_view role_name) const noexcept {
+        return _cache.get(role_name);
+    }
+
+    ///
     /// \returns an exceptional future with \ref nonexistant_role if the named role does not exist.
     ///
     future<permission_set> get_permissions(const role_or_anonymous&, const resource&) const;

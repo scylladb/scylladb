@@ -436,20 +436,23 @@ future<std::string> server::verify_signature(const request& req, const chunked_c
         }
     }
 
-    auto cache_getter = [&proxy = _proxy] (std::string username) {
-        return get_key_from_roles(proxy, std::move(username));
-    };
-    key_cache::value_ptr key_ptr(nullptr);
-    try {
-        key_ptr = co_await _key_cache.get_ptr(user, cache_getter);
-    } catch (const api_error& e) {
+    auto role = find_login_role(_auth_service, user);
+    if (!role) {
         authentication_error(_executor._stats, _enforce_authorization.get(), _warn_authorization.get(),
-            e, user, req.get_client_address());
+            std::move(role.error()), user, req.get_client_address());
+        co_return std::string();
+    }
+    // The secret key of a role is the salted hash of its password.
+    const sstring& key = (*role)->salted_hash;
+    if (key.empty()) {
+        authentication_error(_executor._stats, _enforce_authorization.get(), _warn_authorization.get(),
+            api_error::unrecognized_client(fmt::format("No password found for user: {}", user)),
+            user, req.get_client_address());
         co_return std::string();
     }
     std::string signature;
     try {
-        signature = utils::aws::get_signature(user, *key_ptr, std::string_view(host), "/", req._method,
+        signature = utils::aws::get_signature(user, key, std::string_view(host), "/", req._method,
             datestamp, signed_headers_str, signed_headers_map, &content, region, service, "");
     } catch (const std::exception& e) {
         authentication_error(_executor._stats, _enforce_authorization.get(), _warn_authorization.get(),
@@ -458,7 +461,6 @@ future<std::string> server::verify_signature(const request& req, const chunked_c
         co_return std::string();
     }
     if (signature != std::string_view(user_signature)) {
-        _key_cache.remove(user);
         authentication_error(_executor._stats, _enforce_authorization.get(), _warn_authorization.get(),
             api_error::unrecognized_client("wrong signature"),
             user, req.get_client_address());
@@ -494,19 +496,10 @@ future<std::optional<std::string>> server::try_mtls_authentication(const request
         if (boost::regex_search(*source_str, m, expr) && m.size() > 1) {
             std::string role = m[1].str();
             // Before returning "role", verify that the role really exists
-            // and has can_login=true. This check is cached (see
-            // _mtls_role_cache) since on a long-lived connection it would
-            // otherwise be repeated on every single request.
-            auto cache_getter = [&proxy = _proxy] (std::string role) {
-                return get_key_from_roles(proxy, std::move(role), /*get_password=*/false).then([] (std::string) {
-                    return true;
-                });
-            };
-            try {
-                co_await _mtls_role_cache.get_ptr(role, cache_getter);
-            } catch (const api_error& e) {
+            // and has can_login=true.
+            if (auto r = find_login_role(_auth_service, role); !r) {
                 authentication_error(_executor._stats, _enforce_authorization.get(), _warn_authorization.get(),
-                    e, role, req.get_client_address());
+                    std::move(r.error()), role, req.get_client_address());
                 co_return std::string();
             }
             co_return role;
@@ -928,9 +921,6 @@ void server::set_routes(routes& r) {
     r.put(operation_type::OPTIONS, "/", new options_handler(_pending_requests));
 }
 
-//FIXME: A way to immediately invalidate the cache should be considered,
-// e.g. when the system table which stores the keys is changed.
-// For now, this propagation may take up to 1 minute.
 server::server(executor& exec, service::storage_proxy& proxy, gms::gossiper& gossiper, auth::service& auth_service, qos::service_level_controller& sl_controller, updateable_timeout_config& timeout_config)
         : _http_server("http-alternator")
         , _https_server("https-alternator")
@@ -939,8 +929,6 @@ server::server(executor& exec, service::storage_proxy& proxy, gms::gossiper& gos
         , _gossiper(gossiper)
         , _auth_service(auth_service)
         , _sl_controller(sl_controller)
-        , _key_cache(1024, 1min, slogger)
-        , _mtls_role_cache(1024, 1min, slogger)
         , _cert_patterns([&proxy]() {
             // Pre-compile the patterns from auth_certificate_role_queries
             // so verify_signature() can match mTLS certificate subjects and

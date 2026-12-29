@@ -67,6 +67,23 @@ def test_login_false(dynamodb, cql):
             with pytest.raises(ClientError, match='UnrecognizedClientException.*login=false'):
                 d.meta.client.list_tables()
 
+# Check that when a role's password is changed, it is set to LOGIN = false, or
+# it is dropped, its old key stops working - even for a client which is already
+# using it.
+# Reproduces SCYLLADB-7886.
+@pytest.mark.parametrize('statement', [
+    'ALTER ROLE "{}" WITH PASSWORD = \'new_password\'',
+    'ALTER ROLE "{}" WITH LOGIN = false',
+    'DROP ROLE "{}"',
+], ids=['password', 'login_false', 'drop'])
+def test_role_change_stops_active_client(dynamodb, cql, statement):
+    with new_role(cql) as (role, key):
+        with new_dynamodb(dynamodb, role, key) as d:
+            d.meta.client.list_tables()
+            cql.execute(statement.format(role))
+            with pytest.raises(ClientError, match='UnrecognizedClientException'):
+                d.meta.client.list_tables()
+
 # Quote an identifier if it needs to be double-quoted in CQL. Quoting is
 # *not* needed if the identifier matches [a-z][a-z0-9_]*, otherwise it does.
 # double-quotes ('"') in the string are doubled.
