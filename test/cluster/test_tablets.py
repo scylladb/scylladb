@@ -2302,8 +2302,7 @@ async def test_drop_keyspace_while_split(manager: ScyllaClusterManager):
     # on a shard with several storage groups for the same table
 
     logger.info("Bootstrapping cluster")
-    cmdline = [ '--target-tablet-size-in-bytes', '8192',
-                '--smp', '2' ]
+    cmdline = [ '--smp', '2' ]
     config = { 'tablet_load_stats_refresh_interval_in_seconds': 1 }
     servers = [await manager.server_add(config=config, cmdline=cmdline)]
 
@@ -2320,12 +2319,16 @@ async def test_drop_keyspace_while_split(manager: ScyllaClusterManager):
 
     await manager.api.disable_autocompaction(servers[0].ip_addr, ks)
 
+    # A storage group with no data is split-ready right away, so the split would skip
+    # split_storage_groups_wait.
     keys = range(2048)
     await asyncio.gather(*[cql.run_async(f'INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k});') for k in keys])
     await manager.api.flush_keyspace(servers[0].ip_addr, ks)
 
     await manager.api.enable_injection(servers[0].ip_addr, 'truncate_compaction_disabled_wait', one_shot=False)
     await manager.api.enable_injection(servers[0].ip_addr, 'split_storage_groups_wait', one_shot=False)
+
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 8}}")
 
     # enable the load balancer which should emmit a tablet split
     await manager.enable_tablet_balancing()
