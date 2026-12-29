@@ -13,6 +13,7 @@ target_sources(replica
     logstor/segment_scanner.cc
     logstor/record_stream.cc
     logstor/segment_file.cc
+    logstor/segment_pool.cc
     logstor/cache.cc
     logstor/single_row_partition.cc
     logstor/compaction_driver.cc

@@ -26,6 +26,7 @@
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/shared_future.hh>
+#include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/util/log.hh>
 
@@ -346,8 +347,7 @@ private:
 
 // A segment is a fixed-size region of a file of the file manager, and appends fill it from the
 // start of the region to its end. The segment writes through the open file of the file manager,
-// so the writes must end before file_manager::stop() closes the file. stop() waits for the
-// writers that hold the write gate.
+// so the caller must end its writes before file_manager::stop() closes the file.
 //
 // An append takes an appender with begin_append() and writes the data with appender::append().
 // _append_sem has one unit, and an appender holds the unit until its write completes, so the
@@ -385,13 +385,11 @@ public:
 
     segment(log_segment_id id, seastar::file file, uint64_t file_offset, uint64_t size);
 
-    void start(segment_ref, segment_sequence);
+    // Gives the segment its reference, which it holds until it is destroyed.
+    void set_ref(segment_ref) noexcept;
 
-    future<> stop();
-
-    seastar::gate::holder hold() {
-        return _write_gate.hold();
-    }
+    // Sets the sequence of this use of the segment. The caller must call it before the first append.
+    void set_seq_num(segment_sequence) noexcept;
 
     // Waits until no other append runs on the segment, and returns an appender if data of this
     // size fits in the segment. Returns nullopt if the data does not fit, or if the segment failed.
@@ -420,7 +418,6 @@ private:
     // The size of the region of the segment in the file.
     const uint64_t _size;
 
-    seastar::gate _write_gate;
     seastar::semaphore _append_sem{1};
     segment_ref _seg_ref;
     segment_sequence _seq_num;
@@ -446,5 +443,7 @@ private:
         return _size - _append_offset;
     }
 };
+
+using seg_ptr = lw_shared_ptr<segment>;
 
 }
