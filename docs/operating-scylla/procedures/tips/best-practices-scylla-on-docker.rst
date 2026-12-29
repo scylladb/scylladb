@@ -62,14 +62,15 @@ the host doesn't allow enough asynchronous I/O requests for ScyllaDB. Each Scyll
 
 ``aio-max-nr`` is a setting of the host kernel, shared by all containers, so it can't be set with ``docker run --sysctl`` or in a Docker Compose file. Use one of these options:
 
-* **Raise the limit on the host** (Linux):
+* **Raise the limit on the Docker host** (not inside the container). The value must satisfy ``aio-max-nr >= aio-nr + 51026 * ncpus``, where ``ncpus`` is the number of cores ScyllaDB uses (see ``--smp``). To check the current values and set ``aio-max-nr`` to the value used by ScyllaDB packages, run on the Docker host:
 
   .. code-block:: console
 
-     cat /proc/sys/fs/aio-max-nr
-     sudo sysctl -w fs.aio-max-nr=1048576
+     $ cat /proc/sys/fs/aio-max-nr /proc/sys/fs/aio-nr
+     $ echo "fs.aio-max-nr = 30000000" | sudo tee /etc/sysctl.d/99-scylla-aio.conf
+     $ sudo sysctl -p /etc/sysctl.d/99-scylla-aio.conf
 
-  To keep the setting after a reboot, add ``fs.aio-max-nr = 1048576`` to a file in ``/etc/sysctl.d/``. The exact value needed depends on the number of CPUs; see the formula on `Docker Hub <https://hub.docker.com/r/scylladb/scylla/>`__.
+  The file in ``/etc/sysctl.d/`` keeps the setting after a reboot.
 
 * **Use fewer CPUs per node**: start each node with ``--smp 1`` (or another small number) so it needs fewer requests.
 
