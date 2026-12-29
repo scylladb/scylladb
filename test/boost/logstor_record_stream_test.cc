@@ -313,7 +313,7 @@ struct failing_sink {
 // Writes the records through the write path and flushes them into one segment of the group.
 void write_segment(logstor& ls, test_logstor_group& group, schema_ptr schema, std::span<const test_record> records) {
     for (const auto& r : records) {
-        ls.write(make_mutation(schema, r), write_target(&group, {}), db::no_timeout).get();
+        ls.write(make_mutation(schema, r), group.target(), db::no_timeout).get();
     }
     ls.flush_to_separator().get();
     group.flush_separator().get();
@@ -441,7 +441,7 @@ struct no_space_accounting final : public space_accounting_subscriber {
 void index_records(primary_index& index, const temporary_buffer<char>& segment, log_segment_id segment_id) {
     memory_chunk_reader(copy_of(segment))(segment_id, [&index] (const scanned_chunk& chunk) {
         for (const auto& record : chunk.records()) {
-            index.insert(record.header.index_key(), index_entry{.location = record.location, .timestamp = record.header.timestamp});
+            BOOST_REQUIRE(index.insert(record.header.index_key(), index_entry{.location = record.location, .timestamp = record.header.timestamp}).inserted());
         }
         return make_ready_future<>();
     }).get();
@@ -753,7 +753,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_sink_keeps_a_newer_local_record) {
     env.catalog.add(group);
 
     const test_record local{.pk = "pk0", .value = "local", .timestamp = 2000};
-    env.ls.write(make_mutation(schema, local), write_target(&group, {}), db::no_timeout).get();
+    env.ls.write(make_mutation(schema, local), group.target(), db::no_timeout).get();
     env.ls.flush_to_separator().get();
     group.flush_separator().get();
     const auto local_entry = lookup_location(group.logstor_index(), index_key_of(schema, local), *schema);
@@ -795,7 +795,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_sink_replaces_a_local_record_of_the
     env.catalog.add(group);
 
     const test_record local{.pk = "pk0", .value = "local", .timestamp = 1000};
-    env.ls.write(make_mutation(schema, local), write_target(&group, {}), db::no_timeout).get();
+    env.ls.write(make_mutation(schema, local), group.target(), db::no_timeout).get();
     const auto superseded_before = segment_manager_metric("stream_records_superseded");
 
     // "local" is the larger value, so a merge of the two records would keep the local one.
@@ -1420,7 +1420,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_each_key_once_when_it_
     auto first_segment = make_segment(schema, newer_first, segment_size, segment_kind::full);
     auto second_segment = make_segment(schema, newer_second, segment_size, segment_kind::full);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, old_segment, log_segment_id{3});
     index_records(index, first_segment, log_segment_id{1});
     index_records(index, second_segment, log_segment_id{2});
@@ -1647,7 +1647,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_a_record_whose_newer_r
     const log_segment_id unlisted{1};
     const log_segment_id listed{2};
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, make_segment(schema, overwrite(records, 2000), segment_size, segment_kind::full), unlisted);
 
     std::vector<std::pair<log_segment_id, temporary_buffer<char>>> segments;
@@ -1664,7 +1664,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_fails_on_a_segment_that_is_n
     auto schema = make_schema();
     const auto records = make_records(3, 100);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, make_segment(schema, records, segment_size, segment_kind::full), memory_segment_id);
 
     record_stream_stats stats;
@@ -1707,7 +1707,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_splits_a_segment_that_is_lar
     const auto records = make_records(40, 2000);
     const auto segment = make_segment(schema, records, max_stream_chunk_size, segment_kind::full);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, segment, memory_segment_id);
 
     record_stream_stats stats;
@@ -1733,7 +1733,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_fails_on_a_record_that_does_
     const auto records = make_records(1, chunk_limit + 1000);
     const auto segment = make_segment(schema, records, max_stream_chunk_size, segment_kind::full);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, segment, memory_segment_id);
 
     record_stream_stats stats;
