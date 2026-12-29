@@ -586,6 +586,32 @@ future<compaction_result> compaction_task_executor::compact_sstables(compaction_
     co_return res;
 }
 
+uint64_t compaction_task_executor::max_temporary_disk_space(const compaction_descriptor& descriptor) {
+    uint64_t input_size = 0;
+    std::unordered_map<sstables::run_id, uint64_t> largest_fragments;
+    for (const auto& sst : descriptor.sstables) {
+        const auto size = sst->bytes_on_disk();
+        input_size += size;
+        auto& largest = largest_fragments[sst->run_identifier()];
+        largest = std::max(largest, size);
+    }
+    const bool has_multi_fragment_runs = largest_fragments.size() < descriptor.sstables.size();
+    if (!has_multi_fragment_runs || descriptor.max_sstable_bytes == compaction_descriptor::default_max_sstable_bytes) {
+        return input_size;
+    }
+    // Each time compaction finishes an output sstable, it deletes the input fragments which are fully
+    // covered by the output. So only the fragment being read from each run and the sstable being written
+    // take extra space. Sstables with purged tombstones, which such compaction keeps until its end,
+    // are not counted, they are usually small.
+    return std::min(input_size,
+            std::ranges::fold_left(largest_fragments | std::views::values, descriptor.max_sstable_bytes, std::plus{}));
+}
+
+future<> compaction_task_executor::with_reserved_disk_space(const compaction_descriptor& descriptor, noncopyable_function<future<>()> func) {
+    return _cm.with_reserved_disk_space(max_temporary_disk_space(descriptor), format("{} of {}", _description, *_compacting_table),
+            _compaction_data.abort, std::move(func));
+}
+
 uint64_t compaction_task_executor::credit_compaction_progress() noexcept {
     if (!_compacting_table) {
         return 0;
@@ -1807,6 +1833,7 @@ future<> compaction_manager::drain() {
 
 future<> compaction_manager::start(const db::config& cfg, utils::disk_space_monitor* dsm) {
     if (dsm && (this_shard_id() == 0)) {
+        _disk_space_limiter.emplace(*dsm, cfg.critical_disk_utilization_level);
         _out_of_space_subscription = dsm->subscribe(cfg.critical_disk_utilization_level, [this] (auto threshold_reached) {
             if (threshold_reached) {
                 return container().invoke_on_all([] (compaction_manager& cm) {
@@ -3170,8 +3197,10 @@ private:
             std::exception_ptr ex;
             try {
                 setup_new_compaction(descriptor.run_identifier);
-                co_await utils::get_local_injector().inject("sstable_cleanup_wait", utils::wait_for_message(std::chrono::seconds(60)));
-                co_await compact_sstables_and_update_history(descriptor, _compaction_data, on_replace);
+                co_await with_reserved_disk_space(descriptor, [&] () -> future<> {
+                    co_await utils::get_local_injector().inject("sstable_cleanup_wait", utils::wait_for_message(std::chrono::seconds(60)));
+                    co_await compact_sstables_and_update_history(descriptor, _compaction_data, on_replace);
+                });
                 finish_compaction();
                 _cm.reevaluate_postponed_compactions();
                 co_return;  // done with current job
@@ -3268,6 +3297,62 @@ bool compaction_manager::requires_cleanup(compaction_group_view& t, const sstabl
 const std::unordered_set<sstables::shared_sstable>& compaction_manager::sstables_requiring_cleanup(compaction_group_view& t) const {
     const auto& cs = get_compaction_state(&t);
     return cs.sstables_requiring_cleanup();
+}
+
+disk_space_limiter::disk_space_limiter(const utils::disk_space_monitor& monitor, utils::updateable_value<float> critical_utilization_level)
+    : _monitor(monitor)
+    , _critical_utilization_level(std::move(critical_utilization_level))
+{ }
+
+uint64_t disk_space_limiter::budget() const {
+    const auto space = _monitor.space();
+    const auto used = space.capacity - space.available;
+    const auto critical = uint64_t(space.capacity * std::clamp<double>(_critical_utilization_level(), 0, 1));
+    // Leave the other half to everything that writes to the disk without a reservation, for example to user writes.
+    // `used` includes what the running jobs have already written, although it's a part of _reserved too.
+    // We don't know how much it is. The error is on the safe side: a job can wait longer than necessary.
+    return critical > used ? (critical - used) / 2 : 0;
+}
+
+future<bool> disk_space_limiter::try_reserve(uint64_t bytes) {
+    // A job which is larger than the budget runs alone, waiting longer wouldn't free any space for it.
+    if (_reserved == 0 || _reserved + bytes <= budget()) {
+        _reserved += bytes;
+        co_return true;
+    }
+    // The timeout is needed because the disk usage also changes without a release,
+    // and because the caller has to check from time to time if it was aborted.
+    (co_await coroutine::as_future(_released.wait(1s))).ignore_ready_future();
+    co_return false;
+}
+
+void disk_space_limiter::release(uint64_t bytes) noexcept {
+    _reserved -= bytes;
+    _released.broadcast();
+}
+
+future<> compaction_manager::with_reserved_disk_space(uint64_t bytes, sstring description, abort_source& as, noncopyable_function<future<>()> func) {
+    auto try_reserve = [bytes] (compaction_manager& cm) {
+        return cm._disk_space_limiter ? cm._disk_space_limiter->try_reserve(bytes) : make_ready_future<bool>(true);
+    };
+
+    bool waiting = false;
+    as.check();
+    while (!co_await container().invoke_on(0, try_reserve)) {
+        if (!std::exchange(waiting, true)) {
+            cmlog.info("{}: waiting for {} bytes of disk space", description, bytes);
+        }
+        as.check();
+    }
+
+    auto result = co_await coroutine::as_future(futurize_invoke(func));
+
+    co_await container().invoke_on(0, [bytes] (compaction_manager& cm) {
+        if (cm._disk_space_limiter) {
+            cm._disk_space_limiter->release(bytes);
+        }
+    });
+    co_await std::move(result);
 }
 
 future<> compaction_manager::perform_cleanup(owned_ranges_ptr sorted_owned_ranges, compaction_group_view& t, tasks::task_info info) {

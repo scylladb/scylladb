@@ -65,6 +65,30 @@ inline owned_ranges_ptr make_owned_ranges_ptr(dht::token_range_vector&& ranges) 
     return make_lw_shared<const dht::token_range_vector>(std::move(ranges));
 }
 
+// Limits the disk space which concurrent jobs use temporarily, so that together they don't bring the node to
+// critical_disk_utilization_level. A job reserves the space it can need before it starts, and releases it at the end.
+//
+// Does the accounting for the whole node, so all shards must use the same instance, on the shard of the monitor.
+class disk_space_limiter {
+    const utils::disk_space_monitor& _monitor;
+    utils::updateable_value<float> _critical_utilization_level;
+    // The sum of the reservations of all running jobs, in bytes.
+    uint64_t _reserved = 0;
+    condition_variable _released;
+
+    // How much space all jobs together can reserve at the moment.
+    uint64_t budget() const;
+public:
+    disk_space_limiter(const utils::disk_space_monitor& monitor, utils::updateable_value<float> critical_utilization_level);
+
+    // Reserves the space if it fits into the budget together with what is already reserved.
+    // Otherwise waits until some space is released, but at most a second, and returns false. The caller should try again then.
+    future<bool> try_reserve(uint64_t bytes);
+
+    // Must be called once for each successful try_reserve(), with the same number of bytes.
+    void release(uint64_t bytes) noexcept;
+};
+
 // Compaction manager provides facilities to submit and track compaction jobs on
 // behalf of existing tables.
 class compaction_manager: public peering_sharded_service<compaction_manager> {
@@ -249,6 +273,21 @@ private:
 
     utils::disk_space_monitor::subscription _out_of_space_subscription;
     bool _in_critical_disk_utilization_mode = false;
+
+    // Exists only on shard 0, for the compactions of all shards. Not created if start() gets no disk_space_monitor,
+    // there is no limit then. A large sstable which isn't split into fragments is deleted only after its whole
+    // replacement is written. So if all shards rewrite such sstables at the same time, the node can reach
+    // critical_disk_utilization_level. All compactions are aborted then, and their work is lost.
+    //
+    // This covers only a part of what https://github.com/scylladb/scylladb/issues/22805 suggests, which is
+    // to reserve the space for all sstable writes. Here a compaction has to ask for the space itself, by calling
+    // compaction_task_executor::with_reserved_disk_space(). Only cleanup does it.
+    // - Major compaction, upgrade and scrub can do the same: they also rewrite large sstables on all shards,
+    //   and it's fine for them to wait.
+    // - Regular compaction can't. A small compaction could wait for hours until a large one releases the space,
+    //   while the number of sstables grows. Compaction is also what frees the disk space, so delaying it can make
+    //   things worse, and system tables must not wait at all. This needs priorities and a reserve.
+    std::optional<disk_space_limiter> _disk_space_limiter;
 private:
     // Requires task->_compaction_state.gate to be held and task to be registered in _tasks.
     future<compaction_stats_opt> perform_task(shared_ptr<compaction::compaction_task_executor> task, throw_if_stopping do_throw_if_stopping);
@@ -498,6 +537,10 @@ private:
 
     // Add sst to or remove it from the respective compaction_state.sstables_requiring_cleanup set.
     future<> update_sstable_cleanup_state(compaction_state& cs, compaction_group_view& t, const sstables::shared_sstable& sst, const owned_ranges_ptr& sorted_owned_ranges);
+
+    // Reserves `bytes` of disk space in _disk_space_limiter, waiting for it if needed, runs func on the current shard
+    // and releases the space. The description is for the log.
+    future<> with_reserved_disk_space(uint64_t bytes, sstring description, abort_source& as, noncopyable_function<future<>()> func);
 
     future<> on_compaction_completion(compaction_group_view& t, compaction_completion_desc desc, sstables::offstrategy offstrategy);
 
@@ -765,6 +808,12 @@ protected:
     future<compaction_result> compact_sstables(compaction_descriptor descriptor, compaction_data& cdata, on_replacement&,
                                 compaction_manager::can_purge_tombstones can_purge = compaction_manager::can_purge_tombstones::yes,
                                 sstables::offstrategy offstrategy = sstables::offstrategy::no);
+    // Estimates how much disk space the compaction can use on top of its input. Assumes the worst case,
+    // when there is nothing to drop and the output is as large as the input.
+    static uint64_t max_temporary_disk_space(const compaction_descriptor& descriptor);
+    // Reserves the disk space for the compaction and runs it in func.
+    // Must be called after setup_new_compaction(), so that stopping the compaction also stops the wait.
+    future<> with_reserved_disk_space(const compaction_descriptor& descriptor, noncopyable_function<future<>()> func);
     // The gc state compact_sstables() runs the compaction with, see compaction_descriptor::gc_state.
     // Called before the compaction's sstable set snapshot is taken, with the descriptor's gc scope
     // already narrowed by the table's own property, see effective_gc_scope().

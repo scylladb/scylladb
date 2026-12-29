@@ -5,6 +5,7 @@
 #
 from test import DEBUG_MODES
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.rest_client import inject_error
 from test.cluster.util import new_test_keyspace, get_topology_version
 from cassandra import WriteFailure
 import pytest
@@ -207,3 +208,41 @@ async def test_cleanup_skips_sstables_without_unowned_data(manager: ScyllaCluste
         for ks in (ks_rf3, ks_rf1):
             rows = await cql.run_async(f"SELECT pk, c FROM {ks}.t")
             assert sorted((r.pk, r.c) for r in rows) == [(k, k) for k in keys]
+
+
+@pytest.mark.requires_error_injection
+async def test_cleanup_is_limited_by_disk_space(manager: ScyllaClusterManager):
+    """Scenario:
+       * Start a node with two shards and no free disk space, write data to both shards
+       * Add a second node, so that both shards of the first one have something to clean up
+       * Start cleanup and check that the second shard waits while the first one rewrites its sstable
+       * Let the first shard finish and check that cleanup completes on both
+    """
+    config = {
+        'tablets_mode_for_new_keyspaces': 'disabled',
+        # Usage of the real disk is above this capacity, so there is no space for concurrent cleanup jobs.
+        'data_file_capacity': 7000000,
+        # Without it the node would reject writes and disable compaction because of the high disk utilization.
+        'error_injections_at_startup': ['suppress_disk_space_threshold_checks'],
+    }
+    server = await manager.server_add(config=config, cmdline=['--smp', '2'])
+    cql = manager.get_cql()
+    log = await manager.server_open_log(server.server_id)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        keys = range(1000)
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, c int)")
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.t (pk, c) VALUES ({k}, {k})") for k in keys])
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        await manager.server_add(config=config)
+
+        mark = await log.mark()
+        async with inject_error(manager.api, server.ip_addr, "sstable_cleanup_wait"):
+            cleanup_task = asyncio.create_task(manager.api.cleanup_keyspace(server.ip_addr, ks))
+            await log.wait_for("sstable_cleanup_wait: waiting", from_mark=mark)
+            await log.wait_for(f"Cleanup of {ks}.t.*: waiting for .* bytes of disk space", from_mark=mark)
+            assert len(await log.grep("sstable_cleanup_wait: waiting", from_mark=mark)) == 1
+        await cleanup_task
+
+        rows = await cql.run_async(f"SELECT pk, c FROM {ks}.t")
+        assert sorted((r.pk, r.c) for r in rows) == [(k, k) for k in keys]
