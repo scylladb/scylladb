@@ -393,11 +393,19 @@ before it uploaded the last writes of a dropped table, they are lost.
 A clean shutdown doesn't wait for the last writes to be uploaded. They wait in
 the `archive` directory for the next start.
 
-After `nodetool drain` or a decommission, the archiver continues to upload what
-is left for as long as the process runs. A decommissioned node doesn't start
-again, so before its disk is deleted, call `continuous_backup/sync` or check
-that the metric `scylla_pitr_pending_bytes` is 0 in all the shards. Otherwise
-the last writes that this node recorded may be missing from the backup.
+After `nodetool drain`, the archiver continues to upload what is left for as
+long as the process runs.
+
+A decommissioned node doesn't start again, and its disk may be deleted as soon
+as the decommission completes. So the decommission uploads the node's last
+writes before it completes: `archiver::archive_before_leaving()`. If this fails,
+or takes more than a minute, a warning is logged and the decommission completes
+anyway, so that an outage of the object storage doesn't prevent it. The archiver
+then continues to try for as long as the process runs, and the metric
+`scylla_pitr_pending_bytes` is 0 in all the shards when it is done. If the disk
+is deleted before that, the backup misses what this node recorded and didn't
+upload. This is the same as when a node is lost: the writes are still in the
+backup if other replicas recorded them too.
 
 ### Metrics
 

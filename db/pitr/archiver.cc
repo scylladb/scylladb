@@ -14,6 +14,7 @@
 #include <seastar/core/reactor.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/with_scheduling_group.hh>
+#include <seastar/core/with_timeout.hh>
 #include <seastar/coroutine/all.hh>
 #include <seastar/util/closeable.hh>
 #include "data_dictionary/keyspace_metadata.hh"
@@ -655,6 +656,22 @@ future<> archiver::sync_node() {
             std::rethrow_exception(a._last_error);
         }
     });
+}
+
+future<> archiver::archive_before_leaving() {
+    try {
+        if (!(co_await node_status()).active) {
+            co_return;
+        }
+        archiver_log.info("Archiving the last writes of this node");
+        // After a timeout, the round continues in the background.
+        co_await with_timeout(lowres_clock::now() + std::chrono::minutes(1), sync_node());
+        archiver_log.info("Archived the last writes of this node");
+    } catch (...) {
+        archiver_log.warn("The last writes of this node were not archived, and may be missing from the continuous backup if its disk "
+                "is deleted now. Archiving continues as long as Scylla runs, and is complete when the metric "
+                "scylla_pitr_pending_bytes is 0 in all the shards. The reason: {:t}", std::current_exception());
+    }
 }
 
 uint64_t archiver::pending_bytes() const {

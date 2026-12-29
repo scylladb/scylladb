@@ -707,9 +707,9 @@ rest_reset_cleanup_needed(sharded<service::storage_service>& ss, std::unique_ptr
 
 static
 future<json::json_return_type>
-rest_decommission(sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, std::unique_ptr<http::request> req) {
+rest_decommission(sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, sharded<db::pitr::archiver>& archiver, std::unique_ptr<http::request> req) {
         apilog.info("decommission");
-        return ss.local().decommission(ssc).then([] {
+        return ss.local().decommission(ssc, archiver).then([] {
             return make_ready_future<json::json_return_type>(json_void());
         });
 }
@@ -1474,7 +1474,7 @@ gated(sharded<service::storage_service>&, seastar::httpd::json_request_function 
     return fn;
 }
 
-void set_storage_service(http_context& ctx, routes& r, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, service::raft_group0_client& group0_client) {
+void set_storage_service(http_context& ctx, routes& r, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>& ssc, sharded<db::pitr::archiver>& archiver, service::raft_group0_client& group0_client) {
     ss::get_token_endpoint.set(r, gated(ss, rest_bind(rest_get_token_endpoint, ctx, ss)));
     ss::get_release_version.set(r, gated(ss, rest_bind(rest_get_release_version, ss)));
     ss::get_scylla_release_version.set(r, gated(ss, rest_bind(rest_get_scylla_release_version, ss)));
@@ -1488,7 +1488,7 @@ void set_storage_service(http_context& ctx, routes& r, sharded<service::storage_
     ss::cdc_streams_check_and_repair.set(r, gated(ss, rest_bind(rest_cdc_streams_check_and_repair, ss)));
     ss::cleanup_all.set(r, gated(ss, rest_bind(rest_cleanup_all, ss)));
     ss::reset_cleanup_needed.set(r, gated(ss, rest_bind(rest_reset_cleanup_needed, ss)));
-    ss::decommission.set(r, gated(ss, rest_bind(rest_decommission, ss, ssc)));
+    ss::decommission.set(r, gated(ss, rest_bind(rest_decommission, ss, ssc, archiver)));
     ss::move.set(r, gated(ss, rest_bind(rest_move, ss)));
     ss::remove_node.set(r, gated(ss, rest_bind(rest_remove_node, ss)));
     ss::exclude_node.set(r, gated(ss, rest_bind(rest_exclude_node, ss)));

@@ -74,6 +74,12 @@ public:
     /// without waiting for the next interval. Fails if archiving fails.
     future<> sync_node();
 
+    /// Archives the last writes of a node that is being decommissioned, because
+    /// its disk may be deleted as soon as the decommission completes. Doesn't
+    /// fail, and gives up after a minute, so that an outage of the object
+    /// storage doesn't prevent the decommission.
+    future<> archive_before_leaving();
+
 private:
     // The state of all the shards.
     struct status {

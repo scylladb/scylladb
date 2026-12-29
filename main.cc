@@ -2830,7 +2830,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                         : std::move(*recovered_raft_logs[this_shard_id()]));
             }).get();
 
-            api::set_server_storage_service(ctx, ss, snapshot_ctl, group0_client).get();
+            api::set_server_storage_service(ctx, ss, snapshot_ctl, archiver, group0_client).get();
             auto stop_ss_api = defer_verbose_shutdown("storage service API", [&ctx] {
                 api::unset_server_storage_service(ctx).get();
             });

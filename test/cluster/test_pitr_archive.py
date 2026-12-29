@@ -414,8 +414,8 @@ async def test_max_pending(manager: ScyllaClusterManager, s3_storage: Storage) -
 
 @pytest.mark.parametrize('operation', ['drain', 'decommission'])
 async def test_archive_after_drain(manager: ScyllaClusterManager, s3_storage: Storage, operation: str) -> None:
-    """Check that after a node is drained or decommissioned, which closes its
-    commitlog, the last writes are still uploaded as long as it runs.
+    """Check that after a node is drained, its last writes can still be
+    uploaded as long as it runs, and that a decommission uploads them itself.
     """
     servers = [await add_server(manager, s3_storage)]
     if operation == 'decommission':
@@ -431,7 +431,8 @@ async def test_archive_after_drain(manager: ScyllaClusterManager, s3_storage: St
         await write(cql, table, range(100))
         assert list_objects(s3_storage, f'commitlog/{host_id}/') == []
         await manager.api.client.post(f'/storage_service/{operation}', host=server.ip_addr)
-        await sync(manager, server)
+        if operation == 'drain':
+            await sync(manager, server)
         assert list_objects(s3_storage, f'commitlog/{host_id}/')
         assert await archive_files(manager, server) == []
         # A drained node doesn't serve requests, so the table can't be dropped.
@@ -439,3 +440,21 @@ async def test_archive_after_drain(manager: ScyllaClusterManager, s3_storage: St
         if operation == 'drain':
             await manager.server_start(server.server_id)
             await manager.get_ready_cql([server])
+
+
+async def test_decommission_when_upload_fails(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    """Check that a node can be decommissioned although its last writes can't be
+    uploaded, and that a warning is logged.
+    """
+    servers = [await add_server(manager, s3_storage) for _ in range(2)]
+    cql = manager.get_cql()
+    # A missing bucket makes the upload fail at once. When the object storage is
+    # unreachable, the client retries for a long time.
+    location = {'endpoint': s3_storage.address, 'bucket': 'no-such-bucket', 'prefix': PREFIX}
+    await cql.run_async(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(location)}'")
+    async with new_test_keyspace(manager, TABLETS) as ks, \
+            new_test_table(manager, ks, 'p int PRIMARY KEY, v blob', PITR) as table:
+        await write(cql, table, range(100))
+        log = await manager.server_open_log(servers[1].server_id)
+        await manager.decommission_node(servers[1].server_id)
+        assert await log.grep('The last writes of this node were not archived')

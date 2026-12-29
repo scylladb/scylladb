@@ -82,6 +82,7 @@
 #include "db/batchlog_manager.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/hints/manager.hh"
+#include "db/pitr/archiver.hh"
 #include "utils/exceptions.hh"
 #include "message/messaging_service.hh"
 #include "supervisor.hh"
@@ -2901,7 +2902,7 @@ future<> storage_service::drain_hints_before_leaving() {
     slogger.info("DECOMMISSIONING: draining hints finished");
 }
 
-future<> storage_service::decommission(sharded<db::snapshot_ctl>& snapshot_ctl) {
+future<> storage_service::decommission(sharded<db::snapshot_ctl>& snapshot_ctl, sharded<db::pitr::archiver>& archiver) {
     return run_with_api_lock(sstring("decommission"), [&] (storage_service& ss) {
         return seastar::async([&] {
             if (ss._operation_mode != mode::NORMAL) {
@@ -2932,6 +2933,9 @@ future<> storage_service::decommission(sharded<db::snapshot_ctl>& snapshot_ctl) 
                 return bm.drain();
             }).get();
             slogger.info("DECOMMISSIONING: stop batchlog_manager done");
+
+            // This node gets no more writes, so this archives all of them.
+            archiver.local().archive_before_leaving().get();
 
             // StageManager.shutdownNow();
             ss._sys_ks.local().set_bootstrap_state(db::system_keyspace::bootstrap_state::DECOMMISSIONED).get();

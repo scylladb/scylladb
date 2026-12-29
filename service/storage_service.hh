@@ -81,6 +81,9 @@ class system_distributed_keyspace;
 class system_keyspace;
 class batchlog_manager;
 class snapshot_ctl;
+namespace pitr {
+class archiver;
+}
 namespace view {
 class view_builder;
 class view_building_worker;
@@ -759,7 +762,7 @@ private:
     inet_address_vector_replica_set get_natural_endpoints(const sstring& keyspace, const schema_ptr& schema, const replica::column_family& cf, const partition_key& pk) const;
 
 public:
-    future<> decommission(sharded<db::snapshot_ctl>&);
+    future<> decommission(sharded<db::snapshot_ctl>&, sharded<db::pitr::archiver>&);
 
 private:
     future<> unbootstrap();
