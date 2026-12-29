@@ -11,6 +11,7 @@
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/create_type_statement.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/util.hh"
 #include "cql3/column_identifier.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
@@ -201,6 +202,17 @@ user_type alter_type_statement::add_or_alter::do_alter(data_dictionary::database
     if (!new_type->is_compatible_with(*previous)) {
         throw exceptions::invalid_request_exception(format("Type {} in incompatible with previous type {} of field {} in user type {}",
             *_field_type, previous->as_cql3_type(), *_field_name, _name));
+    }
+    if (util::changes_integer_to_varint(*new_type, *previous)) {
+        auto&& ks = db.find_keyspace(keyspace());
+        for (auto&& schema : ks.metadata()->cf_meta_data() | std::views::values) {
+            for (auto&& column : schema->clustering_key_columns()) {
+                if (column.type->references_user_type(_name.get_keyspace(), _name.get_user_type_name())) {
+                    throw exceptions::invalid_request_exception(format("Cannot change field {} of type {} from {} to {} because the type is used in the clustering key column {} of table {}.{}, where an integer can't be changed to varint",
+                        *_field_name, _name.to_cql_string(), previous->as_cql3_type(), *_field_type, column.name_as_text(), schema->ks_name(), schema->cf_name()));
+                }
+            }
+        }
     }
 
     std::vector<data_type> new_types(to_update->field_types());

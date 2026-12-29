@@ -18,7 +18,7 @@ from uuid import UUID
 
 import pytest
 from cassandra.protocol import InvalidRequest
-from .util import new_test_keyspace, new_test_table, unique_key_int, unique_name, new_type
+from .util import new_test_keyspace, new_test_table, new_materialized_view, unique_key_int, unique_name, new_type
 from . import nodetool
 
 # In test_select_collection_element.py we test that we can select
@@ -323,3 +323,54 @@ def test_type_create_drop_driver_metadata(cql, test_keyspace):
     with new_type(cql, test_keyspace, '(a int)', name=name):
         assert name in cql.cluster.metadata.keyspaces[test_keyspace].user_types
     assert name not in cql.cluster.metadata.keyspaces[test_keyspace].user_types
+
+# Try to change a bigint field "a" of a user type to varint, and return True if
+# it was refused because the type is used in a clustering key. The tests below
+# first check that existing rows can still be read, and only then that the
+# change was refused. This way, if it isn't refused, they fail by showing the
+# damage that it did.
+def alter_field_to_varint_refused(cql, typ):
+    try:
+        cql.execute(f'ALTER TYPE {typ} ALTER a TYPE varint')
+        return False
+    except InvalidRequest as e:
+        assert 'clustering key' in str(e)
+        return True
+
+# Check that ALTER TYPE can't change a field from an integer to varint if the
+# user type is used in a clustering key. The index of an existing sstable has
+# the old keys encoded as integers, so with a partition large enough to have
+# such an index, reading rows by their key failed or missed existing rows.
+# ALTER TYPE ... ALTER is scylla_only, because Cassandra removed it
+# (CASSANDRA-12443).
+# Reproduces SCYLLADB-7809.
+def test_alter_type_field_to_varint_in_clustering_key(cql, test_keyspace, scylla_only):
+    with new_type(cql, test_keyspace, '(a bigint, b int)') as typ:
+        with new_test_table(cql, test_keyspace, f'p int, c frozen<list<frozen<{typ}>>>, v text, PRIMARY KEY (p, c)') as table:
+            n = 10
+            for i in range(n):
+                cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, [{{a: {i}, b: 2}}], '{'x' * 4000}')")
+            nodetool.flush(cql, table)
+            refused = alter_field_to_varint_refused(cql, typ)
+            for i in range(n):
+                assert list(cql.execute(f'SELECT p FROM {table} WHERE p = 0 AND c = [{{a: {i}, b: 2}}] BYPASS CACHE')) == [(0,)]
+            assert refused
+
+# Same as the previous test, for a regular column which is in the clustering
+# key of a materialized view. Without the view, the change is allowed.
+# Reproduces SCYLLADB-7809.
+def test_alter_type_field_to_varint_in_view_clustering_key(cql, test_keyspace, scylla_only):
+    with new_type(cql, test_keyspace, '(a bigint, b int)') as typ:
+        with new_test_table(cql, test_keyspace, f'p int, c text, v frozen<{typ}>, PRIMARY KEY (p, c)') as table:
+            n = 10
+            with new_materialized_view(cql, table, '*', 'p, v, c', 'p IS NOT NULL AND v IS NOT NULL AND c IS NOT NULL') as mv:
+                for i in range(n):
+                    cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, '{i}{'x' * 4000}', {{a: {i}, b: 2}})")
+                nodetool.flush(cql, mv)
+                refused = alter_field_to_varint_refused(cql, typ)
+                for i in range(n):
+                    assert list(cql.execute(f'SELECT p FROM {mv} WHERE p = 0 AND v = {{a: {i}, b: 2}} BYPASS CACHE')) == [(0,)]
+                assert refused
+            cql.execute(f'ALTER TYPE {typ} ALTER a TYPE varint')
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (0, 'y', {{a: {10**20}, b: 2}})")
+            assert [r.v_a for r in cql.execute(f'SELECT v.a AS v_a FROM {table} WHERE p = 0')] == list(range(n)) + [10**20]

@@ -4,6 +4,8 @@
 
 /* Copyright 2020-present ScyllaDB */
 
+#include <functional>
+
 #include "utils/assert.hh"
 #include "cql3/CqlParser.hpp"
 #include "cql3/parser.hh"
@@ -13,6 +15,10 @@
 #include "db_clock.hh"
 #include "utils/chunked_string.hh"
 #include "utils/reusable_buffer.hh"
+#include "types/collection.hh"
+#include "types/map.hh"
+#include "types/tuple.hh"
+#include "types/vector.hh"
 
 #ifdef DEBUG
 
@@ -259,6 +265,60 @@ sstring rename_columns_in_where_clause(const std::string_view& where_clause, std
     }
 
     return relations_to_where_clause(expr::conjunction{std::move(new_relations)});
+}
+
+// Checks a change of a type "from" to a type "to" which is value-compatible
+// with it: returns whether pred(to, from) is true for the two types, and for
+// each pair of matching types nested in them. If "to" is a longer tuple or
+// user type than "from", pred isn't called for its additional components.
+static bool all_nested_types(const abstract_type& to, const abstract_type& from,
+        const std::function<bool(const abstract_type& to, const abstract_type& from)>& pred) {
+    if (!pred(to, from)) {
+        return false;
+    }
+    // "to" is value-compatible with "from", so in the cases below they are of the
+    // same kind.
+    if (to.is_tuple()) {
+        // Also user types
+        return std::ranges::all_of(std::views::zip(static_cast<const tuple_type_impl&>(to).all_types(), static_cast<const tuple_type_impl&>(from).all_types()),
+                [&] (const auto& types) { return all_nested_types(*std::get<0>(types), *std::get<1>(types), pred); });
+    }
+    if (to.is_vector()) {
+        return all_nested_types(*static_cast<const vector_type_impl&>(to).get_elements_type(), *static_cast<const vector_type_impl&>(from).get_elements_type(), pred);
+    }
+    if (to.is_list() || to.is_set()) {
+        return all_nested_types(*static_cast<const listlike_collection_type_impl&>(to).get_elements_type(),
+                *static_cast<const listlike_collection_type_impl&>(from).get_elements_type(), pred);
+    }
+    if (to.is_map()) {
+        auto& to_map = static_cast<const map_type_impl&>(to);
+        auto& from_map = static_cast<const map_type_impl&>(from);
+        return all_nested_types(*to_map.get_keys_type(), *from_map.get_keys_type(), pred)
+                && all_nested_types(*to_map.get_values_type(), *from_map.get_values_type(), pred);
+    }
+    return true;
+}
+
+bool serializes_like(const abstract_type& to, const abstract_type& from) {
+    return all_nested_types(to, from, [] (const abstract_type& to, const abstract_type& from) {
+        if (to.get_kind() == abstract_type::kind::varint) {
+            // A tinyint is always one byte, and so is a varint in its range.
+            return from.get_kind() == abstract_type::kind::varint || from.get_kind() == abstract_type::kind::byte;
+        }
+        if (to.is_tuple()) {
+            // Also user types. A value of a longer tuple has more components.
+            return static_cast<const tuple_type_impl&>(to).size() == static_cast<const tuple_type_impl&>(from).size();
+        }
+        // The other compatible types only reinterpret the same bytes, e.g., ascii
+        // as text, bigint as timestamp, or anything as blob.
+        return true;
+    });
+}
+
+bool changes_integer_to_varint(const abstract_type& to, const abstract_type& from) {
+    return !all_nested_types(to, from, [] (const abstract_type& to, const abstract_type& from) {
+        return to.get_kind() != abstract_type::kind::varint || from.get_kind() == abstract_type::kind::varint;
+    });
 }
 
 }

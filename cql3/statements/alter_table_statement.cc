@@ -105,6 +105,17 @@ static data_type validate_alter(const schema& schema, const column_definition& d
                            def.type->as_cql3_type(),
                            validator));
         }
+        // The token is a hash of the serialized partition key, so if the same key
+        // is now serialized differently, existing partitions can't be found.
+        if (!util::serializes_like(*type, *def.type)) {
+            throw exceptions::configuration_exception(
+                    format("Cannot change {} from type {} to type {}: it is in the partition key of {}.{}, and the types serialize the same value differently.",
+                           def.name_as_text(),
+                           def.type->as_cql3_type(),
+                           validator,
+                           schema.ks_name(),
+                           schema.cf_name()));
+        }
         break;
 
     case column_kind::clustering_key:
@@ -122,6 +133,15 @@ static data_type validate_alter(const schema& schema, const column_definition& d
                            def.name_as_text(),
                            def.type->as_cql3_type(),
                            validator));
+        }
+        if (util::changes_integer_to_varint(*type->underlying_type(), *def.type->underlying_type())) {
+            throw exceptions::configuration_exception(
+                    format("Cannot change {} from type {} to type {}: it is in the clustering key of {}.{}, where an integer can't be changed to varint.",
+                           def.name_as_text(),
+                           def.type->as_cql3_type(),
+                           validator,
+                           schema.ks_name(),
+                           schema.cf_name()));
         }
         break;
 
@@ -257,6 +277,27 @@ void alter_table_statement::alter_column(const query_options&, const schema& sch
     }
 
     auto type = validate_alter(schema, *def, validator);
+
+    // An index on the keys, values or entries of a collection has them in the
+    // partition key of its view, but in a computed column with another name,
+    // so the loop over the views below doesn't check it. That column also keeps
+    // its old type, so even a tinyint, which serializes like a varint, can't be
+    // changed to varint: the view couldn't read a new key longer than one byte.
+    if (type->is_collection() && type->is_multi_cell() && !schema.indices().empty()
+            && (!util::serializes_like(*type, *def->type) || util::changes_integer_to_varint(*type, *def->type))) {
+        auto dependent_indices = cf.get_index_manager().get_dependent_indices(*def);
+        if (!dependent_indices.empty()) {
+            throw exceptions::configuration_exception(
+                    fmt::format("Cannot change {} from type {} to type {}: it has dependent indexes ({}) which are incompatible with the new type.",
+                           def->name_as_text(),
+                           def->type->as_cql3_type(),
+                           validator,
+                           fmt::join(dependent_indices | std::views::transform([](const index_metadata& im) {
+                               return im.name();
+                           }), ", ")));
+        }
+    }
+
     // In any case, we update the column definition
     cfm.alter_column_type(column_name.name(), type);
 
