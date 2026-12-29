@@ -434,13 +434,17 @@ topology_request_tracking_mutation_builder& topology_request_tracking_mutation_b
     return *this;
 }
 
-topology_request_tracking_mutation_builder& topology_request_tracking_mutation_builder::set_snapshot_tables_data(const std::unordered_set<table_id>& table_ids, const sstring& tag, bool skip_flush) {
+topology_request_tracking_mutation_builder& topology_request_tracking_mutation_builder::set_snapshot_tables_data(const std::unordered_set<table_id>& table_ids, const sstring& tag, bool skip_flush,
+        db::snapshot_taken_by_backup taken_by_backup) {
     auto uuids = table_ids | std::views::transform(std::mem_fn(&table_id::uuid));
     apply_atomic("snapshot_table_ids", 
                  make_set_value(schema().get_column_definition("snapshot_table_ids")->type,
                                 set_type_impl::native_type(uuids.begin(), uuids.end())));
     apply_atomic("snapshot_tag", tag);
     apply_atomic("snapshot_skip_flush", skip_flush);
+    if (taken_by_backup) {
+        apply_atomic("snapshot_taken_by_backup", true);
+    }
     return *this;
 }
 

@@ -346,6 +346,7 @@ schema_ptr system_keyspace::topology_requests() {
             .with_column("snapshot_expiry", timestamp_type)
             .with_column("snapshot_skip_flush", boolean_type)
             .with_column("snapshot_attempt", uuid_type)
+            .with_column("snapshot_taken_by_backup", boolean_type)
             .with_column("finalize_migration_ks_name", utf8_type)
             .with_column("prepare_migration_ks_name", utf8_type)
             .with_column("prepare_migration_tables", map_type_impl::get_instance(uuid_type, long_type, false))
@@ -3819,6 +3820,7 @@ system_keyspace::topology_requests_entry system_keyspace::topology_request_row_t
         if (row.has("snapshot_attempt")) {
             entry.snapshot_attempt = row.get_as<utils::UUID>("snapshot_attempt");
         }
+        entry.snapshot_taken_by_backup = row.get_or<bool>("snapshot_taken_by_backup", false);
     }
     if (row.has("finalize_migration_ks_name")) {
         entry.finalize_migration_ks_name = row.get_as<sstring>("finalize_migration_ks_name");
