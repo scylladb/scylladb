@@ -3872,12 +3872,8 @@ future<file> sstable::open_compression_info() const {
     // See read_digest(). The lock keeps change_state() from moving the file and
     // unlink() from removing it while we open it by name.
     auto lock = co_await get_units(_mutate_sem, 1);
-    // FIXME: this assumes that unlinking removes the files of the sstable. If
-    // the deletion rules change so that an unlinked sstable keeps its files
-    // until it is released, fail only if the files may really be gone.
-    if (_unlinked_at) {
-        // Compaction can unlink the sstable while a reader still holds it. Fail
-        // as the open would, but without the error that a failed open logs.
+    if (files_may_be_gone()) {
+        // Fail as the open would, but without the error that a failed open logs.
         throw std::system_error(ENOENT, std::system_category(),
                 fmt::format("{} was unlinked", filename(component_type::CompressionInfo)));
     }
@@ -4774,12 +4770,12 @@ sstable::unlink(const atomic_deletion* deletion) noexcept {
     }
 
     // The mark says that the files of the sstable are still there, so that
-    // read_digest() and read_checksum() keep reading them (see
-    // files_may_be_gone()). wipe() clears the mark before it removes any file,
-    // or if it can't record the deletion. Otherwise, the mark stays until
-    // destroy() removes the files. Both reads take _mutate_sem, which is held
-    // here until wipe() is done, so they don't open the files while wipe() is
-    // still removing them.
+    // read_digest(), read_checksum() and open_compression_info() keep opening
+    // them (see files_may_be_gone()). wipe() clears the mark before it removes
+    // any file, or if it can't record the deletion. Otherwise, the mark stays
+    // until destroy() removes the files. All of them take _mutate_sem, which is
+    // held here until wipe() is done, so they don't open the files while wipe()
+    // is still removing them.
     mark_for_deletion();
     _unlinked_at = db_clock::now();
     _on_delete(*this);
