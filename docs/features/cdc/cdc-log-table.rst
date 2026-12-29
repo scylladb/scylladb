@@ -53,6 +53,8 @@ The rules are:
 
 Note that log columns corresponding to static columns are not themselves static. E.g. the ``vs int static`` base column has a corresponding ``vs int`` column.
 
+No two of the log table's columns may have the same name. For example, CDC cannot be enabled on a table which has a column called ``cdc$time``, or one which has both a ``v`` and a ``cdc$deleted_v`` column. The same is true for a table which has both a non-frozen collection ``m`` and a column called ``elements_m``, as both need a log column called ``cdc$deleted_elements_m`` (see :doc:`Advanced column types <./cdc-advanced-types>`).
+
 Log rows
 --------
 

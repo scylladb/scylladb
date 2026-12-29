@@ -5,6 +5,7 @@
 # Tests for stream operations: ListStreams, DescribeStream, GetShardIterator,
 # GetRecords.
 
+import re
 import time
 import urllib.request
 import uuid
@@ -2473,6 +2474,53 @@ def test_stream_table_name_length_222_update(dynamodb, dynamodbstreams):
             wait_for_active_stream(dynamodbstreams, table)
     except ClientError as e:
         assert 'table name is longer than' in str(e) or 'TableName must be' in str(e)
+
+# Alternator Streams uses a CDC log table, which holds the key attributes next
+# to columns of its own, so a key attribute can't have the name of one of these
+# columns. "cdc$deleted_:attrs" and "cdc$deleted_elements_:attrs" come from
+# the column ":attrs", where Alternator keeps the non-key attributes.
+# We refuse to enable a stream on such a table, but the table itself is fine.
+# Reproduces SCYLLADB-7753.
+@pytest.mark.parametrize('kind', ['HASH', 'RANGE'])
+def test_stream_key_name_conflicts_with_log_column(dynamodb, scylla_only, kind):
+    for name in ['cdc$stream_id', 'cdc$time', 'cdc$batch_seq_no', 'cdc$operation', 'cdc$ttl', 'cdc$end_of_batch',
+                 'cdc$deleted_:attrs', 'cdc$deleted_elements_:attrs']:
+        names = [name] if kind == 'HASH' else ['p', name]
+        params = {
+            'Tags': TAGS,
+            'KeySchema': [{'AttributeName': n, 'KeyType': k} for n, k in zip(names, ['HASH', 'RANGE'])],
+            'AttributeDefinitions': [{'AttributeName': n, 'AttributeType': 'S'} for n in names]}
+        stream = {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'}
+        match = r'ValidationException.*more than one column named ' + re.escape(name)
+        with pytest.raises(ClientError, match=match):
+            with new_test_table(dynamodb, StreamSpecification=stream, **params):
+                pass
+        with new_test_table(dynamodb, **params) as table:
+            with pytest.raises(ClientError, match=match):
+                table.update(StreamSpecification=stream)
+            item = {n: 'x' for n in names}
+            table.put_item(Item=item)
+            assert table.get_item(Key=item, ConsistentRead=True)['Item'] == item
+
+# The names above are only a problem for a key of the base table. Non-key
+# attributes, including the keys of a GSI or an LSI, are not separate columns
+# in the log. Similar names which the log does not use are allowed everywhere.
+def test_stream_key_name_no_conflict_with_log_column(dynamodb, dynamodbstreams, scylla_only):
+    names = ['cdc$deleted_x', 'cdc$Time', 'cdc$time', 'cdc$deleted_:attrs']
+    with new_test_table(dynamodb,
+        Tags=TAGS,
+        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'},
+        KeySchema=[{'AttributeName': names[0], 'KeyType': 'HASH'}, {'AttributeName': names[1], 'KeyType': 'RANGE'}],
+        LocalSecondaryIndexes=[{'IndexName': 'lsi', 'Projection': {'ProjectionType': 'ALL'},
+            'KeySchema': [{'AttributeName': names[0], 'KeyType': 'HASH'}, {'AttributeName': names[2], 'KeyType': 'RANGE'}]}],
+        GlobalSecondaryIndexes=[{'IndexName': 'gsi', 'Projection': {'ProjectionType': 'ALL'},
+            'KeySchema': [{'AttributeName': names[3], 'KeyType': 'HASH'}]}],
+        AttributeDefinitions=[{'AttributeName': n, 'AttributeType': 'S'} for n in names]
+    ) as table:
+        wait_for_active_stream(dynamodbstreams, table)
+        item = {n: 'x' for n in names}
+        table.put_item(Item=item)
+        assert table.get_item(Key={n: 'x' for n in names[:2]}, ConsistentRead=True)['Item'] == item
 
 # When the table has a shorter name length, like 192, we should be able to
 # create both the table and streams, with no problems.

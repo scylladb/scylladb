@@ -32,6 +32,7 @@
 #include "cdc/cdc_options.hh"
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
+#include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
 #include "service/migration_listener.hh"
 #include "service/raft/group0_state_machine.hh"
@@ -813,8 +814,6 @@ future<utils::chunked_vector<canonical_mutation>> generation_service::maybe_fina
             co_return;
         }
 
-        cdc_log.info("Table {}.{}: finalizing deferred stream enablement (no in-progress merges)", s->ks_name(), s->cf_name());
-
         // Build a new schema with enabled=true, enable_requested=false
         schema_builder builder(s);
         cdc::options new_opts = s->cdc_options();
@@ -831,9 +830,18 @@ future<utils::chunked_vector<canonical_mutation>> generation_service::maybe_fina
         // Trigger the CDC migration listener hook which creates the CDC log table.
         // This runs on_before_update_column_family listeners (including CDC's own
         // listener that creates/updates the log table schema).
-        co_await seastar::async([&] {
-            _db.get_notifier().before_update_column_family(*new_schema, *s, schema_muts, ts);
-        });
+        try {
+            co_await seastar::async([&] {
+                _db.get_notifier().before_update_column_family(*new_schema, *s, schema_muts, ts);
+            });
+        } catch (const exceptions::invalid_request_exception& e) {
+            // Skip just this table: failing here would block the topology coordinator, which retries forever.
+            static thread_local logger::rate_limit rate_limit(std::chrono::minutes(5));
+            cdc_log.log(log_level::warn, rate_limit, "Table {}.{}: cannot finalize deferred stream enablement: {}", s->ks_name(), s->cf_name(), e.what());
+            co_return;
+        }
+
+        cdc_log.info("Table {}.{}: finalizing deferred stream enablement (no in-progress merges)", s->ks_name(), s->cf_name());
 
         for (auto& m : schema_muts) {
             muts.emplace_back(canonical_mutation(m));

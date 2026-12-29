@@ -4,12 +4,14 @@
 
 import re
 import uuid
+from contextlib import ExitStack
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
 from .util import new_test_table, unique_name, keyspace_has_tablets
 from .nodetool import flush
+from .rest_api import scylla_inject_error
 import pytest
 import time
 
@@ -119,6 +121,114 @@ def test_cdc_taken_log_name(scylla_only, cql, test_keyspace):
             cql.execute(f"DROP TABLE {name}")
     finally:
         cql.execute(f"DROP TABLE {name}_scylla_cdc_log")
+
+# The CDC log table has columns of its own, next to those copied from the base
+# table. The log can't have two columns of one name, so enabling CDC on a table
+# which needs that must fail with a clear error. Reproduces SCYLLADB-7753.
+CDC_LOG_FIXED_COLUMNS = ['cdc$stream_id', 'cdc$time', 'cdc$batch_seq_no', 'cdc$operation', 'cdc$ttl', 'cdc$end_of_batch']
+CDC_ON = "WITH cdc = {'enabled': true}"
+def duplicate_log_column(name):
+    return re.escape(f'more than one column named {name}')
+
+# "{}" is where each schema has the column with the conflicting name.
+@pytest.mark.parametrize("schema", [
+    '"{}" int PRIMARY KEY, v int, m map<int, int>',
+    'p int, "{}" int, v int, m map<int, int>, PRIMARY KEY (p, "{}")',
+    'p int, c int, "{}" int static, v int, m map<int, int>, PRIMARY KEY (p, c)',
+    'p int PRIMARY KEY, "{}" int, v int, m map<int, int>',
+], ids=["partition_key", "clustering_key", "static", "regular"])
+def test_cdc_log_column_name_conflict(scylla_only, cql, test_keyspace, schema):
+    for name in CDC_LOG_FIXED_COLUMNS + ['cdc$deleted_v', 'cdc$deleted_m', 'cdc$deleted_elements_m']:
+        with pytest.raises(InvalidRequest, match=duplicate_log_column(name)):
+            with new_test_table(cql, test_keyspace, schema.replace('{}', name), CDC_ON):
+                pass
+        # The same name is fine without CDC, until CDC is enabled.
+        with new_test_table(cql, test_keyspace, schema.replace('{}', name)) as table:
+            with pytest.raises(InvalidRequest, match=duplicate_log_column(name)):
+                cql.execute(f"ALTER TABLE {table} {CDC_ON}")
+            cql.execute(f"ALTER TABLE {table} ADD other int")
+
+# Similar names which conflict with nothing in the log are allowed.
+def test_cdc_log_column_name_no_conflict(scylla_only, cql, test_keyspace):
+    # "cdc$deleted_p" and "cdc$deleted_elements_v" are not in the log, because
+    # p is a key and v is not a collection.
+    names = ['cdc$', 'cdc$x', 'cdc$Time', 'cdc_time', 'time', 'cdc$deleted_', 'cdc$deleted_p', 'cdc$deleted_w', 'cdc$deleted_elements_v']
+    columns = ', '.join(f'"{name}" int' for name in names)
+    with new_test_table(cql, test_keyspace, f"p int PRIMARY KEY, v int, {columns}", CDC_ON) as table:
+        cql.execute(f"INSERT INTO {table} (p, v, {', '.join(f'"{name}"' for name in names)}) VALUES (1, 2, {', '.join(str(i) for i in range(len(names)))})")
+        [row] = cql.execute(f"SELECT {', '.join(f'"{name}" AS n{i}' for i, name in enumerate(names))} FROM {table}_scylla_cdc_log")
+        assert list(row) == list(range(len(names)))
+
+# A conflict can also appear when a table which already has CDC is altered.
+def test_cdc_log_column_name_conflict_alter(scylla_only, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int, c int, v int, PRIMARY KEY (p, c)", CDC_ON) as table:
+        for name in CDC_LOG_FIXED_COLUMNS + ['cdc$deleted_v']:
+            with pytest.raises(InvalidRequest, match=duplicate_log_column(name)):
+                cql.execute(f'ALTER TABLE {table} ADD "{name}" int')
+            with pytest.raises(InvalidRequest, match=duplicate_log_column(name)):
+                cql.execute(f'ALTER TABLE {table} RENAME c TO "{name}"')
+        cql.execute(f'ALTER TABLE {table} ADD "cdc$x" int')
+        cql.execute(f'INSERT INTO {table} (p, c, v, "cdc$x") VALUES (1, 2, 3, 4)')
+        assert list(cql.execute(f'SELECT p, c, v, "cdc$x" FROM {table}_scylla_cdc_log')) == [(1, 2, 3, 4)]
+
+# Two log columns can get the same name even if the base table has no "cdc$" in
+# its names: the log has "cdc$deleted_elements_m" both for the elements deleted
+# from the collection m, and for the deletion of the column elements_m.
+def test_cdc_log_column_name_conflict_elements(scylla_only, cql, test_keyspace):
+    match = duplicate_log_column('cdc$deleted_elements_m')
+    with pytest.raises(InvalidRequest, match=match):
+        with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, m map<int, int>, elements_m int", CDC_ON):
+            pass
+    # No conflict if m is frozen, so it has no separate elements.
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, m frozen<map<int, int>>, elements_m int", CDC_ON) as table:
+        cql.execute(f"UPDATE {table} SET elements_m = null WHERE p = 1")
+        assert list(cql.execute(f'SELECT p, "cdc$deleted_elements_m" FROM {table}_scylla_cdc_log')) == [(1, True)]
+
+# With the CDC option "enable_requested", which Alternator uses with tablets,
+# the topology coordinator creates the log later. It can't report an error to
+# the user, so a conflict must be found when the option is set.
+@pytest.mark.parametrize("test_keyspace", ["tablets"], indirect=True)
+def test_cdc_log_column_name_conflict_enable_requested(scylla_only, cql, test_keyspace):
+    schema = 'p int PRIMARY KEY, "cdc$time" int'
+    requested = "WITH cdc = {'enable_requested': 'true'}"
+    match = duplicate_log_column('cdc$time')
+    with pytest.raises(InvalidRequest, match=match):
+        with new_test_table(cql, test_keyspace, schema, requested):
+            pass
+    with new_test_table(cql, test_keyspace, schema) as table:
+        with pytest.raises(InvalidRequest, match=match):
+            cql.execute(f"ALTER TABLE {table} WITH cdc = {{'enabled': 'false', 'enable_requested': 'true'}}")
+
+# Versions without the check could create a table whose log has two columns of
+# one name. Such a table must remain alterable, but not get more conflicts.
+@pytest.mark.parametrize("option", ["enabled", "enable_requested"])
+def test_cdc_log_column_name_conflict_of_older_version(scylla_only, cql, test_keyspace, option):
+    # The first injection keeps a requested log from being created meanwhile.
+    with scylla_inject_error(cql, "delay_cdc_stream_finalization"), ExitStack() as stack:
+        with scylla_inject_error(cql, "cdc_allow_duplicate_log_columns"):
+            table = stack.enter_context(new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v int, "cdc$deleted_v" int',
+                                                       f"WITH cdc = {{'{option}': 'true'}}"))
+        cql.execute(f"ALTER TABLE {table} ADD other int")
+        with pytest.raises(InvalidRequest, match=duplicate_log_column('cdc$ttl')):
+            cql.execute(f'ALTER TABLE {table} ADD "cdc$ttl" int')
+
+# If the topology coordinator can't create the log of one table, here because
+# CDC doesn't support counters, it must still create the logs of other tables.
+# It used to fail and retry forever, which also blocked all tablet operations.
+# Related to SCYLLADB-7753.
+@pytest.mark.parametrize("test_keyspace", ["tablets"], indirect=True)
+def test_cdc_enable_requested_failure_affects_one_table(scylla_only, cql, test_keyspace):
+    requested = "WITH cdc = {'enable_requested': 'true'}"
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, c counter", requested) as bad:
+        with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v int", requested) as good:
+            def has_log(table):
+                ks, cf = table.split('.')
+                return bool(list(cql.execute(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{cf}_scylla_cdc_log'")))
+            deadline = time.time() + 60
+            while not has_log(good):
+                assert time.time() < deadline, "Timed out waiting for the CDC log"
+                time.sleep(0.1)
+            assert not has_log(bad)
 
 # Secondary indexes are implemented as materialized views, and materialized
 # views cannot be created on CDC log tables, so creating a secondary index

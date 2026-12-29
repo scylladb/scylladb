@@ -8,8 +8,10 @@
 
 #include <utility>
 #include <algorithm>
+#include <set>
 #include <unordered_set>
 #include <boost/range/irange.hpp>
+#include <fmt/ranges.h>
 #include <seastar/core/thread.hh>
 #include <seastar/core/metrics.hh>
 
@@ -38,6 +40,7 @@
 #include "cql3/untyped_result_set.hh"
 #include "log.hh"
 #include "utils/assert.hh"
+#include "utils/error_injection.hh"
 #include "utils/rjson.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/managed_bytes.hh"
@@ -81,6 +84,7 @@ constexpr auto column_drop_leeway = std::chrono::seconds(5);
 namespace cdc {
 static schema_ptr create_log_schema(const schema&, const replica::database&, const keyspace_metadata&, api::timestamp_type,
         std::optional<table_id> = {}, schema_ptr = nullptr);
+static std::set<sstring> duplicate_column_names(const schema& log_schema);
 }
 
 static constexpr auto cdc_group_name = "cdc";
@@ -196,12 +200,13 @@ public:
 
         for (auto sp : cfms) {
             const auto& schema = *sp;
+            auto& db = _ctxt._proxy.get_db().local();
 
             if (!cdc_enabled(schema)) {
+                ensure_that_requested_log_columns_are_unique(schema, db, ksm, ts);
                 continue;
             }
 
-            auto& db = _ctxt._proxy.get_db().local();
             auto logname = log_name(schema.cf_name());
             check_that_cdc_log_table_does_not_exist(db, schema, logname);
             ensure_that_table_has_no_counter_columns(schema);
@@ -212,6 +217,7 @@ public:
 
             // in seastar thread
             auto log_schema = create_log_schema(schema, db, ksm, ts);
+            ensure_that_log_columns_are_unique(schema, duplicate_column_names(*log_schema));
             new_cfms.push_back(std::move(log_schema));
         }
 
@@ -257,6 +263,11 @@ public:
 
             std::optional<table_id> maybe_id = log_schema ? std::make_optional(log_schema->id()) : std::nullopt;
             auto new_log_schema = create_log_schema(new_schema, db, *keyspace.metadata(), timestamp, std::move(maybe_id), log_schema);
+            auto duplicates = duplicate_column_names(*new_log_schema);
+            if (was_cdc) {
+                tolerate_old_duplicates(duplicates, old_schema, db, *keyspace.metadata(), timestamp);
+            }
+            ensure_that_log_columns_are_unique(new_schema, duplicates);
 
             auto log_mut = log_schema 
                 ? db::schema_tables::make_update_table_mutations(_ctxt._proxy, keyspace.metadata(), log_schema, new_log_schema, timestamp)
@@ -268,6 +279,9 @@ public:
             if (!log_schema) {
                 db.get_notifier().before_create_column_family_in_notification(*keyspace.metadata(), *new_log_schema, mutations, timestamp);
             }
+        } else {
+            auto& db = _ctxt._proxy.get_db().local();
+            ensure_that_requested_log_columns_are_unique(new_schema, db, *db.find_keyspace(new_schema.ks_name()).metadata(), timestamp, &old_schema);
         }
     }
 
@@ -348,6 +362,38 @@ private:
         if (schema.is_counter()) {
             throw exceptions::invalid_request_exception(format("Cannot create CDC log for table {}.{}. Counter support not implemented",
                     schema.ks_name(), schema.cf_name()));
+        }
+    }
+
+    // The log's schema is stored by column name, so only one of two columns with the same name survives. If it's
+    // the wrong one, nodes abort when they load the log's schema or write to the log.
+    static void ensure_that_log_columns_are_unique(const schema& schema, const std::set<sstring>& duplicates) {
+        if (!duplicates.empty() && !utils::get_local_injector().is_enabled("cdc_allow_duplicate_log_columns")) {
+            throw exceptions::invalid_request_exception(format("Cannot create CDC log for table {}.{}: the log would have more than one column named {}",
+                    schema.ks_name(), schema.cf_name(), fmt::format("{}", fmt::join(duplicates, ", "))));
+        }
+    }
+
+    // A table which older versions let in must stay alterable, so refuse only new duplicates.
+    static void tolerate_old_duplicates(
+            std::set<sstring>& duplicates, const schema& old_schema, const replica::database& db, const keyspace_metadata& ksm, api::timestamp_type ts) {
+        if (!duplicates.empty()) {
+            for (const auto& name : duplicate_column_names(*create_log_schema(old_schema, db, ksm, ts))) {
+                duplicates.erase(name);
+            }
+        }
+    }
+
+    // The topology coordinator creates a requested log later, when the user's request can no longer be refused.
+    static void ensure_that_requested_log_columns_are_unique(
+            const schema& schema, const replica::database& db, const keyspace_metadata& ksm, api::timestamp_type ts, const ::schema* old_schema = nullptr) {
+        // Counter tables can't have a log, not even one built just for this check.
+        if (schema.cdc_options().enable_requested() && !schema.is_counter()) {
+            auto duplicates = duplicate_column_names(*create_log_schema(schema, db, ksm, ts));
+            if (old_schema && old_schema->cdc_options().enable_requested()) {
+                tolerate_old_duplicates(duplicates, *old_schema, db, ksm, ts);
+            }
+            ensure_that_log_columns_are_unique(schema, duplicates);
         }
     }
 
@@ -771,6 +817,17 @@ static schema_ptr create_log_schema(const schema& s, const replica::database& db
     }
 
     return b.build();
+}
+
+static std::set<sstring> duplicate_column_names(const schema& log_schema) {
+    std::unordered_set<sstring> seen;
+    std::set<sstring> duplicates;
+    for (const auto& column : log_schema.all_columns()) {
+        if (!seen.insert(column.name_as_text()).second) {
+            duplicates.insert(column.name_as_text());
+        }
+    }
+    return duplicates;
 }
 
 // iterators for collection merge

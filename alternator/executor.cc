@@ -2666,7 +2666,11 @@ future<executor::request_return_type> executor::commit_table_creation(
         for (schema_builder& view_builder : view_builders) {
             schemas.push_back(view_builder.build());
         }
-        co_await service::prepare_new_column_families_announcement(schema_mutations, _proxy, *ksm, schemas, ts);
+        try {
+            co_await service::prepare_new_column_families_announcement(schema_mutations, _proxy, *ksm, schemas, ts);
+        } catch (const exceptions::invalid_request_exception& e) {
+            co_return api_error::validation(e.what());
+        }
         if (ksm->uses_tablets()) {
             co_await mark_view_schemas_as_built(schema_mutations, schemas, ts, _proxy);
         }
@@ -3408,7 +3412,12 @@ future<executor::request_return_type> executor::update_table(client_state& clien
             }
 
             co_await verify_permission(enforce_authorization, warn_authorization, local_client_state, schema, auth::permission::ALTER, e.local()._stats);
-            auto m = co_await service::prepare_column_family_update_announcement(p.local(), schema, std::move(updated_views), group0_guard.write_timestamp());
+            utils::chunked_vector<mutation> m;
+            try {
+                m = co_await service::prepare_column_family_update_announcement(p.local(), schema, std::move(updated_views), group0_guard.write_timestamp());
+            } catch (const exceptions::invalid_request_exception& e) {
+                co_return api_error::validation(e.what());
+            }
             for (view_ptr view : new_views) {
                 auto m2 = co_await service::prepare_new_view_announcement(p.local(), view, group0_guard.write_timestamp());
                 std::move(m2.begin(), m2.end(), std::back_inserter(m));
