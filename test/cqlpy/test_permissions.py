@@ -9,6 +9,7 @@
 import pytest
 import time
 from . import rest_api
+from .rest_api import scylla_inject_error
 from cassandra.protocol import SyntaxException, InvalidRequest, Unauthorized, ConfigurationException
 from cassandra.query import BatchStatement, BatchType
 from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table
@@ -895,7 +896,8 @@ def test_cdc_permissions_from_base(cql, test_keyspace, scylla_only):
 def test_permissions_of_table_named_like_cdc_log(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, 'a int primary key') as table:
         other = table + '_scylla_cdc_log'
-        cql.execute(f'CREATE TABLE {other} (a int PRIMARY KEY)')
+        with scylla_inject_error(cql, 'cdc_allow_log_name'):
+            cql.execute(f'CREATE TABLE {other} (a int PRIMARY KEY)')
         try:
             with new_user(cql) as username, new_session(cql, username) as user_session:
                 grant(cql, 'SELECT', table, username)

@@ -21,6 +21,7 @@
 #include "cql3/column_identifier.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/statements/create_view_statement.hh"
+#include "cdc/log.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/util.hh"
@@ -408,6 +409,11 @@ std::pair<view_ptr, cql3::cql_warnings_vec> create_view_statement::prepare_view(
 future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chunked_vector<mutation>, cql3::cql_warnings_vec>>
 create_view_statement::prepare_schema_mutations(query_processor& qp, const query_options&, api::timestamp_type ts) const {
     utils::chunked_vector<mutation> m;
+    // Not in prepare_view(), which also loads existing schemas for offline tools.
+    // WITH ID restores a schema dump.
+    if (!_properties.properties()->get_id() && !qp.db().has_schema(keyspace(), column_family()) && cdc::is_reserved_table_name(column_family())) {
+        throw exceptions::invalid_request_exception(format("Materialized view names ending in _scylla_cdc_log are reserved (got \"{}\")", column_family()));
+    }
     auto [definition, warnings] = prepare_view(qp.db(), qp.proxy().get_token_metadata_ptr(), qp.get_cql_config().view_restrictions);
     try {
         m = co_await service::prepare_new_view_announcement(qp.proxy(), std::move(definition), ts);

@@ -17,6 +17,7 @@
 #include <seastar/core/coroutine.hh>
 
 #include "cql3/statements/create_table_statement.hh"
+#include "cdc/log.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/query_processor.hh"
@@ -88,6 +89,10 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
     // The checks ran when the statement was prepared, but the keyspace may
     // have been dropped and created again with other options since then.
     auto db = qp.db();
+    // WITH ID restores a schema dump. An existing table is left to the check below, for IF NOT EXISTS.
+    if (!_id && !db.has_schema(keyspace(), column_family()) && cdc::is_reserved_table_name(column_family())) {
+        throw exceptions::invalid_request_exception(format("Table names ending in _scylla_cdc_log are reserved (got \"{}\")", column_family()));
+    }
     _properties->validate(db, keyspace(), _properties->make_schema_extensions(db.extensions()));
     validate_columns_for_keyspace(db);
 

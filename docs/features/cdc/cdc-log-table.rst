@@ -38,6 +38,7 @@ The rules are:
 
 * The log table is located in the same keyspace as the base table, hence uses the same replication strategy.
 * The log table's name is the base table's name plus the "_scylla_cdc_log" suffix. For example, the ``t`` base table gets an associated ``t_scylla_cdc_log`` log table.
+* Names ending in ``_scylla_cdc_log`` are reserved: you can't create a table or a materialized view with such a name in CQL, unless the statement restores it ``WITH ID``. If you disable CDC, the log table remains, but ``DESCRIBE KEYSPACE`` and ``DESCRIBE SCHEMA`` don't include it, so a schema restored from them doesn't have it.
 * Each key column in the base table has a corresponding column in the log table with the same name and type. For example, the ``ck2`` column in the base has a corresponding ``ck2`` column in the log with type ``int``.
 * Each non-key column in the base table which is *atomic* (i.e. not a non-frozen collection nor a non-frozen UDT column) gets 2 corresponding columns in the log table:
 

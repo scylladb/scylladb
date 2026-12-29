@@ -41,6 +41,7 @@
 #include "cql3/column_identifier.hh"
 
 #include "utils/assert.hh"
+#include "utils/error_injection.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/to_string.hh"
 #include "replica/database.hh"
@@ -224,10 +225,18 @@ SEASTAR_THREAD_TEST_CASE(test_with_cdc_parameter) {
     }).get();
 }
 
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// As older versions could, before such names were reserved.
+static void create_table_with_log_name(cql_test_env& e) {
+    utils::get_local_injector().enable_on_all("cdc_allow_log_name").get();
+    e.execute_cql("CREATE TABLE ks.tbl_scylla_cdc_log (a int PRIMARY KEY)").get();
+    utils::get_local_injector().disable_on_all("cdc_allow_log_name").get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_detecting_conflict_of_cdc_log_table_with_existing_table) {
     do_with_cql_env_thread([] (cql_test_env& e) {
         // Conflict on CREATE which enables cdc log
-        e.execute_cql("CREATE TABLE ks.tbl_scylla_cdc_log (a int PRIMARY KEY)").get();
+        create_table_with_log_name(e);
         BOOST_REQUIRE_THROW(e.execute_cql("CREATE TABLE ks.tbl (a int PRIMARY KEY) WITH cdc = {'enabled': true}").get(), exceptions::invalid_request_exception);
         BOOST_REQUIRE(!e.local_db().has_schema("ks", "tbl"));
 
@@ -242,7 +251,7 @@ SEASTAR_THREAD_TEST_CASE(test_detecting_conflict_of_cdc_log_table_with_existing_
 SEASTAR_THREAD_TEST_CASE(test_detecting_conflict_of_cdc_log_table_with_existing_table_when_vector_index_created) {
     do_with_cql_env_thread([] (cql_test_env& e) {
         // Conflict on CREATE which enables cdc log
-        e.execute_cql("CREATE TABLE ks.tbl_scylla_cdc_log (a int PRIMARY KEY)").get();
+        create_table_with_log_name(e);
 
         e.execute_cql("CREATE TABLE ks.tbl (a int PRIMARY KEY, b vector<float, 3>)").get();
         BOOST_REQUIRE(e.local_db().has_schema("ks", "tbl"));
@@ -251,6 +260,7 @@ SEASTAR_THREAD_TEST_CASE(test_detecting_conflict_of_cdc_log_table_with_existing_
         BOOST_REQUIRE_THROW(e.execute_cql("CREATE INDEX ON ks.tbl (b) USING 'vector_index'").get(), exceptions::invalid_request_exception);
     }, enable_tablets()).get();
 }
+#endif
 
 SEASTAR_THREAD_TEST_CASE(test_permissions_of_cdc_log_table) {
 

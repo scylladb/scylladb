@@ -6,10 +6,11 @@ import re
 import uuid
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
-from cassandra.protocol import InvalidRequest, ConfigurationException
+from cassandra.protocol import InvalidRequest, ConfigurationException, AlreadyExists
 
 from .util import new_test_table, unique_name, keyspace_has_tablets
 from .nodetool import flush
+from .rest_api import scylla_inject_error
 import pytest
 import time
 
@@ -101,7 +102,8 @@ def test_cdc_with_lwt_preimage(scylla_only, cql, test_keyspace):
 # error message, and this test verifies that.
 def test_cdc_taken_log_name(scylla_only, cql, test_keyspace):
     name = test_keyspace + "." + unique_name()
-    cql.execute(f"CREATE TABLE {name}_scylla_cdc_log (p int PRIMARY KEY)")
+    with scylla_inject_error(cql, "cdc_allow_log_name"):
+        cql.execute(f"CREATE TABLE {name}_scylla_cdc_log (p int PRIMARY KEY)")
     try:
         schema = "pk int primary key, v int"
         extra = " with cdc = {'enabled': true}"
@@ -119,6 +121,47 @@ def test_cdc_taken_log_name(scylla_only, cql, test_keyspace):
             cql.execute(f"DROP TABLE {name}")
     finally:
         cql.execute(f"DROP TABLE {name}_scylla_cdc_log")
+
+# Reproduces SCYLLADB-7785.
+def test_cdc_log_name_reserved(scylla_only, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v int") as table:
+        name = f"{test_keyspace}.{unique_name()}_scylla_cdc_log"
+        with pytest.raises(InvalidRequest, match="reserved"):
+            cql.execute(f"CREATE TABLE {name} (p int PRIMARY KEY)")
+        with pytest.raises(InvalidRequest, match="reserved"):
+            cql.execute(f"CREATE MATERIALIZED VIEW {name} AS SELECT * FROM {table} "
+                        "WHERE v IS NOT NULL AND p IS NOT NULL PRIMARY KEY (v, p)")
+
+# Such a table, created by an older version, keeps working and can be dropped.
+def test_existing_table_with_cdc_log_name(scylla_only, cql, test_keyspace):
+    name = f"{test_keyspace}.{unique_name()}_scylla_cdc_log"
+    with scylla_inject_error(cql, "cdc_allow_log_name"):
+        cql.execute(f"CREATE TABLE {name} (p int PRIMARY KEY)")
+    try:
+        cql.execute(f"CREATE TABLE IF NOT EXISTS {name} (p int PRIMARY KEY)")
+        with pytest.raises(AlreadyExists):
+            cql.execute(f"CREATE TABLE {name} (p int PRIMARY KEY)")
+        cql.execute(f"INSERT INTO {name} (p) VALUES (1)")
+        # A schema dump restores it, as it has WITH ID.
+        [row] = cql.execute(f"DESC TABLE {name} WITH INTERNALS")
+        cql.execute(f"DROP TABLE {name}")
+        cql.execute(row.create_statement)
+    finally:
+        cql.execute(f"DROP TABLE IF EXISTS {name}")
+
+# The same for a materialized view.
+def test_existing_view_with_cdc_log_name(scylla_only, cql, test_keyspace):
+    name = f"{test_keyspace}.{unique_name()}_scylla_cdc_log"
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v int") as table:
+        with scylla_inject_error(cql, "cdc_allow_log_name"):
+            cql.execute(f"CREATE MATERIALIZED VIEW {name} AS SELECT * FROM {table} "
+                        "WHERE v IS NOT NULL AND p IS NOT NULL PRIMARY KEY (v, p)")
+        try:
+            [row] = cql.execute(f"DESC MATERIALIZED VIEW {name} WITH INTERNALS")
+            cql.execute(f"DROP MATERIALIZED VIEW {name}")
+            cql.execute(row.create_statement)
+        finally:
+            cql.execute(f"DROP MATERIALIZED VIEW IF EXISTS {name}")
 
 # Secondary indexes are implemented as materialized views, and materialized
 # views cannot be created on CDC log tables, so creating a secondary index
@@ -226,7 +269,8 @@ def test_alter_column_of_fake_cdc_log_table(cql, test_keyspace, scylla_only):
     fake_cdc_log_table_name = f"{name}_scylla_cdc_log"
 
     try:
-        cql.execute(f"CREATE TABLE {test_keyspace}.{fake_cdc_log_table_name} (p int PRIMARY KEY, v int)")
+        with scylla_inject_error(cql, "cdc_allow_log_name"):
+            cql.execute(f"CREATE TABLE {test_keyspace}.{fake_cdc_log_table_name} (p int PRIMARY KEY, v int)")
         cql.execute(f"ALTER TABLE {test_keyspace}.{fake_cdc_log_table_name} DROP v")
     finally:
         cql.execute(f"DROP TABLE IF EXISTS {test_keyspace}.{fake_cdc_log_table_name}")
@@ -260,7 +304,8 @@ def test_rename_column_of_fake_cdc_log_table(cql, test_keyspace, scylla_only):
     fake_cdc_log_table_name = f"{name}_scylla_cdc_log"
 
     try:
-        cql.execute(f"CREATE TABLE {test_keyspace}.{fake_cdc_log_table_name} (p int PRIMARY KEY, v int)")
+        with scylla_inject_error(cql, "cdc_allow_log_name"):
+            cql.execute(f"CREATE TABLE {test_keyspace}.{fake_cdc_log_table_name} (p int PRIMARY KEY, v int)")
         cql.execute(f"ALTER TABLE {test_keyspace}.{fake_cdc_log_table_name} RENAME p TO q")
     finally:
         cql.execute(f"DROP TABLE IF EXISTS {test_keyspace}.{fake_cdc_log_table_name}")

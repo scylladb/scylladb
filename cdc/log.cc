@@ -20,6 +20,7 @@
 #include "cdc/change_visitor.hh"
 #include "cdc/metadata.hh"
 #include "cdc/cdc_partitioner.hh"
+#include "utils/error_injection.hh"
 #include "bytes.hh"
 #include "index/external_index.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -541,6 +542,11 @@ bool cdc_enabled(const schema& s) {
 
 bool is_log_name(const std::string_view& table_name) {
     return table_name.ends_with(cdc_log_suffix);
+}
+
+bool is_reserved_table_name(std::string_view table_name) {
+    // The injection lets tests create a table as older versions could.
+    return is_log_name(table_name) && !utils::get_local_injector().enter("cdc_allow_log_name");
 }
 
 bool is_log_schema(const schema& s) {
