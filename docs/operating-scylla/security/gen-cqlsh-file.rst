@@ -38,10 +38,12 @@ Procedure
    .. code-block:: console
 
      [ssl]
-     certfile = /etc/scylla/db.crt
+     certfile = /etc/scylla/cadb.pem
      validate = true
      userkey = /etc/scylla/db.key
      usercert = /etc/scylla/db.crt
+
+   Here ``cadb.pem`` is the CA certificate, and ``db.crt`` is a certificate signed by that CA. Both files are in PEM format.
 
    .. note::
      * If ``validate = true``, the certificate name must match the machine's hostname.
