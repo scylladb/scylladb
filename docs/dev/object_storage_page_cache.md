@@ -1036,6 +1036,52 @@ sends. Opening an sstable of the "mu" format reads the footer of its Partitions
 component through the cache, but if the footer fails to parse, reads it again
 from the object store.
 
+## Security
+
+The [administration guide](../operating-scylla/admin.rst) explains what an
+operator needs to know about the cache's security. This section explains why.
+
+**Encryption.** The cache is below the file I/O extensions, so what it holds of
+an sstable which Scylla encrypts is encrypted, with the sstable's key: the
+pages which a read fetches are cached before they are decrypted, and those
+which a compaction or a flush copies, after they are encrypted. But an sstable
+which isn't encrypted is cached as plaintext, even if the object store encrypts
+it on its side, since it decrypts what it returns. The cache's tables are system
+tables, so `user_info_encryption` doesn't apply to them, and they can't be
+altered to be encrypted. So `system_info_encryption` encrypts them, as it does
+other system tables which may hold users' data. It encrypts the pages of
+encrypted sstables again: the cache's sstables mix the pages of all tables, and
+an sstable's file is encrypted, or not, as a whole.
+
+**Access.** Users can't write the cache's tables with CQL, unless they are
+superusers, or change their schema. They can read them only if they were
+granted that, and since a page may hold any table's data, only users who may
+read all tables should be. Alternator lets its users read other internal
+tables, but not these: it may be configured not to check permissions, and
+would then let anyone read data of CQL tables.
+
+**What the cache reveals.** `pagecache_hits` keeps on the disk when each page
+was last read. Someone who gets the disk but not the keys can tell from it
+which parts of an encrypted sstable were read, and when, although not of which
+table or which keys - unless `system_info_encryption` encrypts it.
+
+**Integrity.** Neither encryption nor the checksums protect from tampering:
+encryption at rest has no authentication, and checksums, which find corruption
+(see "Errors"), can be computed again by whoever changes the data. So whoever
+can write the local disk can change what reads return - also by replacing a page
+with another page with the same offset, of another sstable with the same key,
+which would be decrypted correctly. This is no worse than for tables on the
+local disk, but without the cache, the reads of a table on object storage don't
+depend on the local disk.
+
+**Deleted data.** The pages of a deleted sstable are never read again, but stay
+in the cache's sstables until a compaction drops them, like deleted data in any
+table. When the cache is full, the compactions which evict pages do this. But
+otherwise, the cache compacts its sstables only if they take much more space
+than its pages need, or if they are spread over several sstables, since such a
+compaction rewrites the entire cache - so a small amount of deleted data may
+stay on the disk for long. A major compaction of `pagecache` drops it.
+
 ## Metrics
 
 The [administration guide](../operating-scylla/admin.rst) lists the cache's

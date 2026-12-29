@@ -902,6 +902,54 @@ The ``scylla_object_storage_page_cache_capacity_bytes`` metric shows the limit
 in effect, and the node logs when the cache stops adding pages, when it adds
 them again, and when its configured limit applies again.
 
+.. _admin-object-storage-disk-cache-security:
+
+Encryption and security
+-----------------------
+
+The cache holds parts of the SSTables on the node's local disk, as they are
+stored in the object store. Whether they are encrypted there depends on who
+encrypts them:
+
+* Tables which ScyllaDB encrypts, with
+  :doc:`Encryption at Rest </operating-scylla/security/encryption-at-rest>`,
+  stay encrypted in the cache, with the same key. There is nothing to configure.
+* **If you rely on the object store's server-side encryption** - for example,
+  SSE-S3 or SSE-KMS - it doesn't protect the cache: the object store decrypts
+  the data when ScyllaDB reads it, so the cache would hold it in plaintext.
+  Enable ``system_info_encryption`` (see
+  :ref:`Encrypt System Resources <ear-system-encryption>`), which encrypts
+  the cache's tables. It also encrypts the commit log, which holds recently
+  written data on the local disk even without the cache.
+
+If ScyllaDB encrypts your tables, ``system_info_encryption`` encrypts their
+cached pages a second time, which takes some more CPU.
+
+When you enable ``system_info_encryption`` on a node which already has a cache,
+run ``nodetool upgradesstables -a system_cache`` to encrypt what is already
+cached.
+
+Also note that:
+
+* Data which is no longer cached - of a dropped table, for example, or the
+  unencrypted SSTables of a table which you encrypted and then rewrote with
+  ``nodetool upgradesstables`` - stays in the cache's SSTables until the cache
+  compacts them (see
+  :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`). When the
+  cache is full and pages are added to it, this happens regularly, but in a
+  cache which isn't full, a small amount of such data may stay for as long as
+  the cache doesn't fill. To remove it from the disk at once, run
+  ``nodetool compact system_cache pagecache`` on each node.
+* The cache records on the local disk when each page was last read, with the
+  identifier of the page's SSTable and its position in it - not the names of
+  tables, or keys of rows. ``system_info_encryption`` encrypts this too.
+* Encryption at rest keeps data secret, but doesn't detect data which was
+  modified on purpose. Someone who can write to the node's local disk can
+  change what reads return from the cache, although the object store holds the
+  right data - as they can for tables on the local disk. So restrict access to
+  the local disk of a node with a cache as you would if it held the tables
+  themselves.
+
 Metrics
 -------
 

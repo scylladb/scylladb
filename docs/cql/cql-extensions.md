@@ -250,8 +250,11 @@ option out then doesn't remove the cache.
 The object store holds every byte of every SSTable either way: the cache only
 holds copies, so losing it - for example, after a crash, or when its disk
 fails - loses no data. It caches both the SSTables' data and their indexes,
-exactly as they are stored in the object store - so the data of an encrypted
-keyspace stays encrypted in the cache too.
+exactly as they are stored in the object store - so the data of tables which
+ScyllaDB encrypts stays encrypted in the cache too. But the object store's own
+server-side encryption doesn't protect the cache: if you rely on it, enable
+`system_info_encryption` (see
+{ref}`Encryption and security <admin-object-storage-disk-cache-security>`).
 
 Only the user's reads add pages to the cache. A `SELECT` with
 [`BYPASS CACHE`](../cql/dml/select.rst), and background reads - such as

@@ -50,6 +50,7 @@
 #include "utils/unqualified_name.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"
+#include "db/object_storage_page_cache_table.hh"
 #include "db/system_keyspace.hh"
 #include "serializer.hh"
 #include "serializer_impl.hh"
@@ -270,6 +271,21 @@ sstring encryption_context::maybe_decrypt_config_value(const sstring& s) const {
 
 class encryption_schema_extension;
 namespace sm = seastar::metrics;
+
+// The system tables which may hold users' data, or tell something about it,
+// so system_info_encryption encrypts them.
+static std::vector<schema_ptr> sensitive_system_tables() {
+    return {
+        db::system_keyspace::paxos(),
+        db::system_keyspace::batchlog(),
+        db::system_keyspace::dicts(),
+        db::system_keyspace::raft(),
+        // The object storage page cache holds copies of parts of users'
+        // sstables on object storage.
+        db::object_storage_page_cache_table::schema(),
+        db::object_storage_page_cache_table::hits_schema(),
+    };
+}
 
 class encryption_context_impl : public encryption_context {
     // poor mans per-thread instance variable. We need a lookup map
@@ -515,7 +531,7 @@ public:
                 // stale extension will be alive and potentially mess a whole lot with us.
                 // This is perhaps an additional argument to refactor away the extension usage...
                 db::extensions exts;
-                for (auto& s : { db::system_keyspace::paxos(), db::system_keyspace::batchlog(), db::system_keyspace::dicts(), db::system_keyspace::raft() }) {
+                for (auto& s : sensitive_system_tables()) {
                     exts.add_extension_to_schema(s, encryption_attribute, {});
                 }
             }
@@ -1162,7 +1178,7 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             // Since we are in pre-init phase, this should be safe.
             co_await smp::invoke_on_all([&opts, &exts] () mutable {
                 auto& f = exts.schema_extensions().at(encryption_attribute);
-                for (auto& s : { db::system_keyspace::paxos(), db::system_keyspace::batchlog(), db::system_keyspace::dicts(), db::system_keyspace::raft() }) {
+                for (auto& s : sensitive_system_tables()) {
                     exts.add_extension_to_schema(s, encryption_attribute, f(*opts));
                 }
             });

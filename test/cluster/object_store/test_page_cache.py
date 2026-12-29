@@ -10,6 +10,7 @@
 # node's disk.
 
 import asyncio
+import glob
 import os
 import random
 import time
@@ -692,6 +693,66 @@ async def test_encrypted_sstables(manager: ScyllaClusterManager, object_storage,
         # stored Data nor the cache holds the values as plaintext.
         assert not marker_in(object_bytes(object_storage, sstable, 'Data') for sstable in sstables)
         assert not marker_in(page.page for page in pages)
+
+
+async def test_system_info_encryption(manager: ScyllaClusterManager, object_storage, tmp_path):
+    '''The sstables of a table which isn't encrypted are cached as they are,
+    but system_info_encryption encrypts the cache's own sstables, so the
+    node's disk doesn't hold the table's data as plaintext. Enabling it on a
+    node which already has a cache encrypts what is already cached once the
+    cache's sstables are upgraded, and the cached pages are still used.'''
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    workdir = await manager.server_get_workdir(server.server_id)
+
+    def in_cache_files(table, values):
+        '''Whether any file of the sstables of the given table of the cache
+        contains any of the given values.'''
+        files = glob.glob(f'{workdir}/data/system_cache/{table}-*/*.db')
+        assert files
+        for file in files:
+            try:
+                with open(file, 'rb') as f:
+                    content = f.read()
+            except FileNotFoundError:
+                # Deleted after it was listed.
+                continue
+            if any(value in content for value in values):
+                return True
+        return False
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        data = await create_table(manager, server, ks, "WITH compression = {'sstable_compression': ''}")
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        sstables = [sstable.bytes for sstable in cached_sstables(cql)]
+
+        # Check that without system_info_encryption, the cache's files hold
+        # the table's data, and tell which sstables were read.
+        await manager.api.flush_keyspace(server.ip_addr, 'system_cache')
+        assert in_cache_files('pagecache', [PLAINTEXT_MARKER.encode()])
+        assert in_cache_files('pagecache_hits', sstables)
+
+        # Enable system_info_encryption, and upgrade the cache's sstables.
+        keys = tmp_path / 'system_keys'
+        keys.mkdir()
+        await manager.server_update_config(server.server_id, config_options={
+            'system_key_directory': str(keys),
+            'system_info_encryption': {'enabled': True, 'key_provider': 'LocalFileSystemKeyProviderFactory'}})
+        await manager.server_restart(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        await manager.api.keyspace_upgrade_sstables(server.ip_addr, 'system_cache')
+
+        # Check that now they don't, once the old sstables are deleted.
+        async def encrypted():
+            return True if not in_cache_files('pagecache', [PLAINTEXT_MARKER.encode()]) \
+                    and not in_cache_files('pagecache_hits', sstables) else None
+        await wait_for(encrypted, time.time() + 60)
+
+        # Check that the pages which were cached are still read from the cache.
+        def read():
+            assert scan(cql, ks) == data
+        await check_no_requests(manager, server, object_storage, read)
 
 
 @pytest.mark.parametrize('encryption', ['plain', 'encrypted'])
