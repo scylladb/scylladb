@@ -1873,6 +1873,22 @@
          ]
       },
       {
+         "path":"/storage_service/continuous_backup/sync",
+         "operations":[
+            {
+               "method":"POST",
+               "summary":"Uploads everything that was written to this node until now, in tables with continuous backup (point-in-time recovery), without waiting for the next interval. Returns when it is done",
+               "type":"void",
+               "nickname":"continuous_backup_sync",
+               "produces":[
+                  "application/json"
+               ],
+               "parameters":[
+               ]
+            }
+         ]
+      },
+      {
          "path":"/storage_service/drain",
          "operations":[
             {

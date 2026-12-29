@@ -73,6 +73,7 @@
 #include "db/commitlog/commitlog.hh"
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
+#include "db/pitr/archiver.hh"
 #include "db/view/view_builder.hh"
 #include "utils/error_injection.hh"
 #include "utils/runtime.hh"
@@ -2469,6 +2470,18 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             checkpoint(stop_signal, "starting commit log");
             auto cl = db.local().commitlog();
 
+            // Before the replayed segments are deleted below, because their
+            // writes may still have to be archived. It is stopped after the
+            // drain, which releases the last segments.
+            static sharded<db::pitr::archiver> archiver;
+            archiver.start(db::pitr::archiver::config{.sched_group = dbcfg.commitlog_scheduling_group},
+                    std::ref(db), std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata)).get();
+            auto stop_archiver = defer_verbose_shutdown("commitlog archiver", [] {
+                archiver.invoke_on_all(&db::pitr::archiver::stop_archiving).get();
+                archiver.stop().get();
+            });
+            archiver.invoke_on_all(&db::pitr::archiver::attach).get();
+
             utils::get_local_injector().inject("stop_after_starting_commitlog",
                 [] { std::raise(SIGSTOP); });
 
@@ -2920,6 +2933,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
                 start_cql(*cql_maintenance_server_ctl, stop_maintenance_cql, "maintenance native server");
             }
+
+            archiver.invoke_on(0, &db::pitr::archiver::start_archiving).get();
+            api::set_server_continuous_backup(ctx, archiver).get();
+            auto stop_continuous_backup_api = defer_verbose_shutdown("continuous backup API", [&ctx] {
+                api::unset_server_continuous_backup(ctx).get();
+            });
 
             // Semantic validation of sstable compression parameters from config.
             // Adding here (i.e., after `join_cluster`) to ensure that the

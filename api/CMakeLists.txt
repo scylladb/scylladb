@@ -72,6 +72,7 @@ target_sources(api
     client_routes.cc
     column_family.cc
     commitlog.cc
+    continuous_backup.cc
     compaction_manager.cc
     config.cc
     cql_server_test.cc

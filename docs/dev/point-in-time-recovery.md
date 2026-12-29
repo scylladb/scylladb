@@ -22,6 +22,8 @@ narrowest scope that sets an option wins:
 | `continuous_backup_enabled` | boolean | CLUSTER, KEYSPACE, TABLE | `false` |
 | `continuous_backup_retention_seconds` | integer, 1 to ten years | CLUSTER, KEYSPACE, TABLE | 35 days |
 | `continuous_backup_location` | text (JSON) | CLUSTER | unset |
+| `continuous_backup_sealing_seconds` | integer, 5 to 3600 | CLUSTER | 120 |
+| `continuous_backup_max_pending_mb` | integer | CLUSTER | 0: a tenth of each node's disk |
 
 The retention of a keyspace or a table can only be shorter than the cluster's.
 All the tables share the archived commitlog, which is kept for the cluster's
@@ -79,7 +81,7 @@ the different locations, and a segment could be deleted from the node only
 after all of them have received their part. One table's unreachable bucket
 would then hold back the commitlog of all the tables.
 
-All three are gated by one cluster feature, `POINT_IN_TIME_RECOVERY`, named
+All of them are gated by one cluster feature, `POINT_IN_TIME_RECOVERY`, named
 in their registry entries (`option::feature`) instead of a `CLUSTER_CONFIG_<NAME>`
 feature for each: they are useful only together, and the rest of the PITR code
 uses the same feature. A statement that sets one of them, and Alternator's
@@ -285,6 +287,155 @@ after they are replayed. These include segments that still waited for the
 archiver when the node was shut down. They can't wait, because the commitlog
 must not replay them a second time, so they are moved instead.
 
+## Archiving the commitlog
+
+`db::pitr::archiver` is a sharded service that uploads the new writes of tables
+with PITR. It is created before the commitlog that was found on disk is
+deleted, starts to upload after the node joined the cluster, and is stopped
+after the node was drained.
+
+Every `continuous_backup_sealing_seconds`, shard 0 starts a round on all the
+shards of the node:
+
+1. Each shard syncs the commitlog, and takes the list of its segments and of how
+   much of each is synced.
+2. It waits until the cluster config cache is refreshed, and finds which tables
+   have PITR. The order of these two steps matters: a table may have been
+   created with PITR and written to just now, and with older settings its writes
+   would be dropped.
+3. It reads what was added to the segments since the previous round, and keeps
+   the writes of the tables with PITR, compressed, in memory
+   (`db/pitr/archive_builder.hh`).
+4. Shard 0 joins what the shards kept, and uploads it as one archive object. A
+   round in which there were no such writes uploads nothing. A shard that has at
+   least 1 MB uploads its own object, so that shard 0 isn't a bottleneck.
+5. If all this succeeded, the time when the round began is now the node's
+   `archived_until`: every write that it received before that was archived.
+   Shard 0 writes this in the node's own [object](#objects).
+
+Between the rounds this needs no memory, because the writes are on the local
+disk, in the commitlog. A round begins early when 128 MB of a shard's commitlog
+wait for it. An object is ended when its compressed size is 16 MB, which limits
+the memory that a shard needs, or when it has so many tables that its
+[footer](#format) is 512 KB. At such a rate of writes, the price of another
+request is negligible.
+
+A table that is dropped while it has PITR remains in the list of tables to
+archive until a round archives its last writes. A table whose PITR is disabled
+doesn't: as in DynamoDB, disabling gives up the table's backup, so what wasn't
+uploaded yet is never uploaded, and after PITR is enabled again the backup is
+not continuous with what was there before.
+
+If an upload fails, it is retried until it succeeds or there are no more tables
+to archive: PITR was disabled for all of them, or they were dropped and
+`continuous_backup_location` was removed. Meanwhile, the segments that the
+commitlog doesn't need any more are moved to the `archive` directory. The limit
+of these files, `continuous_backup_max_pending_mb`, is for the whole node, and
+is divided equally between its shards, as the commitlog's own size limit is.
+When the files of a shard reach its part, the answer to the commitlog becomes
+`wait`, so the shard's commitlog fills up and its writes stop until the storage
+is reachable again. This can happen in a busy shard before the others.
+
+### Priority
+
+The archiver runs in the commitlog's scheduling group, and not in the `backup`
+group, which has a low priority and is used for uploading snapshots. The reason
+is that archiving must keep up with the writes: if it is slower than them for
+long enough to use up `continuous_backup_max_pending_mb`, writes wait for it, so
+its priority shouldn't be lower than theirs. For the same reason, the options
+that limit the disk throughput of background work,
+`backup_io_throughput_mb_per_sec` and `maintenance_io_throughput_mb_per_sec`,
+don't apply to it. Also, the archiver asks the commitlog to sync its segments
+and to release their files, and writes may wait for this work too.
+
+For uploading, each shard has 8 connections to the object storage that other
+work doesn't use. This is the pool `commitlog` of the configuration option
+`object_storage_connections`.
+
+The price is that when the CPU is busy, archiving takes more of it from the
+users' requests than work in the `backup` group does.
+
+### Objects
+
+The names of the objects begin with the prefix of `continuous_backup_location`
+and the [directory of the cluster](#settings):
+
+* `commitlog/{host id}/{number}_{min timestamp}_{size}`: writes that the node
+  recorded in the commitlogs of its shards, in the format described
+  [below](#archived-commitlog). The number is usually the time when the node
+  began to write the object, in milliseconds since the epoch, but it is always
+  higher than the previous one, also if the clock was set back. It is padded
+  with zeros, so that the names sort by it, and a restore can list only the
+  later objects. The minimum write timestamp in the object and its size, in
+  bytes, let it skip an object that has only later writes, and read a small
+  object with one request.
+* `commitlog/{host id}/late/...`: the same, for objects that have a write which
+  is more than 10 minutes older than the object's number, for example because it
+  was a hint. Usually there are very few. All the other objects have no writes
+  from more than 10 minutes before their number.
+* `nodes/{host id}`: a JSON object with the node's `dc`, `rack` and number of
+  `shards`, and `archived_until_ms`, its `archived_until` in milliseconds since
+  the epoch. The node writes it again every `continuous_backup_sealing_seconds`.
+
+All the JSON objects also have a `version`, now 1, the version of their format. A
+new version is needed only for a change that an old reader can't ignore. The
+format of the archived commitlog has [its own version](#format).
+
+### After a restart
+
+The segments that were found on disk are moved to the `archive` directory after
+they are replayed, and archived from their beginning, maybe again. Applying a
+write twice is harmless.
+
+Which tables were dropped is also known only in memory. So if a node restarts
+before it uploaded the last writes of a dropped table, they are lost.
+
+A clean shutdown doesn't wait for the last writes to be uploaded. They wait in
+the `archive` directory for the next start.
+
+After `nodetool drain` or a decommission, the archiver continues to upload what
+is left for as long as the process runs. A decommissioned node doesn't start
+again, so before its disk is deleted, call `continuous_backup/sync` or check
+that the metric `scylla_pitr_pending_bytes` is 0 in all the shards. Otherwise
+the last writes that this node recorded may be missing from the backup.
+
+### Metrics
+
+Each shard has these metrics:
+
+* `scylla_pitr_active`: whether there is anything to back up.
+* `scylla_pitr_lag_seconds`: how long ago `archived_until` was. Normally it is
+  up to `continuous_backup_sealing_seconds`, and the time that an upload takes.
+* `scylla_pitr_pending_bytes`: how much of the commitlog waits to be uploaded.
+  It includes the writes of tables without PITR.
+* `scylla_pitr_archive_directory_bytes`: the size of the files in the `archive`
+  directory, and `scylla_pitr_archive_directory_max_bytes`, its limit. When it
+  approaches the limit, writes are about to stop.
+* `scylla_pitr_errors`: failed attempts to upload. They are retried.
+* `scylla_pitr_uploaded_objects` and `scylla_pitr_uploaded_bytes`.
+
+### Uploading now
+
+`POST /storage_service/continuous_backup/sync` starts a round on all the shards
+without waiting for the interval, and returns when everything that was written
+before the call was uploaded. It fails if an upload fails. The tests use it.
+
+### The cost of requests
+
+Object storage charges for every request that writes an object, whatever its
+size. The estimates here use the prices of S3 Standard in us-east-1: $0.005 for
+1000 PUT requests, and $0.023 per GB for a month of storage.
+
+* A node with few writes makes two PUTs per interval: the writes of all its
+  shards, and its `nodes/` object. With the default of 2 minutes this is about
+  $0.22 a month for each node, and $0.86 with 30 seconds. It doesn't depend on
+  the number of tables or shards. A node without writes makes only the second.
+* A shard that writes more than 1 MB per interval, after compression, makes its
+  own PUT. But keeping 1 MB for 35 days costs 5 times more than this request.
+
+The price of a longer interval is that the last writes are archived later, so
+the latest time that a table can be restored to is further in the past.
+
 ## Archived commitlog
 
 The writes that were recorded in the commitlog are archived in objects of our
@@ -393,16 +544,16 @@ wrong by one microsecond:
 
 ## Not implemented yet
 
-* Nothing is backed up yet: enabling PITR only records the settings. Nothing
-  follows the commitlog or sets a `segment_archiver`, and the archive format is
-  used only by its tests.
-  `DescribeContinuousBackups` doesn't return `EarliestRestorableDateTime` and
-  `LatestRestorableDateTime`.
-* The archive format doesn't support encryption yet, so the writes of a table
-  with encryption at rest must not be archived.
-* A change that breaks PITR for a table that has it is not refused: removing
-  `continuous_backup_location`, or setting `durable_writes = false` for its
-  keyspace. While the location is unset and PITR is still enabled, the output of
-  `DESCRIBE SCHEMA` can't be replayed.
+* The only thing that is backed up is the commitlog, from the time PITR was
+  enabled. There are no copies of the sstables, so the data that a table had
+  before that is not in the backup.
 * There is no restore: no `RestoreTableToPointInTime`, and no CQL
-  `RESTORE TABLE`.
+  `RESTORE TABLE`. `DescribeContinuousBackups` doesn't return
+  `EarliestRestorableDateTime` and `LatestRestorableDateTime`.
+* When the files that wait to be uploaded reach
+  `continuous_backup_max_pending_mb`, writes stop. There is no option to let
+  them continue and accept a gap in the backup.
+* Backups are never deleted, also when they are older than
+  `continuous_backup_retention_seconds` or when PITR is disabled.
+* The archive format doesn't support encryption, so the writes of a table with
+  encryption at rest are uploaded unencrypted.

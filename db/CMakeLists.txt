@@ -48,7 +48,10 @@ target_sources(db
     snapshot/cluster_backup.cc
     pitr/archive_builder.cc
     pitr/archive_format.cc
+    pitr/archive_storage.cc
+    pitr/archiver.cc
     pitr/pitr.cc
+    pitr/node_object.cc
     pitr/trim.cc
     rate_limiter.cc
     per_partition_rate_limit_options.cc

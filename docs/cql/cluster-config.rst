@@ -541,3 +541,28 @@ node's own value on every node it applies to:
        order and without an empty ``prefix``.
        In this version it cannot be set for a keyspace or a table, because the commit logs of all
        tables are stored together, and so are their backups.
+   * - ``continuous_backup_sealing_seconds``
+     - integer
+     - ``CLUSTER``
+     - How often, in seconds, each node uploads the new writes of the tables with
+       ``continuous_backup_enabled``. If a node is lost, the writes that only it had and did not
+       upload yet are missing from the backup. The object storage usually charges for each upload:
+       a node with such writes makes at least two uploads in this time, so a smaller value costs
+       more.
+       Range: 5 to 3600. Default: ``120``.
+   * - ``continuous_backup_max_pending_mb``
+     - integer
+     - ``CLUSTER``
+     - How much disk space, in megabytes, each node can use for commit log files that are only kept
+       because they were not uploaded yet, for example while the object storage is unreachable.
+       This is the limit of the whole node, and is divided equally between its shards.
+       When a shard's part is used up, its commit log cannot free its space, and writes to this
+       shard eventually stop until uploading succeeds.
+       Default: ``0``, which means a tenth of the disk.
+
+Uploading the commit log has the same priority as writing it, because if uploading does not keep up,
+writes eventually stop. For the same reason, the options in ``scylla.yaml`` that limit the disk
+throughput of background work, such as
+:ref:`backup_io_throughput_mb_per_sec <confprop_backup_io_throughput_mb_per_sec>` and
+:ref:`maintenance_io_throughput_mb_per_sec <confprop_maintenance_io_throughput_mb_per_sec>`, do not
+limit it.

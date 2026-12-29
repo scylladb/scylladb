@@ -15,6 +15,7 @@
 #include "sstable_dicts.hh"
 #include "token_metadata.hh"
 #include "commitlog.hh"
+#include "continuous_backup.hh"
 #include "gossiper.hh"
 #include "failure_detector.hh"
 #include "column_family.hh"
@@ -334,6 +335,14 @@ future<> set_server_commitlog(http_context& ctx, sharded<replica::database>& db)
 
 future<> unset_server_commitlog(http_context& ctx) {
     return ctx.http_server.set_routes([&ctx] (routes& r) { unset_commitlog(ctx, r); });
+}
+
+future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::archiver>& archiver) {
+    return ctx.http_server.set_routes([&archiver] (routes& r) { set_continuous_backup(r, archiver); });
+}
+
+future<> unset_server_continuous_backup(http_context& ctx) {
+    return ctx.http_server.set_routes([] (routes& r) { unset_continuous_backup(r); });
 }
 
 future<> set_server_task_manager(http_context& ctx, sharded<tasks::task_manager>& tm, lw_shared_ptr<db::config> cfg, sharded<gms::gossiper>& gossiper) {

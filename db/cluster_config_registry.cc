@@ -399,6 +399,27 @@ constexpr std::array registry_options = {
         .valid_range = integer_range{.min = 1, .max = 10 * 365 * 24 * 3600},
         .feature = point_in_time_recovery_feature,
     },
+    option{
+        .name = option_name::continuous_backup_sealing_seconds,
+        .description = "How often, in seconds, each node uploads the new writes of the tables with continuous_backup_enabled. "
+                "A table can't be restored to a more recent time than the last upload. Each upload is a paid request to the object "
+                "storage, so a shorter interval costs more",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(120),
+        .valid_range = integer_range{.min = 5, .max = 3600},
+        .feature = point_in_time_recovery_feature,
+    },
+    option{
+        .name = option_name::continuous_backup_max_pending_mb,
+        .description = "How much disk space, in MB, each node may use for old commitlog files that wait to be uploaded, for example "
+                "because the object storage is unreachable. It is divided equally between the node's shards. When a shard's part "
+                "is full, its writes stop as soon as its commitlog is full too. "
+                "0 means a tenth of the disk",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(0),
+        .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
+        .feature = point_in_time_recovery_feature,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

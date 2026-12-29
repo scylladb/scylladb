@@ -65,6 +65,9 @@ namespace db {
 class snapshot_ctl;
 class config;
 class sstables_format_selector;
+namespace pitr {
+class archiver;
+}
 namespace view {
 class view_builder;
 }
@@ -181,5 +184,7 @@ future<> unset_server_cql_server_test(http_context& ctx);
 future<> set_server_service_levels(http_context& ctx, cql_transport::controller& ctl, sharded<cql3::query_processor>& qp);
 future<> set_server_commitlog(http_context& ctx, sharded<replica::database>&);
 future<> unset_server_commitlog(http_context& ctx);
+future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::archiver>& archiver);
+future<> unset_server_continuous_backup(http_context& ctx);
 
 }

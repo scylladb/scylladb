@@ -219,6 +219,9 @@ static const s3::group_connections default_group_connections = {
     {"maintenance_compaction", 16},
     {"streaming", 64},
     {"backup", 32},
+    // The commitlog itself is never in object storage, but the archiver of
+    // continuous backup, which uploads it, uses the same scheduling group.
+    {"commitlog", 8},
     {"maintenance", 16},
     // Shared by every group with no entry of its own; utils/s3/client.cc falls back to it.
     // main is one of them: it reaches object storage only while loading sstables at startup,

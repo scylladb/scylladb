@@ -5,10 +5,15 @@
 # Tests for point-in-time recovery (PITR) of a table, which the DynamoDB API also
 # calls continuous backups.
 
+import json
+import os
 import time
+import uuid
 from contextlib import contextmanager
 
+import boto3
 import pytest
+import requests
 from botocore.exceptions import ClientError
 
 from test.pylib.skip_types import skip_env
@@ -50,6 +55,12 @@ def pitr_location(dynamodb, request):
     if is_aws(dynamodb):
         yield
         return
+    if 'S3_SERVER_ADDRESS_FOR_TEST' in os.environ:
+        # This isn't needed, but without it Scylla tries for a few seconds to
+        # upload to an address that doesn't work, and the next test waits.
+        request.getfixturevalue('pitr_s3_location')
+        yield
+        return
     cql = request.getfixturevalue('cql')
     # The previous location can name an endpoint that PITR_ENDPOINTS doesn't
     # have, so it must be unset before the endpoints are replaced.
@@ -57,6 +68,23 @@ def pitr_location(dynamodb, request):
          cluster_option(cql, 'object_storage_endpoints', PITR_ENDPOINTS), \
          cluster_option(cql, 'continuous_backup_location', PITR_LOCATION):
         yield
+
+# A location for continuous backups in a real (local) S3 server, for tests that
+# check what is uploaded. Returns a function that lists the objects there, as
+# boto3 objects.
+# test.py always runs this server, and test/alternator/run does it with the
+# "--mock-s3" option.
+@pytest.fixture(scope='function')
+def pitr_s3_location(scylla_only, cql):
+    if 'S3_SERVER_ADDRESS_FOR_TEST' not in os.environ:
+        skip_env('needs an S3 server: run with --mock-s3')
+    url = f'http://{os.environ["S3_SERVER_ADDRESS_FOR_TEST"]}:{os.environ["S3_SERVER_PORT_FOR_TEST"]}'
+    bucket = boto3.resource('s3', endpoint_url=url, region_name='local').Bucket(os.environ['S3_BUCKET_FOR_TEST'])
+    prefix = f'pitr-{uuid.uuid4()}'
+    location = json.dumps({'endpoint': url, 'bucket': bucket.name, 'prefix': prefix})
+    with cluster_option(cql, 'continuous_backup_location', location):
+        yield lambda: list(bucket.objects.filter(Prefix=prefix + '/'))
+    bucket.objects.filter(Prefix=prefix + '/').delete()
 
 # The tests that change a table's PITR settings create their own table with
 # this schema, because the shared test tables are expected to have PITR
@@ -217,3 +245,21 @@ def test_update_continuous_backups_vnodes_table(dynamodb, pitr_location, scylla_
         with pytest.raises(ClientError, match='ValidationException.*tablets'):
             table.meta.client.update_continuous_backups(TableName=table.name,
                 PointInTimeRecoverySpecification={'PointInTimeRecoveryEnabled': True})
+
+# Test that what is written to a table is uploaded to continuous_backup_location
+# only while the table has PITR: nothing is uploaded before PITR is enabled, or
+# for writes after it is disabled.
+def test_continuous_backups_upload_only_while_enabled(dynamodb, rest_api, pitr_s3_location):
+    def uploaded():
+        requests.post(f'{rest_api}/storage_service/continuous_backup/sync').raise_for_status()
+        return {o.key for o in pitr_s3_location() if '/commitlog/' in o.key}
+    with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        table.put_item(Item={'p': 'before'})
+        assert uploaded() == set()
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        table.put_item(Item={'p': 'x'})
+        while_enabled = uploaded()
+        assert while_enabled
+        update_pitr(table, PointInTimeRecoveryEnabled=False)
+        table.put_item(Item={'p': 'after'})
+        assert uploaded() == while_enabled
