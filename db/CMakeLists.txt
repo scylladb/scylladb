@@ -47,6 +47,7 @@ target_sources(db
     snapshot/manifest.cc
     snapshot/cluster_backup.cc
     pitr/pitr.cc
+    pitr/trim.cc
     rate_limiter.cc
     per_partition_rate_limit_options.cc
     row_cache.cc
