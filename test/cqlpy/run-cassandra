@@ -134,6 +134,7 @@ def run_cassandra_cmd(pid, dir):
               'authorizer: CassandraAuthorizer\n' +
               'permissions_update_interval_in_ms: 100\n' +
               'permissions_validity_in_ms: 100\n' +
+              'credentials_validity_in_ms: 0\n' +
               'enable_materialized_views: true\n', file=f)
     print('Booting Cassandra on ' + ip + ' in ' + dir + '...')
     logsdir = os.path.join(dir, 'logs')
@@ -358,17 +359,19 @@ def run_cassandra_cmd_docker(ip, dir, env):
     m = re.search(r'"([^"]+)"', jv_out)
     java_version = m.group(1) if m else '(unknown)'
     print(f'Docker Cassandra version: {cassandra_version}, Java: {java_version}')
-    # Some Cassandra 3 versions refuse to start with the enable_sasi_indexes
-    # or enable_materialized_views options, which they don't know. All
-    # Cassandra 3 versions enable both features by default, so we can just
-    # drop these options from cassandra.yaml.
+    # Some Cassandra 3 versions refuse to start with the enable_sasi_indexes,
+    # enable_materialized_views or credentials_validity_in_ms options, which
+    # they don't know. All Cassandra 3 versions enable both features by default,
+    # and none knows HASHED PASSWORD, so we can just drop these options from
+    # cassandra.yaml.
     if cassandra_version.startswith('3.'):
         yaml_file = os.path.join(dir, 'conf', 'cassandra.yaml')
         with open(yaml_file) as f:
             lines = f.readlines()
         with open(yaml_file, 'w') as f:
             f.writelines(l for l in lines
-                if not l.startswith(('enable_sasi_indexes:', 'enable_materialized_views:')))
+                if not l.startswith(('enable_sasi_indexes:', 'enable_materialized_views:',
+                                        'credentials_validity_in_ms:')))
     # The official cassandra image's default CMD is 'cassandra -f', which
     # is exactly what we want.
     docker_run_args = ['--rm', '--network', 'host',
