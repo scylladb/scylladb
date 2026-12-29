@@ -274,7 +274,7 @@ Raft truncates the end of its log when a new leader's entries conflict with it. 
 ```
 store_log_entries(entries):
     ref = co_await write_raft_batch(commitlog, raft_groups_id, group_id, _commit_index, entries)
-    // no preemption below
+    // no preemption between the write and account_batch()
     account_batch(queue, ref, entries)
 
 account_batch(queue, ref, entries):
@@ -1171,6 +1171,30 @@ All options require a restart.
 `lease_time` is part of the Raft log entry stored in the commitlog, so it survives a
 restart: a node that restarts and becomes leader defers commits for the lease recorded in
 the entries it replayed.
+
+# Tracing
+
+A write is traced on every replica of the tablet, not only on the leader. The leader puts
+the request's `tracing::trace_info` into the Raft command (`write_mutation::trace_info`),
+and each replica joins that session when it:
+
+- writes the entry to the commitlog, in `raft_commitlog::store_log_entries()`;
+- applies the entry, in `state_machine::apply()`;
+- finds the entry in the commitlog after a restart, in `raft_replay_consumer`.
+
+The client gets its reply when the entry is committed, so the events of the apply, and
+those of a slow follower, can appear after the request's row in `system_traces.sessions`.
+
+The field takes one byte in the entry of a write that is not traced, and about 60 bytes
+otherwise. If the command would exceed the Raft command size limit because of the trace
+info, the leader leaves it out, and the replicas add no events.
+
+A write carries the trace info when the request is traced, and also when slow query logging
+is enabled without its fast mode. In the second case, a replica records the events of a step
+only if the step takes longer than the slow query threshold. The time before the entry
+reached the replica does not count, because an entry can arrive long after the request
+ended. If the request was forwarded to the leader, the threshold is shorter by the time that
+passed until the leader received it.
 
 # Metrics
 

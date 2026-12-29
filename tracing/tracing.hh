@@ -264,11 +264,11 @@ private:
 
     records_bulk _pending_for_write_records_bulk;
     timer<lowres_clock> _write_timer;
-    // _down becomes FALSE after the local service is fully initialized and
-    // tracing records are allowed to be created and collected. It becomes TRUE
-    // after the shutdown() call and prevents further write attempts to I/O
-    // backend.
-    bool _down = true;
+    // Set by shutdown(). After that no session is created and no record is queued for writing.
+    bool _down = false;
+    // Set at the end of start(). Until then write_pending_records() does nothing. The records
+    // wait in _pending_for_write_records_bulk, within the same budget as at any other time.
+    bool _backend_started = false;
     // If _slow_query_logging_enabled is enabled, a query processor keeps all
     // trace events related to the query until in the end it can decide
     // if the query was slow to be saved.
@@ -318,7 +318,8 @@ public:
 
     tracing(sstring tracing_backend_helper_class_name);
 
-    // Initialize a tracing backend (e.g. tracing_keyspace or logstash)
+    // Start writing the collected records to the tracing backend (e.g. tracing_keyspace
+    // or logstash). Records collected before this call are kept in memory until then.
     future<> start(cql3::query_processor& qp, service::migration_manager& mm);
 
     future<> stop();
@@ -329,12 +330,14 @@ public:
      * write_session_record()/write_event_record() methods of a backend instance
      * should be a NOOP.
      *
+     * The pending records are dropped if start() has not completed.
+     *
      * @return a ready future when the shutdown is complete
      */
     future<> shutdown();
 
     void write_pending_records() {
-        if (_pending_for_write_records_bulk.size()) {
+        if (_backend_started && _pending_for_write_records_bulk.size()) {
             _flushing_records += _pending_for_write_records_count;
             stats.trace_records_count += _pending_for_write_records_count;
             _pending_for_write_records_count = 0;
@@ -451,7 +454,8 @@ public:
     }
 
     void schedule_for_write(lw_shared_ptr<one_session_records> records) {
-        if (records->is_pending_for_write()) {
+        // After shutdown() nothing writes the queue, and queued records block stop().
+        if (_down || records->is_pending_for_write()) {
             return;
         }
 

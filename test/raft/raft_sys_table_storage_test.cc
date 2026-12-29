@@ -74,6 +74,16 @@ using namespace service::strong_consistency;
 static raft::group_id gid{utils::UUID_gen::min_time_UUID()};
 static constexpr shard_id test_shard = 0;
 
+// A valid command for tests that never apply it. It has to be a real raft_command, because
+// storing an entry reads the trace info out of it. `tag` tells the commands apart.
+static raft::command make_command(int64_t tag) {
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::resize_marker{
+                    .kind = service::strong_consistency::resize_marker_kind::start_resize, .timestamp = tag}});
+    return cmd;
+}
+
 // Create a randomized test log to harden Raft storage tests.
 // Randomizes: length (min_entries..max_entries, default 0..20), first index,
 // entry types (command/configuration/dummy), command payloads, configuration
@@ -108,9 +118,7 @@ static std::vector<raft::log_entry_ptr> create_test_log(size_t min_entries = 0, 
 
     // Helper: build one command entry (data only).
     auto make_cmd_data = []() -> raft::command {
-        raft::command cmd;
-        ser::serialize(cmd, tests::random::get_int(0, 100000));
-        return cmd;
+        return make_command(tests::random::get_int(0, 100000));
     };
 
     size_t count = tests::random::get_int(min_entries, max_entries);
@@ -172,10 +180,8 @@ static future<> do_with_cql_env_strongly_consistent(std::function<future<>(cql_t
 static std::vector<raft::log_entry_ptr> create_test_command_log(size_t count) {
     std::vector<raft::log_entry_ptr> entries;
     for (uint64_t i = 1; i <= count; ++i) {
-        raft::command cmd;
-        ser::serialize(cmd, int32_t(i));
         entries.push_back(make_lw_shared<raft::log_entry>(
-                raft::log_entry{.term = raft::term_t(1), .idx = raft::index_t(i), .data = std::move(cmd)}));
+                raft::log_entry{.term = raft::term_t(1), .idx = raft::index_t(i), .data = make_command(i)}));
     }
     return entries;
 }
@@ -192,18 +198,15 @@ static future<> do_with_cql_env_small_segments(std::function<future<>(cql_test_e
 
 // A command entry padded to `payload` bytes, for filling commitlog segments.
 static raft::log_entry_ptr make_command_entry_sized(raft::term_t term, raft::index_t idx, size_t payload) {
-    raft::command cmd;
-    ser::serialize(cmd, int32_t(idx.value()));
+    auto cmd = make_command(idx.value());
     ser::serialize(cmd, bytes(bytes::initialized_later(), payload));
     return make_lw_shared<raft::log_entry>(
             raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
 }
 
 static raft::log_entry_ptr make_command_entry(raft::term_t term, raft::index_t idx) {
-    raft::command cmd;
-    ser::serialize(cmd, int32_t(idx.value()));
     return make_lw_shared<raft::log_entry>(
-            raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
+            raft::log_entry{.term = term, .idx = idx, .data = make_command(idx.value())});
 }
 
 static raft::log_entry_ptr make_config_entry(raft::term_t term, raft::index_t idx, raft::configuration config) {
@@ -1118,10 +1121,8 @@ SEASTAR_TEST_CASE(test_groups_acquire_handles_skips_non_command_entries) {
         for (uint64_t i = 0; i < 6; ++i) {
             const auto idx = raft::index_t(base + i);
             if (i % 2 == 0) {
-                raft::command cmd;
-                ser::serialize(cmd, int32_t(i));
                 entries.push_back(make_lw_shared<raft::log_entry>(
-                        raft::log_entry{.term = raft::term_t(1), .idx = idx, .data = std::move(cmd)}));
+                        raft::log_entry{.term = raft::term_t(1), .idx = idx, .data = make_command(i)}));
             } else {
                 entries.push_back(make_lw_shared<raft::log_entry>(
                         raft::log_entry{.term = raft::term_t(1), .idx = idx, .data = raft::log_entry::dummy{}}));

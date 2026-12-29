@@ -26,6 +26,7 @@
 #include "db/commitlog/commitlog_entry.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/cql_test_env.hh"
+#include "test/lib/eventually.hh"
 #include "test/lib/cql_assertions.hh"
 #include "replica/database.hh"
 #include "db/config.hh"
@@ -52,6 +53,10 @@
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
+#include "tracing/trace_state.hh"
+#include "tracing/tracing.hh"
+#include "transport/messages/result_message.hh"
+#include "cql3/result_set.hh"
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 
@@ -63,16 +68,24 @@ raft::log_entry_ptr make_dummy_entry(raft::term_t term, raft::index_t idx) {
     return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = raft::log_entry::dummy{}});
 }
 
-raft::log_entry_ptr make_command_entry_sized(raft::term_t term, raft::index_t idx, size_t payload_size) {
+// A valid command for tests that never apply it. It has to be a real raft_command, because
+// storing an entry reads the trace info out of it. `tag` tells the commands apart.
+raft::command make_command(int64_t tag) {
     raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::resize_marker{
+                    .kind = service::strong_consistency::resize_marker_kind::start_resize, .timestamp = tag}});
+    return cmd;
+}
+
+raft::log_entry_ptr make_command_entry_sized(raft::term_t term, raft::index_t idx, size_t payload_size) {
+    auto cmd = make_command(idx.value());
     ser::serialize(cmd, bytes(payload_size, 'x'));
     return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
 }
 
 raft::log_entry_ptr make_command_entry(raft::term_t term, raft::index_t idx) {
-    raft::command cmd;
-    ser::serialize(cmd, 123);
-    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = make_command(idx.value())});
 }
 
 // A LeaseGuard-stamped entry. The bounds are deliberately not whole
@@ -1627,6 +1640,74 @@ raft::log_entry_ptr make_truncate_entry(raft::term_t term, raft::index_t idx, ut
             .term = term, .idx = idx, .data = std::move(cmd)});
 }
 
+// read_trace_info() walks the serialized form of raft_command by hand, so it has to follow
+// any change of the layout.
+SEASTAR_TEST_CASE(test_read_trace_info_of_a_serialized_command) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v text)").get();
+        const auto schema = env.local_db().find_schema("ks", "t");
+        // Large enough for the serialized command to take several fragments.
+        mutation m(schema, partition_key::from_single_value(*schema, int32_type->decompose(1)));
+        m.set_clustered_cell(clustering_key::make_empty(), to_bytes("v"), data_value(sstring(300000, 'x')), 1);
+
+        const auto serialize = [] (service::strong_consistency::raft_command command) {
+            raft::command cmd;
+            ser::serialize(cmd, command);
+            return cmd;
+        };
+        using service::strong_consistency::detail::read_trace_info;
+
+        tracing::trace_state_props_set props;
+        props.set(tracing::trace_state_props::full_tracing);
+        const tracing::trace_info info(utils::UUID_gen::get_time_UUID(), tracing::trace_type::QUERY, true, props,
+                1, 2, tracing::span_id(3), 4);
+        const auto traced = read_trace_info(serialize({.change = service::strong_consistency::write_mutation{
+                .trace_info = info, .mutation = freeze(m)}}));
+        BOOST_REQUIRE(traced);
+        BOOST_REQUIRE_EQUAL(traced->session_id, info.session_id);
+        BOOST_REQUIRE_EQUAL(traced->state_props.mask(), info.state_props.mask());
+        BOOST_REQUIRE_EQUAL(traced->parent_id.get_id(), 3u);
+        BOOST_REQUIRE_EQUAL(traced->start_ts_us, 4u);
+
+        BOOST_REQUIRE(!read_trace_info(serialize({.change = service::strong_consistency::write_mutation{
+                .mutation = freeze(m)}})));
+        BOOST_REQUIRE(!read_trace_info(serialize({.change = service::strong_consistency::truncate_command{
+                .truncated_at = 1, .request_id = utils::UUID_gen::get_time_UUID()}})));
+    });
+}
+
+// A replica that was down gets the writes it missed long after they ended. Slow query
+// logging must not record their events. Reproduces SCYLLADB-7859.
+SEASTAR_TEST_CASE(test_old_write_is_not_a_slow_query) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& tracing = tracing::tracing::tracing_instance();
+        tracing.start(sstring("trace_keyspace_helper")).get();
+        auto stop_tracing = defer([&tracing] noexcept { tracing.stop().get(); });
+        tracing.invoke_on_all(&tracing::tracing::start, std::ref(env.qp()), std::ref(env.migration_manager())).get();
+
+        const auto hour_ago = std::chrono::system_clock::now() - std::chrono::hours(1);
+        const uint64_t start_ts_us = std::chrono::duration_cast<std::chrono::microseconds>(hour_ago.time_since_epoch()).count();
+        // Returns the number of events kept for writing after the session ends.
+        const auto trace_one_event = [&] (tracing::trace_state_props prop, std::chrono::microseconds slow_query_threshold) {
+            tracing::trace_state_props_set props;
+            props.set(prop);
+            const tracing::trace_info info(utils::UUID_gen::get_time_UUID(), tracing::trace_type::QUERY, false, props,
+                    slow_query_threshold.count(), 60, tracing::span_id(1), start_ts_us);
+            const auto before = *tracing.local().get_pending_records_ptr();
+            {
+                const auto trace_state = service::strong_consistency::detail::join_trace_session(info);
+                BOOST_REQUIRE(trace_state);
+                tracing::trace(trace_state, "event");
+            }
+            return *tracing.local().get_pending_records_ptr() - before;
+        };
+
+        BOOST_REQUIRE_EQUAL(trace_one_event(tracing::trace_state_props::log_slow_query, std::chrono::minutes(30)), 0u);
+        BOOST_REQUIRE_EQUAL(trace_one_event(tracing::trace_state_props::log_slow_query, std::chrono::microseconds(0)), 1u);
+        BOOST_REQUIRE_EQUAL(trace_one_event(tracing::trace_state_props::full_tracing, std::chrono::minutes(30)), 1u);
+    });
+}
+
 // Gives this shard a group to replay: the group's row in system.raft_groups, which
 // replay requires of a hosted group, and a single-tablet map for `table` whose only
 // replica is this shard, which is what makes the shard host the group. A table has one
@@ -2499,6 +2580,48 @@ SEASTAR_TEST_CASE(test_replay_a_later_batch_replaces_the_buffered_entries) {
         BOOST_REQUIRE_EQUAL(recovered_log({
                 {committed, dummies(1, 5, 7)},
                 {committed, dummies(1, 5, 7)}}), "1:5,1:6,1:7");
+    }, sc_replay_config());
+}
+
+// Test: a traced write that replay drops, because a later batch replaced its entry, says so
+// in its trace. Reproduces SCYLLADB-7859.
+SEASTAR_TEST_CASE(test_replay_traces_a_replaced_write) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& tracing = tracing::tracing::tracing_instance();
+        tracing.start(sstring("trace_keyspace_helper")).get();
+        auto stop_tracing = defer([&tracing] noexcept { tracing.stop().get(); });
+
+        env.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY)").get();
+        const auto schema = env.local_db().find_schema("ks", "t");
+        const auto table = table_id(utils::UUID_gen::get_time_UUID());
+        const auto gid = make_group_id();
+        seed_hosted_group(env, table, gid, raft::index_t(4), raft::term_t(1));
+
+        tracing::trace_state_props_set props;
+        props.set(tracing::trace_state_props::full_tracing);
+        const tracing::trace_info info(utils::UUID_gen::get_time_UUID(), tracing::trace_type::QUERY, false, props,
+                0, 60, tracing::span_id(1), 0);
+        raft::command cmd;
+        ser::serialize(cmd, service::strong_consistency::raft_command{.change = service::strong_consistency::write_mutation{
+                .trace_info = info,
+                .mutation = freeze(mutation(schema, partition_key::from_single_value(*schema, int32_type->decompose(1))))}});
+        const auto traced_write = make_lw_shared<raft::log_entry>(raft::log_entry{
+                .term = raft::term_t(1), .idx = raft::index_t(5), .data = std::move(cmd)});
+
+        // No header says that 5 was committed, and the batch of term 2 replaces it.
+        const auto data = replay_pass(env, gid, {
+                {raft::index_t(4), {traced_write}},
+                {raft::index_t(4), dummies(2, 5, 5)}});
+        BOOST_REQUIRE_EQUAL(log_shape(data.entries), "2:5");
+
+        tracing.invoke_on_all(&tracing::tracing::start, std::ref(env.qp()), std::ref(env.migration_manager())).get();
+        const auto query = format("SELECT activity FROM system_traces.events WHERE session_id = {} AND activity = "
+                "'Commitlog replay: raft entry 5 of group {}, term 1, was replaced by a later batch, dropping it' ALLOW FILTERING",
+                info.session_id, gid);
+        BOOST_REQUIRE(eventually_true([&] {
+            const auto rows = dynamic_pointer_cast<cql_transport::messages::result_message::rows>(env.execute_cql(query).get());
+            return rows && rows->rs().result_set().rows().size() == 1;
+        }));
     }, sc_replay_config());
 }
 

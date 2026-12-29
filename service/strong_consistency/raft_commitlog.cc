@@ -26,6 +26,7 @@
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/state_machine.hh"
+#include "tracing/trace_state.hh"
 
 #include "raft_commitlog.hh"
 
@@ -155,10 +156,34 @@ future<> raft_commitlog::store_log_entries(const std::vector<raft::log_entry_ptr
     if (entries.empty()) {
         co_return;
     }
+    // Stays empty, and allocates nothing, unless the batch holds a traced write.
+    std::vector<tracing::trace_state_ptr> trace_states;
+    for (const auto& entry : entries) {
+        const auto* cmd = std::get_if<raft::command>(&entry->data);
+        if (!cmd) {
+            continue;
+        }
+        try {
+            if (auto trace_state = detail::join_trace_session(detail::read_trace_info(*cmd))) {
+                tracing::trace(trace_state, "Writing raft entry {} of group {}, term {}, to the commitlog in a batch of {} entries",
+                        entry->idx, _group_id, entry->term, entries.size());
+                trace_states.push_back(std::move(trace_state));
+            }
+        } catch (...) {
+            // Tracing must not fail the write.
+            logger.debug("store_log_entries: group_id={}, cannot trace entry {}: {}", _group_id, entry->idx, std::current_exception());
+        }
+        co_await seastar::coroutine::maybe_yield();
+    }
     auto handle = co_await write_raft_batch(_commit_log, _raft_groups_table_id, _group_id, commit_idx, entries);
-    // No preemption from here on: a release between the write and the accounting
-    // would see a queue that does not hold the batch yet.
+    // No preemption between the write and the accounting: a release would see a queue
+    // that does not hold the batch yet.
     account_batch(_segment_queue, std::move(handle), entries);
+    for (auto& trace_state : trace_states) {
+        tracing::trace(trace_state, "The raft entry was persisted in the commitlog");
+        trace_state = nullptr;
+        co_await seastar::coroutine::maybe_yield();
+    }
     logger.trace("store_log_entries: group_id={}, entries=[{}, {}], segments={}",
             _group_id, entries.front()->idx, entries.back()->idx,
             _segment_queue.size());
@@ -290,6 +315,22 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
             "Recovering means restoring the segment files that held them, or rebuilding this "
             "replica once they are gone for good", group_id, from, to));
 }
+
+// Adds an event with the outcome of the replay to the trace of the write in `entry`, if
+// it is a traced write.
+void trace_replayed_entry(raft::group_id group_id, const raft::log_entry& entry, std::string_view outcome) {
+    const auto* cmd = std::get_if<raft::command>(&entry.data);
+    if (!cmd) {
+        return;
+    }
+    try {
+        tracing::trace(detail::join_trace_session(detail::read_trace_info(*cmd)),
+                "Commitlog replay: raft entry {} of group {}, term {}, {}", entry.idx, group_id, entry.term, outcome);
+    } catch (...) {
+        // Tracing must not fail the replay.
+        replay_logger.debug("group {}: cannot trace entry {}: {}", group_id, entry.idx, std::current_exception());
+    }
+}
 } // anonymous namespace
 
 struct raft_replay_consumer::group_state {
@@ -384,9 +425,13 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         auto m = make_resize_marker_mutation(group_id, this_shard_id(), *marker);
         co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
     } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
-        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
+        const auto trace_state = detail::join_trace_session(write->trace_info);
+        tracing::trace(trace_state, "Commitlog replay: applying committed raft entry {} of group {}, term {}",
+                entry->idx, group_id, entry->term);
+        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation, trace_state);
         co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
+        tracing::trace(trace_state, "Commitlog replay: the mutation was applied to the memtable");
     } else {
         // The same code the state machine runs, against this pass's copy of the
         // truncate record. It drops the writes applied above, like the truncate did
@@ -479,8 +524,10 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         const auto pos = (old->idx - first).value();
         if (pos >= entries.size() || entries[pos]->term != old->term) {
             ++group.replaced;
+            trace_replayed_entry(group_id, *old, "was replaced by a later batch, dropping it");
         }
         group.buf.pop_back();
+        co_await seastar::coroutine::maybe_yield();
     }
     group.top = entries.back()->idx;
     group.buf.insert(group.buf.end(), std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
@@ -537,6 +584,10 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
         // the entries it copies, and it only replaces them with themselves.
         raft::log_entry_ptr_list tail(std::make_move_iterator(group.buf.begin()),
                 std::make_move_iterator(group.buf.end()));
+        for (const auto& entry : tail) {
+            trace_replayed_entry(group_id, *entry, "is not known to be committed, returning it to the raft log");
+            co_await seastar::coroutine::maybe_yield();
+        }
         auto ref = co_await write_raft_batch(*new_commitlog_ptr, raft_groups_id, group_id, floor, tail);
         logs.emplace(group_id, recovered_raft_log{
             .ref = rp_holder(std::move(ref)),
