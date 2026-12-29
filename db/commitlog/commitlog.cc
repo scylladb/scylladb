@@ -382,6 +382,8 @@ public:
         // they have to count every file that is still on disk.
         uint64_t active_size = 0;
         uint64_t wasted_size = 0;
+        // See commitlog::synced_segment.
+        uint64_t synced_size = 0;
         // The first write time of each table in the segment. A crash replays
         // the file until it is removed or renamed, so min_gc_time() counts
         // these times until the slot is removed, also after the segment left
@@ -584,6 +586,7 @@ public:
     }
 
     std::vector<sstring> get_active_names() const;
+    std::vector<synced_segment> synced_segments() const;
     uint64_t get_num_dirty_segments() const;
     uint64_t get_num_active_segments() const;
 
@@ -865,6 +868,9 @@ class db::commitlog::segment : public enable_shared_from_this<segment>, public c
 
     uint64_t _file_pos = 0;
     uint64_t _flush_pos = 0;
+    // Set while an oversized entry is written to this segment: where the file is
+    // cut if it fails.
+    std::optional<uint64_t> _rollback_pos;
     uint64_t _waste = 0;
 
     size_t _alignment;
@@ -1186,6 +1192,7 @@ public:
             // TODO: retry/ignore/fail/stop - optional behaviour in origin.
             // we fast-fail the whole commit.
             _flush_pos = std::max(pos, _flush_pos);
+            update_synced_size();
             ++_segment_manager->totals.flush_count;
             clogger.trace("{} synced to {}", *this, _flush_pos);
         } catch (...) {
@@ -1619,6 +1626,17 @@ public:
         return _file_pos;
     }
 
+    void update_synced_size() noexcept {
+        if (_slot) {
+            _slot->synced_size = std::min(_flush_pos, _rollback_pos.value_or(_flush_pos));
+        }
+    }
+
+    void set_rollback_position(std::optional<uint64_t> file_pos) noexcept {
+        _rollback_pos = file_pos;
+        update_synced_size();
+    }
+
     void reset_file_position(size_t file_pos) {
         clogger.trace("{}: set file position to {}", fmt::streamed(*this), file_pos);
         SCYLLA_ASSERT(_flush_pos >= file_pos);
@@ -1626,6 +1644,8 @@ public:
         _flush_pos = file_pos;
         _buffer = {};
         _closed = false;
+        // The terminating block, if it was written, is after file_pos.
+        _terminated = false;
     }
 
     // ensures no more of this segment is writeable, by allocating any unused section at the end and marking it discarded
@@ -1667,6 +1687,11 @@ public:
     }
     bool is_flushed() const noexcept {
         return position() <= _flush_pos;
+    }
+    // Whether the segment's synced size covers all its entries, and it won't
+    // get more. The block that terminate() writes after them may not be synced.
+    bool has_final_entries() const noexcept {
+        return !is_still_allocating() && !_rollback_pos && (_terminated || is_flushed());
     }
     bool can_delete() const noexcept {
         return is_unused() && is_flushed();
@@ -1920,6 +1945,7 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
                         co_await s->sync(); // ensure file pos == restartable.
                     }
                     maybe_clear.emplace_back(s, s->file_position());
+                    s->set_rollback_position(s->file_position());
                 }
                 co_return s;
             };
@@ -2095,6 +2121,7 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
         // reset file positions.
         for (auto [s, fp] : maybe_clear) {
             s->reset_file_position(fp);
+            s->set_rollback_position(std::nullopt);
             if (fp == 0) {
                 s->mark_clean();
                 _segments.erase(std::remove(_segments.begin(), _segments.end(), s), _segments.end());
@@ -2117,6 +2144,9 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
         // positions its parts had used. The permit shuts out every other writer, so
         // the last segment used here still ends with this write.
         _last_written_position = maybe_clear.back().first->last_written_position();
+        for (auto& [s, fp] : maybe_clear) {
+            s->set_rollback_position(std::nullopt);
+        }
         clogger.trace("Oversized allocation succeeded.");
         co_return;
     }
@@ -3505,6 +3535,24 @@ std::vector<sstring> db::commitlog::segment_manager::get_active_names() const {
     return res;
 }
 
+std::vector<db::commitlog::synced_segment> db::commitlog::segment_manager::synced_segments() const {
+    std::vector<synced_segment> res;
+    // Both _segments and _slots are in id order. Segments that aren't in
+    // _segments any more were fully synced.
+    auto last = std::ranges::find_if(_segments, [] (const sseg_ptr& s) { return !s->has_final_entries(); });
+    for (auto& slot : _slots) {
+        if (slot.synced_size) {
+            auto path = slot.file ? slot.file->first.name()
+                    : filename(descriptor(slot.id, cfg.fname_prefix, descriptor::current_version, {}, cfg.descriptor_tag));
+            res.emplace_back(slot.id, std::move(path), slot.synced_size);
+        }
+        if (last != _segments.end() && slot.id == (*last)->_desc.id) {
+            break;
+        }
+    }
+    return res;
+}
+
 uint64_t db::commitlog::segment_manager::get_num_dirty_segments() const {
     return std::count_if(_segments.begin(), _segments.end(), [](sseg_ptr s) {
         return !s->is_still_allocating() && !s->is_clean();
@@ -3821,16 +3869,35 @@ db::commitlog::read_log_file(sstring filename, sstring pfx, commit_load_reader_f
     co_await read_log_file(replay_state{}, std::move(filename), std::move(pfx), std::move(next), off, exts);
 }
 
+future<>
+db::commitlog::read_log_file(const replay_state& state, sstring filename, sstring pfx, commit_load_reader_func next, position_type off, const db::extensions* exts) {
+    return do_read_log_file(state, std::move(filename), std::move(pfx), std::move(next), off, exts, std::nullopt);
+}
+
+future<>
+db::commitlog::read_log_file_range(const replay_state& state, sstring filename, sstring pfx, commit_load_reader_func next, uint64_t begin, uint64_t end,
+        const db::extensions* exts) {
+    return do_read_log_file(state, std::move(filename), std::move(pfx), std::move(next), 0, exts, file_range{begin, end});
+}
+
 // No commit_io_check needed in the log reader since the database will fail
 // on error at startup if required
 future<>
-db::commitlog::read_log_file(const replay_state& state, sstring filename, sstring pfx, commit_load_reader_func next, position_type off, const db::extensions* exts) {
+db::commitlog::do_read_log_file(const replay_state& state, sstring filename, sstring pfx, commit_load_reader_func next, position_type off, const db::extensions* exts,
+        std::optional<file_range> range) {
     struct work {
     private:
-        file_input_stream_options make_file_input_stream_options() {
+        static file_input_stream_options make_file_input_stream_options() {
             file_input_stream_options fo;
             fo.buffer_size = db::commitlog::segment::default_size;
             fo.read_ahead = 10;
+            return fo;
+        }
+        // For reading only the header.
+        static file_input_stream_options make_header_input_stream_options() {
+            file_input_stream_options fo;
+            fo.buffer_size = 4096;
+            fo.read_ahead = 0;
             return fo;
         }
     public:
@@ -3843,6 +3910,8 @@ db::commitlog::read_log_file(const replay_state& state, sstring filename, sstrin
         size_t pos = 0;
         size_t next = 0;
         size_t start_off = 0;
+        std::optional<file_range> range;
+        // Or the end of `range`, which is then treated as the end of the file.
         size_t file_size = 0;
         size_t corrupt_size = 0;
         size_t alignment = 0;
@@ -3852,8 +3921,10 @@ db::commitlog::read_log_file(const replay_state& state, sstring filename, sstrin
         fragmented_temporary_buffer::reader frag_reader;
         fragmented_temporary_buffer buffer, initial;
 
-        work(file f, descriptor din, commit_load_reader_func fn, replay_state::impl& sn, position_type o = 0)
-                : f(f), d(din), func(std::move(fn)), fin(make_file_input_stream(f, make_file_input_stream_options())), state(sn), start_off(o) {
+        work(file f, descriptor din, commit_load_reader_func fn, replay_state::impl& sn, position_type o, std::optional<file_range> r)
+                : f(f), d(din), func(std::move(fn))
+                , fin(make_file_input_stream(f, r && r->begin ? make_header_input_stream_options() : make_file_input_stream_options()))
+                , state(sn), start_off(o), range(r) {
         }
         work(work&&) = default;
 
@@ -3961,6 +4032,19 @@ db::commitlog::read_log_file(const replay_state& state, sstring filename, sstrin
             this->alignment = alignment;
             this->initial = std::move(buf);
             this->pos = this->initial.size_bytes();
+        }
+
+        // Continues from the beginning of the range, which is where a chunk starts.
+        future<> skip_to_range() {
+            if (range->begin % alignment) {
+                throw std::invalid_argument(fmt::format("Cannot read commitlog segment {} from offset {}, which is not the start of a sector", d.filename(), range->begin));
+            }
+            auto in = make_file_input_stream(f, range->begin, make_file_input_stream_options());
+            co_await fin.close();
+            fin = std::move(in);
+            frag_reader = {};
+            initial = {};
+            pos = range->begin;
         }
 
         future<fragmented_temporary_buffer> read_data(size_t size) {
@@ -4328,7 +4412,21 @@ db::commitlog::read_log_file(const replay_state& state, sstring filename, sstrin
             std::exception_ptr p;
             try {
                 file_size = co_await f.size();
+                if (range) {
+                    file_size = std::min(file_size, size_t(range->end));
+                }
                 co_await read_header();
+                if (range && end_of_file()) {
+                    // The caller knows that the range was synced, so this isn't
+                    // a new file. Perhaps it is encrypted and the key is wrong.
+                    throw segment_data_corruption_error("the header of the segment is missing or wrong", range->end - range->begin);
+                }
+                if (range) {
+                    if (range->begin) {
+                        co_await skip_to_range();
+                    }
+                    eof = pos >= file_size;
+                }
                 while (!end_of_file()) {
                     co_await read_chunk();
                 }
@@ -4371,9 +4469,13 @@ db::commitlog::read_log_file(const replay_state& state, sstring filename, sstrin
     f = make_checked_file(commit_error_handler, std::move(f));
 
     descriptor d(filename, pfx);
-    work w(std::move(f), d, std::move(next), *state._impl, off);
+    work w(std::move(f), d, std::move(next), *state._impl, off, range);
 
     co_await w.read_file();
+}
+
+std::vector<db::commitlog::synced_segment> db::commitlog::synced_segments() const {
+    return _segment_manager->synced_segments();
 }
 
 std::vector<sstring> db::commitlog::get_active_segment_names() const {

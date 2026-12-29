@@ -425,6 +425,33 @@ public:
     // once all of it is written, since a failed one is rolled back.
     replay_position last_written_position() const;
 
+    struct synced_segment {
+        segment_id_type id;
+        sstring path;
+        // The size of the segment's synced part: the entries before this offset
+        // are on disk, and never change.
+        uint64_t synced_size;
+    };
+
+    /**
+     * Returns the segment files of this shard that have synced entries, from
+     * the oldest to the newest. This includes the segment that is being written
+     * now, and segments that were released but whose files are still on disk.
+     * An entry that is spread over several segments is not part of the synced
+     * size until all of it is written, because if it fails, it is rolled back.
+     * So the result has either all the parts of an entry, or none of them.
+     *
+     * The result ends with the first segment that can still get entries, or has
+     * entries that aren't synced yet, even if newer segments have synced
+     * entries. So the entries that a later call adds are always after all the
+     * entries of an earlier one. After sync_all_segments(), the result has all
+     * the entries that were added before it was called.
+     *
+     * The synced part of a segment can be read by read_log_file_range() while
+     * more entries are added to the segment.
+     */
+    std::vector<synced_segment> synced_segments() const;
+
     // For testing only. Returns the active segments current position
     // (ignoring chunk overhead etc)
     replay_position current_position() const;
@@ -494,6 +521,20 @@ public:
     static future<> read_log_file(sstring filename, sstring prefix, commit_load_reader_func, position_type = 0, const db::extensions* = nullptr);
     static future<> read_log_file(const replay_state&, sstring filename, sstring prefix, commit_load_reader_func, position_type = 0, const db::extensions* = nullptr);
 
+    /// \brief Read the entries in the range [begin, end) of a segment file.
+    ///
+    /// Unlike read_log_file(), this doesn't read the rest of the file, except for its header, so it can
+    /// read the new entries of a segment that is still being written.
+    ///
+    /// Throws a segment_error if the file doesn't begin with the segment's header.
+    ///
+    /// `begin` and `end` must be 0 or a segment's synced size, as returned by synced_segments(). An
+    /// oversized entry has parts in several segments, so to get it, read what one call of synced_segments()
+    /// added to all the segments, in order, with the same replay_state. If this fails, start again with
+    /// another replay_state: the parts which were already read must not be added to it again.
+    static future<> read_log_file_range(const replay_state&, sstring filename, sstring prefix, commit_load_reader_func, uint64_t begin, uint64_t end,
+            const db::extensions* = nullptr);
+
     /// \brief Rename a segment that's not in use by any commitlog instance, e.g. move it to another directory.
     ///
     /// The files that the commitlog file extensions keep for the segment follow it.
@@ -501,6 +542,13 @@ public:
     static future<> rename_segment(sstring from, sstring to, const db::extensions* = nullptr);
 private:
     commitlog(config);
+
+    struct file_range {
+        uint64_t begin;
+        uint64_t end;
+    };
+    static future<> do_read_log_file(const replay_state&, sstring filename, sstring prefix, commit_load_reader_func, position_type, const db::extensions*,
+            std::optional<file_range>);
 
     struct entry_writer;
 };

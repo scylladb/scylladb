@@ -26,6 +26,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/future-util.hh>
 #include <seastar/core/do_with.hh>
 #include <seastar/core/metrics_api.hh>
@@ -34,6 +35,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/file.hh>
 #include <seastar/core/byteorder.hh>
 
 #include "utils/assert.hh"
@@ -3777,6 +3779,311 @@ SEASTAR_TEST_CASE(test_commitlog_last_written_position_of_a_fragmented_entry) {
             }
         });
         BOOST_CHECK_GT(log.last_written_position().id, h.rp().id);
+    });
+}
+
+namespace {
+
+// Reads the commitlog as an archiver does: each call to read_new() reads the
+// part of every segment that was synced since the previous call.
+class synced_reader {
+    commitlog& _log;
+    std::map<segment_id_type, uint64_t> _read;
+public:
+    // What was read: the position and the contents of each entry, in order.
+    std::vector<std::pair<replay_position, std::string>> entries;
+
+    explicit synced_reader(commitlog& log) : _log(log) {}
+
+    future<> read_new() {
+        // An entry never has parts in the results of two calls, so nothing in
+        // the state is needed for the next one.
+        commitlog::replay_state state;
+        for (auto& s : _log.synced_segments()) {
+            auto& read = _read[s.id];
+            BOOST_REQUIRE_LE(read, s.synced_size);
+            if (read == s.synced_size) {
+                continue;
+            }
+            co_await commitlog::read_log_file_range(state, s.path, commitlog::descriptor::FILENAME_PREFIX,
+                    [this] (commitlog::buffer_and_replay_position entry) -> future<> {
+                std::string data;
+                for (auto& frag : entry.buffer) {
+                    data.append(frag.get(), frag.size());
+                }
+                // Check that a new entry is never before one that was already
+                // read, not even in another segment.
+                BOOST_REQUIRE(entries.empty() || entries.back().first < entry.position);
+                entries.emplace_back(entry.position, std::move(data));
+                co_return;
+            }, read, s.synced_size);
+            read = s.synced_size;
+        }
+    }
+};
+
+// The contents of the i'th entry.
+std::string entry_data(int i, size_t size) {
+    auto s = fmt::format("{}-", i);
+    std::string ret;
+    ret.reserve(size + s.size());
+    while (ret.size() < size) {
+        ret += s;
+    }
+    ret.resize(size);
+    return ret;
+}
+
+future<rp_handle> add_data(commitlog& log, table_id id, const std::string& data, commitlog::force_sync sync = commitlog::force_sync::no,
+        db::timeout_clock::time_point timeout = db::timeout_clock::time_point::max()) {
+    return log.add_mutation(id, data.size(), timeout, sync, [&data] (commitlog::output& dst) {
+        dst.write(data.data(), data.size());
+    });
+}
+
+// Checks that every entry is read exactly once, by a reader that follows the
+// writer, whether the segments are new files or recycled ones.
+future<> test_read_synced_ranges(bool use_o_dsync) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    // Small enough that the commitlog has to recycle files.
+    cfg.commitlog_total_space_in_mb = 4 * this_smp_shard_count();
+    cfg.allow_going_over_size_limit = false;
+    // Only the calls below sync.
+    cfg.commitlog_sync_period_in_ms = 1000'000;
+    cfg.use_o_dsync = use_o_dsync;
+
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        const auto uuid = make_table_id();
+        synced_reader reader(log);
+        std::vector<std::string> written;
+        std::map<segment_id_type, rp_set> handles;
+        // The files are kept open so that the inode number of a deleted file
+        // isn't used again. So if it is seen again, the file was recycled.
+        std::map<uint64_t, file> files;
+        bool recycled = false;
+
+        for (int i = 0; i < 1000; ++i) {
+            // Of various sizes, below and above a sector and a buffer.
+            const auto data = entry_data(i, i % 100 ? 1 + i * 7 : 200'000);
+            auto h = co_await add_data(log, uuid, data);
+            const auto id = h.rp().id;
+            written.push_back(data);
+            const bool new_segment = handles[id].empty();
+            handles[id].put(std::move(h));
+            if (i % 10 && !new_segment) {
+                continue;
+            }
+
+            // The last entry isn't synced yet, so it isn't read.
+            co_await reader.read_new();
+            BOOST_REQUIRE_LT(reader.entries.size(), written.size());
+
+            // Read while another entry is written to the disk.
+            co_await log.sync_all_segments();
+            auto another = add_data(log, uuid, data, commitlog::force_sync::yes);
+            co_await reader.read_new();
+            BOOST_REQUIRE_GE(reader.entries.size(), written.size());
+            auto another_h = co_await std::move(another);
+            written.push_back(data);
+            handles[another_h.rp().id].put(std::move(another_h));
+            co_await reader.read_new();
+            BOOST_REQUIRE_EQUAL(reader.entries.size(), written.size());
+
+            if (new_segment) {
+                auto path = log.synced_segments().back().path;
+                const auto inode = (co_await file_stat(path)).inode_number;
+                if (files.contains(inode)) {
+                    recycled = true;
+                } else {
+                    files.emplace(inode, co_await open_file_dma(path, open_flags::ro));
+                }
+                // Read the previous segments to the end, and release them so
+                // that they are recycled.
+                co_await log.sync_all_segments();
+                co_await reader.read_new();
+                while (handles.size() > 1) {
+                    log.discard_completed_segments(uuid, handles.begin()->second);
+                    handles.erase(handles.begin());
+                }
+                co_await log.wait_for_pending_deletes();
+            }
+        }
+        for (auto& [inode, f] : files) {
+            co_await f.close();
+        }
+        BOOST_REQUIRE(recycled);
+
+        co_await log.sync_all_segments();
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), written.size());
+        for (size_t i = 0; i < written.size(); ++i) {
+            BOOST_REQUIRE(reader.entries[i].second == written[i]);
+        }
+    });
+}
+
+} // anonymous namespace
+
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges) {
+    return test_read_synced_ranges(false);
+}
+
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges_odsync) {
+    return test_read_synced_ranges(true);
+}
+
+// Check that reading a synced range of a file that isn't the right segment is
+// an error, and doesn't look as if nothing was written there.
+SEASTAR_TEST_CASE(test_commitlog_read_synced_range_wrong_header) {
+    // The test reads the whole file to memory.
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        auto h = co_await add_data(log, make_table_id(), entry_data(1, 100), commitlog::force_sync::yes);
+        const auto segment = log.synced_segments().front();
+        const auto contents = co_await seastar::util::read_entire_file_contiguous(std::filesystem::path(segment.path));
+        // The file has the ID of the segment in bytes 8 to 15. When all the
+        // header is zeros, this is a new file that wasn't written yet.
+        for (const size_t size : {8, 24}) {
+            auto changed = contents;
+            std::fill_n(changed.begin() + (size == 8 ? 8 : 0), size, 0);
+            tmpdir dir;
+            const auto path = (dir.path() / std::filesystem::path(segment.path).filename()).native();
+            auto out = co_await make_file_output_stream(co_await open_file_dma(path, open_flags::wo | open_flags::create));
+            co_await out.write(changed);
+            co_await out.close();
+            bool failed = false;
+            try {
+                co_await commitlog::read_log_file_range({}, path, commitlog::descriptor::FILENAME_PREFIX,
+                        [] (commitlog::buffer_and_replay_position) { return make_ready_future<>(); }, 0, segment.synced_size);
+            } catch (const commitlog::segment_error&) {
+                failed = true;
+            }
+            BOOST_REQUIRE(failed);
+        }
+    });
+}
+
+// Check that when an entry in a new segment is synced before the end of the
+// previous segment, it isn't read before it.
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges_in_order) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_total_space_in_mb = 8 * this_smp_shard_count();
+    cfg.commitlog_sync_period_in_ms = 1000'000;
+    cfg.use_o_dsync = false;
+
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        const auto uuid = make_table_id();
+        synced_reader reader(log);
+        const auto large = entry_data(1, 100'000);
+        const auto small = entry_data(2, 100);
+        size_t written = 0;
+        for (int i = 0; i < 50; ++i) {
+            rp_set handles;
+            // Fill a segment without syncing it. The entry that doesn't fit in
+            // it begins another one, while the first is written in the
+            // background.
+            segment_id_type first = 0;
+            while (true) {
+                auto h = co_await add_data(log, uuid, large);
+                ++written;
+                const auto id = h.rp().id;
+                handles.put(std::move(h));
+                if (!first) {
+                    first = id;
+                } else if (id != first) {
+                    break;
+                }
+            }
+            // The order is checked by the reader.
+            auto synced = add_data(log, uuid, small, commitlog::force_sync::yes);
+            ++written;
+            while (!synced.available()) {
+                co_await reader.read_new();
+                co_await coroutine::maybe_yield();
+            }
+            handles.put(co_await std::move(synced));
+            co_await reader.read_new();
+
+            // Check that after sync_all_segments() everything is read.
+            co_await log.sync_all_segments();
+            co_await reader.read_new();
+            BOOST_REQUIRE_EQUAL(reader.entries.size(), written);
+            reader.entries.erase(reader.entries.begin(), reader.entries.end() - 1);
+            written = 1;
+            log.discard_completed_segments(uuid, handles);
+            co_await log.wait_for_pending_deletes();
+        }
+    });
+}
+
+// Check that an entry which is spread over several segments isn't in their
+// synced part until all of it is written, and is then read once. If it fails,
+// it is never in the synced part, and the entries written over it are read.
+SEASTAR_TEST_CASE(test_commitlog_read_synced_ranges_of_a_fragmented_entry) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_total_space_in_mb = 8 * this_smp_shard_count();
+    cfg.allow_going_over_size_limit = false;
+    cfg.allow_fragmented_entries = true;
+    cfg.commitlog_sync_period_in_ms = 10;
+    cfg.use_o_dsync = false;
+
+    return cl_test(cfg, [] (commitlog& log) -> future<> {
+        const auto uuid = make_table_id();
+        synced_reader reader(log);
+        const auto small = entry_data(1, 1000);
+        const auto large = entry_data(2, 10 * log.max_record_size());
+
+        // Dirty segments take most of the space, so only a part of the large
+        // entry can be written, and then it waits for space and times out.
+        rp_set handles;
+        for (int i = 0; i < 5; ++i) {
+            co_await log.force_new_active_segment();
+            handles.put(co_await add_data(log, uuid, small, commitlog::force_sync::yes));
+        }
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 5);
+
+        const auto written_before = log.get_flush_count();
+        auto failing = add_data(log, uuid, large, commitlog::force_sync::no, db::timeout_clock::now() + 1s);
+        bool synced_a_part = false;
+        while (!failing.available()) {
+            synced_a_part |= log.get_flush_count() > written_before;
+            for (auto& s : log.synced_segments()) {
+                BOOST_REQUIRE_LE(s.id, log.last_written_position().id);
+            }
+            co_await reader.read_new();
+            co_await seastar::sleep(1ms);
+        }
+        BOOST_REQUIRE_THROW(failing.get(), timed_out_error);
+        BOOST_REQUIRE(synced_a_part);
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 5);
+
+
+        // Check that an entry written over the failed one is read.
+        const auto failed_at = log.last_written_position().id;
+        const auto other = entry_data(3, 2000);
+        handles.put(co_await add_data(log, uuid, other, commitlog::force_sync::yes));
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 6);
+        BOOST_REQUIRE_LE(reader.entries[5].first.id, failed_at);
+        BOOST_REQUIRE(reader.entries[5].second == other);
+
+        // Free the space, and check that the large entry is now read.
+        co_await log.force_new_active_segment();
+        log.discard_completed_segments(uuid, std::exchange(handles, {}));
+        co_await log.wait_for_pending_deletes();
+        handles.put(co_await add_data(log, uuid, large, commitlog::force_sync::no, db::timeout_clock::now() + 10s));
+        handles.put(co_await add_data(log, uuid, small, commitlog::force_sync::yes));
+        co_await log.sync_all_segments();
+        co_await reader.read_new();
+        BOOST_REQUIRE_EQUAL(reader.entries.size(), 8);
+        BOOST_REQUIRE(reader.entries[6].second == large);
+        BOOST_REQUIRE(reader.entries[7].second == small);
     });
 }
 

@@ -201,6 +201,22 @@ is set for the whole cluster does apply to it.
 
 The code is in `alternator/continuous_backups.cc`.
 
+## Following the commitlog
+
+Writes have to reach the backup soon after they are made, but a shard may write
+to the same commitlog segment for hours. Closing the segments early would waste
+the rest of their space, and the commitlog would then flush memtables more often
+to free it. So the segments' life cycle doesn't change, and the backup reads a
+segment while it is being written.
+
+`commitlog::synced_segments()` returns the shard's segments, and how much of
+each one is synced to the disk. What is synced never changes, with one exception
+that `synced_segments()` takes care of: an oversized entry, which is spread over
+several segments, is rolled back if it fails, and other entries are written over
+it. So it isn't counted as synced until all of it is written.
+`commitlog::read_log_file_range()` reads only what was added since the previous
+time.
+
 ## Archived commitlog
 
 The writes that were recorded in the commitlog are archived in objects of our
@@ -309,8 +325,8 @@ wrong by one microsecond:
 
 ## Not implemented yet
 
-* Nothing is backed up yet: enabling PITR only records the settings.
-  The archive format is used only by its tests.
+* Nothing is backed up yet: enabling PITR only records the settings. Nothing
+  follows the commitlog, and the archive format is used only by its tests.
   `DescribeContinuousBackups` doesn't return `EarliestRestorableDateTime` and
   `LatestRestorableDateTime`.
 * The archive format doesn't support encryption yet, so the writes of a table
