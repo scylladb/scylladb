@@ -11,7 +11,7 @@ import time
 from . import rest_api
 from cassandra.protocol import SyntaxException, InvalidRequest, Unauthorized, ConfigurationException
 from cassandra.query import BatchStatement, BatchType
-from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table
+from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table, config_value_context
 from contextlib import contextmanager
 from test.pylib.skip_types import skip_env
 
@@ -1001,6 +1001,135 @@ def test_batch_prepared_auth_cache_bypass(cql, test_keyspace):
                 # happens and this succeeds.
                 with pytest.raises(Unauthorized):
                     user_session.execute(user_prepared, [42, "hacked"])
+
+# A prepared statement which was already authorized is not authorized again for
+# a while. That must not apply to statements changing the schema, roles or
+# permissions, whose target may have been dropped or replaced in the meantime.
+# Reproduces SCYLLADB-7592.
+# scylla_only, to make that while long through system.config.
+@contextmanager
+def long_authorized_statements_cache(cql):
+    with config_value_context(cql, 'permissions_validity_in_ms', '60000'), \
+         config_value_context(cql, 'permissions_update_interval_in_ms', '60000'):
+        yield
+
+# A prepared GRANT or REVOKE must not leave a permission behind for whatever is
+# later created with the name of its dropped target.
+@pytest.mark.parametrize("kind", ["table", "keyspace", "role", "function"])
+def test_prepared_grant_revoke_on_dropped_target(cql, test_keyspace, scylla_only, kind):
+    name = unique_name()
+    ks = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+    object_type, object_name, definition, permission = {
+        'table': ('TABLE', f'{test_keyspace}.{name}', '(p int PRIMARY KEY)', 'SELECT'),
+        'keyspace': ('KEYSPACE', name, ks, 'SELECT'),
+        'role': ('ROLE', name, '', 'ALTER'),
+        'function': ('FUNCTION', f'{test_keyspace}.{name}', lua_plus_one(), 'EXECUTE'),
+    }[kind]
+    resource = f'{object_type} {object_name}' + ('(int)' if kind == 'function' else '')
+    with long_authorized_statements_cache(cql), new_user(cql) as user:
+        cql.execute(f'CREATE {object_type} {object_name} {definition}')
+        try:
+            statements = [cql.prepare(f'GRANT {permission} ON {resource} TO {user}'),
+                          cql.prepare(f'REVOKE {permission} ON {resource} FROM {user}')]
+            for statement in statements:
+                cql.execute(statement)
+            cql.execute(f'DROP {object_type} {object_name}')
+            for statement in statements:
+                with pytest.raises(InvalidRequest, match="doesn't exist"):
+                    cql.execute(statement)
+            assert not listed_permissions(cql, f'LIST ALL PERMISSIONS OF {user}')
+        finally:
+            cql.execute(f'DROP {object_type} IF EXISTS {object_name}')
+
+# Same, when somebody else has already reused the name: dropping the object took
+# away the creator's permissions on it, so he may not do anything to the new one.
+@pytest.mark.parametrize("case", ["grant_on_table", "drop_table", "grant_role", "alter_role", "drop_role"])
+def test_prepared_statement_after_name_is_reused(cql, test_keyspace, scylla_only, case):
+    name = unique_name()
+    with long_authorized_statements_cache(cql), new_user(cql) as creator, new_user(cql) as friend:
+        if 'table' in case:
+            object_type, object_name, definition = 'TABLE', f'{test_keyspace}.{name}', '(p int PRIMARY KEY)'
+            cql.execute(f'GRANT CREATE ON KEYSPACE {test_keyspace} TO {creator}')
+        else:
+            object_type, object_name, definition = 'ROLE', name, ''
+            cql.execute(f'GRANT CREATE ON ALL ROLES TO {creator}')
+        create = f'CREATE {object_type} {object_name} {definition}'
+        drop = f'DROP {object_type} {object_name}'
+        query = {
+            'grant_on_table': f'GRANT SELECT ON {object_name} TO {friend}',
+            'drop_table': drop,
+            'grant_role': f'GRANT {name} TO {friend}',
+            'alter_role': f'ALTER ROLE {name} WITH LOGIN = false',
+            'drop_role': drop,
+        }[case]
+        ensure_updated_permissions(cql)
+        try:
+            with new_session(cql, creator) as creator_session:
+                creator_session.execute(create)
+                statement = creator_session.prepare(query)
+                creator_session.execute(statement)
+                if query != drop:
+                    creator_session.execute(drop)
+                cql.execute(create)
+                with pytest.raises(Unauthorized):
+                    creator_session.execute(statement)
+        finally:
+            cql.execute(f'DROP {object_type} IF EXISTS {object_name}')
+
+# Same, when the target did not exist at all: DROP ... IF EXISTS of a missing
+# object is allowed to anybody, which must not allow dropping an object created
+# with that name later. Reproduces SCYLLADB-7424 (index), SCYLLADB-7431 (view)
+# and SCYLLADB-7433 (function and aggregate).
+@pytest.mark.parametrize("kind", ["index", "view", "function", "function_with_args", "aggregate"])
+def test_prepared_drop_if_exists_before_create(cql, test_keyspace, scylla_only, kind):
+    name = f'{test_keyspace}.{unique_name()}'
+    with long_authorized_statements_cache(cql), new_user(cql) as user, \
+         new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v int') as table, \
+         new_function(cql, test_keyspace, lua_state_function()) as state_function:
+        create, target = {
+            'index': (f"CREATE INDEX {name.split('.')[1]} ON {table} (v)", f'INDEX {{}}{name}'),
+            'view': (f'CREATE MATERIALIZED VIEW {name} AS SELECT * FROM {table} '
+                     'WHERE p IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, p)', f'MATERIALIZED VIEW {{}}{name}'),
+            'function': (f'CREATE FUNCTION {name} {lua_plus_one()}', f'FUNCTION {{}}{name}'),
+            'function_with_args': (f'CREATE FUNCTION {name} {lua_plus_one()}', f'FUNCTION {{}}{name}(int)'),
+            'aggregate': (f'CREATE AGGREGATE {name}(int) SFUNC {state_function} STYPE int', f'AGGREGATE {{}}{name}'),
+        }[kind]
+        with new_session(cql, user) as user_session:
+            statement = user_session.prepare('DROP ' + target.format('IF EXISTS '))
+            user_session.execute(statement)
+            cql.execute(create)
+            try:
+                with pytest.raises(Unauthorized):
+                    user_session.execute(statement)
+                # Without IF EXISTS, this fails if the object is gone.
+                cql.execute('DROP ' + target.format(''))
+            finally:
+                cql.execute('DROP ' + target.format('IF EXISTS '))
+
+# TRUNCATE takes no group0 guard, so instead dropping its table must evict the
+# prepared statement. Reproduces SCYLLADB-7592.
+def test_prepared_truncate_after_table_is_recreated(cql, test_keyspace, scylla_only):
+    table = f'{test_keyspace}.{unique_name()}'
+    create = f'CREATE TABLE {table} (p int PRIMARY KEY)'
+    with long_authorized_statements_cache(cql), new_user(cql) as creator:
+        cql.execute(f'GRANT CREATE ON KEYSPACE {test_keyspace} TO {creator}')
+        ensure_updated_permissions(cql)
+        try:
+            with new_session(cql, creator) as creator_session:
+                creator_session.execute(create)
+                statement = creator_session.prepare(f'TRUNCATE TABLE {table}')
+                # Unlike a guarded statement, it is cached on the shard which got it.
+                for _ in range(20):
+                    creator_session.execute(statement)
+                creator_session.execute(f'DROP TABLE {table}')
+                cql.execute(create)
+                cql.execute(f'INSERT INTO {table} (p) VALUES (1)')
+                for _ in range(20):
+                    with pytest.raises(Unauthorized):
+                        creator_session.execute(statement)
+                assert list(cql.execute(f'SELECT p FROM {table}')) == [(1,)]
+        finally:
+            cql.execute(f'DROP TABLE IF EXISTS {table}')
 
 # ============================================================================
 # UDF permission tests (migrated from scylla-dtest auth_roles_test.py DTEST-12)

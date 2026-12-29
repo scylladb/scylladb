@@ -768,7 +768,8 @@ query_processor::do_execute_prepared(
         statements::prepared_statement::checked_weak_ptr prepared,
         cql3::prepared_cache_key_type cache_key,
         bool needs_authorization) {
-    if (needs_authorization) {
+    // A guarded statement is always checked again: its target may have been dropped or replaced since.
+    if (needs_authorization || guard) {
         return authorize_and_execute_prepared(query_state, std::move(statement), options, std::move(guard), std::move(prepared),
                 std::move(cache_key));
     }

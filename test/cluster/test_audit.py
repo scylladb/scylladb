@@ -1639,6 +1639,26 @@ class CQLAuditTester(AuditTester):
             with self.assert_entries_were_added(session, [expected_entry]):
                 assert_invalid(test_session, prepared_insert.bind([3, 3]), expected=Unauthorized)
 
+            # A GRANT still cached as authorized is checked, and its denial audited, too (SCYLLADB-7592).
+            for srv in servers:
+                log_file = await self.manager.server_open_log(srv.server_id)
+                from_mark = await log_file.mark()
+                await self.manager.server_update_config(srv.server_id, config_options={
+                    "permissions_validity_in_ms": 60000, "permissions_update_interval_in_ms": 60000})
+                await log_file.wait_for(r"completed re-reading configuration file", from_mark=from_mark, timeout=60)
+            session.execute("GRANT AUTHORIZE ON ks.test1 TO test")
+            for srv in servers:
+                await read_barrier(self.manager.api, srv.ip_addr)
+            grant = "GRANT SELECT ON ks.test1 TO test"
+            prepared_grant = test_session.prepare(grant)
+            test_session.execute(prepared_grant)
+            session.execute("REVOKE AUTHORIZE ON ks.test1 FROM test")
+            for srv in servers:
+                await read_barrier(self.manager.api, srv.ip_addr)
+            expected_entry = AuditEntry(category="DCL", cl="ONE", error=True, ks="", statement=grant, table="", user="test")
+            with self.assert_entries_were_added(session, [expected_entry]):
+                assert_invalid(test_session, prepared_grant, expected=Unauthorized)
+
             session.execute("DROP USER IF EXISTS test")
 
     async def _test_batch(self, helper_class):
