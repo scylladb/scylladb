@@ -1989,7 +1989,8 @@ SEASTAR_TEST_CASE(test_compression_offset_sample_size) {
 }
 
 // Checks that the sampled chunk offsets of a `mu` sstable can't be read after
-// the sstable is unlinked, and that the error is ENOENT.
+// the sstable is unlinked outside of an atomic deletion, which removes its files
+// right away, and that the error is ENOENT.
 SEASTAR_TEST_CASE(test_sampled_offsets_of_unlinked_sstable) {
     return test_env::do_with_async([] (test_env& env) {
         auto s = make_schema_with_chunk_length(1);
@@ -2001,6 +2002,32 @@ SEASTAR_TEST_CASE(test_sampled_offsets_of_unlinked_sstable) {
         };
         BOOST_REQUIRE_EXCEPTION(sst->read_sampled_offsets({0}).get(), std::system_error, is_gone);
         BOOST_REQUIRE_EXCEPTION(sst->for_each_compression_offset([] (uint64_t) {}).get(), std::system_error, is_gone);
+    });
+}
+
+// Checks that the sampled chunk offsets of a `mu` sstable can still be read
+// after an atomic deletion (e.g. by compaction), as long as the sstable is
+// referenced.
+SEASTAR_TEST_CASE(test_sampled_offsets_after_atomic_deletion) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = make_schema_with_chunk_length(1);
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable_version_types::mu), {make_partition_with_random_rows(s, 2000)}).get();
+        BOOST_REQUIRE_GT(sst->get_compression().sample_size(), 0);
+        auto read_all = [&] {
+            std::vector<uint64_t> offsets;
+            sst->for_each_compression_offset([&] (uint64_t offset) {
+                offsets.push_back(offset);
+            }).get();
+            return offsets;
+        };
+        const auto expected = read_all();
+
+        auto deletion = env.manager().make_atomic_deletion({sst});
+        deletion.commit().get();
+        deletion.execute().get();
+
+        BOOST_REQUIRE(read_all() == expected);
+        BOOST_REQUIRE_EQUAL(sst->read_sampled_offsets({0}).get().at(0), expected.at(0));
     });
 }
 
