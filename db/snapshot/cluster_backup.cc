@@ -542,6 +542,16 @@ static void check_in_place_backup_destinations(replica::database& db, const std:
     }
 }
 
+// The backup that clears the snapshot a backup took. Its task does not block the clear, and the
+// clear runs only while committed_name is still the committed attempt and taken by a backup.
+struct backup_clear {
+    tasks::task_id task;
+    sstring committed_name;
+};
+
+static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const tasks::task_manager::module& module, const std::string& tag,
+        tasks::task_manager::task::progress& total_progress, abort_source& as, std::optional<backup_clear> backup = std::nullopt);
+
 future<tasks::task_id> 
 db::snapshot::start_global_backup(db::snapshot_ctl& ctl, tasks::task_manager::module_ptr tm, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::set<std::pair<sstring, sstring>> named_tables, std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files) {
     if (ks_tables.empty()) {
@@ -580,6 +590,7 @@ struct clear_snapshot_state {
         sstring name;
         utils::UUID attempt;
         bool committed;
+        bool taken_by_backup;
         utils::chunked_vector<std::pair<sstring, sstring>> tables;
     };
     std::optional<db::snapshot_entry> marker;
@@ -598,14 +609,15 @@ static future<clear_snapshot_state> read_clear_snapshot_state(db::snapshot_table
     for (const auto& a : co_await sth.get_snapshot_attempts(tag)) {
         auto name = db::make_snapshot_attempt_name(tag, a.attempt);
         auto tables = co_await sth.get_snapshot_schema_rows_for_cleanup(name);
-        state.names.push_back({std::move(name), a.attempt, a.committed, std::move(tables)});
+        state.names.push_back({std::move(name), a.attempt, a.committed, a.taken_by_backup, std::move(tables)});
     }
     co_return state;
 }
 
-// Throws std::invalid_argument when the clear must not run.
+// Throws std::invalid_argument when the clear must not run. The task of a backup
+// that clears the snapshot a backup took does not block the clear.
 static void check_clear_snapshot_preconditions(const tasks::task_manager::module& module,
-        const clear_snapshot_state& state, const std::string& tag) {
+        const clear_snapshot_state& state, const std::string& tag, std::optional<tasks::task_id> backup_task = std::nullopt) {
     if (state.empty()) {
         throw std::invalid_argument(fmt::format("No snapshot named '{}' in the snapshot catalog", tag));
     }
@@ -614,7 +626,7 @@ static void check_clear_snapshot_preconditions(const tasks::task_manager::module
     // also when backup becomes one (SCYLLADB-3428)
     for (const auto& [id, task] : module.get_local_tasks()) {
         const auto& status = task->get_status();
-        if (task->type() == cluster_backup_task_type && status.entity == tag
+        if (task->type() == cluster_backup_task_type && status.entity == tag && id != backup_task
                 && (status.state == tasks::task_manager::task_state::created || status.state == tasks::task_manager::task_state::running)) {
             throw std::invalid_argument(fmt::format("Snapshot '{}' is being backed up by task {}", tag, id));
         }
@@ -631,7 +643,7 @@ static future<> check_snapshot_not_in_progress(db::snapshot_ctl& snap_ctl, const
 }
 
 static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const tasks::task_manager::module& module, const std::string& tag,
-        tasks::task_manager::task::progress& total_progress, abort_source& as) {
+        tasks::task_manager::task::progress& total_progress, abort_source& as, std::optional<backup_clear> backup) {
     using namespace db::snapshot;
 
     snap_log.info("Begin clearing snapshot '{}'", tag);
@@ -640,7 +652,15 @@ static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const task
 
     co_await check_snapshot_not_in_progress(snap_ctl, tag);
     auto state = co_await read_clear_snapshot_state(sth, tag);
-    check_clear_snapshot_preconditions(module, state, tag);
+    check_clear_snapshot_preconditions(module, state, tag, backup ? std::optional(backup->task) : std::nullopt);
+    if (backup) {
+        // The tag may have been cleared and taken again since the backup read it.
+        const auto committed = std::ranges::find_if(state.names, &clear_snapshot_state::catalog_name::committed);
+        if (committed == state.names.end() || committed->name != backup->committed_name || !committed->taken_by_backup) {
+            snap_log.info("Snapshot '{}' is no longer the one a backup took, the backup does not clear it", tag);
+            co_return;
+        }
+    }
     if (state.marker && state.names.empty()) {
         // A version without snapshot attempts wrote the catalog rows under the plain tag, with a TTL.
         snap_log.info("Snapshot '{}' has a marker and no attempts: removing its directories and its marker."
