@@ -197,6 +197,9 @@ sub-option                             type      description
                                                 should be equal to or lower than the number
                                                 of nodes in that DC. Configuring a higher RF
                                                 may prevent creating tables in that keyspace.
+                                                For a tablet keyspace with ``enforce_rack_list``
+                                                on (the default), it must not exceed the
+                                                number of racks in that DC.
 ===================================== ========= =============================================
 
 If no datacenters are specified, and ``replication_factor`` is left unspecified,
@@ -204,10 +207,12 @@ then every rack in every datacenter receives a replica, except for racks compris
 of only :doc:`zero-token nodes </architecture/zero-token-nodes>`. Racks added after
 the keyspace creation do not receive replicas.
 
-When ``enforce_rack_list`` (or (deprecated) ``rf_rack_valid_keyspaces``) is enabled in the config and the keyspace is tablet-based,
+When ``enforce_rack_list`` (on by default, see :ref:`Enforcing Rack-List Replication <keyspace-rf-rack-valid-to-enforce-rack-list>`)
+or (deprecated) ``rf_rack_valid_keyspaces`` is enabled and the keyspace is tablet-based,
 the numeric replication factor is automatically expanded into a rack list when the statement is
 executed, which can be observed in the DESCRIBE output afterwards. If the numeric RF is smaller than
-the number of racks in a DC, a subset of racks is chosen arbitrarily.
+the number of racks in a DC, a subset of racks is chosen arbitrarily. If it is larger, the statement
+is refused.
 
 Altering from a rack list to a numeric replication factor is not supported, except
 for two cases. One is setting replication factor to 0, in which case the number of replicas is reduced to 0 in that DC.
@@ -220,7 +225,8 @@ existing datacenters or remove any even if they are no longer in the cluster.
 If you want to remove datacenters while still supplying ``replication_factor``,
 explicitly zero out the datacenter you want to have zero replicas.
 
-An example of auto-expanding datacenters with two datacenters: ``DC1`` and ``DC2``::
+An example of auto-expanding datacenters with two datacenters: ``DC1`` and ``DC2``, for a vnode keyspace
+or with ``enforce_rack_list`` off (with it on, a tablet keyspace gets rack lists instead)::
 
     CREATE KEYSPACE excalibur
         WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor' : 3}
@@ -536,7 +542,7 @@ Keyspaces which use rack lists are :term:`RF-rack-valid <RF-rack-valid keyspace>
 Conversion to rack-list replication factor
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To migrate a keyspace from a numeric replication factor to a rack-list replication factor, provide the rack-list replication factor explicitly in ALTER KEYSPACE statement. The number of racks in the list must be equal to the numeric replication factor. The replication factor can be converted in any number of DCs at once. In a statement that converts replication factor, no replication factor updates (increase or decrease) are allowed in any DC.
+A tablet keyspace has a numeric replication factor when it was created with ``enforce_rack_list`` off, for example before an upgrade to a version where the option is on by default. To migrate a keyspace from a numeric replication factor to a rack-list replication factor, provide the rack-list replication factor explicitly in ALTER KEYSPACE statement. The number of racks in the list must be equal to the numeric replication factor. The replication factor can be converted in any number of DCs at once. In a statement that converts replication factor, no replication factor updates (increase or decrease) are allowed in any DC.
 
 .. code-block:: cql
 
