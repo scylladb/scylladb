@@ -35,7 +35,7 @@ static inline int8_t hex_to_int(unsigned char c) {
 
 bytes from_hex(std::string_view s) {
     if (s.length() % 2 == 1) {
-        throw std::invalid_argument("An hex string representing bytes must have an even length");
+        throw std::invalid_argument("A hex string representing bytes must have an even length");
     }
     bytes out{bytes::initialized_later(), s.length() / 2};
     unsigned end = out.size();
