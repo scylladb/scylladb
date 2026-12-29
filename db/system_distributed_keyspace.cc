@@ -224,6 +224,8 @@ schema_ptr snapshot_attempts() {
                 .with_column("attempt", uuid_type, column_kind::clustering_key)
                 // True once the attempt sealed the tag
                 .with_column("committed", boolean_type)
+                // True when the cluster backup took the snapshot itself, so a backup that succeeds clears it
+                .with_column("taken_by_backup", boolean_type)
                 .with_hash_version()
                 .build();
     }();
@@ -907,21 +909,26 @@ future<> snapshot_table_helper::delete_snapshot_entry(std::string_view snapshot_
             { sstring(snapshot_name) }, cql3::query_processor::cache_internal::yes).discard_result();
 }
 
-future<> snapshot_table_helper::insert_snapshot_attempt(std::string_view tag, utils::UUID attempt, snapshot_attempt_committed committed, db::consistency_level cl) {
+future<> snapshot_table_helper::insert_snapshot_attempt(std::string_view tag, utils::UUID attempt, snapshot_attempt_committed committed,
+        snapshot_taken_by_backup taken_by_backup, db::consistency_level cl) {
     static const sstring query = format("INSERT INTO {}.{} (tag, attempt, committed) VALUES (?, ?, ?)",
             system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
-    co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
+    // Only the commit of an attempt the backup requested writes the flag.
+    static const sstring query_taken_by_backup = format("INSERT INTO {}.{} (tag, attempt, committed, taken_by_backup) VALUES (?, ?, ?, true)",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
+    co_await _qp.execute_internal(taken_by_backup ? query_taken_by_backup : query, effective_cl(cl), internal_distributed_query_state(),
             { sstring(tag), attempt, bool(committed) }, cql3::query_processor::cache_internal::yes).discard_result();
 }
 
 future<std::vector<snapshot_attempt_entry>> snapshot_table_helper::get_snapshot_attempts(std::string_view tag, db::consistency_level cl) {
-    static const sstring query = format("SELECT attempt, committed FROM {}.{} WHERE tag = ?",
+    static const sstring query = format("SELECT attempt, committed, taken_by_backup FROM {}.{} WHERE tag = ?",
             system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
     std::vector<snapshot_attempt_entry> res;
     co_await _qp.query_internal(query, effective_cl(cl), { sstring(tag) }, 100, [&] (const cql3::untyped_result_set_row& row) {
         res.push_back(snapshot_attempt_entry{
             .attempt = row.get_as<utils::UUID>("attempt"),
             .committed = row.get_or<bool>("committed", false),
+            .taken_by_backup = row.get_or<bool>("taken_by_backup", false),
         });
         return make_ready_future<stop_iteration>(stop_iteration::no);
     });

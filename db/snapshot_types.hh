@@ -86,6 +86,8 @@ struct snapshot_entry {
 };
 
 using snapshot_attempt_committed = bool_class<class snapshot_attempt_committed_tag>;
+// The cluster backup took the snapshot itself, so a backup that succeeds clears it.
+using snapshot_taken_by_backup = bool_class<class snapshot_taken_by_backup_tag>;
 
 // One attempt of a cluster snapshot. The coordinator writes the row before
 // the attempt's RPCs go out and sets `committed` when the attempt seals the
@@ -93,6 +95,7 @@ using snapshot_attempt_committed = bool_class<class snapshot_attempt_committed_t
 struct snapshot_attempt_entry {
     utils::UUID attempt;
     bool committed;
+    bool taken_by_backup = false;
 
     constexpr bool operator==(const snapshot_attempt_entry& o) const noexcept = default;
 };
