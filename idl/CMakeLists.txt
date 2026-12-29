@@ -41,6 +41,7 @@ set(idl_headers
   query.idl.hh
   idl_test.idl.hh
   commitlog.idl.hh
+  pitr_archive.idl.hh
   tracing.idl.hh
   consistency_level.idl.hh
   cache_temperature.idl.hh

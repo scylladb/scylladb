@@ -201,11 +201,120 @@ is set for the whole cluster does apply to it.
 
 The code is in `alternator/continuous_backups.cc`.
 
+## Archived commitlog
+
+The writes that were recorded in the commitlog are archived in objects of our
+own format (`db/pitr/archive_format.hh`), not as copies of the commitlog
+segments. A segment holds the writes of all the tables of a shard, while an
+archive object:
+
+* has only the writes of tables with PITR;
+* groups the writes by table, so a restore of one table reads only that table's
+  part of the object;
+* will be able to encrypt the writes of each table with that table's own key, as
+  its sstables are, although the tables share the object. Encryption is not
+  implemented yet;
+* has an index with the range of write timestamps of each table, so a restore
+  can skip an object without reading it.
+
+### Format
+
+```
+table 1, shard 0 | table 1, shard 5 | table 2, shard 0 | ... | footer | trailer
+```
+
+* A **section** has the writes of one table in the commitlog of one shard: for
+  each write, its size (4 bytes) and an `archived_write`, which is the write's
+  position in the commitlog and its `frozen_mutation`. The first write in a
+  section that uses a schema version also has the `column_mapping` of this
+  version. So a section can be read without knowing the table's old schemas,
+  which may no longer exist anywhere else.
+
+  The section is cut into blocks of 64 KiB, regardless of where a write begins
+  or ends, and each block is compressed with zstd. A block starts with a header
+  of three 4-byte integers: its compressed size, its uncompressed size, and a
+  CRC32C checksum.
+* The **footer** is an `archive_footer`: a list of the sections, sorted by table
+  id and then by shard, so a restore reads one range of the object. For each it
+  has the table's id, the shard, the section's offset and size, its
+  size before compression, the number of writes, and the minimum and maximum
+  write timestamp.
+  The footer also has, for each shard of the node, the position until which its
+  commitlog was archived, in this object or in earlier ones.
+* The **trailer** is the last 20 bytes: the footer's size (4 bytes), the
+  version of the format (4 bytes), a CRC32C checksum of the footer, its size
+  and the version (4 bytes), and the magic number (the 8 characters
+  `SCYLPITR`).
+
+The footer and the trailer are at the end because this is easier for the writer:
+it knows the offsets and the sizes of the sections only after it compressed
+them. A reader could work just as well with an index at the beginning. As it is,
+it first reads the trailer and the footer from the end of the object, and then
+only the byte range of the section it needs.
+
+All of these are encoded by the serializers that the IDL compiler generates from
+`idl/pitr_archive.idl.hh`. The header of a block and the trailer are `final`
+there, so they have a fixed size. All integers are little-endian. The checksums
+are calculated by `utils::crc32`, which starts from 0 and doesn't invert the
+result, so they are different from what other implementations of CRC32C usually
+return.
+
+Objects are kept for the retention period, so they must stay readable by later
+versions of Scylla. Fields can be added at the end of the IDL structures that
+aren't `final`, with the `[[version]]` attribute. A change that an old reader
+must not ignore has to increase `archive_format_version`, and the new version
+may be written only after a cluster feature says that all the nodes can read it.
+This is needed, for example, for blocks larger than 64 KiB, or for another field
+in the header of a block. The trailer can never change, because the version is
+read from it. A reader refuses an object with a
+version it doesn't know, an object that is truncated, and a block or a footer
+whose checksum is wrong (`malformed_archive_error`).
+
+### Reading the writes until a point in time
+
+A point in time is a write timestamp, in microseconds. Restoring to the time T
+keeps what was written with the timestamp T or earlier. `unfreeze_until()`
+(`db/pitr/trim.hh`) does this for one archived write:
+
+* It skips a write whose timestamps are all newer than T, without unfreezing
+  it.
+* It converts the write to the schema of the table that is being restored,
+  using the archived `column_mapping`. Data of columns that this schema doesn't
+  have is dropped. A change of the schema that doesn't affect the columns, for
+  example of the table's comment, has no effect on the writes.
+* If some of the timestamps are newer than T, `trim()` drops these parts:
+  cells, elements of collections, row markers and tombstones. One write can
+  have several timestamps, for example in a batch with `USING TIMESTAMP`.
+
+There is one exception to keeping everything until T. A write that replaces the
+previous contents of a row or a collection has new data with some timestamp ts,
+and a tombstone for the old data with the timestamp ts-1. If it was ts, the
+tombstone would delete the new data too. Alternator's `PutItem` does this, and
+so does CQL's `SET m = {...}`. Restoring to exactly T = ts-1 must not keep only
+the tombstone: the old data would be gone and the new data not there yet. So if
+a tombstone has exactly the timestamp T, and the same write has something with
+the timestamp T+1 in the same row, the tombstone is dropped too. A deleted cell
+is handled in the same way.
+
+This rule can't always tell what was meant, and then the restored table is
+wrong by one microsecond:
+
+* `SET m = {}` writes only the tombstone, so it looks like a deletion that was
+  made one microsecond earlier, and is restored as if it was.
+* A real deletion at T is dropped if the same write also has something newer by
+  exactly one microsecond in the same row. This needs a batch with such
+  explicit timestamps, or a read repair that sent two separate writes together
+  to a replica that missed both. In the case of read repair, the other replicas
+  have the deletion as a separate write, which is restored.
+
 ## Not implemented yet
 
 * Nothing is backed up yet: enabling PITR only records the settings.
+  The archive format is used only by its tests.
   `DescribeContinuousBackups` doesn't return `EarliestRestorableDateTime` and
   `LatestRestorableDateTime`.
+* The archive format doesn't support encryption yet, so the writes of a table
+  with encryption at rest must not be archived.
 * A change that breaks PITR for a table that has it is not refused: removing
   `continuous_backup_location`, or setting `durable_writes = false` for its
   keyspace. While the location is unset and PITR is still enabled, the output of
