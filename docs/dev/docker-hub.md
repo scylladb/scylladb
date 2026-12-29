@@ -45,12 +45,17 @@ Which yields, for `/proc/sys/fs/aio-max-nr`:
 
     aio_max_nr >= aio_nr + 51026 * ncpus
 
-If this value is too low, the node exits at startup with
-`Could not setup Async I/O: Resource temporarily unavailable`. `aio-max-nr` is a
-host kernel setting, so it can't be set per container with `--sysctl`. Either
-start ScyllaDB with fewer cores (`--smp 1`), or raise it. For example, to check
-the current values and set `aio-max-nr` to the value used by ScyllaDB packages,
-run the following commands on the Docker host (not inside the container):
+If there isn't enough AIO capacity, the node exits at startup with
+`Your system does not satisfy minimum AIO requirements` or
+`Could not setup Async I/O`, and the message gives the value to set. With
+enough capacity to start but not for full network performance, it logs
+`For optimal network performance, set /proc/sys/fs/aio-max-nr to at least ...`.
+
+`aio-max-nr` is a host kernel setting, so it can't be set per container with
+`--sysctl`. Either start ScyllaDB with fewer cores (`--smp 1`), or raise it.
+For example, to check the current values and set `aio-max-nr` to the value used
+by ScyllaDB packages, run the following commands on the Docker host (not inside
+the container):
 
 ```console
 $ cat /proc/sys/fs/aio-max-nr /proc/sys/fs/aio-nr
@@ -58,17 +63,27 @@ $ echo "fs.aio-max-nr = 30000000" | sudo tee /etc/sysctl.d/99-scylla-aio.conf
 $ sudo sysctl -p /etc/sysctl.d/99-scylla-aio.conf
 ```
 
+On macOS, the host kernel belongs to Docker Desktop's virtual machine, so
+`sysctl` on the Mac has no effect. Start ScyllaDB with `--reactor-backend=epoll`
+instead (see below).
+
 ### Connect from your host machine
 
-To connect from an application or driver running on your machine, publish the
-CQL port and connect to `127.0.0.1:9042`:
+To connect from an application or driver running on your machine, start the
+node with the CQL port published and `127.0.0.1` as the address it advertises to
+clients (instead of the quick-start command above; remove an existing container
+with `docker rm -f some-scylla`), then connect to `127.0.0.1:9042`:
 
 ```console
-$ docker run --name some-scylla --hostname some-scylla -p 9042:9042 -d scylladb/scylla --smp 1
+$ docker run --name some-scylla --hostname some-scylla -p 9042:9042 -d scylladb/scylla --smp 1 --broadcast-rpc-address 127.0.0.1
 ```
 
-This is required on macOS and Windows, where Docker Desktop runs containers in
-a virtual machine and their IP addresses can't be reached from the host.
+Both options are needed when the container's IP address can't be reached from
+your machine, as on macOS and Windows, where Docker Desktop runs containers in a
+virtual machine: `-p` makes the port reachable, and `--broadcast-rpc-address`
+stops drivers from switching to the container's IP address after they connect.
+This works for a single node; for a cluster, run the application in a container
+on the same Docker network.
 
 ## How to use this image
 
