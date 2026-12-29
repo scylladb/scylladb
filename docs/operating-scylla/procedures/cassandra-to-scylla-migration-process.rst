@@ -50,7 +50,7 @@ It involves the following high-level steps:
 Procedure
 ---------
 
-1. Create manually / Migrate your schema (keyspaces, tables, and user-defined type, if used) on/to your ScyllaDB cluster. When migrating from Apache Cassandra 3.x some schema updates are required (see `limitations and known issues section`_).
+1. Create manually / Migrate your schema (keyspaces, tables, and user-defined type, if used) on/to your ScyllaDB cluster. Schemas exported from Apache Cassandra need some updates before ScyllaDB accepts them (see `limitations and known issues section`_).
 
    - Export schema from Apache Cassandra: ``cqlsh [IP] "-e DESC SCHEMA" > orig_schema.cql``
 
@@ -223,6 +223,51 @@ If the node that failed was a node you were loading sstables to, then the sstabl
 
 Notes, Limitations and Known Issues
 -----------------------------------
+
+Adjusting an Exported Schema
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A schema exported with ``DESC SCHEMA`` from Apache Cassandra 4.x or 5.x includes table properties that ScyllaDB doesn't accept, and the import fails on the first one it finds. Edit ``orig_schema.cql`` as follows before importing it:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 35 30
+
+   * - In the Cassandra export
+     - ScyllaDB error
+     - Change to
+   * - ``cdc = false``
+     - ``Cannot create cdc info from string``
+     - ``cdc = {'enabled': 'false'}``
+   * - ``compression = {..., 'class': '...LZ4Compressor'}``
+     - ``Missing sub-option 'sstable_compression' for the 'compression' option``
+     - Rename ``'class'`` to ``'sstable_compression'``
+   * - ``speculative_retry = '99p'``
+     - ``cannot convert 99P to speculative_retry``
+     - ``speculative_retry = '99.0PERCENTILE'``
+   * - ``additional_write_policy``
+     - ``Unknown property``
+     - Remove the line
+   * - ``extensions``
+     - ``Unknown property``
+     - Remove the line
+   * - ``read_repair``
+     - ``Unknown property``
+     - Remove the line
+   * - ``memtable`` (Cassandra 4.1 and later)
+     - ``Unknown property``
+     - Remove the line
+   * - ``allow_auto_snapshot`` (Cassandra 5.0)
+     - ``Unknown property``
+     - Remove the line
+   * - ``incremental_backups`` (Cassandra 5.0)
+     - ``Unknown property``
+     - Remove the line
+
+The other default table properties import unchanged. This list was checked with Apache Cassandra 4.1 and 5.0 default tables; tables that use other options, such as a different compression class or compaction strategy, may need more changes.
+
+Other Notes
+^^^^^^^^^^^
 
 In older ScyllaDB releases, the estimated partition count reported by ``nodetool tablestats`` could differ significantly from Apache Cassandra because the value is derived from estimation algorithms rather than exact counts. This discrepancy did not indicate data loss. (`issue-2545 <https://github.com/scylladb/scylla/issues/2545>`_)
 
