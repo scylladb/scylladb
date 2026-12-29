@@ -96,9 +96,11 @@ future<> check_location_for_enabling(cql3::query_processor& qp);
 
 // Throws exceptions::invalid_request_exception if continuous_backup_location
 // cannot be set to `location_value`, which must be valid for parse_location(),
-// because it names an endpoint that is not in object_storage_endpoints as
-// stored now.
-future<> check_new_location(cql3::query_processor& qp, std::string_view location_value);
+// or removed if it is nullopt. The reason may be that the location names an
+// endpoint that is not in object_storage_endpoints as stored now, or that the
+// location changes while continuous_backup_enabled is true anywhere: a backup
+// that is split between two places can't be restored.
+future<> check_new_location(cql3::query_processor& qp, const std::optional<sstring>& location_value);
 // Throws exceptions::invalid_request_exception if object_storage_endpoints
 // cannot be set to `endpoints_value`, or removed if it is nullopt, because
 // continuous_backup_location is set and the new list doesn't have its endpoint.
@@ -111,6 +113,11 @@ future<> check_new_endpoints(cql3::query_processor& qp, const std::optional<sstr
 // CLUSTER scope value only gets the location check, and applies to the tables
 // that support PITR.
 future<> check_allowed_on(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s);
+
+// Throws exceptions::invalid_request_exception if ALTER KEYSPACE cannot change
+// the keyspace `old_ks` to `new_ks`, because one of its tables has PITR, and
+// can't have it after the change.
+future<> check_new_keyspace(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& old_ks, const data_dictionary::keyspace_metadata& new_ks);
 
 // Throws exceptions::unauthorized_exception if the properties of a CREATE or
 // ALTER statement of a table or a keyspace enable PITR or set its retention,

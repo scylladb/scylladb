@@ -246,6 +246,7 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         const auto& topo = tmptr->get_topology();
         const auto& feat = qp.proxy().features();
         auto ks_md_update = _attrs->as_ks_metadata_update(ks_md, *tmptr, feat, qp.db().get_config());
+        co_await db::pitr::check_new_keyspace(qp, *ks_md, *ks_md_update);
         warn_skipped_by_pitr(*ks_md_update);
         utils::chunked_vector<mutation> muts;
 

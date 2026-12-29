@@ -247,12 +247,51 @@ future<> check_location_for_enabling(cql3::query_processor& qp) {
     check_location_for_enabling(current_endpoints(qp, configs), stored_location(configs));
 }
 
-future<> check_new_location(cql3::query_processor& qp, std::string_view location_value) {
-    const auto loc = parse_location(location_value);
+static bool is_enabled_in(const auto& configs) {
+    auto it = configs.find(sstring(db::cluster_config_registry::option_name::continuous_backup_enabled));
+    return it != configs.end() && it->second == "true";
+}
+
+// Where continuous_backup_enabled is true, at any scope, or nullopt if nowhere.
+static future<std::optional<sstring>> find_enabled(cql3::query_processor& qp, const std::map<sstring, sstring>& cluster_configs) {
+    if (is_enabled_in(cluster_configs)) {
+        co_return "the cluster";
+    }
+    for (const auto& ks : qp.db().get_keyspaces()) {
+        const auto metadata = ks.metadata();
+        if (is_enabled_in(metadata->config_options())) {
+            co_return fmt::format("keyspace {}", metadata->name());
+        }
+    }
+    std::optional<sstring> table;
+    co_await qp.query_internal(fmt::format("SELECT keyspace_name, table_name, configs FROM system_schema.{}", db::schema_tables::SCYLLA_TABLES),
+            [&] (const cql3::untyped_result_set_row& row) {
+        if (row.has("configs") && is_enabled_in(row.get_map<sstring, sstring>("configs"))) {
+            table = fmt::format("table {}.{}", row.get_as<sstring>("keyspace_name"), row.get_as<sstring>("table_name"));
+        }
+        return make_ready_future<stop_iteration>(stop_iteration(table.has_value()));
+    });
+    co_return table;
+}
+
+future<> check_new_location(cql3::query_processor& qp, const std::optional<sstring>& location_value) {
     const auto configs = co_await read_cluster_configs(qp);
-    if (!has_endpoint(current_endpoints(qp, configs), loc.endpoint)) {
+    if (location_value) {
+        const auto loc = parse_location(*location_value);
+        if (!has_endpoint(current_endpoints(qp, configs), loc.endpoint)) {
+            throw exceptions::invalid_request_exception(fmt::format(
+                    "continuous_backup_location names the endpoint '{}', which is not in object_storage_endpoints", loc.endpoint));
+        }
+    }
+    const auto old_value = stored_location(configs);
+    const auto new_value = location_value ? std::make_optional<sstring>(canonical_location_json(*location_value)) : std::nullopt;
+    if (!old_value || old_value == new_value) {
+        co_return;
+    }
+    if (auto where = co_await find_enabled(qp, configs)) {
         throw exceptions::invalid_request_exception(fmt::format(
-                "continuous_backup_location names the endpoint '{}', which is not in object_storage_endpoints", loc.endpoint));
+                "continuous_backup_location cannot be {} while continuous_backup_enabled is true for {}: disable continuous backup first",
+                location_value ? "changed" : "removed", *where));
     }
 }
 
@@ -339,15 +378,16 @@ future<std::optional<sstring>> long_retention_warning(cql3::query_processor& qp,
             "share the same archived commitlog", option.name, max);
 }
 
-future<table_settings> read_table_settings(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s) {
+// read_table_settings(), where `config_options` are the options of the
+// keyspace.
+static future<table_settings> resolve_table_settings(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks,
+        const std::map<sstring, sstring>& config_options, const schema& s) {
     const auto table_configs = co_await cql3::statements::read_configs_column(qp,
             fmt::format("SELECT configs FROM system_schema.{} WHERE keyspace_name = ? AND table_name = ?", db::schema_tables::SCYLLA_TABLES),
             {sstring(s.ks_name()), sstring(s.cf_name())});
     const auto cluster_configs = co_await read_cluster_configs(qp);
-    // The keyspace's configs are in its metadata, updated with the rest of the
-    // schema.
     auto resolve = [&] (std::string_view name) -> std::optional<sstring> {
-        for (const auto* configs : {&table_configs, &ks.config_options(), &cluster_configs}) {
+        for (const auto* configs : {&table_configs, &config_options, &cluster_configs}) {
             if (auto it = configs->find(sstring(name)); it != configs->end()) {
                 return it->second;
             }
@@ -361,6 +401,32 @@ future<table_settings> read_table_settings(cql3::query_processor& qp, const data
         .enabled = reg::to_boolean(enabled_option, resolve(enabled_option.name)) && !unsupported_reason(ks, s),
         .retention_seconds = std::min(reg::to_integer(retention_option, resolve(retention_option.name)), cluster_retention(cluster_configs)),
     };
+}
+
+future<table_settings> read_table_settings(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s) {
+    // The keyspace's configs are in its metadata, updated with the rest of the
+    // schema.
+    return resolve_table_settings(qp, ks, ks.config_options(), s);
+}
+
+static exceptions::invalid_request_exception loses_support(const schema& s, std::string_view reason) {
+    return exceptions::invalid_request_exception(fmt::format(
+            "Table {}.{} has continuous backup, which it could not have after this change: {}. Disable continuous backup first",
+            s.ks_name(), s.cf_name(), reason));
+}
+
+future<> check_new_keyspace(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& old_ks, const data_dictionary::keyspace_metadata& new_ks) {
+    const auto reason = keyspace_unsupported_reason(new_ks);
+    if (!reason || keyspace_unsupported_reason(old_ks)) {
+        co_return;
+    }
+    for (const auto& [name, s] : old_ks.cf_meta_data()) {
+        // The same statement may also disable, or enable, continuous backup.
+        if ((co_await read_table_settings(qp, old_ks, *s)).enabled
+                && (co_await resolve_table_settings(qp, old_ks, new_ks.config_options(), *s)).enabled) {
+            throw loses_support(*s, fmt::format("its keyspace: {}", *reason));
+        }
+    }
 }
 
 }

@@ -508,7 +508,9 @@ node's own value on every node it applies to:
        CDC log table or a ``$paxos`` table of lightweight transactions. Setting ``true`` at ``TABLE``
        scope for any other table is rejected; a ``KEYSPACE`` or ``CLUSTER`` value skips such tables.
        The statement then returns a warning that lists them (except views, indexes, CDC log tables and ``$paxos`` tables).
-       Setting ``true`` at any scope is rejected while ``continuous_backup_location`` is unset. A
+       Setting ``true`` at any scope is rejected while ``continuous_backup_location`` is unset.
+       While a table is backed up, setting ``durable_writes = false`` for its keyspace is
+       rejected. A
        table created with the DynamoDB API stores ``false`` at ``TABLE`` scope, so it is backed up only
        once ``UpdateContinuousBackups`` enables it.
        Setting ``true`` at ``KEYSPACE`` or ``TABLE`` scope also needs the ``MODIFY`` permission on
@@ -534,7 +536,8 @@ node's own value on every node it applies to:
        number, for example ``mycluster-2027-01-02T0412Z-7f3a9c12``. Still, a different ``prefix`` for
        each cluster makes it easier to find the backup of a cluster that was lost. A location whose
        endpoint is not in that list is rejected, and while the location is set, so is removing its
-       endpoint from the list. The location is stored in a compact form, with the members in this
+       endpoint from the list. While ``continuous_backup_enabled`` is ``true`` at any scope, the location
+       cannot be changed or removed. The location is stored in a compact form, with the members in this
        order and without an empty ``prefix``.
        In this version it cannot be set for a keyspace or a table, because the commit logs of all
        tables are stored together, and so are their backups.

@@ -210,8 +210,8 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
         if (auto warning = db::pitr::skipped_tables_warning(qp.db())) {
             warnings.push_back(std::move(*warning));
         }
-    } else if (option.name == db::cluster_config_registry::option_name::continuous_backup_location && _value) {
-        co_await db::pitr::check_new_location(qp, *_value);
+    } else if (option.name == db::cluster_config_registry::option_name::continuous_backup_location) {
+        co_await db::pitr::check_new_location(qp, _value);
     } else if (option.name == "object_storage_endpoints") {
         co_await db::pitr::check_new_endpoints(qp, _value);
     }

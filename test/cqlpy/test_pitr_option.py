@@ -148,6 +148,54 @@ def test_location_endpoint_cannot_be_removed(cql, location):
     cql.execute(f"ALTER CLUSTER WITH object_storage_endpoints = '{other}'")
 
 
+# Check that continuous_backup_location can't be changed or removed while
+# continuous_backup_enabled is true at any scope, because the backups would be
+# split between two places.
+def test_location_cannot_change_while_enabled(cql, location):
+    other = LOCATION.replace('pitr-test-bucket', 'other-bucket')
+    def check_refused(where):
+        for value in [other, None]:
+            with pytest.raises(InvalidRequest, match=f'continuous_backup_location.*continuous_backup_enabled.*{where}'):
+                cql.execute('ALTER CLUSTER WITH continuous_backup_location = %s', [value])
+        assert cluster_configs(cql)['continuous_backup_location'] == LOCATION
+        # Setting the same location again changes nothing, so it is allowed.
+        cql.execute('ALTER CLUSTER WITH continuous_backup_location = %s', [LOCATION])
+    with new_tablets_keyspace(cql) as ks, new_test_table(cql, ks, 'p int PRIMARY KEY') as table:
+        cql.execute(f'ALTER TABLE {table} WITH continuous_backup_enabled = true')
+        check_refused(f'table {table}')
+        cql.execute(f'ALTER TABLE {table} WITH continuous_backup_enabled = false')
+        cql.execute(f'ALTER KEYSPACE {ks} WITH continuous_backup_enabled = true')
+        check_refused(f'keyspace {ks}')
+        cql.execute(f'ALTER KEYSPACE {ks} WITH continuous_backup_enabled = null')
+        cql.execute('ALTER CLUSTER WITH continuous_backup_enabled = true')
+        check_refused('the cluster')
+        # Check that it can be changed once continuous backup is disabled.
+        cql.execute('ALTER CLUSTER WITH continuous_backup_enabled = false')
+        cql.execute('ALTER CLUSTER WITH continuous_backup_location = %s', [other])
+        assert cluster_configs(cql)['continuous_backup_location'] == other
+
+
+# Check that ALTER KEYSPACE can't set durable_writes = false while a table of
+# the keyspace has PITR, because PITR needs the commitlog.
+def test_durable_writes_cannot_be_disabled(cql, location):
+    with new_tablets_keyspace(cql) as ks, new_test_table(cql, ks, 'p int PRIMARY KEY') as table:
+        def durable_writes():
+            return cql.execute(f"SELECT durable_writes FROM system_schema.keyspaces WHERE keyspace_name = '{ks}'").one().durable_writes
+        alter = f'ALTER KEYSPACE {ks} WITH durable_writes = false'
+        # PITR of the table may be set at any scope.
+        cql.execute(f'ALTER TABLE {table} WITH continuous_backup_enabled = true')
+        with pytest.raises(InvalidRequest, match=f'{table}.*durable_writes'):
+            cql.execute(alter)
+        cql.execute(f'ALTER TABLE {table} WITH continuous_backup_enabled = null')
+        cql.execute('ALTER CLUSTER WITH continuous_backup_enabled = true')
+        with pytest.raises(InvalidRequest, match=f'{table}.*durable_writes'):
+            cql.execute(alter)
+        assert durable_writes()
+        # Check that it is allowed when the same statement disables PITR.
+        cql.execute(f'{alter} AND continuous_backup_enabled = false')
+        assert not durable_writes()
+
+
 # Check that each scope stores continuous_backup_enabled and
 # continuous_backup_retention_seconds once a location is set, and that
 # "= null" removes them again.
@@ -314,6 +362,8 @@ def test_unsupported_tables_warning(cql, location):
             assert not any(table in w for w in warnings)
         # Check that the warning is about the keyspace as the statement leaves
         # it, when the same statement changes what its tables support.
+        cql.execute('ALTER CLUSTER WITH continuous_backup_enabled = null')
+        cql.execute(f'ALTER KEYSPACE {ks} WITH continuous_backup_enabled = null')
         with new_test_table(cql, ks, 'p int PRIMARY KEY'):
             warnings = warnings_of(cql.execute(f'ALTER KEYSPACE {ks} WITH durable_writes = false AND continuous_backup_enabled = true'))
             assert any('durable_writes' in w and ks in w for w in warnings)

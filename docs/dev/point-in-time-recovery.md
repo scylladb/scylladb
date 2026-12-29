@@ -122,7 +122,24 @@ refreshed later):
   Scylla created to serve another table (views, indexes, CDC logs and `$paxos`
   tables), are not listed.
 
-Setting `false`, or removing an option with `= null`, is never refused.
+Setting `continuous_backup_enabled` to `false`, or removing it with `= null`, is
+never refused.
+
+### Checks while enabled
+
+A table must not lose what PITR needs without anyone noticing, so these are
+rejected, with an error that says to disable PITR first:
+
+* Changing or removing `continuous_backup_location` while
+  `continuous_backup_enabled = true` is stored at any scope:
+  `db::pitr::check_new_location()`. Otherwise the backup of a table would be
+  split between two places. Setting the same location again is allowed. A
+  change of what `object_storage_endpoints` says about the endpoint isn't
+  refused, because its credentials or address may have to be replaced.
+* `ALTER KEYSPACE ... WITH durable_writes = false` when a table of the keyspace
+  has PITR: `db::pitr::check_new_keyspace()`.
+
+The last one is allowed if the same statement also disables PITR.
 
 ### Permissions
 
