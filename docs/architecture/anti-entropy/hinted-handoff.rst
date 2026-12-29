@@ -43,6 +43,8 @@ Hinted handoff is enabled and managed by these settings in :code:`scylla.yaml`:
 
 Storing of the hint can also fail. Enabling hinted handoff therefore does not eliminate the need for repair; a user must recurrently :doc:`run a full repair </operating-scylla/procedures/maintenance/repair/>` to ensure data consistency across the cluster nodes.
 
+.. _hinted-handoff-sync-point:
+
 Sync point HTTP API
 ^^^^^^^^^^^^^^^^^^^
 

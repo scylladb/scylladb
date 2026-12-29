@@ -75,6 +75,7 @@ If you do not follow the procedure above, you may start reading stale or null da
 References
 ----------------
 
+* :doc:`How to Safely Reduce the Replication Factor </operating-scylla/procedures/cluster-management/rf-decrease>`
 * :doc:`Fault Tolerance </architecture/architecture-fault-tolerance/>`
 * :ref:`Set the RF (first time) <create-keyspace-statement>`
 * :ref:`Change the RF (increase or decrease) <alter-keyspace-statement>`

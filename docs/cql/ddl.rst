@@ -465,6 +465,8 @@ For instance::
 
 The supported options are the same as :ref:`creating a keyspace <create-keyspace-statement>`.
 
+.. _alter-keyspace-with-tablets:
+
 ALTER KEYSPACE with Tablets 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
