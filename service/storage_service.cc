@@ -5478,7 +5478,8 @@ future<service::tablet_operation_repair_result> storage_service::repair_tablet(l
     on_internal_error(slogger, "Got wrong tablet_operation_repair_result");
 }
 
-future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id tablet, dht::token_range range, locator::tablet_replica leaving, locator::tablet_replica pending) {
+future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id tablet, dht::token_range range, locator::tablet_replica leaving, locator::tablet_replica pending,
+        service::frozen_topology_guard topo_guard) {
     if (leaving.host != pending.host) {
         throw std::runtime_error(fmt::format("Leaving and pending tablet replicas belong to different nodes, {} and {} respectively",
                                              leaving.host, pending.host));
@@ -5510,7 +5511,7 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
         co_return sst;
     };
 
-    co_await smp::submit_to(pending.shard, [this, tablet, range = std::move(range), load_sstable, d = std::move(d)] () mutable -> future<> {
+    co_await smp::submit_to(pending.shard, [this, tablet, range = std::move(range), load_sstable, d = std::move(d), topo_guard] () mutable -> future<> {
         // Loads cloned sstables from leaving replica into pending one.
         auto& table = _db.local().find_column_family(tablet.table);
         auto& sstm = table.get_sstables_manager();
@@ -5520,6 +5521,22 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
         std::unordered_set<sstables::shared_sstable> ssts;
         for (auto&& sst_desc : d) {
             ssts.insert(co_await load_sstable(sharder, table, std::move(sst_desc)));
+        }
+        // Closing the session stops the split of the sstables. The session is entered on this
+        // shard, for the abort source which belongs to it. If it is closed already the sstables
+        // are dropped, as a stopped split would drop them.
+        std::optional<service::topology_guard> session_guard;
+        std::exception_ptr session_closed;
+        try {
+            session_guard.emplace(topo_guard);
+        } catch (...) {
+            session_closed = std::current_exception();
+        }
+        if (session_closed) {
+            co_await coroutine::parallel_for_each(ssts, [] (const sstables::shared_sstable& sst) {
+                return sst->unlink();
+            });
+            co_await coroutine::return_exception_ptr(std::move(session_closed));
         }
         auto on_add = [&ssts, &sstm] (sstables::shared_sstable loading_sst) -> future<> {
             co_await utils::get_local_injector().inject("clone_locally_tablet_storage_delay_adding_sstable", std::chrono::milliseconds(100));
@@ -5532,7 +5549,7 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
         // The sstables are added one at a time. Like the ones which file streaming receives, they
         // are held back from compaction in the maintenance set until all of them are there.
         // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
-        co_await table.add_new_sstables_and_update_cache(std::vector(ssts.begin(), ssts.end()), on_add, sstables::offstrategy::yes);
+        co_await table.add_new_sstables_and_update_cache(std::vector(ssts.begin(), ssts.end()), on_add, sstables::offstrategy::yes, &session_guard->abort_source());
         co_await table.integrate_streamed_sstables(std::move(range));
     });
     rtlogger.debug("Successfully loaded storage of tablet {} into pending replica {}", tablet, pending);
@@ -5600,7 +5617,8 @@ future<> storage_service::clone_tablets_in_intranode_migration() {
             auto tablet = locator::global_tablet_id{table, tid};
             rtlogger.info("Cloning tablet {} in intra-node migration at stage {} from shard {} to {}",
                     tablet, trinfo.stage, leaving->shard, trinfo.pending_replica->shard);
-            co_await clone_locally_tablet_storage(tablet, tmap->get_token_range(tid), *leaving, *trinfo.pending_replica);
+            // A clone on startup is not part of a tablet operation, so no session aborts it.
+            co_await clone_locally_tablet_storage(tablet, tmap->get_token_range(tid), *leaving, *trinfo.pending_replica, service::null_topology_guard);
         }
     }
 }
@@ -5739,7 +5757,7 @@ future<> storage_service::stream_tablet(locator::global_tablet_id tablet) {
             });
 
             rtlogger.info("Starting intra-node streaming of tablet {} from shard {} to {}", tablet, leaving_replica->shard, pending_replica->shard);
-            co_await clone_locally_tablet_storage(tablet, range, *leaving_replica, *pending_replica);
+            co_await clone_locally_tablet_storage(tablet, range, *leaving_replica, *pending_replica, topo_guard);
             rtlogger.info("Finished intra-node streaming of tablet {} from shard {} to {}", tablet, leaving_replica->shard, pending_replica->shard);
         } else {
             if (leaving_replica && leaving_replica->host == tm->get_my_id()) {

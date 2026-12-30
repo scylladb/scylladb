@@ -247,7 +247,10 @@ private:
     // when both of which sit on the same node. So all the movement is local.
     // `range` is the token range of the tablet, taken from the token metadata version in which
     // the tablet id is valid.
-    future<> clone_locally_tablet_storage(locator::global_tablet_id, dht::token_range range, locator::tablet_replica leaving, locator::tablet_replica pending);
+    // Closing the session of `topo_guard` stops the split of the sstables which are being added to
+    // the pending replica, and so fails the call.
+    future<> clone_locally_tablet_storage(locator::global_tablet_id, dht::token_range range, locator::tablet_replica leaving, locator::tablet_replica pending,
+            service::frozen_topology_guard topo_guard);
     future<> cleanup_tablet(locator::global_tablet_id);
     // Handler for table load stats RPC.
     future<locator::load_stats> load_stats_for_tablet_based_tables();
