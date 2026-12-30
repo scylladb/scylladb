@@ -42,17 +42,19 @@ jobs:
       (github.event_name == 'pull_request_target' && github.event.action != 'unlabeled' && !github.event.pull_request.draft) ||
       (github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' && github.event.label.name == 'conflicts') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.login != 'scylladbbot' && github.event.comment.user.login != 'scylladb-releng-agent[bot]')
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       statuses: write # publish Jenkins CI status updates on the PR commit
-      # remove the stale 'conflicts' label: on a PR, the label API returns 403
-      # with issues: write alone
-      issues: write
-      pull-requests: write
+      pull-requests: write # remove the stale 'conflicts' label
+      id-token: write # log in to jenkins-trigger
     env:
-      JENKINS_URL: "https://jenkins.scylladb.com"
+      # Private, not reachable from here: only for links and to recognize its
+      # commit statuses. jenkins-trigger starts the jobs for us, see
+      # terraform/gcp-jenkins-controller/jenkins-trigger in scylla-pkg.
+      JENKINS_URL: "https://jenkins.int.scylladb.com"
+      JENKINS_TRIGGER_URL: https://jenkins-trigger-fxvvdxyjgq-lz.a.run.app
 
     steps:
       - name: Set up gh api retry helper
@@ -113,6 +115,27 @@ jobs:
             fi
             GH_TOKEN="$APP_TOKEN" gh_api_retry "repos/$1/issues/$2/comments" -f body="$3" --silent \
               || echo "::warning::Failed to post reply on $1#$2"
+          }
+
+          # Start a Jenkins job through jenkins-trigger (needs ID_TOKEN in the step
+          # env). Sets TRIGGER_RESPONSE and returns 0 if the build was queued, else
+          # sets TRIGGER_ERROR (the service's error code, or the HTTP status) and
+          # TRIGGER_MESSAGE.
+          # Usage: trigger_jenkins <request-json>
+          trigger_jenkins() {
+            local out http_code
+            # No retry: after a timeout the build may have started.
+            out=$(curl --silent --show-error --max-time 90 --write-out '\n%{http_code}' \
+              -H "Authorization: Bearer $ID_TOKEN" -H 'Content-Type: application/json' \
+              --data "$1" "$JENKINS_TRIGGER_URL/trigger") || out=$'\nno answer'
+            http_code=$(tail -n 1 <<< "$out")
+            TRIGGER_RESPONSE=$(sed '$d' <<< "$out")
+            [ "$http_code" = "201" ] && return 0
+            # Google's own errors are not JSON.
+            TRIGGER_ERROR=$(jq -r '.error // empty' <<< "$TRIGGER_RESPONSE" 2>/dev/null || true)
+            TRIGGER_ERROR=${TRIGGER_ERROR:-$http_code}
+            TRIGGER_MESSAGE=$(jq -r '.message // empty' <<< "$TRIGGER_RESPONSE" 2>/dev/null || true)
+            return 1
           }
           RETRY_EOF
           echo "BASH_ENV=$HELPERS_FILE" >> "$GITHUB_ENV"
@@ -265,6 +288,9 @@ jobs:
           PR_DRAFT_FROM_EVENT: ${{ github.event.pull_request.draft }}
           PR_BASE_FROM_EVENT: ${{ github.event.pull_request.base.ref }}
           PR_URL_FROM_EVENT: ${{ github.event.pull_request.html_url }}
+          EVENT_SENDER: ${{ github.event.sender.login }}
+          # As of the event, not now
+          HAD_CONFLICTS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'conflicts') }}
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.event.after }}
           # Comment event context
@@ -274,9 +300,6 @@ jobs:
           # Replies to comment commands and the CI skip comment on
           # commit-message-only pushes; the token is only created for those events
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          # Read the previous head's CI build state on commit-message-only pushes
-          JENKINS_USER: ${{ secrets.JENKINS_USERNAME }}
-          JENKINS_API_TOKEN: ${{ secrets.JENKINS_TOKEN }}
           # Manual dispatch context
           DISPATCH_PR_NUMBER: ${{ github.event.inputs.pr_number }}
           DISPATCH_TARGET_REPO: ${{ github.event.inputs.target_repo }}
@@ -310,6 +333,16 @@ jobs:
             PR_DRAFT="$PR_DRAFT_FROM_EVENT"
             BASE_BRANCH="$PR_BASE_FROM_EVENT"
             PR_URL="$PR_URL_FROM_EVENT"
+          fi
+
+          # The backport automation's conflict resolver marks the PR ready, then
+          # removes the 'conflicts' label. The label removal starts CI, so don't
+          # start it here too. If the removal fails, the label keeps blocking CI
+          # until a person or conflict_reminder.yaml removes it.
+          if [ "$EVENT_ACTION" = "ready_for_review" ] && [ "$EVENT_SENDER" = "scylladb-releng-agent[bot]" ] && [ "$HAD_CONFLICTS_LABEL" = "true" ]; then
+            echo "PR #$PR_NUMBER still had the 'conflicts' label when it was marked ready, CI starts when the label is removed"
+            echo "should_continue=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           # '/trigger-thin-ci' only makes sense on a draft PR; point
@@ -383,9 +416,11 @@ jobs:
                 else
                   # The statuses alone cannot tell a finished run from one that
                   # has not reported all its stages yet, or a thin run from a
-                  # full one, so ask Jenkins.
-                  BUILD_JSON=$(curl -s -g --fail --max-time 30 --user "$JENKINS_USER:$JENKINS_API_TOKEN" \
-                    "${CI_BUILD%/}/api/json?tree=building,result,actions[parameters[name,value]]" 2>/dev/null || true)
+                  # full one. Only Jenkins can.
+                  # TODO: read building, result and actions[parameters[name,value]]
+                  # of the build through jenkins-trigger, once it has a call for
+                  # that. Until then the state is unknown and CI runs again.
+                  BUILD_JSON=""
                   BUILD_STATE=$(jq -r 'if .building then "running"
                     elif .result != "SUCCESS" then "failed"
                     elif any(.actions[]?.parameters[]?; .name == "THIN_CI" and (.value == true or .value == "true")) then "thin"
@@ -514,27 +549,173 @@ jobs:
           fi
           echo "trigger_docs_ci=$TRIGGER_DOCS_CI" >> "$GITHUB_OUTPUT"
 
-      - name: Trigger docs-CI
-        if: steps.resolve-pr.outputs.should_continue == 'true' && steps.docs-check.outputs.trigger_docs_ci == 'true'
+      - name: Determine target folder
+        if: steps.resolve-pr.outputs.should_continue == 'true' && steps.docs-check.outputs.is_docs_only != 'true'
+        id: target-folder
         env:
-          JENKINS_USER: ${{ secrets.JENKINS_USERNAME }}
-          JENKINS_API_TOKEN: ${{ secrets.JENKINS_TOKEN }}
+          BASE_BRANCH: ${{ steps.resolve-pr.outputs.base_branch }}
+        run: |
+          FOLDER=""
+          if [ "$BASE_BRANCH" = "master" ] || [ "$BASE_BRANCH" = "next" ]; then
+            FOLDER="scylla-master"
+          elif echo "$BASE_BRANCH" | grep -qE '^(next|branch)-'; then
+            VERSION=$(echo "$BASE_BRANCH" | sed -E 's/^(next|branch)-//')
+            if echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+$'; then
+              FOLDER="scylla-$VERSION"
+            fi
+          else
+            echo "::warning::Not supported base branch: $BASE_BRANCH"
+          fi
+
+          echo "folder=$FOLDER" >> "$GITHUB_OUTPUT"
+          echo "Target folder: $FOLDER"
+
+      # Reading org and team membership needs the app's organization permission
+      # "Members: read". If no token can be created the job fails here, before
+      # anything is triggered: without it nobody could be told apart from an
+      # outsider.
+      - name: Create GitHub App token for the trust check
+        # Runs before any step that starts a Jenkins job, since those jobs run code
+        # from the PR. A manual dispatch skips it, unless check_trust asks for the
+        # same check as a PR event.
+        if: steps.resolve-pr.outputs.should_continue == 'true' && (steps.docs-check.outputs.is_docs_only != 'true' || steps.docs-check.outputs.trigger_docs_ci == 'true') && github.event_name != 'issue_comment' && (github.event_name != 'workflow_dispatch' || github.event.inputs.check_trust == 'true')
+        id: trust-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BACKPORT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
+          permission-members: read # also for the @scylladb/scylla-maint mention
+          permission-pull-requests: write # ask the maintainers to trigger CI
+
+      - name: Check trusted contributor
+        if: steps.trust-token.outcome == 'success'
+        id: trust-check
+        env:
+          GH_TOKEN: ${{ steps.trust-token.outputs.token }}
+          PR_USER: ${{ steps.resolve-pr.outputs.pr_user }}
+          PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
+          PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          IS_DOCS_ONLY: ${{ steps.docs-check.outputs.is_docs_only }}
+          TRIGGER_DOCS_CI: ${{ steps.docs-check.outputs.trigger_docs_ci }}
+          EVENT_SENDER: ${{ github.event.sender.login }}
+        run: |
+          TRUSTED=false
+          # The backport automation's GitHub App. An App's bot account can't be
+          # an org or team member.
+          APP_BOT="scylladb-releng-agent[bot]"
+
+          # The app, a ScyllaDB org member or an active member of the
+          # external-contributors team.
+          is_trusted() {
+            local team_state
+            [ -n "$1" ] || return 1
+            [ "$1" != "$APP_BOT" ] || return 0
+            # 204 -> success/exit 0, 404 -> not a member -> non-zero. Rely on the
+            # return code rather than parsing stdout, which is empty for these
+            # --silent calls.
+            if gh_api_retry "orgs/scylladb/members/$1" --silent >/dev/null 2>&1; then
+              return 0
+            fi
+            team_state=$(gh_api_retry "orgs/scylladb/teams/external-contributors/memberships/$1" --jq '.state' 2>/dev/null || echo "none")
+            [ "$team_state" = "active" ]
+          }
+
+          # Whose trust decides: the PR author. A backport PR opened by the app
+          # has its branch in scylladb-backports, where others can push, so there
+          # it is whoever triggered the event (the app, or the person who pushed,
+          # reopened or marked it ready). A manual dispatch has no such person
+          # and is left to a maintainer.
+          TRUST_USER="$PR_USER"
+          if [ "$PR_USER" = "$APP_BOT" ]; then
+            if [ "$EVENT_NAME" = "pull_request_target" ]; then
+              TRUST_USER="$EVENT_SENDER"
+              # make-pr-ready-for-review.yaml marks the PR ready as the app when
+              # someone removes the 'conflicts' label, so check that person
+              # instead. If the lookup finds nobody, it is left to a maintainer.
+              if [ "$EVENT_ACTION" = "ready_for_review" ] && [ "$EVENT_SENDER" = "$APP_BOT" ]; then
+                # Only a removal that is the label's latest event counts: an older
+                # one, before the label was added again, is someone else's.
+                TRUST_USER=$(gh_api_retry --paginate "repos/$PR_REPO/issues/$PR_NUMBER/events?per_page=100" \
+                  --jq '.[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == "conflicts") | [.created_at, .event, .actor.login] | @tsv' \
+                  | sort -s -k1,1 | tail -n 1 | awk -F'\t' '$2 == "unlabeled" { print $3 }')
+              fi
+            else
+              TRUST_USER=""
+            fi
+          fi
+
+          if is_trusted "$TRUST_USER"; then
+            TRUSTED=true
+            # Someone else can have push access to the author's branch, so on a
+            # push check that person too.
+            if [ "$EVENT_ACTION" = "synchronize" ] && [ "$EVENT_SENDER" != "$TRUST_USER" ] && ! is_trusted "$EVENT_SENDER"; then
+              TRUSTED=false
+              TRUST_USER="$EVENT_SENDER"
+            fi
+          fi
+
+          if [ "$TRUSTED" = "false" ]; then
+            echo "::warning::PR by $PR_USER is not trusted (checked: ${TRUST_USER:-nobody}), CI will not trigger automatically"
+            TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
+            BODY="@scylladb/scylla-maint please review and trigger CI for this pull request"
+            # The scylla-ci link below does not start docs-CI, '/trigger-ci' does
+            if [ "$TRIGGER_DOCS_CI" = "true" ]; then
+              BODY+=" by commenting \`/trigger-ci\`, which includes the docs build"
+            fi
+            if [ "$IS_DOCS_ONLY" != "true" ]; then
+              BODY+=$'\n'"**CI Build:** ${JENKINS_URL}/job/${TARGET_FOLDER}/job/scylla-ci/parambuild/?PR_NUMBER=${PR_NUMBER}"
+            fi
+            gh_api_retry "repos/$PR_REPO/issues/$PR_NUMBER/comments" -f body="$BODY"
+          fi
+
+          echo "trusted=$TRUSTED" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to the Jenkins trigger service
+        # Same trust conditions as the steps that start a job
+        if: |
+          steps.resolve-pr.outputs.should_continue == 'true' &&
+          (steps.docs-check.outputs.is_docs_only != 'true' || steps.docs-check.outputs.trigger_docs_ci == 'true') &&
+          (steps.trust-check.outputs.trusted == 'true' || github.event_name == 'issue_comment' || (github.event_name == 'workflow_dispatch' && github.event.inputs.check_trust != 'true'))
+        id: auth
+        # Without a token the service refuses the trigger, and the steps below
+        # report that. Failing here would skip the conflict check and the replies.
+        continue-on-error: true
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: projects/445982296508/locations/global/workloadIdentityPools/jenkins-trigger/providers/github
+          service_account: jenkins-trigger-caller@jenkins-288011.iam.gserviceaccount.com
+          token_format: id_token
+          id_token_audience: ${{ env.JENKINS_TRIGGER_URL }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+
+      - name: Trigger docs-CI
+        # Same trust conditions as "Trigger scylla-ci"
+        id: docs-ci
+        if: |
+          steps.resolve-pr.outputs.should_continue == 'true' &&
+          steps.docs-check.outputs.trigger_docs_ci == 'true' &&
+          (steps.trust-check.outputs.trusted == 'true' || github.event_name == 'issue_comment' || (github.event_name == 'workflow_dispatch' && github.event.inputs.check_trust != 'true'))
+        env:
+          ID_TOKEN: ${{ steps.auth.outputs.id_token }}
           PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
         run: |
-          DOCS_CI_JOB="releng/job/scylladb-docs-CI"
-          JOB_URL="$JENKINS_URL/job/$DOCS_CI_JOB/api/json"
-
-          # Check if docs-CI job exists
-          if curl --silent --fail --user "$JENKINS_USER:$JENKINS_API_TOKEN" "$JOB_URL" > /dev/null 2>&1; then
-            echo "Triggering docs-CI for PR #$PR_NUMBER"
-            curl -X POST "$JENKINS_URL/job/$DOCS_CI_JOB/buildWithParameters" \
-              --fail --user "$JENKINS_USER:$JENKINS_API_TOKEN" \
-              --data-urlencode "REPO_NAME=$PR_REPO" \
-              --data-urlencode "PR_NUMBER=$PR_NUMBER" \
-              --data-urlencode "POST_PR_COMMENT=true"
+          REQUEST=$(jq -n --arg repo "$PR_REPO" --arg pr "$PR_NUMBER" \
+            '{job: "releng/scylladb-docs-CI", params: {REPO_NAME: $repo, PR_NUMBER: $pr, POST_PR_COMMENT: "true"}}')
+          echo "Triggering docs-CI for PR #$PR_NUMBER"
+          if trigger_jenkins "$REQUEST"; then
+            echo "Queued: $TRIGGER_RESPONSE"
+          elif [ "$TRIGGER_ERROR" = "job_not_found" ]; then
+            echo "::warning::Skipping docs-CI: $TRIGGER_MESSAGE"
           else
-            echo "docs-CI job not found, skipping"
+            # Don't fail here, that would skip scylla-ci. "Report docs-CI trigger
+            # failure" fails the job at the end.
+            echo "::error::Failed to trigger docs-CI: $TRIGGER_ERROR: $TRIGGER_MESSAGE"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Get PR details
@@ -766,34 +947,6 @@ jobs:
           echo "pytest_extra_options=$PYTEST_EXTRA_OPTIONS" >> "$GITHUB_OUTPUT"
           echo "build_priority=$BUILD_PRIORITY" >> "$GITHUB_OUTPUT"
 
-      - name: Determine target folder
-        if: steps.resolve-pr.outputs.should_continue == 'true' && steps.docs-check.outputs.is_docs_only != 'true'
-        id: target-folder
-        env:
-          BASE_BRANCH: ${{ steps.resolve-pr.outputs.base_branch }}
-        run: |
-          FOLDER=""
-          if [ "$BASE_BRANCH" = "master" ] || [ "$BASE_BRANCH" = "next" ]; then
-            FOLDER="scylla-master"
-          elif [ "$BASE_BRANCH" = "enterprise" ] || [ "$BASE_BRANCH" = "next-enterprise" ]; then
-            FOLDER="scylla-enterprise"
-          elif echo "$BASE_BRANCH" | grep -qE '^(next|branch)-'; then
-            VERSION=$(echo "$BASE_BRANCH" | sed -E 's/^(next|branch)-//')
-            if echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+$'; then
-              MAJOR=$(echo "$VERSION" | cut -d. -f1)
-              if [ "$MAJOR" -ge 2023 ] && [ "$MAJOR" -lt 2025 ]; then
-                FOLDER="enterprise-$VERSION"
-              else
-                FOLDER="scylla-$VERSION"
-              fi
-            fi
-          else
-            echo "::warning::Not supported base branch: $BASE_BRANCH"
-          fi
-
-          echo "folder=$FOLDER" >> "$GITHUB_OUTPUT"
-          echo "Target folder: $FOLDER"
-
       - name: Check required CI types
         if: steps.resolve-pr.outputs.should_continue == 'true' && steps.docs-check.outputs.is_docs_only != 'true'
         id: required-checks
@@ -869,11 +1022,6 @@ jobs:
             ARTIFACTS_REQUIRED=true
           fi
 
-          # No artifact tests for scylla-enterprise
-          if [ "${{ steps.target-folder.outputs.folder }}" = "scylla-enterprise" ]; then
-            ARTIFACTS_REQUIRED=false
-          fi
-
           # scylla_gdb: run ONLY the scylla_gdb suite if EVERY changed file matches
           # scylla-gdb.py or test/scylla_gdb/*. A PR changing only
           # scylla-gdb.py is treated the same as one changing only test/scylla_gdb.
@@ -912,65 +1060,6 @@ jobs:
 
           echo "Required checks: build=$BUILD_REQUIRED dtest=$DTEST_REQUIRED unittest=$UNITTEST_REQUIRED artifacts=$ARTIFACTS_REQUIRED gdb=$GDB_REQUIRED"
 
-      - name: Check trusted contributor
-        # A manual dispatch skips it, unless check_trust asks for the same check
-        # as a PR event
-        if: steps.resolve-pr.outputs.should_continue == 'true' && steps.docs-check.outputs.is_docs_only != 'true' && github.event_name != 'issue_comment' && (github.event_name != 'workflow_dispatch' || github.event.inputs.check_trust == 'true')
-        id: trust-check
-        env:
-          GH_TOKEN: ${{ secrets.AUTO_BACKPORT_TOKEN }}
-          PR_USER: ${{ steps.resolve-pr.outputs.pr_user }}
-          PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
-          PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_SENDER: ${{ github.event.sender.login }}
-        run: |
-          TRUSTED=false
-          # The backport automation's GitHub App. An App's bot account can't be
-          # an org or team member.
-          APP_BOT="scylladb-releng-agent[bot]"
-
-          # Whose trust decides: the PR author. A backport PR opened by the app
-          # has its branch in scylladb-backports, where others can push, so there
-          # it is whoever triggered the event (the app, or the person who pushed,
-          # reopened or marked it ready). A manual dispatch has no such person
-          # and is left to a maintainer.
-          TRUST_USER="$PR_USER"
-          if [ "$PR_USER" = "$APP_BOT" ]; then
-            if [ "$EVENT_NAME" = "pull_request_target" ]; then
-              TRUST_USER="$EVENT_SENDER"
-            else
-              TRUST_USER=""
-            fi
-          fi
-
-          if [ -z "$TRUST_USER" ]; then
-            :
-          elif [ "$TRUST_USER" = "$APP_BOT" ]; then
-            TRUSTED=true
-          # Check if user is a ScyllaDB org member (204 -> success/exit 0,
-          # 404 -> not a member -> non-zero). Rely on the return code rather
-          # than parsing stdout, which is empty for these --silent calls.
-          elif gh_api_retry "orgs/scylladb/members/$TRUST_USER" --silent >/dev/null 2>&1; then
-            TRUSTED=true
-          else
-            # Check if user is in the external-contributors team
-            TEAM_STATE=$(gh_api_retry "orgs/scylladb/teams/external-contributors/memberships/$TRUST_USER" --jq '.state' 2>/dev/null || echo "none")
-            if [ "$TEAM_STATE" = "active" ]; then
-              TRUSTED=true
-            fi
-          fi
-
-          if [ "$TRUSTED" = "false" ]; then
-            echo "::warning::PR by $PR_USER is not trusted (checked: ${TRUST_USER:-nobody}), CI will not trigger automatically"
-            TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
-            gh_api_retry "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
-              -f body="@scylladb/scylla-maint please review and trigger CI for this pull request
-          **CI Build:** https://jenkins.scylladb.com/job/${TARGET_FOLDER}/job/scylla-ci/parambuild/?PR_NUMBER=${PR_NUMBER}"
-          fi
-
-          echo "trusted=$TRUSTED" >> "$GITHUB_OUTPUT"
-
       - name: Trigger scylla-ci
         if: |
           steps.resolve-pr.outputs.should_continue == 'true' &&
@@ -980,13 +1069,14 @@ jobs:
           steps.required-checks.outputs.build_required == 'true' &&
           steps.target-folder.outputs.folder != ''
         env:
-          JENKINS_USER: ${{ secrets.JENKINS_USERNAME }}
-          JENKINS_API_TOKEN: ${{ secrets.JENKINS_TOKEN }}
+          ID_TOKEN: ${{ steps.auth.outputs.id_token }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
           PR_SHA: ${{ steps.resolve-pr.outputs.pr_sha }}
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
+          # From label names, so never paste it into the script
+          PYTEST_EXTRA_OPTIONS: ${{ steps.pr-details.outputs.pytest_extra_options }}
           # Only a 'trigger-failed' comment replies here, so don't expose the
           # token to other events
           APP_TOKEN: ${{ github.event_name == 'issue_comment' && steps.app-token.outputs.token || '' }}
@@ -998,7 +1088,6 @@ jobs:
           SKIP_UNITTEST_CUSTOM="${{ steps.pr-details.outputs.skip_unittest_custom }}"
           FORCE_ON_CLOUD="${{ steps.pr-details.outputs.force_on_cloud }}"
           RUN_GDB_ONLY="${{ steps.required-checks.outputs.gdb_required }}"
-          PYTEST_EXTRA_OPTIONS="${{ steps.pr-details.outputs.pytest_extra_options }}"
           THIN_CI="${{ steps.resolve-pr.outputs.thin_ci }}"
           BUILD_PRIORITY="${{ steps.pr-details.outputs.build_priority }}"
           RERUN_FAILED="${{ steps.resolve-pr.outputs.rerun_failed }}"
@@ -1016,65 +1105,56 @@ jobs:
           echo "  BUILD_PRIORITY=${BUILD_PRIORITY:-<job default>}"
           echo "  RERUN_FAILED=$RERUN_FAILED"
 
-          JOB_PATH="$TARGET_FOLDER/job/scylla-ci"
+          # BUILD_PRIORITY is sent only when the PR has a priority label.
+          # The service leaves out a parameter the job does not define, so on a job
+          # without RERUN_FAILED (a release branch, or before the job first ran with
+          # it) 'trigger-failed' would silently run full CI. Require it instead.
+          REQUEST=$(jq -n \
+            --arg job "$TARGET_FOLDER/scylla-ci" \
+            --arg pr "$PR_NUMBER" \
+            --arg dtest "$RUN_DTEST" \
+            --arg unittest "$RUN_UNITTEST" \
+            --arg artifacts "$RUN_ARTIFACTS" \
+            --arg skip_custom "$SKIP_UNITTEST_CUSTOM" \
+            --arg on_cloud "$FORCE_ON_CLOUD" \
+            --arg gdb "$RUN_GDB_ONLY" \
+            --arg pytest "$PYTEST_EXTRA_OPTIONS" \
+            --arg thin "$THIN_CI" \
+            --arg priority "$BUILD_PRIORITY" \
+            --arg rerun "$RERUN_FAILED" \
+            '{job: $job,
+              params: ({PR_NUMBER: $pr, RUN_DTEST: $dtest, RUN_UNIT_TEST: $unittest,
+                RUN_ARTIFACT_TESTS: $artifacts, SKIP_UNIT_TEST_CUSTOM: $skip_custom,
+                FORCE_ON_CLOUD: $on_cloud, RUN_ONLY_SCYLLA_GDB: $gdb,
+                PYTEST_EXTRA_COMMANDLINE_OPTIONS: $pytest, THIN_CI: $thin}
+                + (if $priority != "" then {BUILD_PRIORITY: $priority} else {} end)
+                + (if $rerun == "true" then {RERUN_FAILED: "true"} else {} end)),
+              required_params: (if $rerun == "true" then ["RERUN_FAILED"] else [] end)}')
 
-          # Jenkins drops a parameter the job does not define, so on a job without
-          # RERUN_FAILED (a release branch, or before the job first ran with it)
-          # 'trigger-failed' would silently run full CI. Tell the commenter instead.
-          RERUN_ARGS=()
-          if [ "$RERUN_FAILED" = "true" ]; then
-            JOB_PARAMS=$(curl -s -g --fail --max-time 30 --user "$JENKINS_USER:$JENKINS_API_TOKEN" \
-              "$JENKINS_URL/job/$JOB_PATH/api/json?tree=property[parameterDefinitions[name]]" 2>/dev/null || true)
-            if ! jq -e 'any(.property[]?.parameterDefinitions[]?; .name == "RERUN_FAILED")' <<< "$JOB_PARAMS" >/dev/null 2>&1; then
-              echo "::warning::$JOB_PATH has no RERUN_FAILED parameter (or Jenkins could not be read); not triggering CI"
+          if ! trigger_jenkins "$REQUEST"; then
+            if [ "$RERUN_FAILED" = "true" ] && [ "$TRIGGER_ERROR" = "unsupported_param" ]; then
+              echo "::warning::Not triggering CI: $TRIGGER_MESSAGE"
               post_bot_reply "$PR_REPO" "$PR_NUMBER" \
-                "@${COMMENT_ACTOR} \`trigger-failed\` is not available for this PR's CI job ($TARGET_FOLDER/scylla-ci), or Jenkins could not be reached. Use \`/trigger-ci\` to run full CI."
+                "@${COMMENT_ACTOR} \`trigger-failed\` is not available for this PR's CI job ($TARGET_FOLDER/scylla-ci). Use \`/trigger-ci\` to run full CI."
               exit 0
             fi
-            RERUN_ARGS=(--data-urlencode "RERUN_FAILED=true")
-          fi
-
-          # Only pass BUILD_PRIORITY when the PR has a priority label
-          PRIORITY_ARGS=()
-          if [ -n "$BUILD_PRIORITY" ]; then
-            PRIORITY_ARGS=(--data-urlencode "BUILD_PRIORITY=$BUILD_PRIORITY")
-          fi
-
-          # Trigger the Jenkins job and capture the queue location
-          RESPONSE=$(curl -s -i -X POST \
-            "$JENKINS_URL/job/$JOB_PATH/buildWithParameters" \
-            --user "$JENKINS_USER:$JENKINS_API_TOKEN" \
-            --data-urlencode "PR_NUMBER=$PR_NUMBER" \
-            --data-urlencode "RUN_DTEST=$RUN_DTEST" \
-            --data-urlencode "RUN_UNIT_TEST=$RUN_UNITTEST" \
-            --data-urlencode "RUN_ARTIFACT_TESTS=$RUN_ARTIFACTS" \
-            --data-urlencode "SKIP_UNIT_TEST_CUSTOM=$SKIP_UNITTEST_CUSTOM" \
-            --data-urlencode "FORCE_ON_CLOUD=$FORCE_ON_CLOUD" \
-            --data-urlencode "RUN_ONLY_SCYLLA_GDB=$RUN_GDB_ONLY" \
-            --data-urlencode "PYTEST_EXTRA_COMMANDLINE_OPTIONS=$PYTEST_EXTRA_OPTIONS" \
-            --data-urlencode "THIN_CI=$THIN_CI" \
-            "${PRIORITY_ARGS[@]}" \
-            "${RERUN_ARGS[@]}" \
-            -w "\n%{http_code}")
-
-          HTTP_CODE=$(echo "$RESPONSE" | tail -1)
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 400 ]; then
-            echo "::error::Failed to trigger Jenkins job (HTTP $HTTP_CODE)"
-            echo "$RESPONSE"
+            echo "::error::Failed to trigger scylla-ci: $TRIGGER_ERROR: $TRIGGER_MESSAGE"
+            if [ "$RERUN_FAILED" = "true" ]; then
+              post_bot_reply "$PR_REPO" "$PR_NUMBER" \
+                "@${COMMENT_ACTOR} \`trigger-failed\` could not start $TARGET_FOLDER/scylla-ci (\`$TRIGGER_ERROR\`), see the [workflow log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            fi
             exit 1
           fi
-
-          # Extract queue URL from Location header. Over HTTP/2 the header
-          # name is lowercase ("location:"), so strip it whatever its case.
-          QUEUE_URL=$(echo "$RESPONSE" | grep -i "^Location:" | sed 's/^[^:]*: *//;s/\r//')
-          echo "Jenkins queue URL: $QUEUE_URL"
+          echo "Queued: $TRIGGER_RESPONSE"
+          QUEUE_ID=$(jq -r '.queue_id' <<< "$TRIGGER_RESPONSE")
 
           # Poll queue to get the build URL
           BUILD_URL=""
           for i in $(seq 1 30); do
             sleep 5
-            QUEUE_JSON=$(curl -s --user "$JENKINS_USER:$JENKINS_API_TOKEN" "${QUEUE_URL}api/json" 2>/dev/null || true)
-            BUILD_URL=$(echo "$QUEUE_JSON" | jq -r '.executable.url // empty' 2>/dev/null || true)
+            QUEUE_JSON=$(curl --silent --max-time 30 -H "Authorization: Bearer $ID_TOKEN" \
+              "$JENKINS_TRIGGER_URL/queue/$QUEUE_ID" || true)
+            BUILD_URL=$(jq -r '.build_url // empty' <<< "$QUEUE_JSON" 2>/dev/null || true)
             if [ -n "$BUILD_URL" ]; then
               break
             fi
@@ -1085,7 +1165,7 @@ jobs:
             echo "Jenkins build URL: $BUILD_URL"
           else
             echo "::warning::Could not determine Jenkins build URL from queue, using job URL"
-            BUILD_URL="$JENKINS_URL/job/$JOB_PATH/"
+            BUILD_URL=$(jq -r '.job_url' <<< "$TRIGGER_RESPONSE")
           fi
 
           # Set pending commit status
@@ -1094,6 +1174,12 @@ jobs:
             -f context="Checkout" \
             -f description="Waiting for CI to start" \
             -f target_url="$BUILD_URL"
+
+      - name: Report docs-CI trigger failure
+        if: steps.docs-ci.outputs.failed == 'true'
+        run: |
+          echo "::error::docs-CI was not triggered, see the 'Trigger docs-CI' step"
+          exit 1
 
       - name: Notify on failure
         if: failure()
