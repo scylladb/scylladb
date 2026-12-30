@@ -394,6 +394,14 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``repair_relay_rows_across_dcs``
+     - boolean
+     - ``CLUSTER``
+     - Sync the repair followers of each remote datacenter that has at least two of them through
+       one of them, the relay. The relay collects the row hashes of its datacenter and sends the
+       repair master one summary, the master sends the relay only the rows no follower in that
+       datacenter has, and the relay copies the rest between the followers. Row hashes and rows
+       then cross datacenters once per datacenter instead of once per follower. Default: ``false``.
 
 .. _cql-cluster-config-yaml-options:
 
