@@ -702,6 +702,21 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         rtlogger.debug("topology_state_load: waiting for token metadata lock");
         auto tmlock = co_await get_token_metadata_lock();
         rtlogger.debug("topology_state_load: updating token metadata");
+        std::optional<locator::tablet_metadata> tablets;
+        if (hint.tablets_hint) {
+            // We want to update the tablet metadata incrementally, so copy it
+            // from the current token metadata and update only the changed parts.
+            tablets = co_await get_token_metadata().tablets().copy();
+            co_await replica::update_tablet_metadata(_db.local(), _qp, *tablets, *hint.tablets_hint);
+        } else {
+            tablets = co_await replica::read_tablet_metadata(_qp);
+        }
+        tablets->set_balancing_enabled(topology.tablet_balancing_enabled);
+        tablets->set_resize_enabled(topology.tablet_resize_enabled);
+
+        // left_nodes_rs must be narrowed before sync_raft_topology_nodes() reads it.
+        co_await topology.update_tablet_dependent_state(*tablets, _feature_service);
+
         auto tmptr = _shared_token_metadata.make_token_metadata_ptr();
         tmptr->invalidate_cached_rings();
 
@@ -743,21 +758,7 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         }, topology.tstate);
         tmptr->set_read_new(read_new);
 
-        std::optional<locator::tablet_metadata> tablets;
-        if (hint.tablets_hint) {
-            // We want to update the tablet metadata incrementally, so copy it
-            // from the current token metadata and update only the changed parts.
-            tablets = co_await get_token_metadata().tablets().copy();
-            co_await replica::update_tablet_metadata(_db.local(), _qp, *tablets, *hint.tablets_hint);
-        } else {
-            tablets = co_await replica::read_tablet_metadata(_qp);
-        }
-        tablets->set_balancing_enabled(topology.tablet_balancing_enabled);
-        tablets->set_resize_enabled(topology.tablet_resize_enabled);
         tmptr->set_tablets(std::move(*tablets));
-
-        // left_nodes_rs must be narrowed before sync_raft_topology_nodes() reads it.
-        co_await topology.update_tablet_dependent_state(tmptr->tablets(), _feature_service);
 
         auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
 
