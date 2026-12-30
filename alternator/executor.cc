@@ -1212,6 +1212,17 @@ arn_parts parse_arn(std::string_view arn, std::string_view arn_field_name, std::
     throw api_error::validation(fmt::format("{}: Invalid {} ARN `{}` - expected `{}` after table name `{}`", arn_field_name, type_name, arn, expected_postfix, table_name));
 }
 
+arn_parts parse_arn_reporting_validation(std::string_view arn, std::string_view arn_field_name, std::string_view type_name, std::string_view expected_postfix) {
+    try {
+        return parse_arn(arn, arn_field_name, type_name, expected_postfix);
+    } catch (const api_error& e) {
+        if (e._type == "AccessDeniedException") {
+            throw api_error::validation(e._msg);
+        }
+        throw;
+    }
+}
+
 static schema_ptr get_table_from_arn(service::storage_proxy& proxy, std::string_view arn) {
     // NOTE: This code returns AccessDeniedException if it's problematic to parse or recognize an arn.
     // Technically, a properly formatted, but nonexistent arn *should* return AccessDeniedException,

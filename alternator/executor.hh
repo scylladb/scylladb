@@ -263,6 +263,9 @@ struct arn_parts {
 //    If is empty - then postfix value must be empty as well
 //    if not empty - postfix value must start with expected_postfix, but might be longer
 arn_parts parse_arn(std::string_view arn, std::string_view arn_field_name, std::string_view type_name, std::string_view expected_postfix);
+// As parse_arn(), but reports every malformed ARN as ValidationException, as DynamoDB does for the export
+// and the import operations. parse_arn() reports some malformed ARNs as AccessDeniedException.
+arn_parts parse_arn_reporting_validation(std::string_view arn, std::string_view arn_field_name, std::string_view type_name, std::string_view expected_postfix);
 
 // The format is table1|table2|table3...
 sstring print_names_for_audit(const audit::audit_table_set& names);
