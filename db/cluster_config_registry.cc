@@ -28,6 +28,7 @@
 
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature_service.hh"
+#include "replica/logstor/logstor_fwd.hh"
 #include "types/types.hh"
 #include "utils/chunked_string.hh"
 #include "utils/log.hh"
@@ -249,6 +250,24 @@ constexpr std::array registry_options = {
         .scopes = scope_set::of<scope::cluster>(),
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
+    },
+    // The two logstor levels are settings of a node, so that a datacenter, a rack or a node with other
+    // hardware can have a level of its own.
+    option{
+        .name = option_name::logstor_critical_disk_utilization_level,
+        .description = "The fraction of a shard's usable logstor disk space above which the shard rejects writes that add live data to logstor "
+                "tables. Deletes, and overwrites that do not grow the record, are still accepted. 1 disables the check",
+        .scopes = node_oriented_scopes,
+        .default_value = replica::logstor::default_critical_disk_utilization_level,
+        .valid_range = floating_point_range::make({0, false}, {1}),
+    },
+    option{
+        .name = option_name::logstor_critical_memory_utilization_level,
+        .description = "The fraction of a shard's memory that logstor, mostly its index, can use before the shard rejects writes that add keys to "
+                "logstor tables. Deletes and overwrites of existing keys are still accepted. 1 disables the check",
+        .scopes = node_oriented_scopes,
+        .default_value = replica::logstor::default_critical_memory_utilization_level,
+        .valid_range = floating_point_range::make({0, false}, {1}),
     },
 };
 

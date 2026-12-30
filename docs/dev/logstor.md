@@ -206,26 +206,38 @@ compaction reclaims them.
 A write counts in the live record bytes of a group only after the separator moves it into a segment
 of the group.
 
-## Space Level
+## Critical Utilization Levels
 
-A shard rejects the writes to logstor tables that add live records before its store is full,
-because compaction needs free segments to reclaim the space of the dead records.
+A shard rejects some writes to logstor tables before it runs out of disk space or index memory:
 
-The limit is `logstor_critical_disk_utilization_level` (0.9 by default) of the usable capacity of
-the shard: its logstor disk less the segments that the segment pool keeps for compaction and for
-the separator. The live records count with the padding of their frames, because the padding fills
-the store too, and the check also counts the writes in flight, so that many writes near the limit
-cannot all pass.
+- Above the space level, `logstor_critical_disk_utilization_level` (0.9 by default), the shard rejects
+  the writes that add live records, because compaction needs free segments to reclaim dead records.
+  The level is a fraction of the logstor disk of the shard, less the segments that the segment pool
+  keeps for compaction and for the separator. It limits the padded live records and the writes in
+  flight.
+- Above the memory level, `logstor_critical_memory_utilization_level` (0.6 by default), the shard
+  rejects the writes that add a key, because nothing evicts an index entry. The level is a fraction
+  of the shard memory. It limits the logstor memory, which is mostly the index and which the shard
+  measures every 5 seconds, so the writes between two measurements can pass the limit. The shard also
+  measures it at the end of a truncate, a drop and the cleanup of a tablet, so it accepts new keys
+  again as soon as one of these frees enough index memory.
 
-A write over the limit fails with the error of node critical disk utilization mode, so the shard
-affects the cluster as such a node does: the coordinator keeps a hint for the shard, or fails the
-write when it cannot reach its consistency level without the shard. Over the limit, the shard still
-admits the writes that add no live records, such as a delete or an overwrite that is not larger than
-the old record, so that deletes can bring the shard back under the level.
+A rejected write fails with the error of node critical disk utilization mode: the coordinator keeps a
+hint for the shard, or fails the write when it cannot reach its consistency level without the shard.
 
-The default leaves room for compaction: a compaction of `n` segments frees a segment only when less
-than `1 - 1/n` of them is live, and a full segment can lose up to one frame or one 4 KiB block to
-packing.
+The shard still admits a delete of an existing key above both levels. Deletes bring the shard back
+under the space level, but not under the memory level, because a tombstone keeps its index entry. Only
+a truncate, a drop, or the migration of tablets to other nodes frees index memory. The memory level
+does not limit the keys that tablet migration and recovery add.
+
+The space default leaves room for compaction, which frees a segment from `n` segments only when less
+than `1 - 1/n` of them is live. The memory default accounts for the index regions, which hold about a
+fifth more memory than the index uses: they can take more than 0.7 of the shard memory, and the
+memtables get 0.20.
+
+The memory default does not protect a very small shard. Each shard has fixed memory costs that do not
+shrink with the shard, so a shard of 256 MiB can run out of memory before logstor reaches the level.
+Use shards of at least 512 MiB, and set a lower level on small shards.
 
 ## Tablet Streaming
 

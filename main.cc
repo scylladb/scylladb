@@ -62,6 +62,7 @@
 #include "streaming/stream_session.hh"
 #include "db/cluster_config_db_config_bridge.hh"
 #include "compaction/cluster_config_listener.hh"
+#include "replica/logstor/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/initial_cluster_config.hh"
 #include "db/cluster_config_registry.hh"
@@ -2095,6 +2096,14 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             compaction_cluster_config_listener.start(std::ref(cluster_config_manager), std::ref(cm)).get();
             auto stop_compaction_cluster_config_listener = defer_verbose_shutdown("compaction cluster config listener", [] {
                 compaction_cluster_config_listener.stop().get();
+            });
+
+            // Stopped before the manager, which unregisters its callbacks.
+            static sharded<replica::logstor::cluster_config_listener> logstor_cluster_config_listener;
+            logstor_cluster_config_listener.start(std::ref(cluster_config_manager),
+                    sharded_parameter([] (replica::database& db) { return std::ref(db.logstor_cluster_options()); }, std::ref(db))).get();
+            auto stop_logstor_cluster_config_listener = defer_verbose_shutdown("logstor cluster config listener", [] {
+                logstor_cluster_config_listener.stop().get();
             });
 
             static sharded<std::optional<db::cluster_config_manager::config_callback_registration>> scrub_period_registrations;

@@ -394,6 +394,22 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``logstor_critical_disk_utilization_level``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The fraction of a shard's usable logstor disk space above which the shard rejects writes
+       that add live data to logstor tables, with a critical disk utilization error. Deletes, and
+       overwrites that do not grow the record, are still accepted. The usable space excludes the
+       segments that logstor reserves for compaction and for the separator. Range: greater than 0,
+       at most 1; ``1`` disables the check. Default: ``0.9``.
+   * - ``logstor_critical_memory_utilization_level``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The fraction of a shard's memory that logstor, mostly its index, can use before the shard
+       rejects writes that add keys to logstor tables, with a critical disk utilization error.
+       Deletes and overwrites of existing keys are still accepted, but do not free index memory;
+       truncating or dropping a table, or migrating tablets to other nodes, does. Range: greater
+       than 0, at most 1; ``1`` disables the check. Default: ``0.6``.
 
 .. _cql-cluster-config-yaml-options:
 

@@ -1918,6 +1918,9 @@ private:
     // The tables of this shard as logstor sees them.
     // The database makes this catalog before _logstor and destroys it after _logstor.
     std::unique_ptr<logstor::table_catalog> _logstor_catalog;
+    // Holds the logstor options of cluster config on this shard, also on a node with no logstor.
+    // The declaration comes before `_logstor`, which observes the value sources of the struct.
+    std::unique_ptr<logstor::cluster_options> _logstor_cluster_options;
     // Declared ahead of the tables, since a logstor table holds a pointer to it and its compaction
     // groups reach for its compaction manager as they are destroyed, so it has to outlive them.
     std::unique_ptr<logstor::logstor> _logstor;
@@ -2333,6 +2336,12 @@ public:
     void trigger_logstor_compaction(bool major);
     size_t get_logstor_memory_usage() const;
     size_t get_logstor_index_entries_memory_usage() const;
+    // Measures the logstor memory of this shard, and updates the two limits that depend on it: the
+    // dirty memory threshold and the memory level of logstor.
+    void update_logstor_memory_usage();
+    logstor::cluster_options& logstor_cluster_options() noexcept {
+        return *_logstor_cluster_options;
+    }
     void update_dirty_memory_threshold(size_t reserved_memory);
     // Space the logstor segments holding data take on this shard, which is less than the space of
     // the files logstor has allocated to hold them. Zero when logstor is unused.

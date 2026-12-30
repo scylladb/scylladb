@@ -16,6 +16,7 @@
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablets.hh"
 #include "locator/token_metadata_fwd.hh"
+#include "replica/logstor/cluster_options.hh"
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/segment_manager.hh"
@@ -422,9 +423,7 @@ database::database(const db::config& cfg, database_config dbcfg, service::migrat
     , _system_dirty_memory_manager(*this, 10 << 20, cfg.unspooled_dirty_soft_limit(), default_scheduling_group())
     , _dirty_memory_manager(*this, dbcfg.available_memory * dirty_memory_threshold_fraction, cfg.unspooled_dirty_soft_limit(), dbcfg.statement_scheduling_group)
     , _dirty_memory_threshold_controller([this] {
-        if (_logstor) {
-            update_dirty_memory_threshold(get_logstor_memory_usage());
-        }
+        update_logstor_memory_usage();
     })
     , _dbcfg(dbcfg)
     , _memtable_controller(make_flush_controller(_cfg, _dbcfg, [this] {
@@ -477,6 +476,7 @@ database::database(const db::config& cfg, database_config dbcfg, service::migrat
             "view_update")
     , _row_cache_tracker(_cfg.index_cache_fraction.operator utils::updateable_value<double>(), cache_tracker::register_metrics::yes)
     , _apply_stage("db_apply", &database::do_apply)
+    , _logstor_cluster_options(std::make_unique<logstor::cluster_options>())
     , _version(empty_version)
     , _compaction_manager(cm)
     , _enable_incremental_backups(cfg.incremental_backups())
@@ -1176,7 +1176,9 @@ database::init_logstor() {
             .max_record_stream_sinks = _cfg.tablet_streaming_write_concurrency_per_shard,
         },
         .flush_sg = _dbcfg.commitlog_scheduling_group,
-        .critical_disk_utilization_level = _cfg.logstor_critical_disk_utilization_level,
+        .critical_disk_utilization_level = utils::updateable_value<double>(_logstor_cluster_options->critical_disk_utilization_level),
+        .available_memory = _dbcfg.available_memory,
+        .critical_memory_utilization_level = utils::updateable_value<double>(_logstor_cluster_options->critical_memory_utilization_level),
     };
     _logstor_catalog = std::make_unique<database_logstor_catalog>(*this);
     _logstor = std::make_unique<logstor::logstor>(std::move(cfg), _row_cache_tracker, *_logstor_catalog);
@@ -1192,6 +1194,7 @@ database::recover_logstor() {
     }
 
     co_await _logstor->do_recovery();
+    update_logstor_memory_usage();
 
     co_await _logstor->start();
 
@@ -3378,6 +3381,15 @@ void database::update_dirty_memory_threshold(size_t reserved_memory) {
     _dirty_memory_manager.update_threshold(threshold);
 }
 
+void database::update_logstor_memory_usage() {
+    if (!_logstor) {
+        return;
+    }
+    const size_t logstor_memory = get_logstor_memory_usage();
+    update_dirty_memory_threshold(logstor_memory);
+    _logstor->update_total_memory_usage(logstor_memory);
+}
+
 size_t database::get_logstor_memory_usage() const {
     if (!_logstor) {
         return 0;
@@ -3617,7 +3629,10 @@ future<> database::truncate(db::system_keyspace& sys_ks, column_family& cf, std:
     dblog.debug("Discarding sstable data for truncated CF + indexes");
     // TODO: notify truncation
 
-    co_await cf.discard_logstor_segments();
+    if (cf.uses_logstor()) {
+        co_await cf.discard_logstor_segments();
+        update_logstor_memory_usage();
+    }
 
     db::replay_position rp = co_await cf.discard_sstables(truncated_at);
     // TODO: indexes.

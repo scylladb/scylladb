@@ -55,6 +55,7 @@
 #include "db/batchlog_manager.hh"
 #include "db/cluster_config_db_config_bridge.hh"
 #include "compaction/cluster_config_listener.hh"
+#include "replica/logstor/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
 #include "schema/schema_builder.hh"
 #include "schema/compression_initializer.hh"
@@ -182,6 +183,7 @@ private:
     sharded<db::cluster_config_manager> _cluster_config_manager;
     sharded<db::cluster_config_db_config_bridge> _cluster_config_db_config_bridge;
     sharded<compaction::cluster_config_listener> _compaction_cluster_config_listener;
+    sharded<replica::logstor::cluster_config_listener> _logstor_cluster_config_listener;
     sharded<gms::gossiper> _gossiper;
     sharded<service::raft_group_registry> _group0_registry;
     sharded<db::system_keyspace> _sys_ks;
@@ -852,6 +854,11 @@ private:
             _compaction_cluster_config_listener.start(std::ref(_cluster_config_manager), std::ref(_cm)).get();
             auto stop_compaction_cluster_config_listener = defer_verbose_shutdown("compaction cluster config listener", [this] {
                 _compaction_cluster_config_listener.stop().get();
+            });
+            _logstor_cluster_config_listener.start(std::ref(_cluster_config_manager),
+                    sharded_parameter([] (replica::database& db) { return std::ref(db.logstor_cluster_options()); }, std::ref(_db))).get();
+            auto stop_logstor_cluster_config_listener = defer_verbose_shutdown("logstor cluster config listener", [this] {
+                _logstor_cluster_config_listener.stop().get();
             });
 
             _elc_notif.start().get();

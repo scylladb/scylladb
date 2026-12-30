@@ -79,6 +79,8 @@ inline constexpr std::string_view compaction_rate_matching_controller_responsive
 inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 inline constexpr std::string_view auto_repair_threshold_size_fraction = "auto_repair_threshold_size_fraction";
 inline constexpr std::string_view auto_repair_threshold_min_size_in_bytes = "auto_repair_threshold_min_size_in_bytes";
+inline constexpr std::string_view logstor_critical_disk_utilization_level = "logstor_critical_disk_utilization_level";
+inline constexpr std::string_view logstor_critical_memory_utilization_level = "logstor_critical_memory_utilization_level";
 
 }
 

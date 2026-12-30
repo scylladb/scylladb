@@ -6780,6 +6780,9 @@ future<> table::cleanup_tablet(database& db, db::system_keyspace& sys_ks, locato
     co_await stop_compaction_groups(sg);
     co_await utils::get_local_injector().inject("delay_tablet_compaction_groups_cleanup", std::chrono::seconds(5));
     co_await cleanup_compaction_groups(sys_ks, tid, sg);
+    if (uses_logstor()) {
+        db.update_logstor_memory_usage();
+    }
 }
 
 future<> table::cleanup_tablet_without_deallocation(database& db, db::system_keyspace& sys_ks, locator::tablet_id tid) {
@@ -6789,6 +6792,9 @@ future<> table::cleanup_tablet_without_deallocation(database& db, db::system_key
     co_await clear_inactive_reads_for_tablet(db, sg);
     co_await sg.flush_memtables();
     co_await cleanup_compaction_groups(sys_ks, tid, sg);
+    if (uses_logstor()) {
+        db.update_logstor_memory_usage();
+    }
 }
 
 // Retires the memtables of every compaction group of the tablet. The replacements are
