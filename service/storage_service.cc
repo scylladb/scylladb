@@ -715,9 +715,15 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         tablets->set_resize_enabled(topology.tablet_resize_enabled);
 
         // left_nodes_rs must be narrowed before sync_raft_topology_nodes() reads it.
-        co_await topology.update_tablet_dependent_state(*tablets, _feature_service);
+        const bool left_node_dropped = co_await topology.update_tablet_dependent_state(*tablets, _feature_service);
 
-        auto tmptr = _shared_token_metadata.make_token_metadata_ptr();
+        // A non-full reload changes the nodes of the token_metadata only by dropping a left node
+        // which lost its last tablet replica. Unless that happens, it starts from the current
+        // token_metadata, with its ring, and skips rebuilding it from the topology.
+        const bool nodes_unchanged = reload_kind != scope::full && !left_node_dropped;
+        auto tmptr = nodes_unchanged
+                ? _shared_token_metadata.make_token_metadata_ptr(co_await get_token_metadata_ptr()->clone_async())
+                : _shared_token_metadata.make_token_metadata_ptr();
         tmptr->invalidate_cached_rings();
 
         tmptr->set_version(topology.version);
@@ -760,12 +766,13 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
 
         tmptr->set_tablets(std::move(*tablets));
 
-        auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
+        nodes_to_notify_after_sync nodes_to_notify;
+        if (!nodes_unchanged) {
+            nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
+        }
 
         rtlogger.debug("topology_state_load: replicating token metadata to all cores");
-        // A non-full reload builds tmptr from the same in-memory topology, but for the versions,
-        // as the current token_metadata. The vnode ring is the same, so the replicas of the
-        // current vnode maps are reused.
+        // A non-full reload keeps the vnode ring, so the replicas of the current vnode maps are reused.
         co_await replicate_to_all_cores(std::move(tmptr), vnode_ring_unchanged(reload_kind != scope::full));
         rtlogger.debug("topology_state_load: notifying nodes after token metadata replication");
         co_await notify_nodes_after_sync(std::move(nodes_to_notify));
