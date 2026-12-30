@@ -79,6 +79,12 @@ inline constexpr std::string_view compaction_rate_matching_controller_responsive
 inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 inline constexpr std::string_view auto_repair_threshold_size_fraction = "auto_repair_threshold_size_fraction";
 inline constexpr std::string_view auto_repair_threshold_min_size_in_bytes = "auto_repair_threshold_min_size_in_bytes";
+inline constexpr std::string_view object_storage_page_cache_disk_fraction = "object_storage_page_cache_disk_fraction";
+inline constexpr std::string_view object_storage_page_cache_size_in_mb = "object_storage_page_cache_size_in_mb";
+inline constexpr std::string_view object_storage_page_cache_hit_filter_size_in_kb = "object_storage_page_cache_hit_filter_size_in_kb";
+inline constexpr std::string_view object_storage_page_cache_populate_on_flush = "object_storage_page_cache_populate_on_flush";
+inline constexpr std::string_view object_storage_page_cache_space_amplification_limit = "object_storage_page_cache_space_amplification_limit";
+inline constexpr std::string_view object_storage_page_cache_eviction_target = "object_storage_page_cache_eviction_target";
 
 }
 

@@ -535,7 +535,18 @@ lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata_u
         options = old_options;
     }
     auto config_options = apply_config_updates(old->config_options(), *this, feat);
-    return data_dictionary::keyspace_metadata::new_keyspace(old->name(), *sc, options, initial_tablets, old->consistency_option(), get_boolean(KW_DURABLE_WRITES, true), get_storage_options(), {}, old->next_strategy_options_opt(), std::move(config_options), std::move(preferred_rack));
+    auto storage = get_storage_options();
+    // Storage options which don't mention 'disk_cache' keep the keyspace's
+    // choice: only 'disk_cache': 'none' removes the cache. ALTER KEYSPACE
+    // restates the storage options of a keyspace on object storage also to
+    // change any of its other options, such as its replication, and leaving
+    // the option out then mustn't evict all of the keyspace's cached pages.
+    auto* new_storage = std::get_if<data_dictionary::storage_options::object_storage>(&storage.value);
+    auto* old_storage = std::get_if<data_dictionary::storage_options::object_storage>(&old->get_storage_options().value);
+    if (auto storage_map = get_map(KW_STORAGE); new_storage && old_storage && storage_map && !storage_map->contains("disk_cache")) {
+        new_storage->disk_cache = old_storage->disk_cache;
+    }
+    return data_dictionary::keyspace_metadata::new_keyspace(old->name(), *sc, options, initial_tablets, old->consistency_option(), get_boolean(KW_DURABLE_WRITES, true), std::move(storage), {}, old->next_strategy_options_opt(), std::move(config_options), std::move(preferred_rack));
 }
 
 namespace {

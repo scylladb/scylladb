@@ -23,7 +23,9 @@ The following can be encrypted:
 * ScyllaDB persistent tables (SSTables):
 
   - User tables
-  - System tables: ``system.batchlog``, ``system.paxos``, ``system.dicts``
+  - System tables: ``system.batchlog``, ``system.paxos``, ``system.dicts``, and
+    the tables of the
+    :ref:`object storage page cache <admin-object-storage-disk-cache>`
 
 * System level data:
 
@@ -1790,19 +1792,30 @@ unencrypted.
 
       nodetool upgradesstables --include-all-sstables myks mytable
 
+.. _ear-system-encryption:
+
 Encrypt System Resources
 ---------------------------
 
 System encryption is applied to two types of system resources:
 
 1. **System tables**: These include the batchlog table (``system.batchlog``),
-   the Paxos table (``system.paxos``), and the dictionary table (``system.dicts``).
+   the Paxos table (``system.paxos``), the dictionary table (``system.dicts``),
+   and the tables of the object storage page cache (``system_cache.pagecache``
+   and ``system_cache.pagecache_hits``).
 
 2. **Transient on-disk data**: Semi-transient data, such as commit logs and
    hinted handoff data, which are temporarily stored on disk until fully
    persisted to SSTables.
 
 Once this encryption is enabled, it is used for all system data.
+
+.. note:: If you keep tables on object storage and rely on the object store's
+   server-side encryption, rather than on ScyllaDB's, enable system encryption:
+   otherwise the commit log, and the
+   :ref:`object storage page cache <admin-object-storage-disk-cache-security>`
+   if you enable it, hold the tables' data in plaintext on the node's local
+   disk.
 
 **Before you Begin**
 

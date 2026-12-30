@@ -38,7 +38,8 @@ This directory should have 700 permissions and belong to the scylla user)foo")
                                 R"foo(System information encryption settings
 
 If enabled, system tables that may contain sensitive information (system.batchlog,
-system.paxos, system.raft), hints files and commit logs are encrypted with the
+system.paxos, system.raft, and the object storage page cache's system_cache.pagecache
+and system_cache.pagecache_hits), hints files and commit logs are encrypted with the
 encryption settings below.
 
 When enabling system table encryption on a node with existing data, run

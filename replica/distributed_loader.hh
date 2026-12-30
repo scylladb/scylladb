@@ -85,6 +85,9 @@ public:
     static future<> init_system_keyspace(sharded<db::system_keyspace>&, sharded<locator::effective_replication_map_factory>&, sharded<replica::database>&);
     static future<> init_non_system_keyspaces(sharded<replica::database>& db, sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks,
             service::raft_group0_client& group0_client, abort_source& as);
+    // Throws if the schema has a user keyspace with the name of a system
+    // keyspace, which a newer version added after the user created it.
+    static future<> check_no_user_keyspace_with_system_name(sharded<replica::database>& db);
 
     // Scan sstables under upload directory. Return a vector with this_smp_shard_count() entries.
     // Each entry with index of idx should be accessed on shard idx only.

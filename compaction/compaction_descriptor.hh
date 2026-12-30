@@ -306,6 +306,11 @@ struct compaction_descriptor {
     // or written. A compaction strategy sets it when compacting the sstables would only rewrite
     // them, since their runs don't overlap one another. Only regular compaction supports it.
     bool splice = false;
+    // If set, wraps the reader of the input. The compaction may then write much less than it reads.
+    // Input sstables are released - and deleted, which frees their disk space - only when an output
+    // sstable is complete, so such a compaction also completes an output sstable, although it is
+    // smaller than max_sstable_bytes, once it read the whole of input sstables of that many bytes.
+    input_filter filter;
     // If engaged, compaction will cleanup the input sstables by skipping non-owned ranges.
     compaction::owned_ranges_ptr owned_ranges;
     // Required for reshard compaction.

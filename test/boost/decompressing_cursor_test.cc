@@ -21,6 +21,7 @@
 #include <seastar/core/byteorder.hh>
 #include <seastar/core/file.hh>
 #include <seastar/testing/thread_test_case.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/util/later.hh>
 #include <seastar/util/memory-data-source.hh>
 
@@ -605,6 +606,98 @@ SEASTAR_THREAD_TEST_CASE(test_bidirectional_cursor_rejects_mismatched_footer) {
                 BOOST_REQUIRE_THROW(input->read_backwards_up_to(1).get(), sstables::malformed_sstable_exception);
             }
             input->close().get();
+        }
+    }
+}
+
+// Reads a file whose stored copy has a corrupt chunk - the first chunk which
+// the read loads - through a cursor which was given a data_rereader, as a
+// read through the object storage page cache is: forward through each kind of
+// source, and backward. The cursor must read that chunk, and only it, again
+// with the rereader. It must return the file's data if the rereader returns
+// the intact chunk, and fail the read if the rereader returns nothing, or a
+// chunk which is corrupt too.
+SEASTAR_THREAD_TEST_CASE(test_decompressing_cursor_rereads_corrupt_chunk) {
+    constexpr uint32_t uncompressed_chunk_length = 8;
+    const auto codec = sstables::framed_chunk_codec::for_framed_chunks(uncompressed_chunk_length);
+    noop_compressor compressor;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+
+    const std::string payloads[] = {"abcde", "fghijk"};
+    const std::vector<std::string_view> views(std::begin(payloads), std::end(payloads));
+    const auto intact = make_file(views, uncompressed_chunk_length);
+    const uint64_t file_size = intact.size();
+    const uint64_t first_extent = codec.extent(payloads[0].size());
+    const auto range = sstables::disk_read_range(sstables::sstable_position::from_physical(0, 0, 0),
+            sstables::sstable_position::from_physical(file_size, 0, 0));
+
+    enum class read_kind { forward, bidirectional_forward, backward };
+    enum class reread_kind { intact, nothing, corrupt };
+    for (auto read : {read_kind::forward, read_kind::bidirectional_forward, read_kind::backward}) {
+        for (auto reread : {reread_kind::intact, reread_kind::nothing, reread_kind::corrupt}) {
+            BOOST_TEST_CONTEXT("read=" << int(read) << " reread=" << int(reread)) {
+                // A backward read loads the last chunk first.
+                const bool backward = read == read_kind::backward;
+                const uint64_t chunk_start = backward ? first_extent : 0;
+                const uint64_t chunk_extent = backward ? file_size - first_extent : first_extent;
+                const auto& payload = backward ? payloads[1] : payloads[0];
+                auto stored = make_file(views, uncompressed_chunk_length);
+                stored.get_write()[chunk_start + codec.frame_len(payload.size())] ^= 1;
+                const auto corrupt = stored.clone();
+
+                std::vector<std::pair<uint64_t, uint64_t>> rereads;
+                sstables::data_rereader rereader = [&] (uint64_t offset, uint64_t length) {
+                    rereads.emplace_back(offset, length);
+                    std::optional<temporary_buffer<char>> result;
+                    if (reread == reread_kind::intact) {
+                        result.emplace(intact.get() + offset, length);
+                    } else if (reread == reread_kind::corrupt) {
+                        result.emplace(corrupt.get() + offset, length);
+                    }
+                    return make_ready_future<std::optional<temporary_buffer<char>>>(std::move(result));
+                };
+
+                std::vector<std::pair<uint64_t, uint64_t>> reads;
+                std::unique_ptr<sstables::decompressing_cursor> input;
+                if (read == read_kind::forward) {
+                    input = sstables::make_decompressing_cursor(
+                            sstables::decompressing_cursor_source_opener([stored = std::move(stored)] () mutable {
+                                return make_ready_future<data_source>(data_source(std::make_unique<seastar::util::temporary_buffer_data_source>(std::move(stored))));
+                            }),
+                            range, compressor, codec, file_size, semaphore.make_permit(), std::nullopt, std::move(rereader));
+                } else {
+                    input = sstables::make_bidirectional_decompressing_cursor(make_recording_file(std::move(stored), reads),
+                            file_size, range, compressor, codec, semaphore.make_permit(), std::move(rereader));
+                }
+                auto read_all = [&] {
+                    if (backward) {
+                        input->seek(range.end);
+                        return read_backwards_to_start(*input);
+                    }
+                    input->init_stream_position(range.start);
+                    std::string result;
+                    input->consume(std::nullopt, [&] (temporary_buffer<char> data) -> consumption_result<char> {
+                        result += to_string(data);
+                        return continue_consuming{};
+                    }).get();
+                    return result;
+                };
+                // Check that the read returns the file's data only if the
+                // rereader returns the intact chunk - and then doesn't fail
+                // before reading the chunk again: the check aborts on any
+                // failure, as Scylla does in debug and dev builds (see
+                // abort_on_malformed_sstable_error).
+                if (reread == reread_kind::intact) {
+                    const bool previous = sstables::set_abort_on_malformed_sstable_error(true);
+                    auto restore = defer([previous] () noexcept { sstables::set_abort_on_malformed_sstable_error(previous); });
+                    BOOST_REQUIRE(read_all() == concat(payloads));
+                } else {
+                    BOOST_REQUIRE_THROW(read_all(), sstables::malformed_sstable_exception);
+                }
+                // Check that only the corrupt chunk was read again.
+                BOOST_REQUIRE(rereads == (std::vector<std::pair<uint64_t, uint64_t>>{{chunk_start, chunk_extent}}));
+                input->close().get();
+            }
         }
     }
 }

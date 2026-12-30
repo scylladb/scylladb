@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <utility>
 #include <unordered_map>
+#include "utils/http_idle_streams.hh"
 #include "utils/lister.hh"
 #include "utils/object_storage_metrics.hh"
 #include "utils/s3/creds.hh"
@@ -211,6 +212,12 @@ class client : public enable_shared_from_this<client> {
         uint64_t write_bytes = 0;
         uint64_t prefetch_bytes = 0;
         uint64_t downloads_starving_on_max_concurrency = 0;
+        // The downloads of this pool (download_source) whose readers don't
+        // read them.
+        utils::http::idle_streams idle_downloads{http};
+        // A pool of streaming downloads, capped by the stream_pool_name entry
+        // rather than by the entry of its name.
+        bool streams = false;
         seastar::metrics::metric_groups metrics;
         std::optional<utils::http_client_metrics> object_storage_metrics;
         group_client(std::unique_ptr<http::connection_factory> f, unsigned max_conn);
@@ -219,6 +226,8 @@ class client : public enable_shared_from_this<client> {
     // Several scheduling groups can share one pool (see pool_name()), so _https maps each group to its pool.
     std::unordered_map<sstring, group_client> _pools;
     std::unordered_map<seastar::scheduling_group, group_client*> _https;
+    // The same for the pools of streaming downloads (see stream_pool_name).
+    std::unordered_map<seastar::scheduling_group, group_client*> _stream_https;
     group_connections _group_connections;
     // Groups that had no entry and fell back to the general pool, counted once each
     // rather than per request: the fallback runs only on a group's first request.
@@ -242,8 +251,9 @@ class client : public enable_shared_from_this<client> {
     future<> invalidate_expired_credentials(shared_ptr<client>);
     future<> update_credentials_in_background(shared_ptr<client>);
     future<> authorize(http::request&);
-    group_client& find_or_create_client();
-    group_client& find_or_create_client_slow();
+    using for_streams = bool_class<struct for_streams_tag>;
+    group_client& find_or_create_client(for_streams = for_streams::no);
+    group_client& find_or_create_client_slow(for_streams);
     std::optional<unsigned> max_connections(std::string_view pool_name) const;
 
     using error_handler = std::function<void(std::exception_ptr)>;
@@ -273,7 +283,16 @@ class client : public enable_shared_from_this<client> {
                           const seastar::http::retry_strategy& rs,
                           error_handler err_handler,
                           expected_status expected,
-                          seastar::abort_source* = nullptr);
+                          seastar::abort_source* = nullptr,
+                          for_streams = for_streams::no);
+    // Sends the request on a connection of the given pool. The caller holds _requests_gate.
+    future<> make_request(group_client& gc,
+                          http::request req,
+                          http::client::reply_handler handle,
+                          const http::retry_strategy& rs,
+                          error_handler err_handler,
+                          expected_status expected,
+                          seastar::abort_source* as);
     future<> get_object_header(sstring object_name, http::client::reply_handler handler, seastar::abort_source* = nullptr);
 public:
 
