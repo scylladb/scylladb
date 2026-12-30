@@ -69,6 +69,12 @@ The `--release` option supports various version specifiers, such as 5.4.7
 5.4.0~rc2 (a pre-release), or Enterprise releases such as 2021.1.9 or 2023.1
 (the latest in that branch).
 
+The `--mock-s3` option tells "run" to also start a local S3 server, and to add
+it to the `object_storage_endpoints` of Scylla. Tests that need an S3 server use
+the `s3_server` fixture, and are skipped without this option. The server runs in
+a container, so the option needs podman or docker. `test.py` always has such a
+server, and doesn't need this option.
+
 
 # Developing new cqlpy tests
 
