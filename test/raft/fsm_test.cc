@@ -513,6 +513,103 @@ BOOST_AUTO_TEST_CASE(test_election_two_nodes) {
     BOOST_CHECK(!reply.vote_granted);
 }
 
+BOOST_AUTO_TEST_CASE(test_no_leader_for) {
+
+    discrete_failure_detector fd;
+
+    server_id id1 = id(), id2 = id(), id3 = id();
+
+    raft::configuration cfg = config_from_ids({id1, id2, id3});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+
+    auto fsm = create_follower(id1, std::move(log), fd);
+
+    // A follower that has heard from no leader counts from its first tick.
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 1);
+
+    // Becoming a candidate doesn't restart the count.
+    election_timeout(fsm);
+    BOOST_CHECK(fsm.is_candidate());
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 22);  // 2 + 21 ticks, counted from the first one
+
+    // A leader is known at once, before the next tick.
+    auto output = fsm.get_output();
+    fsm.step(id2, raft::vote_reply{output.term_and_vote->first, true});
+    BOOST_CHECK(fsm.is_leader());
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+
+    // A leader that loses its followers steps down, and the count starts again.
+    fd.mark_all_dead();
+    while (fsm.is_leader()) {
+        fsm.tick();
+    }
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 1);
+
+    // A leader that comes and goes between two ticks restarts the count too.
+    auto lose_leader_before_next_tick = [&] {
+        BOOST_CHECK(fsm.current_leader());
+        fsm.step(id3, raft::vote_request{fsm.get_current_term() + term_t{1}});
+        BOOST_CHECK(!fsm.current_leader());
+        fsm.tick();
+        BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    };
+
+    // The leader is learned from a message of a newer term.
+    fsm.step(id2, raft::append_request{fsm.get_current_term() + term_t{1}});
+    lose_leader_before_next_tick();
+
+    // The leader is learned from a message of the current term.
+    fsm.step(id2, raft::append_request{fsm.get_current_term()});
+    lose_leader_before_next_tick();
+
+    // This server becomes the leader.
+    election_timeout(fsm);
+    fsm.step(id2, raft::vote_reply{fsm.get_current_term(), true});
+    BOOST_CHECK(fsm.is_leader());
+    lose_leader_before_next_tick();
+}
+
+BOOST_AUTO_TEST_CASE(test_has_quorum) {
+
+    discrete_failure_detector fd;
+
+    server_id id1 = id(), id2 = id(), id3 = id(), id4 = id(), id5 = id();
+
+    auto follower_with_config = [&] (raft::configuration cfg) {
+        return create_follower(id1, raft::log{raft::snapshot_descriptor{.config = std::move(cfg)}}, fd);
+    };
+
+    // 2 of the 3 voters are a quorum. The non-voter doesn't count.
+    auto voters = config_set({id1, id2, id3});
+    voters.emplace(server_addr_from_id(id4), is_voter::no);
+    auto fsm = follower_with_config(raft::configuration{voters});
+    BOOST_CHECK(fsm.has_quorum());
+    fd.mark_dead(id2);
+    BOOST_CHECK(fsm.has_quorum());
+    fd.mark_dead(id3);
+    BOOST_CHECK(!fsm.has_quorum());
+    fd.mark_alive(id2);
+    BOOST_CHECK(fsm.has_quorum());
+    fd.mark_alive(id3);
+
+    // A joint configuration needs a quorum of the new voters and one of the old voters.
+    auto joint = follower_with_config(raft::configuration{config_set({id1, id4, id5}), config_set({id1, id2, id3})});
+    BOOST_CHECK(joint.has_quorum());
+    fd.mark_dead(id2);
+    fd.mark_dead(id3);
+    BOOST_CHECK(!joint.has_quorum());
+    fd.mark_alive(id2);
+    BOOST_CHECK(joint.has_quorum());
+    fd.mark_dead(id4);
+    fd.mark_dead(id5);
+    BOOST_CHECK(!joint.has_quorum());
+}
+
 BOOST_AUTO_TEST_CASE(test_election_four_nodes) {
 
     discrete_failure_detector fd;
@@ -2637,6 +2734,46 @@ BOOST_AUTO_TEST_CASE(test_ping_leader) {
     C.tick();
     communicate(A, B, C);
     BOOST_CHECK(C.current_leader());
+}
+
+// A server that sees fewer than a quorum of the voters alive can still find the leader, if it
+// is one of those voters.
+BOOST_AUTO_TEST_CASE(test_ping_leader_without_quorum) {
+    discrete_failure_detector fd, fd_of_B;
+    server_id A_id = id(), B_id = id(), C_id = id(), D_id = id(), E_id = id();
+    raft::log log(raft::snapshot_descriptor{.config = raft::configuration{config_set({A_id, B_id, C_id, D_id, E_id})}});
+    auto A = create_follower(A_id, log, fd);
+    auto B = fsm_debug(B_id, term_t{}, server_id{}, log, fd_of_B, fsm_cfg_pre);
+    auto C = create_follower(C_id, log, fd);
+    auto D = create_follower(D_id, log, fd);
+    auto E = create_follower(E_id, log, fd);
+    election_timeout(A);
+    communicate(A, B, C, D, E);
+    BOOST_CHECK(A.is_leader());
+    // Tell the followers what is committed. The group is idle after that.
+    A.tick();
+    communicate(A, B, C, D, E);
+    BOOST_CHECK_EQUAL(B.current_leader(), A_id);
+
+    // B loses all its links and starts prevoting. Nobody gets its requests.
+    fd_of_B.mark_all_dead();
+    election_timeout(B);
+    BOOST_CHECK(B.is_prevote_candidate());
+    (void)B.get_output();
+
+    // Only the link to A comes back. A has nothing to send, so B doesn't learn that A leads.
+    fd_of_B.mark_all_alive();
+    for (auto dead : {C_id, D_id, E_id}) {
+        fd_of_B.mark_dead(dead);
+    }
+    BOOST_CHECK(!B.has_quorum());
+    A.tick();
+    communicate(A, B);
+    BOOST_CHECK(!B.current_leader());
+
+    B.ping_leader();
+    communicate(A, B);
+    BOOST_CHECK_EQUAL(B.current_leader(), A_id);
 }
 
 BOOST_AUTO_TEST_CASE(test_state_change_notifications) {

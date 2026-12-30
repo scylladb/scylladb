@@ -250,6 +250,17 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    // CLUSTER scope only: a keyspace or table that is not strongly consistent has no use for it.
+    option{
+        .name = option_name::strongly_consistent_tables_no_leader_timeout_in_seconds,
+        .description = "How long a tablet of a strongly consistent table may have no Raft leader before its replicas fail writes and QUORUM/LOCAL_QUORUM reads at once with an Unavailable error. "
+                "They fail only while fewer than a quorum of the tablet's replicas are alive. Before this time passes, or while a quorum is alive, such requests wait for a leader until they time out. "
+                "0 disables failing at once: such requests then always wait for a leader. Reads at ONE/LOCAL_ONE need no leader and are not affected",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(60),
+        // Ten years is as good as never and far from overflowing a clock duration.
+        .valid_range = integer_range{.min = 0, .max = 10 * 365 * 24 * 3600},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -31,6 +32,8 @@ KEYSPACE_OPTS = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'repli
 NO_QUORUM_CONFIG = {'write_request_timeout_in_ms': 3000, 'read_request_timeout_in_ms': 3000}
 WRITE_ERRORS = 'scylla_strong_consistency_coordinator_write_errors'
 READ_ERRORS = 'scylla_strong_consistency_coordinator_read_errors'
+TABLE_WRITE_ERRORS = 'scylla_strong_consistency_table_write_errors'
+TABLE_READ_ERRORS = 'scylla_strong_consistency_table_read_errors'
 READ_COUNT = 'scylla_strong_consistency_coordinator_read_latency_count'
 WRITE_RETRIES = 'scylla_strong_consistency_coordinator_write_retries'
 READ_RETRIES = 'scylla_strong_consistency_coordinator_read_retries'
@@ -82,11 +85,15 @@ async def expect_all_replicas_down(cql: Session, query: SimpleStatement, host: H
 
 
 @asynccontextmanager
-async def sc_table(manager: ScyllaClusterManager, config: dict = NO_QUORUM_CONFIG) \
+async def sc_table(manager: ScyllaClusterManager, config: dict = NO_QUORUM_CONFIG, no_leader_timeout_in_seconds: int = 3600) \
         -> AsyncIterator[tuple[Session, dict[ServerInfo, Host], str, tuple[str, ServerInfo, list[ServerInfo], ServerInfo]]]:
-    """A 4-node cluster with a strongly consistent single-tablet table of RF=3: (cql, host by server, table, get_roles())."""
+    """A 4-node cluster with a strongly consistent single-tablet table of RF=3: (cql, host by server, table, get_roles()).
+
+    The default no-leader timeout is an hour, for the tests that check the wait for a leader: their requests must
+    not fail fast."""
     servers = await manager.servers_add(4, config=config, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
     cql, hosts = await manager.get_ready_cql(servers)
+    await cql.run_async(f"ALTER CLUSTER WITH strongly_consistent_tables_no_leader_timeout_in_seconds = {no_leader_timeout_in_seconds}")
     async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks, new_test_table(manager, ks, "pk int PRIMARY KEY, c int") as table:
         yield cql, dict(zip(servers, hosts)), table, await get_roles(manager, servers, ks, table.split('.')[-1])
 
@@ -212,8 +219,13 @@ async def test_all_replicas_down_mid_rf_change_counts_raft_voters(manager: Scyll
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("survivor", ["leader", "follower"])
-async def test_no_quorum_times_out_and_relaxed_read_answers(manager: ScyllaClusterManager, survivor: str):
+@pytest.mark.parametrize("survivor, no_leader_timeout_in_seconds", [
+    pytest.param("leader", 3600, id="leader"),
+    pytest.param("follower", 3600, id="follower"),
+    pytest.param("follower", 0, id="follower-fail_fast_disabled"),
+])
+async def test_no_quorum_times_out_and_relaxed_read_answers(manager: ScyllaClusterManager, survivor: str,
+                                                            no_leader_timeout_in_seconds: int):
     """
     Verify what a strongly consistent table does with one replica alive and no quorum:
     a write and a QUORUM (linearizable) read wait for a leader for the whole request
@@ -237,11 +249,12 @@ async def test_no_quorum_times_out_and_relaxed_read_answers(manager: ScyllaClust
     driver-facing Scylla bug that a forwarded timeout triggers is kept out of the way
     here (driver retries off) and pinned by its own test.
 
-    Today "replicas alive but no quorum" surfaces as a timeout after the full wait rather
-    than as an immediate Unavailable; failing fast once the quorum is lost is tracked as
-    SCYLLADB-2574. Should the product go that way, the timeout assertions below flip.
+    The requests wait for a leader: strongly_consistent_tables_no_leader_timeout_in_seconds
+    is an hour, and only after that would they fail at once (see
+    test_no_quorum_fails_fast_after_no_leader_timeout). One case sets it to 0, which
+    disables failing at once.
     """
-    async with sc_table(manager) as (cql, host_of, table, (group_id, leader, followers, non_replica)):
+    async with sc_table(manager, no_leader_timeout_in_seconds=no_leader_timeout_in_seconds) as (cql, host_of, table, (group_id, leader, followers, non_replica)):
         alive = leader if survivor == "leader" else followers[0]
         # Retries off: SCYLLADB-4756 (see test_forwarded_read_timeout_does_not_downgrade_quorum_read).
         no_retry = FallthroughRetryPolicy()
@@ -325,6 +338,135 @@ async def test_no_quorum_counts_leader_waits(manager: ScyllaClusterManager, scal
                                               scale_timeout, host=host_of[alive])
             await expect_retry_before_timeout(manager, alive, read, ReadTimeout, READ_RETRIES, 'wait_for_leader',
                                               scale_timeout, host=host_of[alive], consistency_level=ConsistencyLevel.QUORUM)
+
+
+@pytest.mark.asyncio
+async def test_no_quorum_fails_fast_after_no_leader_timeout(manager: ScyllaClusterManager):
+    """
+    Verify that once the only live replica of three, a follower, has had no raft leader
+    for longer than strongly_consistent_tables_no_leader_timeout_in_seconds, a write
+    and a QUORUM read fail at once with Unavailable instead of waiting out their 10s
+    timeout, both via the survivor and via a non-replica. A CL=ONE read needs no leader
+    and still answers. Once the other replicas are back and a leader is elected, the
+    survivor accepts writes again.
+    """
+    config = {'write_request_timeout_in_ms': 10000, 'read_request_timeout_in_ms': 10000}
+    async with sc_table(manager, config, no_leader_timeout_in_seconds=1) as (cql, host_of, table, (group_id, leader, followers, non_replica)):
+        alive, other_follower = followers
+        no_retry = FallthroughRetryPolicy()
+        # The write and the read use different levels, to show the error reports the request's own.
+        write = SimpleStatement(f"INSERT INTO {table} (pk, c) VALUES (0, 2)", consistency_level=ConsistencyLevel.LOCAL_QUORUM,
+                                retry_policy=no_retry)
+        quorum_read = SimpleStatement(f"SELECT c FROM {table} WHERE pk = 0", consistency_level=ConsistencyLevel.QUORUM,
+                                      retry_policy=no_retry)
+        relaxed_read = SimpleStatement(f"SELECT c FROM {table} WHERE pk = 0", consistency_level=ConsistencyLevel.ONE)
+        await cql.run_async(f"INSERT INTO {table} (pk, c) VALUES (0, 1)", host=host_of[leader])
+        # The write commits on 2 of the 3 replicas. The CL=ONE reads below read the survivor's
+        # own data, so wait until it has the row.
+        async def survivor_has_row() -> bool | None:
+            rows, _ = await attempt(cql, relaxed_read, host_of[alive])
+            return rows == [1] or None
+        await wait_for(survivor_has_row, time.time() + 60, label=f"{alive} to apply the row")
+
+        async def expect_refused(query: SimpleStatement, coordinator: Host, consistency: int) -> None:
+            e, elapsed = await expect_error(cql, query, coordinator, Unavailable)
+            assert elapsed < 5.0, f"{query} via {coordinator} took {elapsed:.1f}s to be refused"
+            assert f'message="Tablet 0 of {table} has had no raft leader for more than 1s"' in str(e), str(e)
+            assert e.consistency == consistency, str(e)
+            # A raft quorum of 3 voters is 2. The error reports no live replica, though the survivor
+            # is alive, so that a downgrading retry policy doesn't retry the request at ONE.
+            assert e.required_replicas == 2, str(e)
+            assert e.alive_replicas == 0, str(e)
+
+        # The leader dies last: killed first, it would leave the two followers a quorum to elect one of them.
+        async with down(manager, list(host_of), [other_follower, leader]):
+            # Until the survivor has had no leader for 1s, a request waits for one and times out.
+            probe = SimpleStatement(f"SELECT c FROM {table} WHERE pk = 0 USING TIMEOUT 500ms",
+                                    consistency_level=ConsistencyLevel.QUORUM, retry_policy=no_retry)
+            async def probe_refused() -> bool | None:
+                outcome, _ = await attempt(cql, probe, host_of[alive])
+                return isinstance(outcome, Unavailable) or None
+            await wait_for(probe_refused, time.time() + 30, label=f"{alive} to refuse a QUORUM read with Unavailable")
+
+            # From then on, requests that need the leader are refused at once, also when forwarded.
+            write_refusals_before = await get_metric(manager, alive, TABLE_WRITE_ERRORS, {'reason': 'unavailable'})
+            read_refusals_before = await get_metric(manager, alive, TABLE_READ_ERRORS, {'reason': 'unavailable'})
+            for coordinator in (host_of[alive], host_of[non_replica]):
+                await expect_refused(write, coordinator, ConsistencyLevel.LOCAL_QUORUM)
+                await expect_refused(quorum_read, coordinator, ConsistencyLevel.QUORUM)
+                rows, _ = await attempt(cql, relaxed_read, coordinator)
+                assert rows == [1], f"the CL=ONE read via {coordinator} returned {rows!r}"
+
+            # The survivor counts the refusals in the table's error counters, also the ones
+            # the non-replica forwarded to it.
+            write_refusals_after = await get_metric(manager, alive, TABLE_WRITE_ERRORS, {'reason': 'unavailable'})
+            read_refusals_after = await get_metric(manager, alive, TABLE_READ_ERRORS, {'reason': 'unavailable'})
+            assert write_refusals_after - write_refusals_before == 2  # 1 via the survivor, 1 via the non-replica
+            assert read_refusals_after - read_refusals_before == 2    # 1 via the survivor, 1 via the non-replica
+
+        # With a leader again, the survivor serves writes. The refused writes left nothing.
+        await wait_for_leader(manager, alive, group_id)
+        rows = await cql.run_async(quorum_read, host=host_of[alive])
+        assert [r.c for r in rows] == [1]
+        await cql.run_async(f"INSERT INTO {table} (pk, c) VALUES (0, 3)", host=host_of[alive])
+        rows = await cql.run_async(quorum_read, host=host_of[alive])
+        assert [r.c for r in rows] == [3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_no_quorum_of_old_voters_mid_migration_fails_fast(manager: ScyllaClusterManager):
+    """
+    Verify that a QUORUM read fails at once with Unavailable while the tablet's raft group
+    is in a joint configuration whose new voters have a live quorum but whose old voters
+    don't: electing a leader takes a quorum of both.
+
+    A migration moves the leader's replica to the non-replica. The leader is held right
+    after it commits the joint configuration, before it sends the final one, so the group
+    stays joint: the old voters are the leader and both followers, the new voters are both
+    followers and the non-replica. With the other follower and the leader killed, 2 of the
+    3 new voters are alive, but only 1 of the 3 old ones.
+    """
+    async with sc_table(manager, config={}, no_leader_timeout_in_seconds=1) as (cql, host_of, table, (group_id, leader, followers, non_replica)):
+        alive, other_follower = followers
+        ks, table_name = table.split('.')
+
+        # Find the leader's replica, to move it to the non-replica.
+        await manager.disable_tablet_balancing()
+        leader_host_id = await manager.get_host_id(leader.server_id)
+        non_replica_host_id = await manager.get_host_id(non_replica.server_id)
+        replicas = await get_tablet_replicas(manager, alive, ks, table_name, 0)
+        shard_of = {str(host_id): shard for host_id, shard in replicas}
+
+        # Hold the migration before the stage that promotes the non-replica and demotes the leader.
+        await manager.api.enable_injection(non_replica.ip_addr, "sc_wait_for_snapshot_transfer", one_shot=True)
+        migration = asyncio.create_task(manager.api.move_tablet(
+            alive.ip_addr, ks, table_name, src_host=leader_host_id, src_shard=shard_of[leader_host_id],
+            dst_host=non_replica_host_id, dst_shard=0, token=0))
+        await manager.api.wait_for_injection_enter(non_replica.ip_addr, "sc_wait_for_snapshot_transfer")
+
+        # Let that stage run, and hold the leader once the joint configuration is committed.
+        await manager.api.enable_injection(leader.ip_addr, "block_raft_io_fiber_at_non_joint_conf", one_shot=True)
+        await manager.api.message_injection(non_replica.ip_addr, "sc_wait_for_snapshot_transfer")
+        await manager.api.wait_for_injection_enter(leader.ip_addr, "block_raft_io_fiber_at_non_joint_conf")
+
+        # The followers keep the held leader as their leader until it dies. The other follower
+        # dies first: while it is alive, the two followers are a quorum of both voter sets, and
+        # could elect a leader that ends the joint configuration.
+        async with down(manager, list(host_of), [other_follower, leader]):
+            # Once the survivor has had no leader for 1s, it refuses a request that needs one.
+            probe = SimpleStatement(f"SELECT c FROM {table} WHERE pk = 0 USING TIMEOUT 500ms",
+                                    consistency_level=ConsistencyLevel.QUORUM, retry_policy=FallthroughRetryPolicy())
+            async def probe_refused() -> Unavailable | None:
+                outcome, _ = await attempt(cql, probe, host_of[alive])
+                return outcome if isinstance(outcome, Unavailable) else None
+            e = await wait_for(probe_refused, time.time() + 30, label=f"{alive} to refuse a QUORUM read with Unavailable")
+            # The error reports the old voters: a quorum of 3 is 2. It reports no live replica.
+            assert e.required_replicas == 2, str(e)
+            assert e.alive_replicas == 0, str(e)
+
+        # The migration finishes once the killed replicas are back.
+        await migration
 
 
 @pytest.mark.asyncio
