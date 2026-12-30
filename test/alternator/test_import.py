@@ -451,8 +451,8 @@ def test_client_token_reuse(dynamodb):
         # 8 hours, so a replay is the same import even after it ends.
         # DynamoDB checks for an existing table first, so once the import
         # ends it raises ResourceInUseException and the replays cannot be
-        # checked: return None then. Alternator imports into existing
-        # tables, so it never raises this and checks every replay.
+        # checked: return None then. Alternator checks the token first, so it
+        # never raises this and checks every replay.
         def replay(request):
             try:
                 return client.import_table(**request)['ImportTableDescription']
@@ -490,9 +490,9 @@ def test_client_token_reuse(dynamodb):
             wait_for_import(client, initial['ImportArn'])
 
 # DynamoDB refuses to import into an existing table, whatever the token:
-# botocore generates a different one per call. Alternator deliberately allows
-# the import; see test_import_into_existing_table.
-@pytest.mark.xfail(reason="Alternator will keep allowing this")
+# botocore generates a different one per call. Alternator allows the import
+# until SCYLLADB-7944; see test_import_into_existing_table.
+@pytest.mark.xfail(reason="SCYLLADB-7944 and SCYLLADB-4044")
 def test_import_into_existing_table_rejected(dynamodb):
     client = dynamodb.meta.client
     s3 = make_s3_client(dynamodb)
@@ -509,6 +509,7 @@ def test_import_into_existing_table_rejected(dynamodb):
                 client.import_table(**kwargs)
 
 # Two imports into one table. The table must hold the items of both.
+# SCYLLADB-7944 removes this extension, and this test.
 @pytest.mark.xfail(reason="SCYLLADB-1369")
 def test_import_into_existing_table(dynamodb, scylla_only):
     client = dynamodb.meta.client
@@ -701,11 +702,8 @@ def aws_account_id(table):
     return get_table_arn(table).split(':')[4]
 
 # S3BucketOwner guards against the bucket changing hands. Naming the real
-# owner changes nothing.
-# Implementing import is not enough to pass on Alternator: its table ARNs
-# hold "scylla" where AWS has the 12-digit account id, and S3BucketOwner
-# must be 12 digits, so the request is invalid. What an account id means on
-# Alternator still needs a design decision.
+# owner changes nothing. Alternator has no AWS account ids, so it refuses
+# S3BucketOwner, which is optional.
 @pytest.mark.xfail(reason="Alternator has no AWS account id for S3BucketOwner")
 def test_import_with_s3_bucket_owner(dynamodb, test_table_s):
     client = dynamodb.meta.client
@@ -723,10 +721,8 @@ def test_import_with_s3_bucket_owner(dynamodb, test_table_s):
             assert final['ImportStatus'] == 'COMPLETED'
             assert multiset(VALID_ITEMS) == multiset(full_scan(dynamodb.Table(table_name)))
 
-# S3BucketOwner naming another account stops the import.
-# Like test_import_with_s3_bucket_owner, this needs a design decision on
-# Alternator: with a local S3 server there is no account owning the bucket
-# to compare S3BucketOwner against.
+# S3BucketOwner naming another account stops the import. Alternator refuses
+# S3BucketOwner; see test_import_with_s3_bucket_owner.
 @pytest.mark.xfail(reason="Alternator has no AWS account id for S3BucketOwner")
 def test_import_with_wrong_s3_bucket_owner(dynamodb):
     client = dynamodb.meta.client
@@ -995,8 +991,7 @@ def test_invalid_items(dynamodb):
 @pytest.mark.xfail(reason="SCYLLADB-1369")
 @pytest.mark.parametrize('compression', [
     'GZIP',
-    pytest.param('ZSTD', marks=pytest.mark.xfail(
-        reason="ZSTD is not in MVP")),
+    pytest.param('ZSTD', marks=pytest.mark.xfail(reason="SCYLLADB-7945")),
 ])
 def test_processed_size_bytes_is_uncompressed(dynamodb, compression):
     client = dynamodb.meta.client
