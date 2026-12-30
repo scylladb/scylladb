@@ -24,7 +24,8 @@ import logging
 import pytest
 
 from test.cluster.strong_consistency.rig import (
-    COMMITLOG_SETUPS, GAP_S, GROUPS_START_TIMEOUT_S, RELEASE_S, RESTART_S, sc_rig)
+    COMMITLOG_SETUPS, ELECT_S, GAP_S, GROUPS_START_TIMEOUT_S, RELEASE_S, RESTART_S,
+    assert_doomed_writes_absent, sc_rig)
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,43 @@ async def test_repeated_crash_restart_cycles_under_load(manager: ScyllaClusterMa
         await rig.run(CYCLES * (RELEASE_S + GAP_S + RESTART_S) + (CYCLES - 1) * GAP_S, disrupt)
         assert cycles_done == CYCLES, f"only {cycles_done} of {CYCLES} crash-restart cycles fit in the run"
         await rig.check(tmp_path)
+
+
+# --- a leader killed with an uncommitted tail ---------------------------------------
+
+ROUNDS = 2
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("commitlog", list(COMMITLOG_SETUPS))
+async def test_uncommitted_tail_truncated_under_load(manager: ScyllaClusterManager, tmp_path, slow: int,
+                                                  commitlog: str):
+    """Kill a leader that holds entries nobody else has, under load, and let the next leader overwrite them.
+
+    A raft log truncation leaves the discarded copies in the append-only commitlog, and
+    Rig.truncate_uncommitted_tail makes a replay meet them.  To the checker the writes cut
+    off with the tail are indeterminate, so it would accept one that a replay applied; the
+    doomed writes are the ones that must never be read back, on any replica.
+
+    Run over each COMMITLOG_SETUPS: with small segments and flushes the groups release
+    segments around the truncation.
+    """
+    async with sc_rig(manager, slow, commitlog=COMMITLOG_SETUPS[commitlog]) as rig:
+        [group_id] = rig.group_ids
+        rounds_done = 0
+
+        async def disrupt() -> None:
+            nonlocal rounds_done
+            while rounds_done < ROUNDS and not rig.workload.stop_event.is_set():
+                if rounds_done:
+                    await rig.sleep(GAP_S)
+                await rig.truncate_uncommitted_tail(group_id)
+                rounds_done += 1
+
+        await rig.run(ROUNDS * (ELECT_S + 2 * RESTART_S) + (ROUNDS - 1) * GAP_S, disrupt)
+        assert rounds_done == ROUNDS, f"only {rounds_done} of {ROUNDS} rounds fit in the run"
+        await rig.check(tmp_path)
+        await assert_doomed_writes_absent(rig, await rig.wait_caught_up())
 
 
 # --- the whole cluster killed and restarted -----------------------------------------

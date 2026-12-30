@@ -20,12 +20,15 @@ import asyncio
 import collections
 import dataclasses
 import logging
+import os
+import struct
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional, Sequence
 
 from cassandra import ConsistencyLevel, OperationTimedOut, Unavailable
+from cassandra.murmur3 import murmur3
 from cassandra.pool import Host
 
 from test.cluster.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
@@ -33,7 +36,7 @@ from test.cluster.strong_consistency.outcomes import FailureContext, Outcome, on
 from test.cluster.strong_consistency.register_workload import (
     DisruptionWindow, RegisterWorkload, check_linearizable, run_workload)
 from test.cluster.test_strong_consistency import wait_for_leader
-from test.cluster.util import new_test_keyspace
+from test.cluster.util import commitlog_segment_payload, commitlog_segments, new_test_keyspace
 from test.pylib.internal_types import ServerInfo
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -114,6 +117,24 @@ COMMITLOG_SETUPS = {
                               flush_every_s=(1, 2)),
 }
 
+# --- a leader cut off with an uncommitted tail ------------------------------------------
+
+# Allowed for raft to notice a dead leader, elect a successor and commit on it; about 4s
+# on an idle machine.  Only an allowance, like RESTART_S.
+ELECT_S = 10
+# Writes the successor must commit over the tail before the old leader comes back.
+MIN_WRITES_ON_NEW_LEADER = 20
+# Sent straight to the cut-off leader, at keys outside the workload's.  No replica may ever
+# return them, at any consistency.
+DOOMED_WRITES = 3
+DOOMED_PK_BASE = 1_000_000
+DROP_APPENDS = "raft_drop_incoming_append_entries_for_specified_group"
+# Attempts at cutting a group's leader off while its leadership keeps moving.
+CUT_ATTEMPTS = 5
+# The summary line raft_replay_consumer::finalize() logs per group.
+REPLAY_SUMMARY = (r"group {}: floor=(?P<floor>\d+), row=(?P<row>\d+), applied=\d+, "
+                  r"replaced=(?P<replaced>\d+), in_log=(?P<in_log>\d+)")
+
 
 @dataclass
 class Rig:
@@ -130,9 +151,13 @@ class Rig:
     local_read: Any
     # The node logs, by server id.
     logs: dict[int, Any]
+    # (last token, raft group id) of every tablet, by token: which group a key belongs to.
+    tablets: list[tuple[int, str]]
     flush_every_s: Optional[tuple[float, float]] = None
     # The server ids of the nodes killed and not yet caught up again; the flusher leaves them alone.
     down: set[int] = dataclasses.field(default_factory=set)
+    # Every key a doomed write was sent to (truncate_uncommitted_tail).
+    doomed_pks: list[int] = dataclasses.field(default_factory=list)
     # How many times each server was killed, by server id.
     kills: collections.Counter[int] = dataclasses.field(default_factory=collections.Counter)
     # Where the last start of each restarted server begins in its log, by server id.
@@ -282,6 +307,103 @@ class Rig:
         await self.read_every_key()
         await check_linearizable(self.workload, output_dir=tmp_path / "porcupine-checker-output")
 
+    # --- a leader cut off with an uncommitted tail --------------------------------------
+
+    def group_of(self, pk: int) -> str:
+        """The raft group of the tablet that holds key `pk`."""
+        token = murmur3(struct.pack('>i', pk))
+        return next(group_id for last_token, group_id in self.tablets if token <= last_token)
+
+    def doomed_keys(self, group_id: str) -> list[int]:
+        """DOOMED_WRITES keys of `group_id`'s tablet that no doomed write took yet."""
+        pks: list[int] = []
+        pk = DOOMED_PK_BASE + len(self.doomed_pks) * 1000  # past every key an earlier round could take
+        while len(pks) < DOOMED_WRITES:
+            if self.group_of(pk) == group_id:
+                pks.append(pk)
+            pk += 1
+        return pks
+
+    async def cut_off(self, group_id: str) -> tuple[str, ServerInfo, list[ServerInfo]]:
+        """Make the followers of `group_id`'s leader drop its appends of the group.
+
+        Returns the leader's host id, the leader and its followers.  Leadership can move
+        between reading it and the cut, more likely right after a restart, and the doomed
+        writes would then commit through the new leader: such a cut is undone and made again.
+        """
+        for _ in range(CUT_ATTEMPTS):
+            leader_id = await wait_for_leader(self.manager, self.servers[0], group_id)
+            leader = self.by_host_id[leader_id]
+            followers = [s for s in self.servers if s != leader]
+            for f in followers:
+                await self.manager.api.enable_injection(f.ip_addr, DROP_APPENDS, one_shot=False,
+                                                        parameters={"value": group_id})
+            seen = {str(await self.manager.api.get_raft_leader(f.ip_addr, group_id)) for f in followers}
+            if seen == {leader_id}:
+                return leader_id, leader, followers
+            logger.info("The leader of group %s moved from %s to %s before the cut; cutting again", group_id,
+                        leader_id, seen)
+            await self.uncut(followers)
+        raise AssertionError(f"the leader of group {group_id} moved before each of {CUT_ATTEMPTS} cuts "
+                             f"(seed={self.workload.seed})")
+
+    async def uncut(self, followers: list[ServerInfo]) -> None:
+        for f in followers:
+            await self.manager.api.disable_injection(f.ip_addr, DROP_APPENDS)
+
+    async def truncate_uncommitted_tail(self, group_id: str) -> None:
+        """Kill the leader of `group_id` holding entries nobody else has, let the next leader
+        overwrite them, and crash the old leader again, so that a replay meets both copies.
+
+        Both followers drop the leader's appends, so what it appends from then on never
+        commits: the workload's writes, and DOOMED_WRITES writes sent straight to it.  It is
+        killed only once every doomed key is in its commitlog's files: a doomed write can wait
+        for log memory while nothing commits, and never reach the log.  Nobody is elected
+        before the kill: a follower does not campaign while the failure detector sees its
+        leader alive.  The successor then commits over the tail, the old leader comes back and
+        truncates it, and is crashed again.
+        """
+        pks = self.doomed_keys(group_id)
+        value = -1 - len(self.doomed_pks) // DOOMED_WRITES  # negative: no workload write uses it
+        self.doomed_pks.extend(pks)
+        hosts = await wait_for_cql_and_get_hosts(self.cql, self.servers, time.time() + 60)
+        async with self.disruption():
+            leader_id, leader, followers = await self.cut_off(group_id)
+            leader_log = self.logs[leader.server_id]
+            logger.info("Cut off the leader %s of group %s", leader.ip_addr, group_id)
+            sent_at = time.time()
+            doomed = [self.cql.run_async(self.workload.write_stmt.bind([value, pk]),
+                                         host=hosts[self.servers.index(leader)]) for pk in pks]
+            await wait_for_keys_in_commitlog(self.manager, leader, pks, since=sent_at - 1, timeout=60 * self.slow)
+            await self.kill(leader)
+            await self.uncut(followers)
+            killed_ns = time.monotonic_ns()
+
+            successor = await wait_for_new_leader(self.manager, followers, group_id, leader_id)
+            group_keys = {pk for pk in range(self.workload.num_keys) if self.group_of(pk) == group_id}
+
+            async def committed_on_successor() -> Optional[int]:
+                ok = self.workload.stats(within_ns=(killed_ns, time.monotonic_ns()), keys=group_keys).write_ok
+                return ok if ok >= MIN_WRITES_ON_NEW_LEADER else None
+            await wait_for(committed_on_successor, time.time() + 60 * self.slow,
+                           label=f"{MIN_WRITES_ON_NEW_LEADER} writes committed by the successor {successor}")
+
+            # Returns once the old leader applied everything the successor committed, so
+            # its log no longer holds the tail.
+            await self.restart(leader)
+            results = await asyncio.gather(*doomed, return_exceptions=True)
+            logger.info("The doomed writes ended with %s",
+                        [type(r).__name__ if isinstance(r, BaseException) else "success" for r in results])
+
+            replay_mark = await leader_log.mark()
+            await self.kill(leader)
+            await self.restart(leader)
+
+        replaced = sum(int(match['replaced']) for _, match in
+                       await leader_log.grep(REPLAY_SUMMARY.format(group_id), from_mark=replay_mark))
+        logger.info("%s truncated the tail of group %s and replayed it: replaced=%d; the successor was %s",
+                    leader.ip_addr, group_id, replaced, successor)
+
 
 @asynccontextmanager
 async def sc_rig(manager: ScyllaClusterManager, slow: int, *, initial_tablets: int = 1,
@@ -298,15 +420,16 @@ async def sc_rig(manager: ScyllaClusterManager, slow: int, *, initial_tablets: i
         local_read.consistency_level = ConsistencyLevel.ONE
 
         table_id = await manager.get_table_id(ks, workload.table_name)
-        rows = await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}")
-        group_ids = [str(r.raft_group_id) for r in rows]
+        rows = await cql.run_async(f"SELECT last_token, raft_group_id FROM system.tablets WHERE table_id = {table_id}")
+        tablets = sorted((r.last_token, str(r.raft_group_id)) for r in rows)
+        group_ids = [group_id for _, group_id in tablets]
         for group_id in group_ids:
             await wait_for_leader(manager, servers[0], group_id)
         by_host_id = {str(await manager.get_host_id(s.server_id)): s for s in servers}
         logs = {s.server_id: await manager.server_open_log(s.server_id) for s in servers}
 
         yield Rig(manager=manager, cql=cql, servers=servers, workload=workload, group_ids=group_ids,
-                  by_host_id=by_host_id, slow=slow, local_read=local_read, logs=logs,
+                  by_host_id=by_host_id, slow=slow, local_read=local_read, logs=logs, tablets=tablets,
                   flush_every_s=commitlog.flush_every_s)
 
 
@@ -323,3 +446,61 @@ async def assert_local_reads_match(rig: Rig, server: ServerInfo, hosts: Optional
         linearizable = [r.c for r in await rig.cql.run_async(rig.workload.read_stmt.bind([pk]), host=host)]
         local = [r.c for r in await rig.cql.run_async(rig.local_read.bind([pk]), host=host)]
         assert local == linearizable, f"pk={pk}: {server.ip_addr} holds {local} locally, the group says {linearizable}"
+
+
+async def assert_doomed_writes_absent(rig: Rig, hosts: list[Host]) -> None:
+    """No replica holds a write sent into a truncated tail, locally or by a linearizable read.
+
+    `hosts`: what rig.wait_caught_up() returned.
+    """
+    for server, host in zip(rig.servers, hosts):
+        for pk in rig.doomed_pks:
+            local = [r.c for r in await rig.cql.run_async(rig.local_read.bind([pk]), host=host)]
+            assert not local, f"{server.ip_addr} holds the truncated write of pk={pk} locally: {local}"
+            linearizable = [r.c for r in await rig.cql.run_async(rig.workload.read_stmt.bind([pk]), host=host)]
+            assert not linearizable, f"a linearizable read on {server.ip_addr} returns the truncated write of pk={pk}: {linearizable}"
+
+
+def register_key_bytes(pk: int) -> bytes:
+    """The bytes by which key `pk` is found in the commitlog segments (the count and
+    length of the key's components little-endian, the int itself big-endian)."""
+    return struct.pack("<II", 1, 4) + struct.pack(">i", pk)
+
+
+async def wait_for_keys_in_commitlog(manager: ScyllaClusterManager, server: ServerInfo, pks: Sequence[int],
+                                     since: float, timeout: float) -> None:
+    """Wait until a write of every key in `pks` is in `server`'s commitlog.
+
+    Read from the segment files, so a kill cannot lose the entries.  Only segments
+    modified since `since` (a time.time()) are read.
+    """
+    workdir = await manager.server_get_workdir(server.server_id)
+    patterns = {pk: register_key_bytes(pk) for pk in pks}
+
+    def missing() -> set[int]:
+        left = set(pks)
+        for path in commitlog_segments(workdir):
+            try:
+                if os.path.getmtime(path) < since:
+                    continue
+            except FileNotFoundError:
+                continue
+            payload = commitlog_segment_payload(path)
+            left = {pk for pk in left if patterns[pk] not in payload}
+            if not left:
+                break
+        return left
+
+    async def all_written() -> Optional[bool]:
+        return True if not await asyncio.to_thread(missing) else None
+    await wait_for(all_written, time.time() + timeout, period=0.2,
+                   label=f"the writes of keys {list(pks)} in the commitlog of {server.ip_addr}")
+
+
+async def wait_for_new_leader(manager: ScyllaClusterManager, servers: list[ServerInfo], group_id: str, old_leader: str) -> str:
+    """Wait until every one of `servers` names the same leader of `group_id`, and it is not `old_leader`."""
+    async def agreed() -> str | None:
+        seen = {await manager.api.get_raft_leader(s.ip_addr, group_id) for s in servers}
+        leader = seen.pop() if len(seen) == 1 else None  # None: no leader known
+        return str(leader) if leader and str(leader) != old_leader else None
+    return await wait_for(agreed, time.time() + 60, label=f"every replica of group {group_id} to know a leader other than {old_leader}")
