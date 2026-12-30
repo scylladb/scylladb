@@ -8,6 +8,7 @@
 #
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import Set
@@ -16,8 +17,11 @@ from typing import Set
 def parse_args() -> argparse.Namespace:
     """Parses command-line arguments."""
     parser = argparse.ArgumentParser(description='Check license headers in files')
-    parser.add_argument('--files', required=True, nargs="+", type=Path,
-                        help='List of files to check')
+    files = parser.add_mutually_exclusive_group(required=True)
+    files.add_argument('--files', nargs="+", type=Path,
+                       help='List of files to check')
+    files.add_argument('--files-from', type=Path,
+                       help='File with a NUL-separated list of files to check')
     parser.add_argument('--license', required=True,
                         help='License to check for')
     parser.add_argument('--check-lines', type=int, default=10,
@@ -26,7 +30,10 @@ def parse_args() -> argparse.Namespace:
                         help='List of file extensions to check')
     parser.add_argument('--verbose', action='store_true',
                         help='Print verbose output (default: %(default)s)')
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.files_from:
+        args.files = [Path(os.fsdecode(name)) for name in args.files_from.read_bytes().split(b'\0') if name]
+    return args
 
 
 def should_check_file(file_path: Path, allowed_extensions: Set[str]) -> bool:
@@ -62,15 +69,15 @@ def main() -> int:
 
         # Skip files with non-matching extensions
         if not should_check_file(file_path, args.extensions):
-            print(f"ℹ️ Skipping file with unchecked extension: {file_path}")
+            print(f"ℹ️ Skipping file with unchecked extension: {str(file_path)!r}")
             continue
 
         # Check license header
         if check_license_header(file_path, args.license, args.check_lines):
             if args.verbose:
-                print(f"✅ License header found in: {file_path}")
+                print(f"✅ License header found in: {str(file_path)!r}")
         else:
-            print(f"❌ Missing license header in: {file_path}")
+            print(f"❌ Missing license header in: {str(file_path)!r}")
             num_errors += 1
 
     if num_errors > 0:
