@@ -1255,7 +1255,8 @@ public:
     }
 
     // Return true if this sstable possibly stores clustering row(s) specified by ranges.
-    bool may_contain_rows(const query::clustering_row_ranges& ranges) const;
+    // The given schema is the query's, but not reversed. It may be newer than get_schema().
+    bool may_contain_rows(const schema& s, const query::clustering_row_ranges& ranges) const;
 
     // false => there are no partition tombstones, true => we don't know
     bool may_have_partition_tombstones() const {
@@ -1338,11 +1339,14 @@ public:
         }
     };
 
+    // The index is searched for clustering positions of the given (non-reversed)
+    // schema. If it's null, the sstable's schema is used.
     std::unique_ptr<abstract_index_reader> make_index_reader(
         reader_permit permit,
         tracing::trace_state_ptr trace_state = {},
         use_caching caching = use_caching::yes,
-        bool single_partition_read = false);
+        bool single_partition_read = false,
+        schema_ptr schema = nullptr);
 
     // Allow the test cases from sstable_test.cc to test private methods. We use
     // a placeholder to avoid cluttering this class too much. The sstable_test class
