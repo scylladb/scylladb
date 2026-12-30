@@ -551,7 +551,10 @@ public:
     // If SSTable doesn't need split, the same input SSTable is returned as output.
     // If SSTable needs split, then output SSTables are returned and the input SSTable is deleted.
     // Exception is thrown if the input sstable cannot be split due to e.g. out of space prevention.
-    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(sstables::shared_sstable sst, compaction_group_view& t, compaction_type_options::split opt);
+    // If an abort source is given, aborting it stops the split, which then fails with
+    // compaction_stopped_exception and leaves the input SSTable to the caller.
+    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(sstables::shared_sstable sst, compaction_group_view& t, compaction_type_options::split opt,
+            abort_source* as = nullptr);
 
     // Run a custom job for a given table, defined by a function
     // it completes when future returned by job is ready or returns immediately

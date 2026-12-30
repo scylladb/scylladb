@@ -673,14 +673,19 @@ public:
     // If split happens, the output sstables will be attached and the input sstable unlinked.
     // On failure, the input sstable is unlinked and exception propagated to the caller.
     // The on_add callback will be called on all sstables to be added into the set.
+    // If an abort source is given, aborting it stops a split in progress, which fails the call
+    // with compaction::compaction_stopped_exception. It doesn't stop an sstable which needs no
+    // split from being attached.
     [[nodiscard]] future<std::vector<sstables::shared_sstable>>
     add_new_sstable_and_update_cache(sstables::shared_sstable new_sst,
                                      std::function<future<>(sstables::shared_sstable)> on_add,
-                                     sstables::offstrategy offstrategy = sstables::offstrategy::no);
+                                     sstables::offstrategy offstrategy = sstables::offstrategy::no,
+                                     abort_source* as = nullptr);
     [[nodiscard]] future<std::vector<sstables::shared_sstable>>
     add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> new_ssts,
                                       std::function<future<>(sstables::shared_sstable)> on_add,
-                                      sstables::offstrategy offstrategy = sstables::offstrategy::no);
+                                      sstables::offstrategy offstrategy = sstables::offstrategy::no,
+                                      abort_source* as = nullptr);
 
     // Hands the streamed sstables of the tablets in the token range over to compaction: moves
     // them from the maintenance set into the main set, without reshaping them, and triggers
@@ -770,7 +775,7 @@ private:
     // If SSTable doesn't need split, the same input SSTable is returned as output.
     // If SSTable needs split, then output SSTables are returned and the input SSTable is deleted.
     // NOTE: it must only be used on new SSTables that weren't added to the set yet.
-    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable&);
+    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable&, abort_source* as);
 
     // Called when coordinator executes tablet splitting, i.e. commit the new tablet map with
     // each tablet split into two, so this replica will remap all of its compaction groups
