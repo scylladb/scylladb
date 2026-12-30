@@ -1248,7 +1248,7 @@ SEASTAR_TEST_CASE(test_object_storage_endpoints_option_replaces_the_node_list) {
             return seastar::format(R"([{{"name": "{}", "type": "gs", "uri": "{}"}}])", name, uri);
         };
         auto uri_on_every_shard = [&] (std::string_view name, std::string_view expected) {
-            for (unsigned shard = 0; shard < smp::count; ++shard) {
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
                 auto value = smp::submit_to(shard, [&] { return entry(); }).get();
                 BOOST_REQUIRE_EQUAL(value.size(), 1);
                 BOOST_REQUIRE_EQUAL(value[0].key(), name);
