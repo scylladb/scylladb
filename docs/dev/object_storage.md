@@ -770,6 +770,8 @@ After an abort, the coordinator stops the uploads on each node, and the backup e
 - S3 completes a call that was in progress at the time of the abort.
 - The node or the coordinator runs an older version.
 
+A node that shuts down also stops its uploads, and the backup fails. A new backup of the same tag can complete it.
+
 This mechanism doesn't touch `system.sstables` registry, that is only used for remote object storage tables. 
 On local disk nothing new appears; with --move-files the snapshot directory contents are removed.
 

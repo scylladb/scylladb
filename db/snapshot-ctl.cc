@@ -78,6 +78,12 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
 }
 
 future<> snapshot_ctl::stop() {
+    // Abort the running uploads, because the unregistration of their verb waits for them.
+    _stopping = true;
+    co_await _sstables_backups.for_each_gently([] (sstables_backup& backup) {
+        snap_log.info("Stopping the uploads of a backup, because the node shuts down");
+        backup.as.request_abort();
+    });
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_stop_snapshot_backup(&_ms);
@@ -502,6 +508,11 @@ snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_lo
         co_return co_await container().invoke_on(0, [&](auto& local) {
             return local.backup_sstables(table_id, tag, location, first_token, last_token, sstable_ids, use_move, run_id);
         });
+    }
+
+    // Another shard can forward a request after stop() aborted the running uploads.
+    if (_stopping) {
+        throw abort_requested_exception();
     }
 
     // The stop of the backup follows this request on the same connection. So add the backup to the

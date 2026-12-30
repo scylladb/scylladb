@@ -207,6 +207,7 @@ private:
         abort_source as;
     };
     utils::scoped_item_list<sstables_backup> _sstables_backups;
+    bool _stopping = false;
 
     future<> check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter = {});
 

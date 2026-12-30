@@ -3312,6 +3312,50 @@ async def test_cluster_backup_abort(manager: ScyllaClusterManager, object_storag
                                         topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
 
 
+async def run_cluster_backup_shutdown_and_retry(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
+                                                servers: list[ServerInfo]):
+    """
+    Helper. Shuts down the second node, which is not the coordinator, while it waits before its
+    uploads. Then starts the node and runs a new backup of the same snapshot.
+    """
+    s, node = servers
+    prefix = unique_name('shutdown_')
+    injection = 'backup_task_pre_upload'
+    [snapshot_dir] = await local_snapshot_dirs(manager, [node], ks, snapshot_name)
+    files = set(os.listdir(snapshot_dir))
+    log = await manager.server_open_log(node.server_id)
+
+    await manager.api.enable_injection(node.ip_addr, injection, one_shot=False)
+    tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, [cluster_backup_location(s, object_storage, prefix)],
+                                                                 tables=[cf])
+    await manager.api.wait_for_injection_enter(node.ip_addr, injection)
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(manager.server_stop_gracefully(node.server_id))
+        # From here, the shutdown waits for the uploads. The injection ignores the abort, so the
+        # uploads that follow it must get the abort.
+        await log.wait_for('Shutting down snapshots$', timeout=60)
+        await manager.api.disable_injection(node.ip_addr, injection)
+    uploaded = {os.path.basename(k) for k in bucket_objects(object_storage, f'{prefix}/')} & files
+    assert not uploaded, f"The node uploaded files during its shutdown: {sorted(uploaded)}"
+    status = await manager.api.wait_task(s.ip_addr, tid)
+    assert status['state'] == 'failed', status
+
+    await manager.server_start(node.server_id)
+    await manager.get_ready_cql(servers)
+    await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cluster_backup_node_shutdown(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that a node that shuts down does not first complete its uploads of a cluster backup, and
+    that a new backup of the same snapshot then completes (SCYLLADB-7957).
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_shutdown_and_retry, object_storage), object_storage,
+                                        topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
+
+
 async def run_cluster_backup_with_stale_catalog_replica(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
                                                         servers: list[ServerInfo]):
     """
