@@ -394,6 +394,12 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``enable_repair_row_hash_sketch``
+     - boolean
+     - ``CLUSTER``
+     - Let row-level repair find the rows that differ between replicas by exchanging sketches
+       of row hashes, whose size follows the difference, instead of the hash of every row.
+       Set to ``false`` to go back to full row hash lists. Default: ``true``.
 
 .. _cql-cluster-config-yaml-options:
 
