@@ -71,6 +71,10 @@ public:
 
     future<> generate_tablet_resize_update(service::group0_update_collector& muts, table_id table, const locator::tablet_map& new_tablet_map, api::timestamp_type ts);
 
+    future<> generate_vnodes_to_tablets_switch(utils::chunked_vector<canonical_mutation>& muts, table_id table, const locator::tablet_map& tablet_map, api::timestamp_type ts);
+
+    std::vector<table_id> get_tables_awaiting_vnodes_to_tablets_switch() const;
+
     // Check for tables with enable_requested CDC option and finalize their
     // stream enablement if no in-progress tablet merges remain.
     // Returns schema mutations that transition enable_requested -> enabled,
