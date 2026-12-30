@@ -23,6 +23,10 @@ reviews:
     # while findings are unresolved, "Approve" once resolved and pre-merge
     # checks pass.
     enabled: true
+    # "@coderabbitai approve" is really an override: it approves regardless
+    # of unresolved findings. Don't let authors use it (or "resolve") on their
+    # own pull requests; another reviewer has to.
+    allow_author_approval: false
 
   # Keep the summary in CodeRabbit's own walkthrough comment instead of
   # editing the PR description, so the PR body stays identical to the
