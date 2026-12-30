@@ -20,12 +20,14 @@ that the groups release segments and move their descriptors while the nodes are 
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 import pytest
 
 from test.cluster.strong_consistency.rig import (
-    COMMITLOG_SETUPS, ELECT_S, GAP_S, GROUPS_START_TIMEOUT_S, RELEASE_S, RESTART_S,
-    assert_doomed_writes_absent, sc_rig)
+    COMMITLOG_SETUPS, ELECT_S, GAP_S, GROUPS_START_TIMEOUT_S, HELD_S, RELEASE_S, RESTART_S,
+    assert_doomed_writes_absent, assert_local_reads_match, sc_rig)
+from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 logger = logging.getLogger(__name__)
@@ -104,6 +106,47 @@ async def test_uncommitted_tail_truncated_under_load(manager: ScyllaClusterManag
         assert rounds_done == ROUNDS, f"only {rounds_done} of {ROUNDS} rounds fit in the run"
         await rig.check(tmp_path)
         await assert_doomed_writes_absent(rig, await rig.wait_caught_up())
+
+
+# --- a replica killed between storing entries and acknowledging them -----------------
+
+# Writes that must succeed while a follower's stores are held: the other follower makes
+# the quorum.  About 100 fit in 3s on an idle machine.
+MIN_WRITES_WHILE_HELD = 20
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("role", ["follower", "leader"])
+async def test_crash_between_store_and_ack_under_load(manager: ScyllaClusterManager, tmp_path, slow: int, role: str):
+    """Kill a replica whose raft log is on disk but not yet acknowledged, under load.
+
+    Replay must bring the unacknowledged entries back in agreement with the group
+    (Rig.hold_stores_then_kill).  While a follower is held the other one makes the quorum, so
+    writes go on; while the leader is held no write commits, which shows the hold is real.
+    """
+    async with sc_rig(manager, slow) as rig:
+        [group_id] = rig.group_ids
+        victim: Optional[ServerInfo] = None
+        held = None
+
+        async def disrupt() -> None:
+            nonlocal victim, held
+            leader = await rig.leader()
+            victim = leader if role == "leader" else next(s for s in rig.servers if s != leader)
+            logger.info("Holding the stores of group %s on %s, the %s", group_id, victim.ip_addr, role)
+            held = await rig.hold_stores_then_kill(group_id, victim, held_s=HELD_S, down_s=GAP_S)
+            logger.info("%s is back and caught up", victim.ip_addr)
+
+        await rig.run(HELD_S + GAP_S + RESTART_S, disrupt)
+
+        while_held = rig.workload.stats(within_ns=held.span_ns)
+        if role == "follower":
+            assert while_held.write_ok >= MIN_WRITES_WHILE_HELD, (
+                f"only {while_held.write_ok} writes succeeded while a follower's stores were held: {while_held}")
+        else:
+            assert while_held.write_ok == 0, f"writes committed while the leader's stores were held: {while_held}"
+        await rig.check(tmp_path)
+        await assert_local_reads_match(rig, victim)
 
 
 # --- the whole cluster killed and restarted -----------------------------------------

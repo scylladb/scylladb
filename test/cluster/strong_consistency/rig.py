@@ -135,6 +135,11 @@ CUT_ATTEMPTS = 5
 REPLAY_SUMMARY = (r"group {}: floor=(?P<floor>\d+), row=(?P<row>\d+), applied=\d+, "
                   r"replaced=(?P<replaced>\d+), in_log=(?P<in_log>\d+)")
 
+# --- a group's stores held before a crash --------------------------------------------
+
+PAUSE_AFTER_STORE = "raft_commitlog_pause_after_store"
+HELD_S = 3  # a victim's stores held before the kill
+
 
 @dataclass
 class Rig:
@@ -403,6 +408,31 @@ class Rig:
                        await leader_log.grep(REPLAY_SUMMARY.format(group_id), from_mark=replay_mark))
         logger.info("%s truncated the tail of group %s and replayed it: replaced=%d; the successor was %s",
                     leader.ip_addr, group_id, replaced, successor)
+
+    # --- a group's stores held before a crash -----------------------------------------
+
+    async def hold_stores_then_kill(self, group_id: str, victim: ServerInfo, held_s: float,
+                                    down_s: float) -> DisruptionWindow:
+        """Kill `victim` while its stores of `group_id` are on disk but not acknowledged.
+
+        raft_commitlog_pause_after_store holds each store after the commitlog write, so a
+        follower does not answer the append and a leader sends its followers nothing.  The
+        victim is killed after `held_s` of that and restarted after `down_s`: replay brings
+        the unacknowledged entries back as the tail of its log.  Returns the window the
+        stores were held in.
+        """
+        log = self.logs[victim.server_id]
+        async with self.disruption():
+            mark = await log.mark()
+            await self.manager.api.enable_injection(victim.ip_addr, PAUSE_AFTER_STORE, one_shot=False,
+                                                    parameters={"group_id": group_id})
+            await log.wait_for(f"{PAUSE_AFTER_STORE}: group_id={group_id} waits", from_mark=mark, timeout=60 * self.slow)
+            async with self.workload.disruption_window("held") as held:
+                await self.sleep(held_s)
+            await self.kill(victim)
+            await self.sleep(down_s)
+            await self.restart(victim)
+        return held
 
 
 @asynccontextmanager
