@@ -21,7 +21,7 @@
 #include "utils/error_injection.hh"
 #include "utils/i_filter.hh"
 
-SEASTAR_TEST_CASE(test_sstable_reclaim_memory_from_components_and_reload_reclaimed_components) {
+SEASTAR_TEST_CASE(test_reclaim_and_reload_filter) {
     return test_env::do_with_async([] (test_env& env) {
         simple_schema ss;
         auto schema_ptr = ss.schema();
@@ -31,19 +31,14 @@ SEASTAR_TEST_CASE(test_sstable_reclaim_memory_from_components_and_reload_reclaim
         auto sst_test = sstables::test(sst);
         sst_test.create_bloom_filter(100);
         sst_test.write_filter();
-        auto total_reclaimable_memory = sst_test.total_reclaimable_memory_size();
+        auto total_reclaimable_memory = sst->filter_memory_size();
 
-        // Test sstable::reclaim_memory_from_components() :
-        BOOST_REQUIRE_EQUAL(sst_test.reclaim_memory_from_components(), total_reclaimable_memory);
+        BOOST_REQUIRE_EQUAL(sst_test.reclaim_filter(), total_reclaimable_memory);
         // No more memory to reclaim in the sstable
-        BOOST_REQUIRE_EQUAL(sst_test.total_reclaimable_memory_size(), 0);
         BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), 0);
 
-        // Test sstable::reload_reclaimed_components() :
         // Reloading should load the bloom filter back into memory
-        sst_test.reload_reclaimed_components();
-        // SSTable should have reclaimable memory from the bloom filter
-        BOOST_REQUIRE_EQUAL(sst_test.total_reclaimable_memory_size(), total_reclaimable_memory);
+        sst_test.reload_filter();
         BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), total_reclaimable_memory);
     });
 }
@@ -55,11 +50,6 @@ std::pair<shared_sstable, size_t> create_sstable_with_bloom_filter(test_env& env
     auto sst_bf_memory = sst->filter_memory_size();
     sst_mgr.increment_total_reclaimable_memory_and_maybe_reclaim(sst.get());
     return {sst, sst_bf_memory};
-}
-
-void dispose_and_stop_tracking_bf_memory(shared_sstable&& sst, test_env_sstables_manager& mgr) {
-    mgr.remove_sst_from_reclaimed(sst.get());
-    sst.reset();
 }
 
 SEASTAR_TEST_CASE(test_sstable_manager_auto_reclaim_and_reload_of_bloom_filter) {
@@ -99,7 +89,7 @@ SEASTAR_TEST_CASE(test_sstable_manager_auto_reclaim_and_reload_of_bloom_filter) 
 
         // Test auto reload - disposing sst3 should trigger reload of the
         // smallest filter in the reclaimed list, which is sst1's bloom filter.
-        dispose_and_stop_tracking_bf_memory(std::move(sst3), sst_mgr);
+        sst3.reset();
         REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return sst1->filter_memory_size(); }, sst1_bf_memory);
         // only sst4's bloom filter memory should be reported as reclaimed
         REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return sst_mgr.get_total_memory_reclaimed(); }, sst4_bf_memory);
@@ -177,7 +167,7 @@ SEASTAR_TEST_CASE(test_reclaimed_bloom_filter_survives_disposal_of_equal_sized_s
 
         // The disposal reclaims the loaded sstable's filter, giving it the same
         // reclaimed memory as its twin. The twin must remain in the set...
-        dispose_and_stop_tracking_bf_memory(std::move(loaded_sst), sst_mgr);
+        loaded_sst.reset();
         BOOST_REQUIRE_EQUAL(sst_mgr.get_reclaimed_set().size(), 1);
         // ...and its filter must be reloaded once the disposal frees up memory.
         REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return reclaimed_sst->filter_memory_size(); }, sst1_bf_memory);
@@ -207,7 +197,7 @@ SEASTAR_TEST_CASE(test_reclaimed_bloom_filter_deletion_from_disk) {
         BOOST_REQUIRE(file_exists(filter_path).get());
 
         // reclaim filter from memory and unlink the sst
-        sst_test.reclaim_memory_from_components();
+        sst_test.reclaim_filter();
         sst->unlink().get();
 
         // verify the filter doesn't exist in disk anymore
@@ -241,7 +231,7 @@ SEASTAR_TEST_CASE(test_bloom_filter_reclaim_during_reload) {
         utils::get_local_injector().enable("reload_reclaimed_components/pause", true);
 
         // dispose sst2 to trigger reload of sst1's bloom filter
-        dispose_and_stop_tracking_bf_memory(std::move(sst2), sst_mgr);
+        sst2.reset();
         // _total_reclaimable_memory will be updated when the reload begins; wait for it.
         REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return sst_mgr.get_total_reclaimable_memory(); }, sst1_bf_memory);
 
@@ -297,7 +287,7 @@ SEASTAR_TEST_CASE(test_bloom_filters_with_bad_partition_estimates) {
             auto sst = make_sstable_easy(env, make_mutation_reader_from_mutations(schema, env.make_reader_permit(), mutations),
                                          env.manager().configure_writer(origin), version, estimated_partition_count);
 
-            auto filter1 = static_cast<utils::filter::bloom_filter*>(sstables::test(sst).get_filter().get());
+            auto filter1 = static_cast<utils::filter::bloom_filter*>(sstables::test(sst).get_filter());
 
             // Note: sstables with BTI indexes (i.e. with `!has_summary_and_index(version)`)
             // currently ignore the partition count estimate,
@@ -333,6 +323,45 @@ SEASTAR_TEST_CASE(test_bloom_filters_with_bad_partition_estimates) {
     });
 };
 
+// The only sstable that uses a filter is unlinked while the filter is reloaded.
+SEASTAR_TEST_CASE(test_bloom_filter_unlink_during_reload) {
+    return test_env::do_with_async([] (test_env& env) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+        fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+        return;
+#endif
+        simple_schema ss;
+        auto schema = ss.schema();
+        auto& sst_mgr = env.manager();
+
+        auto mut = mutation(schema, ss.make_pkey());
+        mut.partition().apply_insert(*schema, ss.make_ckey(1), ss.new_timestamp());
+        auto sst = make_sstable_containing(env.make_sstable(schema), {mut}).get();
+        const auto filter_size = sst->filter_memory_size();
+        BOOST_REQUIRE_GT(filter_size, 0);
+
+        env.db_config().components_memory_reclaim_threshold.set(0);
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return sst_mgr.get_total_memory_reclaimed(); }, filter_size);
+
+        utils::get_local_injector().enable("reload_reclaimed_components/pause", true);
+        env.db_config().components_memory_reclaim_threshold.set(0.2);
+        // The memory is reserved when the reload begins.
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return sst_mgr.get_total_reclaimable_memory(); }, filter_size);
+        BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), 0);
+
+        sst->unlink().get();
+        BOOST_REQUIRE_EQUAL(sst_mgr.get_total_memory_reclaimed(), 0);
+        utils::get_local_injector().receive_message("reload_reclaimed_components/pause");
+        // The reservation is dropped, and the filter isn't loaded.
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return sst_mgr.get_total_reclaimable_memory(); }, 0);
+        BOOST_REQUIRE_EQUAL(sst_mgr.get_total_memory_reclaimed(), 0);
+        BOOST_REQUIRE_EQUAL(sst_mgr.get_reclaimed_set().size(), 0);
+        BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), 0);
+
+        utils::get_local_injector().disable("reload_reclaimed_components/pause");
+    });
+}
+
 SEASTAR_TEST_CASE(test_bloom_filter_reload_after_unlink) {
     return test_env::do_with_async([] (test_env& env) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
@@ -354,7 +383,7 @@ SEASTAR_TEST_CASE(test_bloom_filter_reload_after_unlink) {
         // manager's reclaimed set has the sst now
         auto& reclaimed_set = sst_mgr.get_reclaimed_set();
         BOOST_REQUIRE_EQUAL(reclaimed_set.size(), 1);
-        BOOST_REQUIRE_EQUAL(fmt::to_string(reclaimed_set.begin()->get_filename()), fmt::to_string(sst->get_filename()));
+        BOOST_REQUIRE_EQUAL(fmt::to_string(reclaimed_set.begin()->users().front().get_sstable().get_filename()), fmt::to_string(sst->get_filename()));
 
         // hold a copy of shared sst object in async thread to test reload after unlink
         utils::get_local_injector().enable("test_bloom_filter_reload_after_unlink");

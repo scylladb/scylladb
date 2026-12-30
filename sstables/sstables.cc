@@ -1972,7 +1972,7 @@ future<shared_sstable> sstable::link_with_rewritten_component(std::function<shar
 
         when_all_succeed(
             [&] { return new_sst->read_compression(); },
-            [&] { return new_sst->read_filter(); },
+            [&] { return new_sst->load_filter(); },
             [&] { return new_sst->read_summary(); }
         ).get();
 
@@ -2222,7 +2222,7 @@ future<shared_sstable> sstable::split_off_part(std::function<shared_sstable(shar
 
     co_await when_all_succeed(
         [&] { return new_sst->read_compression(); },
-        [&] { return new_sst->read_filter(); },
+        [&] { return new_sst->load_filter(); },
         [&] { return new_sst->read_summary(); }
     );
     new_sst->_metadata_size_on_disk = _metadata_size_on_disk - co_await component_filesize(component_type::Scylla);
@@ -2419,8 +2419,7 @@ future<> sstable::open_data(sstable_open_config cfg) noexcept {
     _open_mode.emplace(open_flags::ro);
     _stats.on_open_for_reading();
 
-    _total_reclaimable_memory.reset();
-    _manager.increment_total_reclaimable_memory(this);
+    _manager.add_bloom_filter_to_pool(this);
 }
 
 // The data component of an sstable which was split off a larger sstable, and lost
@@ -2624,19 +2623,22 @@ static inline utils::filter_format get_filter_format(sstable_version_types versi
                : utils::filter_format::k_l_format;
 }
 
-future<> sstable::read_filter(sstable_open_config cfg) {
-    if (!cfg.load_bloom_filter || !has_component(component_type::Filter)) {
-        _components->filter = std::make_unique<utils::filter::always_present_filter>();
-        return make_ready_future<>();
-    }
+future<> sstable::load_filter(sstable_open_config cfg) {
+    set_filter(cfg.load_bloom_filter && has_component(component_type::Filter)
+            ? co_await read_filter() : std::make_unique<utils::filter::always_present_filter>());
+}
 
-    return seastar::async([this] () mutable {
-        sstables::filter filter;
-        read_simple_and_verify_digest<component_type::Filter>(filter).get();
-        auto nr_bits = filter.buckets.elements.size() * std::numeric_limits<typename decltype(filter.buckets.elements)::value_type>::digits;
-        large_bitset bs(nr_bits, std::move(filter.buckets.elements));
-        _components->filter = utils::filter::create_filter(filter.hashes, std::move(bs), get_filter_format(_version));
-    });
+future<utils::filter_ptr> sstable::read_filter() {
+    sstables::filter filter;
+    co_await read_simple_and_verify_digest<component_type::Filter>(filter);
+    auto nr_bits = filter.buckets.elements.size() * std::numeric_limits<typename decltype(filter.buckets.elements)::value_type>::digits;
+    large_bitset bs(nr_bits, std::move(filter.buckets.elements));
+    co_return utils::filter::create_filter(filter.hashes, std::move(bs), get_filter_format(_version));
+}
+
+void sstable::set_filter(utils::filter_ptr filter) {
+    _manager.stop_using_bloom_filter(this);
+    _bloom_filter.use(std::make_unique<pooled_bloom_filter>(std::move(filter)));
 }
 
 void sstable::write_filter() {
@@ -2644,7 +2646,7 @@ void sstable::write_filter() {
         return;
     }
 
-    auto f = downcast_ptr<utils::filter::murmur3_bloom_filter>(_components->filter.get());
+    auto f = downcast_ptr<utils::filter::murmur3_bloom_filter>(&_bloom_filter.get()->filter());
 
     auto&& bs = f->bits();
     auto filter_ref = sstables::filter_ref(f->num_hashes(), bs.get_storage());
@@ -2695,7 +2697,7 @@ void sstable::maybe_rebuild_filter_from_index(uint64_t num_partitions) {
     // Skip rebuilding the bloom filter if the false positive rate based
     // on the current bitset size is within 75% to 125% of the configured
     // false positive rate.
-    auto curr_bitset_size = downcast_ptr<utils::filter::bloom_filter>(_components->filter.get())->bits().memory_size();
+    auto curr_bitset_size = downcast_ptr<utils::filter::bloom_filter>(&_bloom_filter.get()->filter())->bits().memory_size();
     auto bitset_size_lower_bound = utils::i_filter::get_filter_size(num_partitions,
                                                                     _schema->bloom_filter_fp_chance() * 1.25);
     auto bitset_size_upper_bound = utils::i_filter::get_filter_size(num_partitions,
@@ -2764,7 +2766,7 @@ void sstable::maybe_rebuild_filter_from_index(uint64_t num_partitions) {
     }
 
     // Replace the existing filter with the new optimal filter.
-    _components->filter.swap(optimal_filter);
+    set_filter(std::move(optimal_filter));
 }
 
 void sstable::build_delayed_filter(uint64_t num_partitions) {
@@ -2810,61 +2812,8 @@ void sstable::build_delayed_filter(uint64_t num_partitions) {
             filename(component_type::TemporaryHashes), num_partitions, processed_hashes));
     }
 
-    _components->filter.swap(optimal_filter);
+    set_filter(std::move(optimal_filter));
     unlink_component(component_type::TemporaryHashes).get();
-}
-
-size_t sstable::total_reclaimable_memory_size() const {
-    if (!_total_reclaimable_memory) {
-        _total_reclaimable_memory = _components->filter ? _components->filter->memory_size() : 0;
-    }
-
-    return _total_reclaimable_memory.value();
-}
-
-size_t sstable::reclaim_memory_from_components() {
-    size_t memory_reclaimed_this_iteration = 0;
-
-    if (_components->filter) {
-        auto filter_memory_size = _components->filter->memory_size();
-        if (filter_memory_size > 0) {
-            // Discard it from memory by replacing it with an always present variant.
-            // No need to remove it from _recognized_components as the filter is still in disk.
-            _components->filter = std::make_unique<utils::filter::always_present_filter>();
-            memory_reclaimed_this_iteration += filter_memory_size;
-        }
-    }
-
-    _total_reclaimable_memory.reset();
-    _total_memory_reclaimed += memory_reclaimed_this_iteration;
-    return memory_reclaimed_this_iteration;
-}
-
-size_t sstable::total_memory_reclaimed() const {
-    return _total_memory_reclaimed;
-}
-
-future<> sstable::reload_reclaimed_components() {
-    if (_total_memory_reclaimed == 0) {
-        // nothing to reload
-        co_return;
-    }
-
-    co_await utils::get_local_injector().inject("reload_reclaimed_components/pause", utils::wait_for_message(std::chrono::seconds(5)));
-
-    co_await read_filter();
-    _total_reclaimable_memory.reset();
-    _total_memory_reclaimed -= _components->filter->memory_size();
-    sstlog.info("Reloaded bloom filter of {}", get_filename());
-}
-
-void sstable::disable_component_memory_reload() {
-    if (total_reclaimable_memory_size() > 0) {
-        // should be called only when the components have been dropped already
-        on_internal_error(sstlog, "disable_component_memory_reload() called with reclaimable memory");
-    }
-
-    _total_memory_reclaimed = 0;
 }
 
 bool sstable::is_component_rewrite_supported(component_type type) {
@@ -2898,7 +2847,7 @@ future<> sstable::load_metadata(sstable_open_config cfg) noexcept {
     co_await read_statistics(cfg);
     co_await coroutine::all(
             [&] { return read_compression(); },
-            [&] { return read_filter(cfg); },
+            [&] { return load_filter(cfg); },
             [&] { return read_summary(); });
 }
 
@@ -2922,6 +2871,8 @@ future<> sstable::load(sstables::foreign_sstable_open_info info) noexcept {
     static_assert(std::is_nothrow_move_constructible_v<sstables::foreign_sstable_open_info>);
     co_await read_toc();
     set_components(std::move(info.components));
+    // The filter isn't in `info`, because the pool of Bloom filters belongs to a shard.
+    co_await load_filter();
     _data_file = make_checked_file(_read_error_handler, info.data.to_file());
   if (info.index) {
     _index_file = make_checked_file(_read_error_handler, info.index->to_file());
@@ -2938,8 +2889,7 @@ future<> sstable::load(sstables::foreign_sstable_open_info info) noexcept {
     validate_max_local_deletion_time();
     validate_partitioner();
     co_await update_info_for_opened_data();
-    _total_reclaimable_memory.reset();
-    _manager.increment_total_reclaimable_memory(this);
+    _manager.add_bloom_filter_to_pool(this);
 }
 
 future<foreign_sstable_open_info> sstable::get_open_info() & {
@@ -3767,7 +3717,7 @@ uint64_t sstable::bytes_on_disk() const {
 }
 
 uint64_t sstable::filter_size() const {
-    return _components->filter->memory_size();
+    return filter_memory_size();
 }
 
 bool sstable::has_component(component_type f) const {

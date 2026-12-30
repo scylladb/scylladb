@@ -35,6 +35,7 @@
 #include "column_translation.hh"
 #include "stats.hh"
 #include "utils/observable.hh"
+#include "sstables/pooled_bloom_filter.hh"
 #include "sstables/shareable_components.hh"
 #include "sstables/storage.hh"
 #include "sstables/table_storage_handle.hh"
@@ -220,7 +221,6 @@ public:
     using version_types = sstable_version_types;
     using format_types = sstable_format_types;
     using manager_list_link_type = bi::list_member_hook<bi::link_mode<bi::auto_unlink>>;
-    using manager_set_link_type = bi::set_member_hook<bi::link_mode<bi::auto_unlink>>;
 public:
     sstable(schema_ptr schema,
             table_storage_handle_ptr storage_handle,
@@ -466,7 +466,7 @@ public:
     }
 
     uint64_t filter_memory_size() const {
-        return _components->filter->memory_size();
+        return _bloom_filter.get() ? _bloom_filter.get()->memory_size() : 0;
     }
 
     version_types get_version() const {
@@ -733,8 +733,7 @@ private:
     sstables_stats _stats;
     // link used by the _active list of sstables manager
     manager_list_link_type _manager_list_link;
-    // link used by the _reclaimed set of sstables manager
-    manager_set_link_type _manager_set_link;
+    bloom_filter_user _bloom_filter{*this};
 
 
     // The _large_data_stats map stores e.g. largest partitions, rows, cells sizes,
@@ -748,12 +747,6 @@ private:
     std::optional<scylla_metadata::ext_timestamp_stats> _ext_timestamp_stats;
     optimized_optional<sstable_id> _sstable_identifier;
 
-    // Total reclaimable memory from all the components of the SSTable.
-    // It is initialized to 0 to prevent the sstables manager from reclaiming memory
-    // from the components before the SSTable has been fully loaded.
-    mutable std::optional<size_t> _total_reclaimable_memory{0};
-    // Total memory reclaimed so far from this sstable
-    size_t _total_memory_reclaimed{0};
     std::optional<db_clock::time_point> _unlinked_at;
     const bool _ignore_component_digest_mismatch;
 
@@ -849,7 +842,10 @@ private:
     // agrees with the one this sstable is known by, when both are known.
     void validate_sstable_identifier() const;
 
-    future<> read_filter(sstable_open_config cfg = {});
+    future<> load_filter(sstable_open_config cfg = {});
+    future<utils::filter_ptr> read_filter();
+    // Starts using a filter that only this sstable uses.
+    void set_filter(utils::filter_ptr filter);
 
     void write_filter();
     // Rebuild a bloom filter from the index with the given number of
@@ -917,18 +913,6 @@ private:
     future<> load_first_and_last_position_in_partition();
 
     future<> create_data() noexcept;
-
-    // Note that only bloom filters are reclaimable by the following methods.
-    // Return the total reclaimable memory in this SSTable
-    size_t total_reclaimable_memory_size() const;
-    // Reclaim memory from the components back to the system.
-    size_t reclaim_memory_from_components();
-    // Return memory reclaimed so far from this sstable
-    size_t total_memory_reclaimed() const;
-    // Reload components from which memory was previously reclaimed
-    future<> reload_reclaimed_components();
-    // Disable reload of components for this sstable
-    void disable_component_memory_reload();
 
     static bool is_component_rewrite_supported(component_type type);
     // Must be called in a seastar thread
@@ -1125,7 +1109,7 @@ public:
     }
 
     bool filter_has_key(const key& key) const {
-        return _components->filter->is_present(bytes_view(key));
+        return _bloom_filter.is_present(bytes_view(key));
     }
 
     /*!
@@ -1137,7 +1121,7 @@ public:
     future<bool> has_partition_key(const utils::hashed_key& hk, const dht::decorated_key& dk);
 
     bool filter_has_key(utils::hashed_key key) const {
-        return _components->filter->is_present(key);
+        return _bloom_filter.is_present(key);
     }
 
     bool filter_has_key(const schema& s, partition_key_view key) const {
@@ -1367,13 +1351,6 @@ public:
     // If leave_unsealed is true, the destination sstable is left unsealed.
     // Implementation is underlying storage specific.
     future<entry_descriptor> clone(generation_type new_generation, bool leave_unsealed = false, bool may_use_reference_sharing = false);
-
-    struct lesser_reclaimed_memory {
-        // comparator class to be used by the _reclaimed set in sstables manager
-        bool operator()(const sstable& sst1, const sstable& sst2) const {
-            return sst1.total_memory_reclaimed() < sst2.total_memory_reclaimed();
-        }
-    };
 
     // For an sstable which was split off a larger sstable without rewriting it
     // (see has_data_subrange()), the reader stays within the partitions that the

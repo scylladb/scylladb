@@ -688,29 +688,44 @@ void sstables_manager::notify_components_memory_change() noexcept {
     _components_memory_change_event.signal();
 }
 
-void sstables_manager::increment_total_reclaimable_memory(sstable* sst) {
-    _total_reclaimable_memory += sst->total_reclaimable_memory_size();
+void sstables_manager::add_bloom_filter_to_pool(sstable* sst) {
+    auto filter = sst->_bloom_filter.get();
+    if (!filter || filter->is_in_pool()) {
+        return;
+    }
+    _bloom_filters.push_back(*filter);
+    _total_reclaimable_memory += filter->memory_size();
     notify_components_memory_change();
 }
 
-future<> sstables_manager::maybe_reclaim_components() {
-    while(_total_reclaimable_memory > get_components_memory_reclaim_threshold()) {
-        // Memory consumption is above threshold. Reclaim from the SSTable that
-        // has the most reclaimable memory to get the total consumption under limit.
-        // FIXME: Take SSTable usage into account during reclaim - see https://github.com/scylladb/scylladb/issues/21897
-        auto sst_with_max_memory = std::max_element(_active.begin(), _active.end(), [](const sstable& sst1, const sstable& sst2) {
-            return sst1.total_reclaimable_memory_size() < sst2.total_reclaimable_memory_size();
-        });
+void sstables_manager::stop_using_bloom_filter(sstable* sst) noexcept {
+    auto& user = sst->_bloom_filter;
+    auto filter = user.get();
+    if (filter && filter->is_in_pool() && user.is_only_user()) {
+        _total_reclaimable_memory -= filter->memory_size();
+        _total_memory_reclaimed -= filter->reclaimed_memory();
+        if (filter == _reloading_filter) {
+            _reloading_filter = nullptr;
+        }
+        // Deleting the filter unlinks it from _bloom_filters and _reclaimed.
+    }
+    user.stop_using();
+}
 
-        auto memory_reclaimed = sst_with_max_memory->reclaim_memory_from_components();
+future<> sstables_manager::maybe_reclaim_components() {
+    while (_total_reclaimable_memory > get_components_memory_reclaim_threshold()) {
+        // Memory consumption is above threshold. Reclaim the largest filter
+        // to get the total consumption under limit.
+        // FIXME: Take SSTable usage into account during reclaim - see https://github.com/scylladb/scylladb/issues/21897
+        auto filter = std::ranges::max_element(_bloom_filters, {}, &pooled_bloom_filter::memory_size);
+        auto memory_reclaimed = filter->reclaim();
         _total_memory_reclaimed += memory_reclaimed;
         _total_reclaimable_memory -= memory_reclaimed;
-        _reclaimed.insert(*sst_with_max_memory);
-        // TODO: As of now only bloom filter is reclaimed. Print actual component names when adding support for more components.
-        smlogger.info("Reclaimed {} bytes of memory from components of {}. Total memory reclaimed so far is {} bytes",
-                memory_reclaimed, sst_with_max_memory->get_filename(), _total_memory_reclaimed);
-        }
-        co_await coroutine::maybe_yield();
+        _reclaimed.insert(*filter);
+        smlogger.info("Reclaimed {} bytes of memory from the Bloom filter of {}. Total memory reclaimed so far is {} bytes",
+                memory_reclaimed, filter->users().front().get_sstable().get_filename(), _total_memory_reclaimed);
+    }
+    co_await coroutine::maybe_yield();
 }
 
 size_t sstables_manager::get_components_memory_reclaim_threshold() const {
@@ -754,50 +769,41 @@ future<> sstables_manager::maybe_reload_components() {
     // the number of bloom filters being reloaded.
     auto memory_available = get_memory_available_for_reclaimable_components();
     while (!_reclaimed.empty() && memory_available > 0) {
-        auto sstable_to_reload = _reclaimed.begin();
-        const size_t reclaimed_memory = sstable_to_reload->total_memory_reclaimed();
+        // Any of the sstables that use the filter can read it. Hold it, so that it
+        // isn't deleted while it's read. It may stop using the filter meanwhile.
+        auto& smallest = *_reclaimed.begin();
+        auto sst = smallest.users().front().get_sstable().shared_from_this();
+        const size_t reclaimed_memory = smallest.reclaimed_memory();
         if (reclaimed_memory > memory_available) {
-            // cannot reload anymore sstables
+            // cannot reload anymore filters
             break;
         }
 
         // Increment the total memory before reloading to prevent any parallel
         // fibers from loading new bloom filters into memory.
         _total_reclaimable_memory += reclaimed_memory;
-        _reclaimed.erase(sstable_to_reload);
-        // Use a lw_shared_ptr to prevent the sstable from getting deleted when
-        // the components are being reloaded.
-        auto sstable_ptr = sstable_to_reload->shared_from_this();
+        _reclaimed.erase(_reclaimed.iterator_to(smallest));
+        _reloading_filter = &smallest;
+        utils::filter_ptr reloaded;
         try {
-            co_await sstable_ptr->reload_reclaimed_components();
+            co_await utils::get_local_injector().inject("reload_reclaimed_components/pause", utils::wait_for_message(std::chrono::seconds(5)));
+            reloaded = co_await sst->read_filter();
         } catch (...) {
-            // reload failed due to some reason
-            sstlog.warn("Failed to reload reclaimed SSTable components : {:t}", std::current_exception());
-            // revert back changes made before the reload
-            _total_reclaimable_memory -= reclaimed_memory;
-            _reclaimed.insert(*sstable_to_reload);
-            break;
+            sstlog.warn("Failed to reload the reclaimed Bloom filter of {}: {:t}", sst->get_filename(), std::current_exception());
         }
+        _total_reclaimable_memory -= reclaimed_memory;
 
-        _total_memory_reclaimed -= reclaimed_memory;
+        if (auto filter = std::exchange(_reloading_filter, nullptr)) {
+            if (!reloaded) {
+                _reclaimed.insert(*filter);
+                break;
+            }
+            filter->set_reloaded(std::move(reloaded));
+            _total_memory_reclaimed -= reclaimed_memory;
+            _total_reclaimable_memory += filter->memory_size();
+            sstlog.info("Reloaded bloom filter of {}", sst->get_filename());
+        }
         memory_available = get_memory_available_for_reclaimable_components();
-    }
-}
-
-void sstables_manager::reclaim_memory_and_stop_tracking_sstable(sstable* sst) {
-    // remove the sstable from the memory tracking metrics
-    _total_reclaimable_memory -= sst->total_reclaimable_memory_size();
-    _total_memory_reclaimed -= sst->total_memory_reclaimed();
-    // reclaim any remaining memory from the sstable
-    sst->reclaim_memory_from_components();
-    // disable further reload of components
-    erase_from_reclaimed(sst);
-    sst->disable_component_memory_reload();
-}
-
-void sstables_manager::erase_from_reclaimed(sstable* sst) noexcept {
-    if (sst->_manager_set_link.is_linked()) {
-        _reclaimed.erase(_reclaimed.iterator_to(*sst));
     }
 }
 
@@ -806,9 +812,8 @@ void sstables_manager::add(sstable* sst) {
 }
 
 void sstables_manager::deactivate(sstable* sst) {
-    // Drop reclaimable components if they are still in memory
-    // and remove SSTable from the reclaimable memory tracking
-    reclaim_memory_and_stop_tracking_sstable(sst);
+    // Drop the Bloom filter, unless another sstable uses it.
+    stop_using_bloom_filter(sst);
 
     // At this point, sst has a reference count of zero, since we got here from
     // lw_shared_ptr_deleter<sstables::sstable>::dispose().
@@ -1004,7 +1009,7 @@ std::vector<std::filesystem::path> sstables_manager::get_local_directories(const
 }
 
 void sstables_manager::on_unlink(sstable* sst) {
-    reclaim_memory_and_stop_tracking_sstable(sst);
+    stop_using_bloom_filter(sst);
     _signal_source(sst->generation(), notification_event_type::deleted);
 }
 

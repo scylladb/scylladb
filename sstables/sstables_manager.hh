@@ -233,10 +233,6 @@ class sstables_manager {
     using list_type = boost::intrusive::list<sstable,
             boost::intrusive::member_hook<sstable, sstable::manager_list_link_type, &sstable::_manager_list_link>,
             boost::intrusive::constant_time_size<false>>;
-    using set_type = boost::intrusive::multiset<sstable,
-            boost::intrusive::member_hook<sstable, sstable::manager_set_link_type, &sstable::_manager_set_link>,
-            boost::intrusive::constant_time_size<false>,
-            boost::intrusive::compare<sstable::lesser_reclaimed_memory>>;
 
 public:
     struct config {
@@ -274,12 +270,17 @@ private:
     // Signalled when an sstable is destroyed.
     seastar::condition_variable _sstable_destroyed;
 
-    // Total reclaimable memory used by components of sstables in _active list
+    // The Bloom filters of the open sstables.
+    pooled_bloom_filter::pool_type _bloom_filters;
+    // Total reclaimable memory used by _bloom_filters
     size_t _total_reclaimable_memory{0};
-    // Total memory reclaimed so far across all sstables
+    // Total memory reclaimed from _bloom_filters
     size_t _total_memory_reclaimed{0};
-    // Set of sstables from which memory has been reclaimed
-    set_type _reclaimed;
+    // The members of _bloom_filters whose memory has been reclaimed
+    pooled_bloom_filter::reclaimed_set_type _reclaimed;
+    // The filter that maybe_reload_components() is reading. Null if it was deleted
+    // meanwhile.
+    pooled_bloom_filter* _reloading_filter = nullptr;
     // Condition variable that needs to be notified when an sstable is created or deleted,
     // with notify_components_memory_change()
     seastar::condition_variable _components_memory_change_event;
@@ -495,24 +496,21 @@ private:
     // Allow at most 10% of memory to be filled with such reads.
     size_t max_memory_sstable_metadata_concurrent_reads(size_t available_memory) { return available_memory * 0.1; }
 
-    // Increment the _total_reclaimable_memory with the new SSTable's reclaimable memory
-    void increment_total_reclaimable_memory(sstable* sst);
+    // Makes the manager account for the memory of the sstable's Bloom filter, and
+    // reclaim it if needed, unless it already does so for another user of the filter.
+    void add_bloom_filter_to_pool(sstable* sst);
+    // Removes the filter from the pool if no other sstable uses it. Idempotent. For an
+    // sstable that is deleted, called both during unlink and during deactivation.
+    void stop_using_bloom_filter(sstable* sst) noexcept;
     void notify_components_memory_change() noexcept;
     // Fiber to reload reclaimed components back into memory when memory becomes available.
     future<> components_reclaim_reload_fiber();
-    // Reclaims components from SSTables if total memory usage exceeds the threshold.
+    // Reclaims Bloom filters if total memory usage exceeds the threshold.
     future<> maybe_reclaim_components();
-    // Reloads components from reclaimed SSTables if memory is available.
+    // Reloads reclaimed Bloom filters if memory is available.
     future<> maybe_reload_components();
     size_t get_components_memory_reclaim_threshold() const;
     size_t get_memory_available_for_reclaimable_components() const;
-    // Reclaim memory from the SSTable and remove it from the memory tracking metrics.
-    // The method is idempotent and for an sstable that is deleted, it is called both
-    // during unlink and during deactivation.
-    void reclaim_memory_and_stop_tracking_sstable(sstable* sst);
-    // Unlink the sstable from _reclaimed, if it is linked. Erasing by key would
-    // remove an arbitrary sstable with the same total_memory_reclaimed().
-    void erase_from_reclaimed(sstable* sst) noexcept;
 private:
     db::large_data_handler& get_large_data_handler() const {
         return _large_data_handler;
