@@ -2702,6 +2702,13 @@ libs = ' '.join([maybe_static(args.staticyamlcpp, '-lyaml-cpp'), '-latomic', '-l
 
 user_cflags += " " + pkg_config('p11-kit-1', '--cflags')
 
+# db::config's default TLS priority strings name the hybrid ML-KEM groups,
+# which GnuTLS rejects before 3.8.9. Keep in sync with utils/CMakeLists.txt.
+try:
+    pkg_config('gnutls', '--atleast-version=3.8.9')
+except subprocess.CalledProcessError:
+    sys.exit('GnuTLS 3.8.9 or newer is required, for the ML-KEM TLS groups')
+
 if not args.staticboost:
     user_cflags += ' -DBOOST_ALL_DYN_LINK'
 
