@@ -2680,7 +2680,7 @@ def test_streams_reenable(dynamodb, dynamodbstreams):
         assert arn1 != arn2
 
         # The new stream should have no old data.
-        assert _count_stream_records(dynamodbstreams, arn2) == 0
+        assert _count_reenabled_stream_records(dynamodbstreams, arn2) == 0
 
         # The old stream data should still be readable via the old ARN.
         assert _count_stream_records(dynamodbstreams, arn1) > 0
