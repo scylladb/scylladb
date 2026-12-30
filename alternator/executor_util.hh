@@ -41,8 +41,9 @@ class index_metadata;
 
 namespace query { class partition_slice; class result; }
 namespace cql3::selection { class selection; }
-namespace data_dictionary { class database; }
-namespace service { class storage_proxy; class client_state; }
+namespace auth { class service; }
+namespace data_dictionary { class database; class table; }
+namespace service { class storage_proxy; class client_state; class group0_batch; }
 
 namespace alternator {
 class api_error;
@@ -150,6 +151,10 @@ void validate_cdc_log_name_length(std::string_view table_name);
 /// This just checks if the name begins in executor::KEYSPACE_NAME_PREFIX,
 /// a prefix that all keyspaces created by Alternator's CreateTable use.
 bool is_alternator_keyspace(std::string_view ks_name);
+
+/// Adds to `mc` the mutations that drop an Alternator table, its indexes and
+/// its keyspace, and revoke all the permissions on them.
+future<> drop_table(service::storage_proxy& proxy, const auth::service& auth, const data_dictionary::table& table, service::group0_batch& mc);
 
 /// Wraps db::get_tags_of_table() and throws api_error::validation if the
 /// table is missing the tags extension.

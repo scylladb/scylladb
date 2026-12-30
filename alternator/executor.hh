@@ -214,6 +214,11 @@ private:
                      std::optional<audit::audit_table_set> alternator_batch_tables = std::nullopt);
 
     future<std::variant<rjson::value, api_error>> fill_table_description(schema_ptr schema, table_status tbl_status, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit);
+    // The keyspace for a new table: each Alternator table has its own keyspace.
+    // Throws an api_error if the configuration of the cluster doesn't allow
+    // such a table.
+    lw_shared_ptr<data_dictionary::keyspace_metadata> make_keyspace_for_new_table(const std::string& keyspace_name, const std::string& table_name,
+            const std::map<sstring, sstring>& tags_map, const db::tablets_mode_t::mode tablets_mode, bool has_views, bool has_vector_indexes, api::timestamp_type ts);
     // Creates the table which `validated` describes. Must run on shard 0, because it takes
     // the group0 guard and announces the new table.
     future<executor::request_return_type> commit_table_creation(rjson::value&& request, create_table_params&& validated, service::client_state&& client_state, const db::tablets_mode_t::mode tablets_mode);

@@ -888,6 +888,28 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
     co_return rjson::print(std::move(response));
 }
 
+future<> drop_table(service::storage_proxy& proxy, const auth::service& auth, const data_dictionary::table& table, service::group0_batch& mc) {
+    const schema_ptr schema = table.schema();
+    const auto ts = mc.write_timestamp();
+    mc.add_mutations(co_await service::prepare_column_family_drop_announcement(proxy, schema->ks_name(), schema->cf_name(), ts, service::drop_views::yes));
+    mc.add_mutations(co_await service::prepare_keyspace_drop_announcement(proxy, schema->ks_name(), ts));
+
+    // When deleting a table and its views, we need to remove this role's
+    // special permissions in those tables (undoing the "auto-grant" done
+    // by CreateTable). If we didn't do this, if a second role later
+    // recreates a table with the same name, the first role would still
+    // have permissions over the new table.
+    // To make things more robust we just remove *all* permissions for
+    // the deleted table (CQL's drop_table_statement also does this).
+    std::set<sstring> names{schema->cf_name()};
+    for (const view_ptr& v : table.views()) {
+        names.insert(v->cf_name());
+    }
+    for (const auto& name : names) {
+        co_await auth::revoke_all(auth, auth::make_data_resource(schema->ks_name(), name), mc);
+    }
+}
+
 future<executor::request_return_type> executor::delete_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.delete_table++;
     elogger.trace("Deleting table {}", request);
@@ -907,7 +929,7 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
     }
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, schema, auth::permission::DROP, _stats);
     // The lambda runs on shard 0, so it does not capture `this`, the executor of the request's shard.
-    co_await _mm.container().invoke_on(0, [&p, &keyspace_name, &table_name, &schema, &e = container(),
+    co_await _mm.container().invoke_on(0, [&p, &keyspace_name, &table_name, &e = container(),
             cs = client_state.move_to_other_shard()] (service::migration_manager& mm) -> future<> {
         auto* stop_as = &e.local()._stop_as;
         size_t retries = mm.get_concurrent_ddl_retries();
@@ -922,31 +944,9 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
                 throw api_error::resource_not_found(fmt::format("Requested resource not found: Table: {} not found", table_name));
             }
 
-            auto m = co_await service::prepare_column_family_drop_announcement(p.local(), keyspace_name, table_name, group0_guard.write_timestamp(), service::drop_views::yes);
-            auto m2 = co_await service::prepare_keyspace_drop_announcement(p.local(), keyspace_name, group0_guard.write_timestamp());
-
-            std::move(m2.begin(), m2.end(), std::back_inserter(m));
-
-            // When deleting a table and its views, we need to remove this role's
-            // special permissions in those tables (undoing the "auto-grant" done
-            // by CreateTable). If we didn't do this, if a second role later
-            // recreates a table with the same name, the first role would still
-            // have permissions over the new table.
-            // To make things more robust we just remove *all* permissions for
-            // the deleted table (CQL's drop_table_statement also does this).
-            // Unfortunately, there is an API mismatch between this code (which
-            // uses separate group0_guard and vector<mutation>) and the function
-            // revoke_all() which uses a combined "group0_batch" structure - so
-            // we need to do some ugly back-and-forth conversions between the pair
-            // to the group0_batch and back to the pair :-(
             service::group0_batch mc(std::move(group0_guard));
-            mc.add_mutations(std::move(m));
-            auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
-            co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
-            for (const view_ptr& v : tbl->views()) {
-                resource = auth::make_data_resource(v->ks_name(), v->cf_name());
-                co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
-            }
+            co_await drop_table(p.local(), *cs.get().get_auth_service(), *tbl, mc);
+            utils::chunked_vector<mutation> m;
             std::tie(m, group0_guard) = co_await std::move(mc).extract();
 
             try {
@@ -2555,6 +2555,84 @@ create_table_params validate_create_table_request(const rjson::value& request, c
     };
 }
 
+lw_shared_ptr<keyspace_metadata> executor::make_keyspace_for_new_table(const std::string& keyspace_name, const std::string& table_name,
+        const std::map<sstring, sstring>& tags_map, const db::tablets_mode_t::mode tablets_mode, bool has_views, bool has_vector_indexes, api::timestamp_type ts) {
+    auto ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+    locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
+    const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
+    auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
+
+    // Vector indexes is a new feature that we decided to only support
+    // on tablets.
+    if (has_vector_indexes) {
+        if (!rs->uses_tablets()) {
+            throw api_error::validation("Vector indexes are not supported on tables using vnodes.");
+        }
+    }
+    // Creating an index in tablets mode requires the keyspace to be RF-rack-valid.
+    // GSI and LSI indexes are based on materialized views which require RF-rack-validity to avoid consistency issues.
+    if (has_views || _proxy.data_dictionary().get_config().rf_rack_valid_keyspaces()) {
+        try {
+            locator::assert_rf_rack_valid_keyspace(keyspace_name, _proxy.local_db().get_token_metadata_ptr(), *rs);
+        } catch (const std::invalid_argument& ex) {
+            if (has_views) {
+                throw api_error::validation(fmt::format("GlobalSecondaryIndexes and LocalSecondaryIndexes on a table "
+                    "using tablets require the number of racks in the cluster to be either 1 or 3"));
+            } else {
+                throw api_error::validation(fmt::format("Cannot create table '{}' with tablets: the configuration "
+                    "option 'rf_rack_valid_keyspaces' is enabled, which enforces that tables using tablets can only be created in clusters "
+                    "that have either 1 or 3 racks", table_name));
+            }
+        }
+    }
+    // Alternator asks for no storage options, so the keyspace it creates
+    // keeps its data locally. restrict_mixed_storage_clusters decides
+    // whether the mix is refused, warned about or allowed -- except for a
+    // cluster which is already mixed, which only ever gets a warning:
+    // refusing the table would not bring it back to either kind.
+    const auto storage_restriction = _proxy.local_db().get_config().restrict_mixed_storage_clusters();
+    if (storage_restriction != db::tri_mode_restriction_t::mode::FALSE) {
+        if (_proxy.local_db().has_keyspace(keyspace_name)) {
+            // The keyspace can predate the table: nothing stops CREATE KEYSPACE
+            // from naming one and asking for object storage. The table is then
+            // built from that keyspace's metadata rather than from the one
+            // assembled here, so it would inherit the object storage with it.
+            if (_proxy.local_db().find_keyspace(keyspace_name).metadata()->get_storage_options().is_object_storage_type()) {
+                auto message = fmt::format("Cannot create table {}: keyspace {} keeps its data in object storage, and an Alternator "
+                                           "table keeps its data in local storage.",
+                                           table_name, keyspace_name);
+                if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
+                    throw api_error::validation(std::move(message));
+                }
+                elogger.warn("{}", message);
+            }
+        } else {
+            switch (_proxy.local_db().get_user_storage_kind()) {
+                using enum replica::database::user_storage_kind;
+            case object_storage: {
+                auto message = fmt::format("Cannot create table {}: this cluster keeps its user data in object storage, and an Alternator "
+                                           "table keeps its data in local storage.",
+                                           table_name);
+                if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
+                    throw api_error::validation(std::move(message));
+                }
+                elogger.warn("{}", message);
+                break;
+            }
+            case mixed:
+                elogger.warn("Creating table {}: this cluster keeps some of its user data locally and some in object "
+                             "storage. Such a cluster is not supported.",
+                             table_name);
+                break;
+            case none:
+            case local:
+                break;
+            }
+        }
+    }
+    return ksm;
+}
+
 future<executor::request_return_type> executor::commit_table_creation(
     rjson::value&& request,
     create_table_params&& validated,
@@ -2579,79 +2657,7 @@ future<executor::request_return_type> executor::commit_table_creation(
         auto group0_guard = co_await _mm.start_group0_operation(std::nullopt, &_stop_as);
         auto ts = group0_guard.write_timestamp();
         utils::chunked_vector<mutation> schema_mutations;
-        auto ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
-        locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
-        const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
-        auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
-
-        // Vector indexes is a new feature that we decided to only support
-        // on tablets.
-        if (validated.has_vector_indexes) {
-            if (!rs->uses_tablets()) {
-                co_return api_error::validation("Vector indexes are not supported on tables using vnodes.");
-            }
-        }
-        // Creating an index in tablets mode requires the keyspace to be RF-rack-valid.
-        // GSI and LSI indexes are based on materialized views which require RF-rack-validity to avoid consistency issues.
-        if (!views.empty() || _proxy.data_dictionary().get_config().rf_rack_valid_keyspaces()) {
-            try {
-                locator::assert_rf_rack_valid_keyspace(keyspace_name, _proxy.local_db().get_token_metadata_ptr(), *rs);
-            } catch (const std::invalid_argument& ex) {
-                if (!views.empty()) {
-                    co_return api_error::validation(fmt::format("GlobalSecondaryIndexes and LocalSecondaryIndexes on a table "
-                        "using tablets require the number of racks in the cluster to be either 1 or 3"));
-                } else {
-                    co_return api_error::validation(fmt::format("Cannot create table '{}' with tablets: the configuration "
-                        "option 'rf_rack_valid_keyspaces' is enabled, which enforces that tables using tablets can only be created in clusters "
-                        "that have either 1 or 3 racks", table_name));
-                }
-            }
-        }
-        // Alternator asks for no storage options, so the keyspace it creates
-        // keeps its data locally. restrict_mixed_storage_clusters decides
-        // whether the mix is refused, warned about or allowed -- except for a
-        // cluster which is already mixed, which only ever gets a warning:
-        // refusing the table would not bring it back to either kind.
-        const auto storage_restriction = _proxy.local_db().get_config().restrict_mixed_storage_clusters();
-        if (storage_restriction != db::tri_mode_restriction_t::mode::FALSE) {
-            if (_proxy.local_db().has_keyspace(keyspace_name)) {
-                // The keyspace can predate the table: nothing stops CREATE KEYSPACE
-                // from naming one and asking for object storage. The table is then
-                // built from that keyspace's metadata rather than from the one
-                // assembled here, so it would inherit the object storage with it.
-                if (_proxy.local_db().find_keyspace(keyspace_name).metadata()->get_storage_options().is_object_storage_type()) {
-                    auto message = fmt::format("Cannot create table {}: keyspace {} keeps its data in object storage, and an Alternator "
-                                               "table keeps its data in local storage.",
-                                               table_name, keyspace_name);
-                    if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
-                        co_return api_error::validation(std::move(message));
-                    }
-                    elogger.warn("{}", message);
-                }
-            } else {
-                switch (_proxy.local_db().get_user_storage_kind()) {
-                    using enum replica::database::user_storage_kind;
-                case object_storage: {
-                    auto message = fmt::format("Cannot create table {}: this cluster keeps its user data in object storage, and an Alternator "
-                                               "table keeps its data in local storage.",
-                                               table_name);
-                    if (storage_restriction == db::tri_mode_restriction_t::mode::TRUE) {
-                        co_return api_error::validation(std::move(message));
-                    }
-                    elogger.warn("{}", message);
-                    break;
-                }
-                case mixed:
-                    elogger.warn("Creating table {}: this cluster keeps some of its user data locally and some in object "
-                                 "storage. Such a cluster is not supported.",
-                                 table_name);
-                    break;
-                case none:
-                case local:
-                    break;
-                }
-            }
-        }
+        auto ksm = make_keyspace_for_new_table(keyspace_name, table_name, tags_map, tablets_mode, !views.empty(), validated.has_vector_indexes, ts);
         bool table_already_exists = false;
         try {
             schema_mutations = service::prepare_new_keyspace_announcement(_proxy.local_db(), ksm, ts);
