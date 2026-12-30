@@ -547,17 +547,17 @@ void workload_main(const test_config& c, sharded<abort_source>* as) {
     std::cout << agg << std::endl;
 
     if (!c.json_result_file.empty()) {
-        Json::Value params;
-        params["workload"] = c.workload;
-        params["partitions"] = c.partitions;
-        params["concurrency"] = c.concurrency;
-        params["duration"] = c.duration_in_seconds;
-        params["operations_per_shard"] = c.operations_per_shard;
-        params["remote_host"] = c.remote_host;
-        params["flush"] = c.flush;
-        params["scan_total_segments"] = c.scan_total_segments;
-        params["batch_size"] = c.batch_size;
-        params["cpus"] = this_smp_shard_count();
+        rjson::value params = rjson::empty_object();
+        rjson::add(params, "workload", c.workload);
+        rjson::add(params, "partitions", c.partitions);
+        rjson::add(params, "concurrency", c.concurrency);
+        rjson::add(params, "duration", c.duration_in_seconds);
+        rjson::add(params, "operations_per_shard", c.operations_per_shard);
+        rjson::add(params, "remote_host", c.remote_host);
+        rjson::add(params, "flush", c.flush);
+        rjson::add(params, "scan_total_segments", c.scan_total_segments);
+        rjson::add(params, "batch_size", c.batch_size);
+        rjson::add(params, "cpus", this_smp_shard_count());
 
         perf::write_json_result(c.json_result_file, agg, params, c.workload);
     }

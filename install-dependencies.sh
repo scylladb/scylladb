@@ -41,7 +41,6 @@ debian_base_packages=(
     python3-tabulate
     python3-pip
     libsnappy-dev
-    libjsoncpp-dev
     rapidjson-dev
     scylla-antlr35-c++-dev
     git
@@ -72,7 +71,6 @@ fedora_packages=(
     gdb
     lua-devel
     yaml-cpp-devel
-    jsoncpp-devel
     rapidjson-devel
     snappy-devel
     systemd-devel
@@ -188,7 +186,7 @@ centos_packages=(
     yaml-cpp-devel
     scylla-antlr35-tool
     scylla-antlr35-C++-devel
-    jsoncpp-devel snappy-devel
+    snappy-devel
     rapidjson-devel
     scylla-boost163-static
     scylla-python34-pyparsing20
@@ -215,7 +213,6 @@ arch_packages=(
     filesystem
     git
     glibc
-    jsoncpp
     lua
     python-pip
     python-pyparsing
