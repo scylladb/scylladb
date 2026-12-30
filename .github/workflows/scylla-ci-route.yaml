@@ -513,10 +513,11 @@ jobs:
           TRIGGER_DOCS_CI=false
           HAS_DOC_FILES=false
 
-          # Fetch all pages of PR files
+          # Fetch all pages of PR files. A renamed file counts with its old path
+          # too: moving a source file into docs/ is not a docs-only change.
           PAGE=1
           while true; do
-            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[].filename')
+            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[] | .filename, (.previous_filename // empty)')
             if [ -z "$FILES" ]; then
               break
             fi
@@ -955,11 +956,11 @@ jobs:
           PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
         run: |
-          # Fetch all PR files for pattern matching
+          # Fetch all PR files for pattern matching, renamed ones with both paths
           ALL_FILES=""
           PAGE=1
           while true; do
-            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[].filename')
+            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[] | .filename, (.previous_filename // empty)')
             if [ -z "$FILES" ]; then
               break
             fi
