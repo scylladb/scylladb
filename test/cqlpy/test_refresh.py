@@ -18,6 +18,7 @@ import pytest
 import requests
 
 from test.pylib.skip_types import skip_env
+from test.pylib.sstable_files import is_data_file
 
 from . import nodetool
 from .test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
@@ -98,7 +99,7 @@ def check_refresh_snapshot_into_ics_table(cql, keyspace, scylla_data_dir, temp_w
             # Check that the snapshot's sstables have the same names as some
             # of the table's sstables
             def data_files(directory):
-                return {f for f in os.listdir(directory) if f.endswith('-Data.db')}
+                return {f for f in os.listdir(directory) if is_data_file(f)}
             assert data_files(saved) and data_files(saved) <= data_files(table_dir(cql, scylla_data_dir, table))
         restore_with_refresh(cql, scylla_data_dir, saved, table)
         assert sorted(cql.execute(f'SELECT * FROM {table}')) == [(key, f'value{key}') for key in range(8)]

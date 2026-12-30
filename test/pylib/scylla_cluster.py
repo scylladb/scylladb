@@ -440,7 +440,8 @@ class ScyllaCluster:
                          server_encryption: str = "none",
                          expected_error: str | None = None,
                          expected_server_up_state: ServerUpState = ServerUpState.SERVING,
-                         launcher: list[str] | None = None) -> ServerInfo:
+                         launcher: list[str] | None = None,
+                         append_env: dict[str, str] | None = None) -> ServerInfo:
         """Add a new server to the cluster"""
 
         assert start or not expected_error, \
@@ -550,7 +551,7 @@ class ScyllaCluster:
                 cmdline_options=cmdline_options,
                 config_options=config_options,
                 property_file=property_file,
-                append_env=self.append_env,
+                append_env=self.append_env | (append_env or {}),
                 launcher=launcher,
                 initial_cluster_config=initial_cluster_config,
             )
@@ -1593,7 +1594,8 @@ class ScyllaCluster:
                          expected_server_up_state: ServerUpState = ServerUpState.SERVING,
                          connect_driver: bool = True,
                          launcher: list[str] | None = None,
-                         driver_connect_opts: dict[str, Any] | None = None) -> ServerInfo:
+                         driver_connect_opts: dict[str, Any] | None = None,
+                         append_env: dict[str, str] | None = None) -> ServerInfo:
         """Add a new server: servers_add() with one server.
 
         When start=True and expected_error is None, waits until Scylla reports
@@ -1609,6 +1611,10 @@ class ScyllaCluster:
         on every start, e.g. to run it in another namespace. It must exec the
         executable rather than fork it. By default the executable is started
         directly.
+
+        append_env holds environment variables of the server, on top of the
+        environment of the cluster, for every start. server_start() with
+        append_env_override replaces both.
         """
         [s_info] = await self.servers_add(
             servers_num=1,
@@ -1626,6 +1632,7 @@ class ScyllaCluster:
             expected_server_up_state=expected_server_up_state,
             connect_driver=connect_driver,
             launcher=launcher,
+            append_env=append_env,
         )
         return s_info
 
@@ -1645,7 +1652,8 @@ class ScyllaCluster:
                           timeout: float | None = ScyllaServer.TOPOLOGY_TIMEOUT,
                           expected_server_up_state: ServerUpState = ServerUpState.SERVING,
                           connect_driver: bool = True,
-                          launcher: list[str] | None = None) -> list[ServerInfo]:
+                          launcher: list[str] | None = None,
+                          append_env: dict[str, str] | None = None) -> list[ServerInfo]:
         """Add new servers concurrently.
 
         When start=True and expected_error is None, waits until Scylla reports
@@ -1653,10 +1661,10 @@ class ScyllaCluster:
         (ServerUpState.SERVING). When start=False or expected_error is set, no
         readiness wait is performed.
 
-        replace_cfg, expected_server_up_state, connect_driver and launcher work
-        as in server_add(); replace_cfg needs servers_num=1.  timeout is per
-        server: the whole call may take timeout * servers_num, and None means
-        no limit.
+        replace_cfg, expected_server_up_state, connect_driver, launcher and
+        append_env work as in server_add(); replace_cfg needs servers_num=1.
+        timeout is per server: the whole call may take timeout * servers_num,
+        and None means no limit.
 
         This function can be called only if the cluster uses consistent topology changes, which support
         concurrent bootstraps. If your test does not fulfill this condition, and you want to add multiple
@@ -1709,6 +1717,7 @@ class ScyllaCluster:
                         expected_error=expected_error,
                         expected_server_up_state=expected_server_up_state,
                         launcher=launcher,
+                        append_env=append_env,
                     )
                     for i in range(servers_num)
                 ]

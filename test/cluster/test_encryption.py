@@ -322,7 +322,9 @@ async def get_sstable_metadata(manager: ScyllaClusterManager, server: ServerInfo
                                    os.path.join(node_workdir, "conf", "scylla.yaml"),
                                    "--sstables"] + scylla_sstables,
                                   stderr=subprocess.PIPE)
-    scylla_metadata = json.loads(res.decode('utf-8', 'ignore'))
+    # The output is valid UTF-8, also with binary extension attributes, such
+    # as the bit mask of encrypted_components.
+    scylla_metadata = json.loads(res.decode('utf-8'))
     return scylla_metadata
 
 async def validate_sstables_encryption(manager: ScyllaClusterManager, server: ServerInfo, table_name: str, encrypted:bool, expected_data=None):

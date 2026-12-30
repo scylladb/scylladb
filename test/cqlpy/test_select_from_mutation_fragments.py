@@ -14,7 +14,7 @@ import json
 import os
 from . import nodetool
 from . import util
-from test.pylib.sstable_files import glob_live_sstable_files
+from test.pylib.sstable_files import glob_live_data_files
 import pytest
 import requests
 import subprocess
@@ -397,7 +397,7 @@ def test_metadata_and_value(cql, test_keyspace, scylla_path, scylla_data_dir, sc
 
         table_name = test_table.split('.')[1]
         # The files of the sstables deleted by the compaction can still be there.
-        sstables = glob_live_sstable_files(os.path.join(scylla_data_dir, test_keyspace, f"{table_name}-*", "*-Data.db"))
+        sstables = glob_live_data_files(os.path.join(scylla_data_dir, test_keyspace, f"{table_name}-*"))
 
         with nodetool.no_autocompaction_context(cql, "system", "system_schema"):
             res = subprocess.check_output([scylla_path, "sstable", "dump-data", "--merge"] + sstables)

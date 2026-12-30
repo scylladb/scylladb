@@ -28,6 +28,7 @@ if(DEFINED CMAKE_BUILD_TYPE)
     endif()
 endif(DEFINED CMAKE_BUILD_TYPE)
 
+option(Scylla_USE_CONAN "Conan provides the packages listed in conandata.yml. configure.py sets this." OFF)
 option(Scylla_ENABLE_LTO "Turn on link-time optimization for the 'release' mode." ON)
 
 include(mode.common)
@@ -286,6 +287,31 @@ find_package(Snappy REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(zstd REQUIRED)
 find_package(lz4 REQUIRED)
+# Arrow C++ is the reference Parquet implementation in tests.
+# It is linked into test binaries only, never into scylla. Conan provides it
+# (see conandata.yml). Without Conan, it is optional. Without it, the tests
+# that use it are not built, and test.py skips them. See optional_tests in
+# test/boost/test_config.yaml.
+# The config file that Conan generates is Arrow's, and it also defines the
+# Parquet targets. Arrow's own installation has a separate one for Parquet.
+if(Scylla_USE_CONAN)
+  # Only CMAKE_PREFIX_PATH is searched, so the host's Arrow cannot hide that
+  # Conan's is missing.
+  find_package(Arrow REQUIRED CONFIG
+    NO_DEFAULT_PATH
+    PATHS ${CMAKE_PREFIX_PATH})
+  if(NOT TARGET Parquet::parquet_shared)
+    message(FATAL_ERROR "Conan's Arrow package does not define Parquet::parquet_shared")
+  endif()
+else()
+  find_package(Arrow CONFIG QUIET)
+  if(NOT TARGET Parquet::parquet_shared)
+    find_package(Parquet CONFIG QUIET)
+  endif()
+  if(NOT TARGET Parquet::parquet_shared)
+    message(STATUS "Parquet (Arrow C++) not found, the tests that use it will not be built")
+  endif()
+endif()
 
 set(scylla_gen_build_dir "${CMAKE_BINARY_DIR}/gen")
 file(MAKE_DIRECTORY "${scylla_gen_build_dir}")

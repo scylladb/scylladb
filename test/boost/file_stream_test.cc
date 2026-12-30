@@ -584,24 +584,45 @@ SEASTAR_THREAD_TEST_CASE(test_sstable_stream_uncompressed) {
     test_sstable_stream(compress_sstable::no);
 }
 
+// A config whose tables write sstables of the given data format, "native"
+// or "parquet", whatever the test-only default of the run is.
+static cql_test_config data_format_config(sstring data_format) {
+    cql_test_config cfg;
+    cfg.test_sstable_data_format_default = std::move(data_format);
+    return cfg;
+}
+
+// The checksum and digest tests below expect the messages of the checks of
+// a native Data file, and the index test corrupts Index.db. A `mu_parquet` sstable
+// has neither CRC.db nor Index.db, so these tests pin the native format.
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_checksum_mismatched_compressed) {
-    test_sstable_stream(compress_sstable::yes, corrupt_data_component, "failed checksum");
+    test_sstable_stream(compress_sstable::yes, corrupt_data_component, "failed checksum", data_format_config("native"));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_checksum_mismatched_uncompressed) {
-    test_sstable_stream(compress_sstable::no, corrupt_data_component, "failed checksum");
+    test_sstable_stream(compress_sstable::no, corrupt_data_component, "failed checksum", data_format_config("native"));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_digest_mismatched_compressed) {
-    test_sstable_stream(compress_sstable::yes, corrupt_digest_component, "Digest mismatch");
+    test_sstable_stream(compress_sstable::yes, corrupt_digest_component, "Digest mismatch", data_format_config("native"));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_digest_mismatched_uncompressed) {
-    test_sstable_stream(compress_sstable::no, corrupt_digest_component, "Digest mismatch");
+    test_sstable_stream(compress_sstable::no, corrupt_digest_component, "Digest mismatch", data_format_config("native"));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_index_digest_mismatched) {
-    test_sstable_stream(compress_sstable::no, corrupt_index_component_fn(), "digest mismatch");
+    test_sstable_stream(compress_sstable::no, corrupt_index_component_fn(), "digest mismatch", data_format_config("native"));
+}
+
+// The Data file of a `mu_parquet` sstable has no per-chunk checksums. The sender
+// detects damage through Digest.crc32, which covers the whole file.
+SEASTAR_THREAD_TEST_CASE(test_sstable_stream_checksum_mismatched_parquet) {
+    test_sstable_stream(compress_sstable::yes, corrupt_data_component, "digest mismatch", data_format_config("parquet"));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_sstable_stream_digest_mismatched_parquet) {
+    test_sstable_stream(compress_sstable::yes, corrupt_digest_component, "digest mismatch", data_format_config("parquet"));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_scylla_digest_mismatched) {
@@ -629,27 +650,40 @@ static future<> test_stream_sink_write(sstables::test_env_config cfg) {
             .with_column("v", utf8_type)
             .build();
 
-        auto generation = env.new_generation();
         auto& mgr = env.manager();
         auto s_opts = env.get_storage_options();
-        auto desc = sstables::entry_descriptor(generation, sstable_id(generation.as_uuid()),
-                get_highest_sstable_version(), sstable::format_types::big, component_type::TOC);
-
         std::visit(overloaded_functor {
             [&env] (data_dictionary::storage_options::local& o) { o.dir = env.tempdir().path().native(); },
             [] (data_dictionary::storage_options::object_storage& o) { o.location = std::nullopt; },
         }, s_opts.value);
 
-        auto sink = create_stream_sink(s, mgr, mgr.attach_table_storage(*s, s_opts), sstable_state::normal, desc, {});
+        // Streams `content` as the component `type` of the sstable `generation`.
+        auto stream = [&] (generation_type generation, component_type type, const sstring& content) {
+            auto desc = sstables::entry_descriptor(generation, sstable_id(generation.as_uuid()),
+                    disk_version_of(get_highest_sstable_version()), type);
+            auto sink = create_stream_sink(s, mgr, mgr.attach_table_storage(*s, s_opts), sstable_state::normal, desc, {});
+            // output() would succeed before the fix (wrapping the read-only file into a stream),
+            // but the write below would throw std::logic_error("unsupported operation on s3 readable file").
+            auto out = sink->output(file_open_options{}, file_output_stream_options{}).get();
+            out.write(content.data(), content.size()).get();
+            out.flush().get();
+            out.close().get();
+        };
 
-        // output() would succeed before the fix (wrapping the read-only file into a stream),
-        // but the write below would throw std::logic_error("unsupported operation on s3 readable file").
-        auto out = sink->output(file_open_options{}, file_output_stream_options{}).get();
-
-        auto data = tests::random::get_bytes(4096);
-        out.write(reinterpret_cast<const char*>(data.data()), data.size()).get();
-        out.flush().get();
-        out.close().get();
+        // The descriptor holds the disk version. The sink of a Data component
+        // reads the TOC that was streamed before it, so that it writes
+        // Data.parquet for a Parquet Data file.
+        for (const auto* data : {"Data.db", "Data.parquet"}) {
+            testlog.info("data={}", data);
+            auto generation = env.new_generation();
+            stream(generation, component_type::TOC, format("TOC.txt\n{}\n", data));
+            const auto bytes = tests::random::get_bytes(4096);
+            stream(generation, component_type::Data, sstring(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+            if (const auto* local = std::get_if<data_dictionary::storage_options::local>(&s_opts.value)) {
+                auto name = sstable::component_basename(s->ks_name(), s->cf_name(), disk_version_of(get_highest_sstable_version()), generation, data);
+                BOOST_REQUIRE(std::filesystem::exists(std::filesystem::path(local->dir) / name.c_str()));
+            }
+        }
     }, std::move(cfg));
 }
 
@@ -730,7 +764,7 @@ SEASTAR_THREAD_TEST_CASE(test_stream_sink_stamps_scrub_time_on_completion) {
         // Check what was persisted rather than what the sink left in memory.
         auto reopened = table.get_sstables_manager().make_sstable(schema, table.get_table_storage(),
                 received->generation(), *received->sstable_identifier(), sstable_state::normal,
-                received->get_version(), received->get_format());
+                received->get_version());
         reopened->load_metadata().get();
 
         auto scrub_time = reopened->get_scrub_time();
@@ -1073,12 +1107,12 @@ do_test_sstable_stream_receiver_corruption(cql_test_env& env, std::optional<comp
     }
 }
 
-static void test_sstable_stream_receiver_corruption(std::optional<component_type> corrupted_type, compress_sstable compress = compress_sstable::yes, bool expected_error = true) {
+static void test_sstable_stream_receiver_corruption(std::optional<component_type> corrupted_type, compress_sstable compress = compress_sstable::yes, bool expected_error = true,
+        cql_test_config cfg = {}) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
     return;
 #endif
-    cql_test_config cfg{};
     cfg.ms_listen = true;
     do_with_cql_env_thread([&](cql_test_env& env) {
         scoped_error_injection receiver_caught_error_injection("stream_blob_handler_malformed_sstable_caught");
@@ -1094,8 +1128,9 @@ SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_corruption_statistics) {
     test_sstable_stream_receiver_corruption(component_type::Statistics);
 }
 
+// A `mu_parquet` sstable has no Index.db.
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_corruption_index) {
-    test_sstable_stream_receiver_corruption(component_type::Index);
+    test_sstable_stream_receiver_corruption(component_type::Index, compress_sstable::yes, true, data_format_config("native"));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_corruption_compressed_data) {

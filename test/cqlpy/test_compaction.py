@@ -11,6 +11,7 @@ from contextlib import ExitStack
 
 import pytest
 import requests
+from test.pylib.sstable_files import is_data_file
 from .util import new_materialized_view, new_test_keyspace, new_test_table, unique_name, sleep_till_whole_second
 from . import nodetool, rest_api
 from .rest_api import scylla_inject_error, wait_for_injection_parameter, message_injection
@@ -375,7 +376,7 @@ def test_compaction_deletes_sstables_of_deleted_data(scylla_only, cql, test_keys
         nodetool.flush(cql, table)
         directory = table_dir(cql, scylla_data_dir, table)
         def data_files():
-            return [f for f in os.listdir(directory) if f.endswith('-Data.db')]
+            return [f for f in os.listdir(directory) if is_data_file(f)]
         assert sstable_count(cql, table) > 0
         assert data_files()
         compact_purging_expired_tombstones(cql, table)

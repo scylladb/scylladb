@@ -26,7 +26,6 @@
 #include <array>
 
 constexpr auto la = sstables::sstable::version_types::la;
-constexpr auto big = sstables::sstable::format_types::big;
 
 class column_family_test {
     lw_shared_ptr<replica::column_family> _cf;
@@ -83,6 +82,46 @@ inline sstring get_test_dir(const sstring& name, const sstring& ks, const sstrin
 inline sstring get_test_dir(const sstring& name, const schema_ptr s)
 {
     return seastar::format("test/resource/sstables/{}/{}/{}-1c6ace40fad111e7b9cf000000000002", name, s->ks_name(), s->cf_name());
+}
+
+// The directory of the sstables of `version` among the resource sstables
+// `name`. A Parquet sstable has the same file names as a `mu` sstable of
+// the same generation, except for its Data file, so the Parquet sstables
+// are in a tree of their own: test/resource/sstables/parquet.
+inline sstring get_test_dir(const sstring& name, const schema_ptr s, sstable_version_types version)
+{
+    return has_parquet_data_file(version)
+            ? seastar::format("test/resource/sstables/parquet/{}/{}/{}-1c6ace40fad111e7b9cf000000000002", name, s->ks_name(), s->cf_name())
+            : get_test_dir(name, s);
+}
+
+// Loads the sstable `generation` of the resource sstables `name`, as
+// `variant` says, for reading with the schema `s`. `write_schema` is the
+// schema that the sstable was written with, if it differs from `s`. The
+// rewrite reads the `mu` sstable with it, so that the rewritten sstable
+// holds every column that the `mu` sstable holds.
+//
+// The rewrite uses the smallest Parquet row groups and page sets, so that
+// even these small sstables have many of them.
+//
+// Must run in a thread.
+inline shared_sstable load_resource_sstable(test_env& env, schema_ptr s, const sstring& name, generation_type::int_t generation,
+        resource_sstable_variant variant, schema_ptr write_schema = nullptr) {
+    if (variant.source == resource_sstable_source::stored) {
+        return env.reusable_sst(s, get_test_dir(name, s, variant.version), generation, variant.version).get();
+    }
+    if (!write_schema) {
+        write_schema = s;
+    }
+    auto source = env.reusable_sst(write_schema, get_test_dir(name, write_schema, sstable_version_types::mu), generation, sstable_version_types::mu).get();
+    auto cfg = env.manager().configure_writer();
+    cfg.parquet_row_group_size = 1;
+    cfg.parquet_page_set_size = 1;
+    cfg.parquet_min_page_size = 1;
+    auto rewritten = env.make_sstable(write_schema, variant.version);
+    rewritten->write_components(source->make_full_scan_reader(write_schema, env.make_reader_permit()), source->get_estimated_key_count(),
+            write_schema, cfg, source->get_encoding_stats_for_compaction()).get();
+    return env.reusable_sst(s, rewritten).get();
 }
 
 inline schema_ptr composite_schema() {

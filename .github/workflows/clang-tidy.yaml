@@ -54,6 +54,7 @@ jobs:
           cmake                                         \
             -DCMAKE_BUILD_TYPE=$BUILD_TYPE              \
             -DCMAKE_PREFIX_PATH=$PWD/$BUILD_DIR/conan/cmake \
+            -DScylla_USE_CONAN=ON                       \
             -DCMAKE_C_COMPILER=clang                    \
             -DScylla_USE_LINKER=ld.lld                  \
             -DCMAKE_CXX_COMPILER=clang++                \

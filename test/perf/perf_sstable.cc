@@ -120,7 +120,9 @@ int scylla_sstable_main(int argc, char** argv) {
         ("rows-per-partition", bpo::value<unsigned>()->default_value(1), "number of rows per partition (in each sstable, for compaction mode)")
         ("compaction-input-layout", bpo::value<sstring>()->default_value("identical"), "how the input sstables of compaction mode share data, one of: "
              "identical (all sstables hold the same data), interleaved-partitions (each sstable holds its own partitions), "
-             "interleaved-rows (each sstable holds its own rows of every partition)");
+             "interleaved-rows (each sstable holds its own rows of every partition)")
+        ("sstable-version", bpo::value<sstring>(), "the version of the sstables to write, for example mt or mu_parquet (the default is the highest version)")
+        ("compression", bpo::value<sstring>(), "the sstable_compression option of the table, for example LZ4Compressor or ZstdCompressor (the default is the table default)");
 
     return app.run(argc, argv, [&app] {
         return async([&app] {
@@ -156,6 +158,13 @@ int scylla_sstable_main(int argc, char** argv) {
             }
             cfg.compaction_layout = layout->second;
             cfg.memtable_size = app.configuration()["memtable-size"].as<size_t>() << 20;
+            if (app.configuration().contains("sstable-version")) {
+                cfg.version = sstables::version_from_display_name(app.configuration()["sstable-version"].as<sstring>());
+            }
+            if (app.configuration().contains("compression")) {
+                cfg.compression = compression_parameters(std::map<sstring, sstring>{
+                    {compression_parameters::SSTABLE_COMPRESSION, app.configuration()["compression"].as<sstring>()}});
+            }
             auto scf = make_sstable_compressor_factory_for_tests_in_thread();
             test.start(std::move(cfg), std::ref(*scf)).get();
             auto stop_test = deferred_stop(test);

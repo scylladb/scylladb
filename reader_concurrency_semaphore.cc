@@ -165,6 +165,7 @@ private:
     timer<db::timeout_clock> _ttl_timer;
     query::max_result_size _max_result_size{query::result_memory_limiter::unlimited_result_size};
     tracing::trace_state_ptr _trace_ptr;
+    bool _bulk_read = false;
 
     // Used by with_permit/with_ready_permit for admission signaling.
     // Kept inline since it's used on the hot (direct admission) path.
@@ -585,6 +586,14 @@ public:
         _max_result_size = std::move(s);
     }
 
+    bool bulk_read() const noexcept {
+        return _bulk_read;
+    }
+
+    void set_bulk_read() noexcept {
+        _bulk_read = true;
+    }
+
     void on_start_sstable_read() noexcept {
         if (!_sstables_read) {
             ++_semaphore._stats.disk_reads;
@@ -730,6 +739,14 @@ query::max_result_size reader_permit::max_result_size() const {
 
 void reader_permit::set_max_result_size(query::max_result_size s) {
     _impl->set_max_result_size(std::move(s));
+}
+
+bool reader_permit::bulk_read() const noexcept {
+    return _impl->bulk_read();
+}
+
+void reader_permit::set_bulk_read() noexcept {
+    _impl->set_bulk_read();
 }
 
 void reader_permit::on_start_sstable_read() noexcept {

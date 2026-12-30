@@ -59,7 +59,6 @@ class sstable_assertions final : public sstables::test {
                             path,
                             generation,
                             version,
-                            sstable_format_types::big,
                             1))
         , _env(env)
     { }
@@ -3189,9 +3188,9 @@ static void compare_sstables(const std::filesystem::path& result_path, sstring t
     for (auto file_type : file_types) {
         auto orig_filename =
                 sstable::filename(get_write_test_path(table_name),
-                                  "ks", table_name, sstables::sstable_version_types::mc, generation_from_value(1), big, file_type);
+                                  "ks", table_name, sstables::sstable_version_types::mc, generation_from_value(1), file_type);
         auto result_filename =
-                sstable::filename(result_path.string(), "ks", table_name, sst->get_version(), sst->generation(), big, file_type);
+                sstable::filename(result_path.string(), "ks", table_name, sst->get_version(), sst->generation(), file_type);
         auto eq = tests::compare_files(orig_filename, result_filename).get();
         if (!eq) {
             BOOST_FAIL(format("Files {} and {} are different", orig_filename, result_filename));
@@ -6235,7 +6234,7 @@ SEASTAR_TEST_CASE(test_write_cardinality_estimator) {
         BOOST_REQUIRE_LE(std::abs(h->estimate() - partitions), partitions * 0.13);
         BOOST_REQUIRE(sst->get_compaction_metadata().cardinality.elements.empty());
         // Loaded with keep_cardinality_sketch (as scylla-sstable does), the sketch stays in memory.
-        auto kept = env.reusable_sst(s, sstring(sst->get_storage().prefix()), sst->generation(), version, sst->get_format(),
+        auto kept = env.reusable_sst(s, sstring(sst->get_storage().prefix()), sst->generation(), version,
                 {.keep_cardinality_sketch = true}).get();
         BOOST_REQUIRE(!kept->get_compaction_metadata().cardinality.elements.empty());
         BOOST_REQUIRE(kept->get_compaction_metadata().cardinality.elements == sst->read_compaction_metadata().get().cardinality.elements);

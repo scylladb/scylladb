@@ -216,6 +216,8 @@ std::pair<stop_iteration, uint64_t> view_update_generator::generate_updates_from
                     s->ks_name(), s->cf_name(), utils::pretty_printed_data_size(input_size), sstables.size());
 
     auto permit = _db.obtain_reader_permit(*table, "view_update_generator", db::no_timeout, {}).get();
+    // The staging sstables are read whole.
+    permit.set_bulk_read();
     auto ms = mutation_source([this, ssts] (
                 schema_ptr s,
                 reader_permit permit,

@@ -27,4 +27,14 @@ public:
     static const sstable_version_constants::component_map_t _component_map;
 };
 
+// The components of `mu_parquet`: those of `mu`, with Data.parquet in place
+// of Data.db, and without CompressionInfo.db and CRC.db. The Parquet Data
+// file holds its own compression metadata and page checksums.
+class sstable_version_constants_mu_parquet final : public sstable_version_constants {
+public:
+    static const sstable_version_constants::component_map_t create_component_map();
+    sstable_version_constants_mu_parquet() = delete;
+    static const sstable_version_constants::component_map_t _component_map;
+};
+
 }
