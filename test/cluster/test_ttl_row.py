@@ -375,15 +375,15 @@ async def test_row_ttl_multi_dc_with_down_dc(manager: ManagerClient):
         'alternator_ttl_period_in_seconds': '0.5',
     }
     # Set up a cluster with 6 nodes - three nodes in three racks in each
-    # of two data centers.
-    futures = []
-    for dc in range(2):
-        for rack in range(3):
-            futures.append(manager.servers_add(1, config=config, property_file={'dc': f'dc{dc+1}', 'rack': f'rack{rack+1}'}))
-    servers = [x[0] for x in await asyncio.gather(*futures)]
-    # servers[0..2] are in dc1, servers[3..5] are in dc2
-    dc1_servers = servers[:3]
-    dc2_servers = servers[3:]
+    # of two data centers. DC1 is added first: group 0 has 5 voters, and the
+    # first 5 nodes to join keep their votes, so DC1 gets 3 of them and keeps
+    # a majority while DC2 is down.
+    async def add_dc(dc):
+        return [x[0] for x in await asyncio.gather(*[
+            manager.servers_add(1, config=config, property_file={'dc': dc, 'rack': f'rack{rack+1}'})
+            for rack in range(3)])]
+    dc1_servers = await add_dc('dc1')
+    dc2_servers = await add_dc('dc2')
     cql = manager.get_cql()
     ksdef = "WITH REPLICATION = { 'class': 'NetworkTopologyStrategy', 'replication_factor': 3 }"
     async with new_test_keyspace(manager, ksdef) as keyspace:

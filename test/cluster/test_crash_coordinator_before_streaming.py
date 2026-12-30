@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 async def _start_cluster_and_kill_coordinator(manager: ScyllaClusterManager, failure_detector_timeout: int):
     config = {
         'failure_detector_timeout_in_ms': failure_detector_timeout,
+        # Keep the system keyspaces on vnodes. The load balancer moves their tablets while the nodes
+        # are added, and a tablet migration which is in flight when the coordinator is killed does
+        # not end while that node is down (SCYLLADB-3841, SCYLLADB-4773), which these tests wait for.
+        'tablets_mode_for_new_keyspaces': 'disabled',
         # Raise the raft direct failure detector threshold above its 2s default.
         # A shard 0 stall in a loaded test environment (SCYLLADB-2121) otherwise
         # gets a live voter marked dead, the group0 leader steps down and the

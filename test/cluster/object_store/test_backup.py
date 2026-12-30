@@ -812,7 +812,11 @@ async def do_test_streaming_scopes(build_mode: str, manager: ScyllaClusterManage
     This stage parses the logs and checks that the data was streamed to nodes within the configured scope.
     '''
 
-    servers, host_ids = await create_cluster(topology, manager, logger, sstables_storage.object_storage)
+    # The streaming checks expect the restored table's tablets on the nodes of the original table's tablets,
+    # which holds when no other table has tablets: the placement of a new table's tablets takes the tablets
+    # of all tables into account. Keep the system keyspaces on vnodes.
+    servers, host_ids = await create_cluster(topology, manager, logger, sstables_storage.object_storage,
+                                             extra_config={'tablets_mode_for_new_keyspaces': 'disabled'})
 
     await manager.disable_tablet_balancing()
     cql = manager.get_cql()
@@ -824,7 +828,7 @@ async def do_test_streaming_scopes(build_mode: str, manager: ScyllaClusterManage
     pros = [ True, False ] # Primary Replica Only
     restored_min_tablet_counts = [original_min_tablet_count] if (build_mode in DEBUG_MODES or sstables_storage.object_storage is None) else [2, original_min_tablet_count, 10]
     
-    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}") as ks:
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}} AND tablets = {{'enabled': true}}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test ( pk text primary key, value int ) WITH tablets = {{'min_tablet_count': {original_min_tablet_count}}};")
         insert_stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, value) VALUES (?, ?)")
         insert_stmt.consistency_level = ConsistencyLevel.ALL

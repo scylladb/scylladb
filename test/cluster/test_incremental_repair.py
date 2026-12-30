@@ -248,11 +248,11 @@ async def verify_max_repaired_at(manager, scylla_path, servers, ks, max_repaired
             logger.info(f"Got {node_workdir=} {nr_sstables=} {sst=} {repaired_at=}")
             assert repaired_at <= max_repaired_at
 
-async def trigger_tablet_merge(manager, servers, logs):
+async def trigger_tablet_merge(manager, servers, logs, ks):
     s1_log = logs[0]
     s1_mark = await s1_log.mark()
     await inject_error_on(manager, "tablet_force_tablet_count_decrease", servers)
-    await s1_log.wait_for('Detected tablet merge for table', from_mark=s1_mark)
+    await s1_log.wait_for(f'Detected tablet merge for table {ks}.test', from_mark=s1_mark)
     await inject_error_off(manager, "tablet_force_tablet_count_decrease", servers)
 
 async def prepare_cluster_for_incremental_repair(manager, nr_keys = 100 , cmdline = [], tablets = 8, config = None):
@@ -636,11 +636,11 @@ async def do_test_tablet_incremental_repair_with_split_and_merge(manager, do_spl
     if do_split:
         s1_mark = await logs[0].mark()
         await inject_error_on(manager, "tablet_force_tablet_count_increase", servers)
-        await logs[0].wait_for('Detected tablet split for table', from_mark=s1_mark)
+        await logs[0].wait_for(f'Detected tablet split for table {ks}.test', from_mark=s1_mark)
         await inject_error_off(manager, "tablet_force_tablet_count_increase", servers)
 
     if do_merge:
-        await trigger_tablet_merge(manager, servers, logs)
+        await trigger_tablet_merge(manager, servers, logs, ks)
 
     scylla_path = await manager.server_get_exe(servers[0].server_id)
 
@@ -717,7 +717,7 @@ async def test_tablet_incremental_repair_merge_higher_repaired_at_number(manager
     scylla_path = await manager.server_get_exe(servers[0].server_id)
 
     s1_mark = await logs[0].mark()
-    await trigger_tablet_merge(manager, servers, logs)
+    await trigger_tablet_merge(manager, servers, logs, ks)
     # The merge process will set the unrepaired sstable with repaired_at=3 to repaired_at=0 during merge
     await logs[0].wait_for('Updating repaired_at for tablet merge .* old=3 new=0 sstables_repaired_at=2', from_mark=s1_mark)
     await logs[0].wait_for('Completed updating repaired_at=.* for tablet merge', from_mark=s1_mark)
@@ -755,7 +755,7 @@ async def test_tablet_incremental_repair_merge_correct_repaired_at_number_after_
     scylla_path = await manager.server_get_exe(servers[0].server_id)
 
     # Trigger merge
-    await trigger_tablet_merge(manager, servers, logs)
+    await trigger_tablet_merge(manager, servers, logs, ks)
 
     # Verify sstables_repaired_at should be 3 after merge
     for server, host in zip(servers, hosts):

@@ -1097,15 +1097,17 @@ async def test_hints_encrypted_segments_after_rebalancing(manager: ScyllaCluster
     # The shard that disappears after decreasing the shard count.
     highest_shard = shard_count - 1
     cmdline = ["--smp", str(shard_count)]
+    # A node with tablet replicas cannot start with fewer shards, so keep the system keyspaces on vnodes.
+    vnodes_config = {"tablets_mode_for_new_keyspaces": "disabled"}
     config = {
         "error_injections_at_startup": ["decrease_hints_flush_period"],
         "system_info_encryption": {
             "enabled": True,
             "key_provider": "LocalFileSystemKeyProviderFactory",
         }
-    } | LocalFileSystemKeyProviderFactory(tmpdir).configuration_parameters()
+    } | vnodes_config | LocalFileSystemKeyProviderFactory(tmpdir).configuration_parameters()
     s1 = await manager.server_add(cmdline=cmdline, config=config, property_file={"dc": "dc1", "rack": "r1"})
-    s2 = await manager.server_add(property_file={"dc": "dc1", "rack": "r2"})
+    s2 = await manager.server_add(config=vnodes_config, property_file={"dc": "dc1", "rack": "r2"})
 
     s1_hints_dir = await get_hints_dir(manager, s1)
     s2_host_id = await manager.get_host_id(s2.server_id)

@@ -37,7 +37,8 @@ async def test_quiesce_waits_for_balancer(manager: ScyllaClusterManager):
     and complete migrations.
     """
     logger.info("Starting cluster with 2 nodes")
-    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1}
+    # The balancer spreads the tablets of all tables together, so keep the system keyspaces on vnodes.
+    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1, 'tablets_mode_for_new_keyspaces': 'disabled'}
     servers = await manager.servers_add(2, config=cfg, cmdline=QUIESCE_DEBUG_CMDLINE)
 
     # Disable balancing so we can create imbalance without interference
@@ -131,7 +132,8 @@ async def test_quiesce_retries_until_balance_plan_is_empty(manager: ScyllaCluste
     later request observes an empty plan.
     """
     logger.info("Starting cluster with 2 nodes")
-    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1}
+    # The balancer spreads the tablets of all tables together, so keep the system keyspaces on vnodes.
+    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1, 'tablets_mode_for_new_keyspaces': 'disabled'}
     servers = await manager.servers_add(2, config=cfg, cmdline=QUIESCE_DEBUG_CMDLINE)
 
     await manager.disable_tablet_balancing()
