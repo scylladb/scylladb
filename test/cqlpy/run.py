@@ -2,10 +2,13 @@
 
 import os
 import glob
+import json
 import sys
 import time
+import secrets
 import shutil
 import signal
+import subprocess
 import atexit
 import ctypes
 import requests
@@ -642,6 +645,104 @@ def run_vector_store(ip):
         }
         return ([vector_store_executable], env)
     return run_with_temporary_dir(run_vector_store_cmd)
+
+
+##############################
+
+# Start an S3 server for Scylla and the tests, and return its URL. Must be called
+# before Scylla is started. The server runs in the container of
+# test/pylib/s3mock_server.py, so this needs podman or docker. As under test.py,
+# the tests find the server through S3_SERVER_ADDRESS_FOR_TEST and
+# S3_SERVER_PORT_FOR_TEST, and the bucket that the server has at start through
+# S3_BUCKET_FOR_TEST. Scylla and the tests sign their requests with the key pair
+# in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+def run_s3_server():
+    # s3mock_server imports boto3, which a run without an S3 server does not need.
+    import boto3
+    from test.pylib.s3mock_server import S3MockServer, create_bucket
+
+    container_runtime = shutil.which('podman') or shutil.which('docker')
+    if not container_runtime:
+        print('The "--mock-s3" option needs podman or docker to run an S3 server.\n'
+              'Please install one of them, or drop the option to run the tests without an S3 server.')
+        exit(1)
+    # The key pair of the tests and of the server root account. Always a new
+    # random pair: credentials from the environment (maybe real AWS ones)
+    # must not reach the container. A session token or a profile from the
+    # environment would not match this pair, so drop them, also in the older
+    # names that boto3 reads.
+    os.environ['AWS_ACCESS_KEY_ID'] = secrets.token_hex(8)
+    os.environ['AWS_SECRET_ACCESS_KEY'] = secrets.token_hex(16)
+    for var in ['AWS_SESSION_TOKEN', 'AWS_SECURITY_TOKEN', 'AWS_PROFILE', 'AWS_DEFAULT_PROFILE']:
+        os.environ.pop(var, None)
+    # We run the S3 server the same as Scylla, with run_with_temporary_dir().
+    # On exit, cleanup_all() kills it, shows its log and deletes the directory.
+    # "podman run" (or "docker run") stops and removes the container when it gets
+    # a signal. If this script is killed with SIGKILL, the kernel sends a SIGTERM
+    # to the process that we started (see die_with_parent()). Rootless podman does
+    # not get this SIGTERM: it changes its credentials at start, and this clears
+    # the request of die_with_parent(). So a shell starts "podman run", and on
+    # SIGTERM, sends a SIGTERM to it and waits for its end. "podman run" can end
+    # before that, because cleanup_all() sends its signals to both processes. So
+    # the trap ignores the errors of a child that is gone.
+    def run_s3_cmd(pid, dir):
+        ip = pid_to_ip(pid)
+        print(f'Booting S3 server on {ip} in {dir}...')
+        # The values of the variables that S3MockServer.DOCKER_ARGS names.
+        env = {'ROOT_ACCESS_KEY': os.environ['AWS_ACCESS_KEY_ID'],
+               'ROOT_SECRET_KEY': os.environ['AWS_SECRET_ACCESS_KEY']}
+        cmd = [container_runtime, 'run', '--rm', '--name', f's3mock-{pid}',
+            # Each process has its own IP address, so the port is free.
+            '-p', f'{ip}:{S3MockServer.IMAGE_PORT}:{S3MockServer.IMAGE_PORT}',
+            # With podman, "rm -f" (see remove_s3_container()) kills a gateway that
+            # ignores SIGTERM.
+            '--stop-timeout', '2',
+            *S3MockServer.DOCKER_ARGS, S3MockServer.IMAGE, *S3MockServer.IMAGE_ARGS]
+        shell = "trap '{ kill -TERM $!; wait $!; } 2>/dev/null; exit' TERM; \"$@\" & wait $!"
+        return (['/bin/sh', '-c', shell, 'sh', *cmd], env)
+    s3_pid = run_with_temporary_dir(run_s3_cmd)
+    # A SIGKILL of the "podman run" client does not stop the container, so
+    # remove the container by its name on exit. atexit calls this before
+    # cleanup_all(), which was registered earlier. The timeout lets cleanup_all()
+    # run if the container runtime does not answer.
+    def remove_s3_container():
+        name = f's3mock-{s3_pid}'
+        try:
+            result = subprocess.run([container_runtime, 'rm', '-f', name], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            print(f'Failed to remove the S3 server container {name}: no answer from {container_runtime} in 60 seconds')
+            return
+        if result.returncode != 0 and 'no such container' not in result.stderr.lower():
+            print(f'Failed to remove the S3 server container {name}: {result.stderr.strip()}')
+    atexit.register(remove_s3_container)
+    s3_ip = pid_to_ip(s3_pid)
+    # A server can accept the connection and not answer. Without a timeout, one
+    # probe then blocks forever, because wait_for_services() checks its deadline
+    # (200 seconds) only between probes. So the timeout ends only the probe, and
+    # wait_for_services() decides when to give up.
+    wait_for_services(s3_pid, [lambda: check_rest_api(s3_ip, S3MockServer.IMAGE_PORT, timeout=5)])
+    s3_endpoint = f"http://{s3_ip}:{S3MockServer.IMAGE_PORT}"
+    # The same bucket as under test.py.
+    create_bucket(boto3.resource('s3', endpoint_url=s3_endpoint, region_name=S3MockServer.DEFAULT_REGION,
+                                 config=boto3.session.Config(signature_version='s3v4')),
+                  S3MockServer.BUCKET_NAME)
+    # A test finds the server through these variables, as under test.py.
+    os.environ[S3MockServer.ENV_ADDRESS] = s3_ip
+    os.environ[S3MockServer.ENV_PORT] = str(S3MockServer.IMAGE_PORT)
+    os.environ[S3MockServer.ENV_BUCKET] = S3MockServer.BUCKET_NAME
+    print(f'S3 server is: {s3_endpoint}.')
+    return s3_endpoint
+
+# The options that tell Scylla to use the S3 server that run_s3_server() started.
+# If Scylla is an older release, "release" is its version.
+def s3_scylla_options(s3_endpoint, release=None):
+    from test.pylib.s3mock_server import S3MockServer, create_conf
+    # Older releases do not accept object_storage_endpoints on the command line. They run
+    # without the S3 server in their configuration.
+    if release and [int(x) for x in release.split('~')[0].split('.')[:2]] < [2027,1]:
+        print(f'Warning: release {release} does not accept --object-storage-endpoints. Scylla runs without the S3 server.')
+        return []
+    return ['--object-storage-endpoints', json.dumps(create_conf(s3_endpoint, S3MockServer.DEFAULT_REGION))]
 
 
 def _has_marker_expression(pytest_args: list[str]) -> bool:
