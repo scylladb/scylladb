@@ -158,8 +158,9 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
     } else if (cpf.sender.header == control_protocol_frame::COMMIT) {
         if (cpf.sender.dict == get_dict_id(_receiver_committed_dict)) {
             _receiver_current_dict = _receiver_committed_dict;
-        } else {
-            SCYLLA_ASSERT(cpf.sender.dict == get_dict_id(_receiver_current_dict));
+        } else if (cpf.sender.dict != get_dict_id(_receiver_current_dict)) {
+            seastar::on_internal_error(arc_logger, fmt::format("RPC compression: COMMIT of unknown dictionary {} from the peer, negotiated {}, in use {}",
+                    format_dict_id(cpf.sender.dict), format_dict_ptr(_receiver_committed_dict), format_dict_ptr(_receiver_current_dict)));
         }
     }
 }
