@@ -3261,6 +3261,11 @@ const std::unordered_set<sstables::shared_sstable>& compaction_manager::sstables
 future<> compaction_manager::perform_cleanup(owned_ranges_ptr sorted_owned_ranges, compaction_group_view& t, tasks::task_info info) {
     auto gh = start_compaction(t);
     if (!gh) {
+        // The caller takes a successful return as "the table has no unowned data left",
+        // which isn't true if the cleanup was skipped because compaction is disabled.
+        if (is_disabled()) {
+            co_return co_await coroutine::return_exception_ptr(make_disabled_exception(t));
+        }
         co_return;
     }
 
