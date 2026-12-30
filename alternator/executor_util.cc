@@ -438,6 +438,43 @@ static future<> verify_root_permission(bool enforce_authorization, bool warn_aut
     }
 }
 
+future<> verify_no_other_role_on_keyspace(bool enforce_authorization, bool warn_authorization, const service::client_state& client_state, std::string_view keyspace_name, stats& stats) {
+    if (!enforce_authorization && !warn_authorization) {
+        co_return;
+    }
+    const auth::service& auth_service = *client_state.get_auth_service();
+    std::vector<auth::permission_details> permissions;
+    try {
+        permissions = co_await auth::list_filtered_permissions(auth_service, auth::permissions::ALL, std::nullopt, std::nullopt);
+    } catch (const auth::unsupported_authorization_operation&) {
+        // AllowAllAuthorizer has no permissions to list, or to protect.
+        co_return;
+    }
+    for (const auto& p : permissions) {
+        // Also check permissions on tables inside the keyspace, even tables
+        // which don't exist: CQL doesn't revoke the permissions on a view or
+        // a CDC log when it is dropped, so they may remain and apply to an
+        // index or a stream of the new table, or even to the table itself.
+        if (p.resource.kind() != auth::resource_kind::data || auth::data_resource_view(p.resource).keyspace() != keyspace_name) {
+            continue;
+        }
+        // Note that we don't ignore a role just because it was granted to the
+        // role which sent the request. The role which created the keyspace
+        // could have done that, exactly to pass this check.
+        if (client_state.user() && client_state.user()->name == p.role_name) {
+            continue;
+        }
+        if (co_await auth_service.has_superuser(p.role_name)) {
+            continue;
+        }
+        authorization_error(stats, enforce_authorization, warn_authorization, fmt::format(
+            "Cannot create a table in the existing keyspace {}, because another role has permissions on this keyspace "
+            "or in it, which may also apply to the new table. An administrator should revoke these permissions, or drop "
+            "the keyspace, before the table is created", keyspace_name));
+        co_return;
+    }
+}
+
 future<> verify_create_permission(bool enforce_authorization, bool warn_authorization, const service::client_state& client_state, stats& stats) {
     return verify_root_permission(enforce_authorization, warn_authorization, client_state,
             auth::root_data_resource(), "ALL KEYSPACES", auth::permission::CREATE, stats);

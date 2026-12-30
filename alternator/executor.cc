@@ -2535,6 +2535,8 @@ future<executor::request_return_type> executor::commit_table_creation(
     rjson::value&& request,
     create_table_params&& validated,
     service::client_state&& client_state,
+    bool enforce_authorization,
+    bool warn_authorization,
     const db::tablets_mode_t::mode tablets_mode)
 {
     throwing_assert(this_shard_id() == 0);
@@ -2637,10 +2639,12 @@ future<executor::request_return_type> executor::commit_table_creation(
                 }
             }
         }
+        bool keyspace_already_exists = false;
         bool table_already_exists = false;
         try {
             schema_mutations = service::prepare_new_keyspace_announcement(_proxy.local_db(), ksm, ts);
         } catch (exceptions::already_exists_exception&) {
+            keyspace_already_exists = true;
             if (_proxy.data_dictionary().has_schema(keyspace_name, table_name)) {
                 table_already_exists = true;
             }
@@ -2656,6 +2660,11 @@ future<executor::request_return_type> executor::commit_table_creation(
             release_guard(std::move(group0_guard));
             co_await wait_for_schema_agreement_after_ddl(_mm, _proxy.local_db());
             co_return api_error::resource_in_use(fmt::format("Table {} already exists", table_name));
+        }
+        if (keyspace_already_exists) {
+            // Another role may have created this keyspace with CQL, to be able
+            // to use the table that we create now.
+            co_await verify_no_other_role_on_keyspace(enforce_authorization, warn_authorization, client_state, keyspace_name, _stats);
         }
         if (_proxy.data_dictionary().try_find_table(schema->id())) {
             // This should never happen, the ID is supposed to be unique
@@ -2726,7 +2735,7 @@ future<executor::request_return_type> executor::create_table_on_shard0(service::
 
     create_table_params validated = validate_create_table_request(request, _proxy.features(), tablets_mode, "CreateTable");
 
-    co_return co_await commit_table_creation(std::move(request), std::move(validated), std::move(client_state), tablets_mode);
+    co_return co_await commit_table_creation(std::move(request), std::move(validated), std::move(client_state), enforce_authorization, warn_authorization, tablets_mode);
 }
 
 future<executor::request_return_type> executor::create_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
