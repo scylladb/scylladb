@@ -47,7 +47,7 @@ struct started_restore {
 /// start_restore() asks for it. See db::pitr::plan_restore(), which this uses.
 /// Throws an api_error if the table can't be restored to this time.
 future<db::pitr::restore_plan> plan_restore(service::storage_proxy& proxy, cql3::query_processor& qp, const std::string& source_name,
-        std::optional<api::timestamp_type> restore_timestamp, abort_source& as);
+        std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name = {});
 
 /// Adds to `mc` the mutations that start to restore the Alternator table
 /// `source_name` into the new table `target_name`, with its own keyspace and

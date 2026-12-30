@@ -471,13 +471,13 @@ static void validate_index_names(std::string_view table_name, const rjson::value
 }
 
 future<db::pitr::restore_plan> plan_restore(service::storage_proxy& proxy, cql3::query_processor& qp, const std::string& source_name,
-        std::optional<api::timestamp_type> restore_timestamp, abort_source& as) {
+        std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name) {
     const auto source = find_table_for_continuous_backups(proxy, source_name);
     if (restore_timestamp) {
         restore_timestamp = co_await adjust_restore_timestamp(qp, *source, *restore_timestamp);
     }
     try {
-        co_return co_await db::pitr::plan_restore(qp, source->ks_name(), source->cf_name(), restore_timestamp, as);
+        co_return co_await db::pitr::plan_restore(qp, source->ks_name(), source->cf_name(), restore_timestamp, as, base_name);
     } catch (...) {
         throw_as_api_error();
     }

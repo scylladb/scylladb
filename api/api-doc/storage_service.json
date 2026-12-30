@@ -987,7 +987,7 @@
          "operations":[
             {
                "method":"POST",
-               "summary":"Starts copying SSTables from a designated bucket in object storage to a specified keyspace",
+               "summary":"Starts copying SSTables from a designated bucket in object storage to a specified keyspace. With point_in_time, restores instead a table that has continuous backup into a new table, and returns the id of a task that every node knows",
                "type":"string",
                "nickname":"tablet_aware_restore",
                "produces":[
@@ -1004,7 +1004,7 @@
                   },
                   {
                      "name":"table",
-                     "description":"Name of a table to copy SSTables to",
+                     "description":"Name of a table to copy SSTables to. With point_in_time, the table must not exist, and is created by the restore",
                      "required":true,
                      "allowMultiple":false,
                      "type":"string",
@@ -1012,8 +1012,16 @@
                   },
                   {
                      "name":"snapshot",
-                     "description":"Name of the snapshot to restore from",
-                     "required":true,
+                     "description":"Name of the snapshot to restore from. Required, unless point_in_time is used. With point_in_time it is rarely needed: it is the automatic snapshot of continuous backup to begin the restore with, for example if a later one is damaged. By default, the best one is chosen",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  },
+                  {
+                     "name":"point_in_time",
+                     "description":"Restore the state that the table had at this time, from its continuous backup: a number of seconds since the Unix epoch, an ISO 8601 date and time with a time zone (its + must be encoded as %2B), or 'latest'. Both can have a fraction of a second. source_keyspace and source_table are then the table that was backed up",
+                     "required":false,
                      "allowMultiple":false,
                      "type":"string",
                      "paramType":"query"
@@ -1045,8 +1053,8 @@
                   },
                   {
                      "name":"backup_source_location",
-                     "description":"Array of backup location objects, exactly one entry per datacenter the keyspace replicates to. An entry without 'manifests' restores a backup made with /storage_service/tablets/backup: the manifest is found by the snapshot name.",
-                     "required":true,
+                     "description":"Array of backup location objects, exactly one entry per datacenter the keyspace replicates to. An entry without 'manifests' restores a backup made with /storage_service/tablets/backup: the manifest is found by the snapshot name. With point_in_time it is optional, and can only be continuous_backup_location.",
+                     "required":false,
                      "allowMultiple":false,
                      "type":"array",
                      "items":{

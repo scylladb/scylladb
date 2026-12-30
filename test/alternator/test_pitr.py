@@ -1059,6 +1059,28 @@ def test_restored_system_tags(dynamodb, scylla_only, restorable_location):
             tags = restored.meta.client.list_tags_of_resource(ResourceArn=get_table_arn(restored))['Tags']
             assert {tag['Key']: tag['Value'] for tag in tags} == {'system:initial_tablets': '0', 'system:write_isolation': 'only_rmw_uses_lwt'}
 
+# Test that the REST API /storage_service/tablets/restore can also restore an
+# Alternator table, with its indexes. In this API, the table's name includes its
+# keyspace.
+def test_rest_restore(dynamodb, scylla_only, cql, rest_api, restorable_location):
+    def rest_restore(source, target, **params):
+        return requests.post(f'{rest_api}/storage_service/tablets/restore', params={'keyspace': f'alternator_{target.name}', 'table': target.name,
+            'source_keyspace': f'alternator_{source.name}', 'source_table': source.name, 'point_in_time': 'latest', **params})
+    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table, new_table_name(dynamodb) as target:
+        item = {'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y'}
+        table.put_item(Item=item)
+        for params in [{'keyspace': 'other'}, {'source_keyspace': 'alternator_other'}, {'point_in_time': '1'}, {'table': table.name, 'keyspace': f'alternator_{table.name}'},
+                {'table': '.scylla.alternator.x', 'keyspace': 'alternator_.scylla.alternator.x'}]:
+            assert rest_restore(table, target, **params).status_code == 400
+        rest_restore(table, target).raise_for_status()
+        try:
+            description = wait_for_restore(target)
+            assert {i['IndexName'] for i in description['GlobalSecondaryIndexes']} == {'gsi_x', 'gsi_yx'}
+            assert full_scan(target) == [item]
+            assert full_scan(target, IndexName='gsi_x', ConsistentRead=False) == [item]
+        finally:
+            target.meta.client.delete_table(TableName=target.name)
+
 # Test that the CQL statement RESTORE TABLE refuses Alternator tables. It doesn't
 # know what else an Alternator table needs.
 def test_cql_restore_of_alternator_table(dynamodb, scylla_only, cql, pitr_location):

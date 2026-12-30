@@ -3064,7 +3064,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             });
             pitr_base_scheduler.invoke_on(0, &db::pitr::base_scheduler::start_scheduling).get();
 
-            api::set_server_tablet_restore(ctx, sst_loader).get();
+            api::set_server_tablet_restore(ctx, sst_loader, pitr_restorer, qp).get();
             auto stop_tablet_restore_api = defer_verbose_shutdown("tablet restore API", [&ctx] {
                 api::unset_server_tablet_restore(ctx).get();
             });

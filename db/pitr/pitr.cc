@@ -300,6 +300,10 @@ future<std::optional<location>> read_location(cql3::query_processor& qp) {
     co_return value && directory ? std::optional(in_directory(parse_location(*value), *directory)) : std::nullopt;
 }
 
+future<std::optional<location>> read_location_option(cql3::query_processor& qp) {
+    co_return stored_location(co_await read_cluster_configs(qp)).transform([] (const sstring& value) { return parse_location(value); });
+}
+
 // For example, mycluster-2027-01-02T0412Z-7f3a9c12. The name of the cluster and
 // the time are there for an administrator who needs to find the backup of a lost
 // cluster. The random part is there because clusters that were created together

@@ -120,18 +120,26 @@ async def wait_until_paused(manager: ScyllaClusterManager, server, injection: st
     await log.wait_for(f'{injection}: waiting for message', from_mark=from_mark, timeout=60)
 
 
-# Check that a restore continues after the node that received the statement
-# crashes, and then after the group0 leader, which runs the restore, crashes
-# too. Check also that all the nodes have the same state at the end.
+# Check that a restore continues after the node that received the statement, or
+# the REST API request, crashes, and then after the group0 leader, which runs
+# the restore, crashes too. Check also that all the nodes have the same state at
+# the end.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_restore_survives_crashes(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+@pytest.mark.parametrize('api', ['cql', 'rest'])
+async def test_restore_survives_crashes(manager: ScyllaClusterManager, s3_storage: Storage, api: str) -> None:
     servers = await add_servers(manager, s3_storage, 3, [PAUSE])
     leader, coordinator, other = servers
     await ensure_group0_leader_on(manager, leader)
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
     async with keyspace(manager, 3) as ks:
-        await start_restore(cql, ks, host=hosts[1])
+        if api == 'cql':
+            await start_restore(cql, ks, host=hosts[1])
+        else:
+            await create_source(cql, ks)
+            await write(cql, f'{ks}.src', ROWS)
+            task_id = await manager.api.restore_to_point_in_time(coordinator.ip_addr, ks, 'dst', ks, 'src', 'latest')
+            assert task_id == await restore_task_id(cql, ks, hosts[2])
         await wait_until_paused(manager, leader)
         await manager.server_stop(coordinator.server_id, convict=True)
         await manager.server_start(coordinator.server_id)

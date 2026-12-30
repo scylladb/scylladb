@@ -151,8 +151,10 @@ struct restore_plan_needed : public std::runtime_error {
 /// should first call start_restore() without a plan, to check everything else.
 /// When it throws restore_plan_needed, the caller should release the guard,
 /// call this function, and try again.
+///
+/// `base_name` is the base to begin with, if the user chose it.
 future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
-        std::optional<api::timestamp_type> restore_timestamp, abort_source& as);
+        std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name = {});
 
 /// What start_restore() needs to know to restore an Alternator table.
 struct alternator_target {
@@ -224,6 +226,15 @@ public:
 
     future<> start_coordinator();
     future<> stop();
+
+    // Starts to restore a table, like the CQL statement RESTORE TABLE and like
+    // Alternator's RestoreTableToPointInTime, and returns after all the live
+    // nodes know about it. Must be called on shard 0. Doesn't check permissions,
+    // and doesn't grant any on the new table. Throws an
+    // exceptions::request_validation_exception if the table can't be restored.
+    // `base_name` is the base to begin with, if the user chose it.
+    future<restore> start(sstring source_keyspace_name, sstring source_table_name, sstring keyspace_name, sstring table_name,
+            std::optional<api::timestamp_type> restore_timestamp, std::optional<sstring> base_name);
 
     // The restore of this table, if it is running or ended lately.
     future<std::optional<restore>> find(table_id table);

@@ -285,6 +285,13 @@ static bool has_writes_after(const base_summary& b, api::timestamp_type t) {
     return b.max_write_timestamp && *b.max_write_timestamp > t;
 }
 
+// Whether a restore to the time `until`, which is in this period, can use this
+// base, regardless of later writes in it. A base that the period doesn't have
+// yet may be of a snapshot that is still being taken.
+static bool can_use(const parsed_base& b, const schema& s, const backup_period& period, api::timestamp_type until) {
+    return b.table == s.id() && b.period_start == period.start && period.last_base && b.summary.time <= std::min(until, *period.last_base);
+}
+
 // find_base(), but only from these bases.
 static future<std::optional<base_summary>> choose_base(const archive_storage& storage, const schema& s, const backup_period& period, api::timestamp_type until,
         const utils::chunked_vector<sstring>& names, abort_source& as) {
@@ -298,9 +305,7 @@ static future<std::optional<base_summary>> choose_base(const archive_storage& st
         for (; n > 0; --n) {
             try {
                 const auto b = co_await read_manifest(storage, s.ks_name(), s.cf_name(), names[n - 1], as);
-                // A base that the period doesn't have yet may be of a snapshot
-                // that is still being taken.
-                if (b.table == s.id() && b.period_start == period.start && b.summary.time <= std::min(until, *period.last_base)) {
+                if (can_use(b, s, period, until)) {
                     co_return b.summary;
                 }
             } catch (const bad_manifest_error& e) {
@@ -356,6 +361,30 @@ future<std::optional<base_summary>> find_base(const archive_storage& storage, co
         }
     }
     co_return std::nullopt;
+}
+
+future<base_summary> find_requested_base(const archive_storage& storage, const schema& s, const backup_period& period, api::timestamp_type until,
+        const sstring& base_name, abort_source& as) {
+    const auto name = fmt::format("the snapshot {} of {}.{}", base_name, s.ks_name(), s.cf_name());
+    if (!is_base_name(base_name)) {
+        throw std::invalid_argument(fmt::format("{} is not one of the snapshots that continuous backup takes automatically", name));
+    }
+    parsed_base b;
+    try {
+        b = co_await read_manifest(storage, s.ks_name(), s.cf_name(), base_name, as);
+    } catch (const bad_manifest_error& e) {
+        throw std::invalid_argument(fmt::format("{} is damaged: {}", name, e.what()));
+    } catch (const storage_io_error& e) {
+        if (e.code().value() != ENOENT) {
+            throw;
+        }
+        throw std::invalid_argument(fmt::format("{} doesn't exist", name));
+    }
+    if (!can_use(b, s, period, until)) {
+        throw std::invalid_argument(fmt::format("{} can't be used for the requested time. It should be from before this time, and the table should "
+                "not have been dropped or truncated between them, and its continuous backup should not have been disabled", name));
+    }
+    co_return std::move(b.summary);
 }
 
 }

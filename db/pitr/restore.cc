@@ -19,12 +19,15 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/sleep.hh>
 
+#include "alternator/error.hh"
+#include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/restore.hh"
 #include "auth/resource.hh"
 #include "auth/service.hh"
 #include "cdc/cdc_extension.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/statements/create_table_statement.hh"
 #include "cql3/untyped_result_set.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
@@ -330,7 +333,7 @@ static future<archive_storage> open_storage(cql3::query_processor& qp) {
 }
 
 future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
-        std::optional<api::timestamp_type> restore_timestamp, abort_source& as) {
+        std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name) {
     if (!qp.db().features().point_in_time_recovery) {
         throw cannot_restore("not all the nodes in the cluster support it yet");
     }
@@ -366,7 +369,14 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
         plan.warnings.push_back(fmt::format("sstables began to be loaded into the table (for example by nodetool refresh) at {}, before the requested "
                 "time, and this was not known to end by then. The restored table may have only some of their data", format_time(range.period.start)));
     }
-    if (range.period.first_base && *range.period.first_base <= until) {
+    if (base_name) {
+        const auto storage = co_await open_storage(qp);
+        try {
+            plan.from_base = co_await find_requested_base(storage, *source, range.period, until, *base_name, as);
+        } catch (const std::invalid_argument& e) {
+            throw cannot_restore(e.what());
+        }
+    } else if (range.period.first_base && *range.period.first_base <= until) {
         plan.from_base = co_await find_base(co_await open_storage(qp), *source, range.period, until, as);
         if (!plan.from_base) {
             if (!range.period.starts_empty) {
@@ -378,7 +388,10 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
         }
     }
     if (plan.from_base && plan.from_base->max_write_timestamp && *plan.from_base->max_write_timestamp > until) {
-        if (range.period.starts_empty) {
+        if (base_name) {
+            plan.warnings.push_back(fmt::format("the requested snapshot has writes with a later timestamp than the requested time, up to {}. The restored "
+                    "table will have such writes too, and may be missing data that they replaced or deleted", format_time(*plan.from_base->max_write_timestamp)));
+        } else if (range.period.starts_empty) {
             // Slower, but exact.
             plan.from_base.reset();
         } else {
@@ -1003,6 +1016,82 @@ future<bool> restorer::end(const restore& r, restore_result result, sstring erro
         } catch (const service::group0_concurrent_modification&) {
             rlogger.debug("Concurrent change of group0 while ending the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
         }
+    }
+}
+
+[[noreturn]] static void throw_as_cql_error(const alternator::api_error& e) {
+    if (e._http_code == http::reply::status_type::bad_request) {
+        throw exceptions::invalid_request_exception(e._msg);
+    }
+    throw e;
+}
+
+future<restore> restorer::start(sstring source_keyspace_name, sstring source_table_name, sstring keyspace_name, sstring table_name,
+        std::optional<api::timestamp_type> restore_timestamp, std::optional<sstring> base_name) {
+    auto holder = _gate.hold();
+    const bool is_alternator = alternator::is_alternator_keyspace(keyspace_name);
+    if (is_alternator != alternator::is_alternator_keyspace(source_keyspace_name)) {
+        throw cannot_restore("an Alternator table can only be restored into another Alternator table, and a CQL table into another CQL table");
+    }
+    if (is_alternator) {
+        for (const auto& [ks, table] : {std::tie(keyspace_name, table_name), std::tie(source_keyspace_name, source_table_name)}) {
+            if (ks != sstring(alternator::executor::KEYSPACE_NAME_PREFIX) + table) {
+                throw cannot_restore(fmt::format("{}.{} is not a name of an Alternator table: the keyspace should be {}{}",
+                        ks, table, alternator::executor::KEYSPACE_NAME_PREFIX, table));
+            }
+        }
+        try {
+            alternator::validate_table_name(table_name);
+        } catch (const alternator::api_error& e) {
+            throw exceptions::invalid_request_exception(e._msg);
+        }
+    } else {
+        cql3::statements::validate_new_table_name(table_name);
+    }
+    std::optional<restore_plan> plan;
+    for (auto retries = _mm.get_concurrent_ddl_retries(); ; --retries) {
+        restore r;
+        service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &_as));
+        bool plan_needed = false;
+        try {
+            if (is_alternator) {
+                auto started = co_await alternator::start_restore(_mm.get_storage_proxy(), _ss.gossiper(), _qp, std::string(source_table_name),
+                        std::string(table_name), plan, rjson::empty_object(), mc);
+                r = std::move(started.restore);
+            } else {
+                r = co_await start_restore(_qp, source_keyspace_name, source_table_name, keyspace_name, table_name, plan, mc);
+            }
+        } catch (const restore_plan_needed&) {
+            if (!retries) {
+                throw;
+            }
+            plan_needed = true;
+        } catch (const alternator::api_error& e) {
+            throw_as_cql_error(e);
+        }
+        if (plan_needed) {
+            { auto release = std::move(mc); }
+            try {
+                plan = is_alternator
+                        ? co_await alternator::plan_restore(_mm.get_storage_proxy(), _qp, std::string(source_table_name), restore_timestamp, _as, base_name)
+                        : co_await plan_restore(_qp, source_keyspace_name, source_table_name, restore_timestamp, _as, base_name);
+            } catch (const alternator::api_error& e) {
+                throw_as_cql_error(e);
+            }
+            continue;
+        }
+        try {
+            co_await commit(std::move(mc), r, "Start to restore", _as);
+        } catch (const service::group0_concurrent_modification&) {
+            if (!retries) {
+                throw;
+            }
+            rlogger.debug("Concurrent change of group0 while starting to restore {}.{}, trying again", keyspace_name, table_name);
+            continue;
+        }
+        // Now the caller can follow the restore on any node.
+        co_await _group0.client().send_group0_read_barrier_to_live_members();
+        co_return r;
     }
 }
 

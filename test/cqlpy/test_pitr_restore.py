@@ -23,9 +23,12 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import requests
 from cassandra import AlreadyExists, Unauthorized
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
 from cassandra.query import BatchStatement, BatchType
+
+from test.pylib.skip_types import skip_env
 
 from . import nodetool, rest_api
 from .test_permissions import ensure_updated_permissions, eventually_authorized, grant
@@ -828,3 +831,150 @@ def test_restore_mark_is_reserved(cql, keyspace):
             cql.execute(f'ALTER TABLE {table} WITH {tags}')
         with pytest.raises(ConfigurationException, match='reserved'):
             cql.execute(f'CREATE TABLE {table}_2 (p int PRIMARY KEY) WITH {tags}')
+
+
+# Send a request to one of the REST APIs about restores, and return its
+# response, or fail with an HTTPError that has the server's error message.
+def restore_api(cql, method, path, json=None, data=None, **params):
+    if not nodetool.has_rest_api(cql):
+        skip_env('REST API not available')
+    response = requests.request(method, f'{nodetool.rest_api_url(cql)}/storage_service/tablets/{path}', params=params, json=json, data=data)
+    if response.status_code != 200:
+        raise requests.HTTPError(f'{response.status_code} {response.text}')
+    return response.json()
+
+
+def rest_restore(cql, target, source, json=None, data=None, **params):
+    (ks, cf), (source_ks, source_cf) = target.split('.'), source.split('.')
+    return restore_api(cql, 'POST', 'restore', json, data, **{'keyspace': ks, 'table': cf, 'source_keyspace': source_ks, 'source_table': source_cf, **params})
+
+
+# Check that the REST API /storage_service/tablets/restore with point_in_time
+# restores a table like RESTORE TABLE does, and returns the id of its task.
+def test_rest_restore(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 1)')
+        time.sleep(0.002)
+        now = datetime.now(timezone.utc)
+        time.sleep(0.002)
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 2)')
+        israel = now + timedelta(hours=2)
+        for when in [f'{to_micros(now) / 1000000:.6f}', f'{now:%Y-%m-%dT%H:%M:%S.%f}999Z', f'{israel:%Y-%m-%dT%H:%M:%S.%f}+02:00']:
+            task_id = rest_restore(cql, target, source, point_in_time=when)
+            row = wait_until_ended(cql, target)
+            assert row.status == 'DONE', row.error
+            assert row.restore_writetime == to_micros(now)
+            assert str(row.table_id) == task_id
+            assert contents(cql, target) == [(1, 1)]
+            cql.execute(f'DROP TABLE {target}')
+        before = now_micros()
+        rest_restore(cql, target, source, point_in_time='latest')
+        row = wait_until_ended(cql, target)
+        assert before <= row.restore_writetime <= now_micros()
+        assert contents(cql, target) == [(1, 1), (2, 2)]
+
+
+# Check the errors of this API. In all of them nothing is restored.
+def test_rest_restore_errors(cql, keyspace, location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        now = int(time.time())
+        for params, error in [
+                # A time without a time zone, a date without a time, a number
+                # of milliseconds, and other things that aren't a time.
+                ({'point_in_time': '2026-12-31T10:00:00'}, 'time zone'),
+                ({'point_in_time': '2026-12-31'}, 'time zone'),
+                ({'point_in_time': f'{now}000'}, 'number of seconds'),
+                ({'point_in_time': '2026-13-31T10:00:00Z'}, 'Invalid point_in_time'),
+                ({'point_in_time': '2026-12-31T25:00:00Z'}, 'Invalid point_in_time'),
+                ({'point_in_time': '-1'}, 'Invalid point_in_time'),
+                ({'point_in_time': 'now'}, 'Invalid point_in_time'),
+                ({'point_in_time': ''}, 'Invalid point_in_time'),
+                ({'point_in_time': f'{now + 86400}'}, 'future'),
+                ({'point_in_time': '2026-01-01T00:00:00Z'}, 'earliest time'),
+                ({'point_in_time': 'latest', 'repair': 'disabled'}, 'always repaired'),
+                ({'point_in_time': 'latest', 'source_table': 'nonexistent'}, "doesn't exist"),
+                ({'point_in_time': 'latest', 'source_keyspace': 'nonexistent'}, "doesn't exist"),
+                ({'point_in_time': 'latest', 'keyspace': 'nonexistent'}, "doesn't exist"),
+                ({'point_in_time': 'latest', 'keyspace': 'alternator_x', 'table': 'x'}, 'Alternator'),
+                ({'point_in_time': 'latest', 'table': 'bad-name'}, 'bad-name'),
+                ({'point_in_time': 'latest', 'table': source.split('.')[1]}, 'existing table'),
+                ({'point_in_time': 'latest', 'json': [{'endpoint': 'other', 'bucket': 'other'}]}, 'continuous_backup_location'),
+                ({'point_in_time': 'latest', 'json': {}}, 'array'),
+                ({'point_in_time': 'latest', 'data': 'x'}, 'not valid JSON'),
+                # Without point_in_time this API restores a snapshot.
+                ({}, 'point_in_time')]:
+            with pytest.raises(requests.HTTPError, match=f'^400 .*{error}'):
+                rest_restore(cql, target, source, **params)
+        assert restore_row(cql, target) is None
+
+
+# Check that the parameter "snapshot" of this API chooses the snapshot that the
+# restore begins with. It is needed if the one that Scylla would choose is
+# damaged. We damage the last snapshot, so only a restore that doesn't use it
+# can end.
+def test_rest_restore_from_snapshot(cql, keyspace, s3_server):
+    with new_s3_location(cql, s3_server) as prefix, new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int') as source, new_name(cql, keyspace) as target:
+        bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
+        directory = f"{prefix}/snapshots/{source.replace('.', '/')}/"
+
+        def snapshots():
+            return sorted(o.key.split('/')[-2] for o in bucket.objects.filter(Prefix=directory) if o.key.endswith('/manifest.json'))
+
+        def files():
+            return {o.key for o in bucket.objects.filter(Prefix=f'{prefix}/sstables/')}
+
+        # Until the snapshot can be used, and not only until it is uploaded.
+        def wait_for_snapshot(count):
+            ks, cf = source.split('.')
+            deadline = time.monotonic() + 60
+            while len(snapshots()) < count or not (row := cql.execute('SELECT last_base_writetime FROM system.continuous_backup_periods '
+                    f"WHERE keyspace_name = '{ks}' AND table_name = '{cf}'").one()) or row.last_base_writetime in used:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            used.add(row.last_base_writetime)
+        used = {None}
+
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 1)')
+        # Don't wait 10 seconds until it checks if a snapshot is needed.
+        with rest_api.scylla_inject_error(cql, 'pitr_base_check_interval_ms', parameters={'value': '50'}):
+            cql.execute(f'ALTER TABLE {source} {PITR}')
+            wait_for_snapshot(1)
+            between = now_micros()
+            first_files = files()
+            cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 2)')
+            with rest_api.scylla_inject_error(cql, 'pitr_base_interval_seconds', parameters={'value': '0'}):
+                wait_for_snapshot(2)
+        first, *_, last = snapshots()
+        for key in files() - first_files:
+            s3_server.get_resource().Object(s3_server.bucket_name, key).delete()
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (3, 3)')
+
+        rest_restore(cql, target, source, point_in_time='latest', snapshot=first)
+        row = wait_until_ended(cql, target)
+        assert row.status == 'DONE', row.error
+        assert row.snapshot_name == first
+        assert not row.warnings
+        assert contents(cql, target) == [(1, 1), (2, 2), (3, 3)]
+        cql.execute(f'DROP TABLE {target}')
+        # Without this parameter, the last snapshot is used.
+        rest_restore(cql, target, source, point_in_time='latest')
+        assert restore_row(cql, target).snapshot_name >= last
+        cql.execute(f'DROP TABLE {target}')
+        wait_until_ended(cql, target)
+
+        for params, error in [
+                ({'point_in_time': 'latest', 'snapshot': 'x'}, 'x of .* is not one of the snapshots'),
+                ({'point_in_time': 'latest', 'snapshot': first[:-8] + '00000000'}, "doesn't exist"),
+                # The snapshot is from after the requested time.
+                ({'point_in_time': f'{between / 1000000:.6f}', 'snapshot': last}, "can't be used for the requested time")]:
+            with pytest.raises(requests.HTTPError, match=f'^400 .*{error}'):
+                rest_restore(cql, target, source, **params)
+
+
+# Check that this API accepts the location of the backup, as it does for
+# snapshots, if it is continuous_backup_location.
+def test_rest_restore_with_location(cql, keyspace, s3_location, s3_server):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        backup = {'datacenter': 'any', 'endpoint': s3_server.address, 'bucket': s3_server.bucket_name, 'prefix': s3_location.split('/')[0]}
+        rest_restore(cql, target, source, json=[backup], point_in_time='latest')
+        assert wait_until_ended(cql, target).status == 'DONE'

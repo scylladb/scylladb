@@ -110,6 +110,8 @@ location in_directory(location loc, std::string_view directory);
 // Where the backup of this cluster is written now: its directory in
 // continuous_backup_location, as both are stored now. nullopt if it isn't set.
 future<std::optional<location>> read_location(cql3::query_processor& qp);
+// The value of continuous_backup_location itself.
+future<std::optional<location>> read_location_option(cql3::query_processor& qp);
 
 // Adds to the mutations of a group0 command, which sets
 // continuous_backup_location, one that sets continuous_backup_directory, unless

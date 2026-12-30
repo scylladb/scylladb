@@ -529,6 +529,11 @@ class ScyllaRESTAPIClient:
         ]
         return await self.restore_tablets_multidc(node_ip, ks, cf, snap, backup_location, source_ks, source_cf, repair=repair)
 
+    async def restore_to_point_in_time(self, node_ip: str, ks: str, cf: str, source_ks: str, source_cf: str, point_in_time: str) -> str:
+        """Start to restore a table that has continuous backup to a new table, and return the id of the restore's task"""
+        params = {'keyspace': ks, 'table': cf, 'source_keyspace': source_ks, 'source_table': source_cf, 'point_in_time': point_in_time}
+        return await self.client.post_json('/storage_service/tablets/restore', host=node_ip, params=params)
+
     async def restore_tablets_multidc(self, node_ip: str, ks: str, cf: str, snap: str, locations: list[dict],
                                       source_ks: Optional[str] = None, source_cf: Optional[str] = None,
                                       repair: Optional[str] = None) -> str:

@@ -7,6 +7,7 @@
  */
 
 #include "storage_service.hh"
+#include "api/continuous_backup.hh"
 #include "api/api.hh"
 #include "api/data_dictionary.hh"
 #include "api/api-doc/column_family.json.hh"
@@ -404,11 +405,17 @@ void unset_sstables_loader(http_context& ctx, routes& r) {
     ss::start_restore.unset(r);
 }
 
-void set_tablet_restore(http_context& ctx, routes& r, sharded<sstables_loader>& sst_loader) {
-    ss::tablet_aware_restore.set(r, [&ctx, &sst_loader](std::unique_ptr<http::request> req) -> future<json_return_type> {
+void set_tablet_restore(http_context& ctx, routes& r, sharded<sstables_loader>& sst_loader, sharded<db::pitr::restorer>& restorer, sharded<cql3::query_processor>& qp) {
+    ss::tablet_aware_restore.set(r, [&ctx, &sst_loader, &restorer, &qp](std::unique_ptr<http::request> req) -> future<json_return_type> {
+        if (req->has_query_param("point_in_time")) {
+            co_return json::json_return_type(fmt::to_string(co_await restore_to_point_in_time(*req, restorer, qp.local())));
+        }
         std::string keyspace = req->get_query_param("keyspace");
         std::string table = req->get_query_param("table");
         std::string snapshot = req->get_query_param("snapshot");
+        if (snapshot.empty()) {
+            throw httpd::bad_param_exception("one of the parameters snapshot and point_in_time is needed");
+        }
         std::string source_keyspace = req->get_query_param("source_keyspace");
         std::string source_table = req->get_query_param("source_table");
         if (source_keyspace.empty()) {

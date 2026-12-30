@@ -1624,6 +1624,59 @@ An Alternator request doesn't prepare a statement, so it checks the mark each
 time that it looks for its table. This is only the check of one boolean, which
 `replica::table` updates when its schema changes.
 
+### Restoring with the REST API
+
+Tools that manage a cluster can start a restore with the REST API instead of
+CQL, on any node:
+
+```
+POST /storage_service/tablets/restore?keyspace=ks&table=new&source_keyspace=ks&source_table=old&point_in_time=2026-12-27T10:00:00Z
+```
+
+This is the API that restores a snapshot, but with the parameter
+`point_in_time`. It starts exactly the same restore as `RESTORE TABLE`, with the same
+checks. An error in the request returns the HTTP status 400.
+
+* `point_in_time` is a number of seconds since 1970, or an ISO 8601 date and
+  time, or `latest`. The first two can have a fraction of a second, which is
+  rounded down to microseconds. A date must have a time zone: without one it
+  would mean a local time, but of the node or of the caller? A mistake would
+  restore the wrong data. The `+` of a time zone must be encoded in the URL as
+  `%2B`.
+* The restore creates the table `keyspace.table`, so it must not exist. This is
+  different from the restore of a snapshot, which needs an existing table.
+* `source_keyspace` and `source_table` can be omitted if they are the same as
+  `keyspace` and `table`.
+* An Alternator table can be restored too, into another Alternator table. Its
+  indexes are restored as in `RestoreTableToPointInTime`. Its name should be
+  given as in CQL: the table `x` is `alternator_x.x`. This works also on a node
+  that doesn't serve Alternator requests.
+* `snapshot` is optional, and is rarely needed: it is the name of the base that
+  the restore should begin with. By default, Scylla chooses [the best
+  base](#finding-the-base), and ignores a base whose manifest is damaged. But
+  if one of the base's sstables is missing or damaged, the restore can't finish:
+  it tries again until the new table is dropped. Then the user can restore again
+  with `snapshot`, from an older base. This is slower, because more of the
+  commitlog is replayed, but the result is the same. The names of the bases of a
+  table are those of the directories `snapshots/{keyspace}/{table}/` in the
+  backup location. The base must be from before `point_in_time`, and from the
+  same backup period. If it has writes with a later timestamp than
+  `point_in_time`, there is a warning. CQL and Alternator don't have this
+  option.
+* The body can have the location of the backup, as for a snapshot, but it must be
+  `continuous_backup_location`.
+* The parameter `repair` can only be `full`: the restored data is always
+  repaired.
+
+The response is the id of the restore's [task](#the-state-of-a-restore). Unlike
+the task of a snapshot's restore, every node knows it, and it doesn't depend on
+the node that got the request: `/task_manager/wait_task/{id}` and
+`/task_manager/abort_task/{id}` can be sent to any node.
+
+The REST API has no users, so there are no permissions to check: whoever can
+connect to it can restore every table. The new table gets no permissions either.
+Until a superuser grants them, only superusers can use it.
+
 ### Permissions to restore
 
 `RESTORE TABLE` needs the CREATE permission on the keyspace of the new table,
