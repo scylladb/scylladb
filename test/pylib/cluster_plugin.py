@@ -63,11 +63,10 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
     @asynccontextmanager
     async def cluster_for_test(node: _pytest.nodes.Node, test_name: str) -> AsyncGenerator[ScyllaCluster]:
         config_options = dict(suite_config.cfg.get("extra_scylla_config_options", {}))
-        # If the suite asks for it, add the S3 server of test.py (see start_3rd_party_services()).
+        # Let the tests of every suite use the S3 server of test.py (see start_3rd_party_services()).
         # The address is known only when the run starts, so test_config.yaml cannot contain it.
-        # Not every suite can have it: for example, test_create_keyspace_after_config_update
-        # needs a Scylla server that does not know this endpoint yet.
-        if suite_config.cfg.get("object_storage_endpoint_from_env"):
+        # A test that needs a server without it can override object_storage_endpoints.
+        if S3MockServer.ENV_ADDRESS in os.environ:
             config_options["object_storage_endpoints"] = create_conf(
                 f"http://{os.environ[S3MockServer.ENV_ADDRESS]}:{os.environ[S3MockServer.ENV_PORT]}",
                 S3MockServer.DEFAULT_REGION)
