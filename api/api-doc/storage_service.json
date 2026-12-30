@@ -1881,6 +1881,41 @@
          ]
       },
       {
+         "path":"/storage_service/tablets/restorable_range",
+         "operations":[
+            {
+               "method":"GET",
+               "summary":"Lists the tables that have continuous backup, with the times that each can be restored to by /storage_service/tablets/restore with point_in_time",
+               "type":"array",
+               "items":{
+                  "type":"restorable_range"
+               },
+               "nickname":"get_restorable_range",
+               "produces":[
+                  "application/json"
+               ],
+               "parameters":[
+                  {
+                     "name":"keyspace",
+                     "description":"List only the tables of this keyspace",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  },
+                  {
+                     "name":"table",
+                     "description":"List only this table",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  }
+               ]
+            }
+         ]
+      },
+      {
          "path":"/storage_service/continuous_backup/sync",
          "operations":[
             {
@@ -4265,6 +4300,28 @@
             "target_pow2_tablet_count":{
                "type":"long",
                "description":"The target pow2 tablet count (0 if not converging)"
+            }
+         }
+      },
+      "restorable_range":{
+         "id":"restorable_range",
+         "description":"The times that a table can be restored to, from its continuous backup. If the table can't be restored to any time, it has no earliest and latest",
+         "properties":{
+            "keyspace":{
+               "type":"string",
+               "description":"The keyspace name"
+            },
+            "table":{
+               "type":"string",
+               "description":"The table name"
+            },
+            "earliest":{
+               "type":"string",
+               "description":"The earliest time, as an ISO 8601 date and time with microseconds"
+            },
+            "latest":{
+               "type":"string",
+               "description":"The latest time, in the same format"
             }
          }
       },

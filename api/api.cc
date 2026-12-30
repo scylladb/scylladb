@@ -173,11 +173,17 @@ future<> unset_server_sstables_loader(http_context& ctx) {
 
 future<> set_server_tablet_restore(http_context& ctx, sharded<sstables_loader>& sst_loader, sharded<db::pitr::restorer>& restorer,
         sharded<cql3::query_processor>& qp) {
-    return ctx.http_server.set_routes([&] (routes& r) { set_tablet_restore(ctx, r, sst_loader, restorer, qp); });
+    return ctx.http_server.set_routes([&] (routes& r) {
+        set_tablet_restore(ctx, r, sst_loader, restorer, qp);
+        set_restorable_range(r, qp);
+    });
 }
 
 future<> unset_server_tablet_restore(http_context& ctx) {
-    return ctx.http_server.set_routes([&ctx] (routes& r) { unset_tablet_restore(ctx, r); });
+    return ctx.http_server.set_routes([&ctx] (routes& r) {
+        unset_tablet_restore(ctx, r);
+        unset_restorable_range(r);
+    });
 }
 
 future<> set_server_view_builder(http_context& ctx, sharded<db::view::view_builder>& vb, sharded<gms::gossiper>& g) {

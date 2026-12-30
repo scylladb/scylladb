@@ -682,29 +682,6 @@ def test_restore_many_requests(cql, keyspace, s3_location):
         assert [row.c for row in cql.execute(f'SELECT c FROM {target}')] == list(range(5))
 
 
-# Check that a write with a much older timestamp, like a hint, is restored. It is
-# in another directory of the backup than the others. Of the others, a restore
-# doesn't look at those that began to be written long after the requested time:
-# here one of these is damaged, and there is no warning.
-def test_restore_late_writes(cql, keyspace, s3_server, s3_location):
-    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
-        bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
-
-        def objects():
-            rest_api.post_request(cql, 'storage_service/continuous_backup/sync')
-            keys = [o.key.removeprefix(f'{s3_location}/commitlog/') for o in bucket.objects.filter(Prefix=f'{s3_location}/commitlog/')]
-            return [k for k in keys if '/late/' not in k], [k for k in keys if '/late/' in k]
-
-        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
-        [name], [] = objects()
-        cql.execute(f'INSERT INTO {source} (p) VALUES (2) USING TIMESTAMP {now_micros() - 3600 * 10**6}')
-        [_], [_] = objects()
-        host_id = name.split('/')[0]
-        s3_server.put_object(f'{s3_location}/commitlog/{host_id}/{now_micros() // 1000 + 3600 * 1000:020}_{now_micros()}_5', b'wrong')
-        restore_and_wait(cql, target, source)
-        assert contents(cql, target) == [(1,), (2,)]
-
-
 # Check that a table with CDC is restored, without its CDC log.
 def test_restore_cdc(cql, keyspace, s3_location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR + " AND cdc = {'enabled': true}") as source, new_name(cql, keyspace) as target:
@@ -978,3 +955,68 @@ def test_rest_restore_with_location(cql, keyspace, s3_location, s3_server):
         backup = {'datacenter': 'any', 'endpoint': s3_server.address, 'bucket': s3_server.bucket_name, 'prefix': s3_location.split('/')[0]}
         rest_restore(cql, target, source, json=[backup], point_in_time='latest')
         assert wait_until_ended(cql, target).status == 'DONE'
+
+
+# Check that a write with a much older timestamp, like a hint, is restored. It is
+# in another directory of the backup than the others. Of the others, a restore
+# doesn't look at those that began to be written long after the requested time:
+# here one of these is damaged, and there is no warning.
+def test_restore_late_writes(cql, keyspace, s3_server, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
+
+        def objects():
+            rest_api.post_request(cql, 'storage_service/continuous_backup/sync')
+            keys = [o.key.removeprefix(f'{s3_location}/commitlog/') for o in bucket.objects.filter(Prefix=f'{s3_location}/commitlog/')]
+            return [k for k in keys if '/late/' not in k], [k for k in keys if '/late/' in k]
+
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        [name], [] = objects()
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2) USING TIMESTAMP {now_micros() - 3600 * 10**6}')
+        [_], [_] = objects()
+        host_id = name.split('/')[0]
+        s3_server.put_object(f'{s3_location}/commitlog/{host_id}/{now_micros() // 1000 + 3600 * 1000:020}_{now_micros()}_5', b'wrong')
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target) == [(1,), (2,)]
+
+
+# Check that /storage_service/tablets/restorable_range lists the tables that
+# have continuous backup, with the times that they can be restored to, and that
+# a restore accepts the two ends of the range but not a bit before it.
+def test_rest_restorable_range(cql, location):
+    with new_tablets_keyspace(cql) as ks:
+        before = now_micros()
+        with new_test_table(cql, ks, 'p int PRIMARY KEY, v int', PITR) as source, new_test_table(cql, ks, 'p int PRIMARY KEY') as other, new_name(cql, ks) as target:
+            created = now_micros()
+            cf, other_cf = source.split('.')[1], other.split('.')[1]
+            assert [r['table'] for r in restore_api(cql, 'GET', 'restorable_range') if r['keyspace'] == ks] == [cf]
+            [r] = restore_api(cql, 'GET', 'restorable_range', keyspace=ks)
+            assert (r['keyspace'], r['table']) == (ks, cf)
+            earliest, latest = (to_micros(datetime.fromisoformat(r[k])) for k in ['earliest', 'latest'])
+            assert before <= earliest <= created <= latest <= now_micros()
+            for when in [r['earliest'], r['latest']]:
+                rest_restore(cql, target, source, point_in_time=when)
+                assert restore_row(cql, target).restore_writetime == to_micros(datetime.fromisoformat(when))
+                cql.execute(f'DROP TABLE {target}')
+            with pytest.raises(InvalidRequest, match='earliest time'):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {earliest - 1}')
+            assert restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=other_cf) == []
+            # After TRUNCATE, and until the next base, only times before it are
+            # allowed. This is also what the latest time means.
+            cql.execute(f'TRUNCATE {source}')
+            truncated = now_micros()
+            [r] = restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=cf)
+            assert to_micros(datetime.fromisoformat(r['earliest'])) == earliest
+            latest = to_micros(datetime.fromisoformat(r['latest']))
+            assert latest < truncated
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            row = restore_row(cql, target)
+            assert row.restore_writetime // 1000 == latest // 1000
+            assert 'the table was truncated' in row.warnings
+            cql.execute(f'DROP TABLE {target}')
+            # A table that can't be restored is listed without the times.
+            cql.execute(f'ALTER TABLE {other} WITH continuous_backup_enabled = true')
+            assert restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=other_cf) == [{'keyspace': ks, 'table': other_cf}]
+        for params in [{'keyspace': 'nonexistent'}, {'keyspace': ks, 'table': 'nonexistent'}, {'table': 'x'}]:
+            with pytest.raises(requests.HTTPError, match='^400 '):
+                restore_api(cql, 'GET', 'restorable_range', **params)

@@ -13,14 +13,18 @@
 #include <string>
 
 #include <boost/regex.hpp>
+#include <fmt/chrono.h>
 #include <fmt/format.h>
+#include <seastar/coroutine/maybe_yield.hh>
 
 #include "api/api.hh"
 #include "api/api-doc/storage_service.json.hh"
 #include "cql3/query_processor.hh"
+#include "data_dictionary/keyspace_metadata.hh"
 #include "db/pitr/archiver.hh"
 #include "db/pitr/pitr.hh"
 #include "db/pitr/restore.hh"
+#include "db/pitr/restore_mark.hh"
 #include "exceptions/exceptions.hh"
 #include "types/types.hh"
 #include "utils/log.hh"
@@ -130,6 +134,66 @@ future<table_id> restore_to_point_in_time(http::request& req, sharded<db::pitr::
     } catch (const exceptions::request_validation_exception& e) {
         throw bad_param_exception(e.what());
     }
+}
+
+static sstring format_point_in_time(api::timestamp_type t) {
+    return fmt::format("{:%Y-%m-%dT%H:%M:%S}Z", std::chrono::sys_time<std::chrono::microseconds>(std::chrono::microseconds(t)));
+}
+
+void set_restorable_range(routes& r, sharded<cql3::query_processor>& qp_) {
+    ss::get_restorable_range.set(r, [&qp_] (std::unique_ptr<http::request> req) -> future<json_return_type> {
+        auto& qp = qp_.local();
+        const auto keyspace = req->get_query_param("keyspace");
+        const auto table = req->get_query_param("table");
+        if (keyspace.empty() && !table.empty()) {
+            throw bad_param_exception("The parameter table needs also keyspace");
+        }
+        const auto db = qp.db();
+        std::vector<schema_ptr> tables;
+        if (!table.empty()) {
+            const auto t = db.try_find_table(keyspace, table);
+            if (!t) {
+                throw bad_param_exception(fmt::format("The table {}.{} doesn't exist", keyspace, table));
+            }
+            tables.push_back(t->schema());
+        } else {
+            if (!keyspace.empty() && !db.has_keyspace(keyspace)) {
+                throw bad_param_exception(fmt::format("The keyspace {} doesn't exist", keyspace));
+            }
+            for (const auto& t : db.get_tables()) {
+                if (keyspace.empty() || t.schema()->ks_name() == keyspace) {
+                    tables.push_back(t.schema());
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+        std::vector<ss::restorable_range> ranges;
+        for (const auto& s : tables) {
+            const auto ks = db.try_find_keyspace(s->ks_name());
+            // unsupported_reason() saves reading the settings of tables that
+            // can't have continuous backup, such as views and system tables.
+            if (!ks || db::pitr::is_being_restored(*s) || db::pitr::unsupported_reason(*ks->metadata(), *s)) {
+                continue;
+            }
+            const auto settings = co_await db::pitr::read_table_settings(qp, *ks->metadata(), *s);
+            if (!settings.enabled) {
+                continue;
+            }
+            ss::restorable_range range;
+            range.keyspace = s->ks_name();
+            range.table = s->cf_name();
+            if (const auto times = co_await db::pitr::find_restorable_times(qp, *s, settings)) {
+                range.earliest = format_point_in_time(times->earliest);
+                range.latest = format_point_in_time(times->latest);
+            }
+            ranges.push_back(std::move(range));
+        }
+        co_return ranges;
+    });
+}
+
+void unset_restorable_range(routes& r) {
+    ss::get_restorable_range.unset(r);
 }
 
 void unset_continuous_backup(routes& r) {
