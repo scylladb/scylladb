@@ -143,7 +143,7 @@ future<> view_building_worker::init() {
 
 dht::token_range view_building_worker::get_tablet_token_range(table_id table_id, dht::token last_token) {
     auto& cf = _db.find_column_family(table_id);
-    auto& tablet_map = cf.get_effective_replication_map()->get_token_metadata().tablets().get_tablet_map(table_id);
+    auto& tablet_map = cf.get_effective_replication_map()->get_tablet_map();
     return tablet_map.get_token_range(tablet_map.get_tablet_id(last_token));
 }
 
@@ -189,7 +189,7 @@ void view_building_worker::on_drop_view(const sstring& ks_name, const sstring& v
 }
 
 future<> view_building_worker::register_staging_sstable_tasks(std::vector<sstables::shared_sstable> ssts, table_id table_id) {
-    auto& tablet_map = _db.get_token_metadata().tablets().get_tablet_map(table_id);
+    auto& tablet_map = _db.find_column_family(table_id).get_effective_replication_map()->get_tablet_map();
     auto staging_task_infos = ssts | std::views::transform([&] (const sstables::shared_sstable& sst) {
         auto tid = get_sstable_tablet_id(tablet_map, *sst);
         return staging_sstable_task_info {
@@ -356,7 +356,7 @@ std::set<view_building_worker::staging_sstable_task_info> view_building_worker::
         // scylladb/scylladb#26403: Make sure to access the tablets map via the effective replication map of the table object.
         // The token metadata object pointed to by the database (`_db.get_token_metadata()`) may not contain
         // the tablets map of the currently processed table yet. After #24414 is fixed, this should not matter anymore.
-        auto& tablet_map = table->get_effective_replication_map()->get_token_metadata().tablets().get_tablet_map(table_id);
+        auto& tablet_map = table->get_effective_replication_map()->get_tablet_map();
         auto sstables = table->get_sstables();
         for (auto sstable: *sstables) {
             if (!sstable->requires_view_building()) {
@@ -790,7 +790,7 @@ future<> view_building_worker::do_process_staging(table_id table_id, dht::token 
 }
 
 future<> view_building_worker::cleanup_staging_sstables(locator::effective_replication_map_ptr erm, table_id table_id, locator::tablet_id tid) {
-    auto& tablet_map = erm->get_token_metadata().tablets().get_tablet_map(table_id);
+    auto& tablet_map = erm->get_tablet_map();
     auto tablet_range = tablet_map.get_token_range(tid);
 
     // Remove entries from the shard-0 registration queue, so the registrator doesn't
