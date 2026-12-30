@@ -1842,6 +1842,76 @@ static std::map<sstring, sstring> make_gsi_tags(
     return tags;
 }
 
+// The view that implements a GSI of the table `base`, and the view's tags. If
+// an attribute is already a real column in the base table (usually a key
+// attribute), it can be used directly as a view key. Otherwise, we need to add
+// it as a "computed column", which extracts and deserializes the attribute from
+// the ":attrs" map.
+// FIXME: read and handle the index's "Projection" parameter. This will require
+// the MV code to copy just parts of the attrs map.
+static std::pair<schema_builder, std::map<sstring, sstring>> make_gsi_view_builder(const schema& base, std::string_view view_name,
+        const std::vector<std::string>& view_hash_keys, const std::vector<std::string>& view_range_keys,
+        const rjson::value& attribute_definitions, bool composite_gsi_keys_supported) {
+    schema_builder builder(this_smp_shard_count(), base.ks_name(), view_name);
+    for (const auto& key : view_hash_keys) {
+        add_column(builder, key, attribute_definitions, column_kind::partition_key, !base.get_column_definition(to_bytes(key)));
+    }
+    for (const auto& key : view_range_keys) {
+        add_column(builder, key, attribute_definitions, column_kind::clustering_key, !base.get_column_definition(to_bytes(key)));
+    }
+    // Base key columns which aren't part of the index's key need to be added to
+    // the view nonetheless, as (additional) clustering key(s).
+    // NOTE: DescribeTable's implementation depends on those keys being added
+    // AFTER user specified keys.
+    bool spurious_base_key_added_as_range_key = false;
+    for (const column_definition& def : base.primary_key_columns()) {
+        const std::string_view name = def.name_as_text();
+        if (!std::ranges::contains(view_hash_keys, name) && !std::ranges::contains(view_range_keys, name)) {
+            builder.with_column(def.name(), def.type, column_kind::clustering_key);
+            spurious_base_key_added_as_range_key = true;
+        }
+    }
+    return {std::move(builder), make_gsi_tags(composite_gsi_keys_supported, spurious_base_key_added_as_range_key, view_hash_keys, view_range_keys)};
+}
+
+// The view that implements an LSI of the table `base`. Its hash key is that of
+// the base table.
+static schema_builder make_lsi_view_builder(const schema& base, std::string_view view_name, const std::string& view_range_key,
+        const rjson::value& attribute_definitions) {
+    schema_builder builder(this_smp_shard_count(), base.ks_name(), view_name);
+    for (const column_definition& def : base.partition_key_columns()) {
+        builder.with_column(def.name(), def.type, column_kind::partition_key);
+    }
+    add_column(builder, view_range_key, attribute_definitions, column_kind::clustering_key, !base.get_column_definition(to_bytes(view_range_key)));
+    // As in a GSI.
+    for (const column_definition& def : base.clustering_key_columns()) {
+        if (def.name_as_text() != view_range_key) {
+            builder.with_column(def.name(), def.type, column_kind::clustering_key);
+        }
+    }
+    // LSIs have no tags, but Scylla's "synchronous_updates" feature (which an
+    // LSIs need), is actually implemented as a tag so we need to add it here:
+    std::map<sstring, sstring> tags_map = {{db::SYNCHRONOUS_VIEW_UPDATES_TAG_KEY, "true"}};
+    builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(tags_map));
+    return builder;
+}
+
+// Completes the definition of an index's view with what depends on the final
+// schema of its base table.
+static view_ptr build_index_view(schema_builder builder, const schema_ptr& base) {
+    // Note below we don't need to add virtual columns, as all base columns were
+    // copied to view. TODO: reconsider the need for virtual columns when we
+    // support Projection.
+    for (const column_definition& regular_cdef : base->regular_columns()) {
+        if (!builder.has_column(*cql3::to_identifier(regular_cdef))) {
+            builder.with_column(regular_cdef.name(), regular_cdef.type, column_kind::regular_column);
+        }
+    }
+    const bool include_all_columns = true;
+    builder.with_view_info(base, include_all_columns, ""/*where clause*/);
+    return view_ptr(builder.build());
+}
+
 // Validates the mandatory "Projection" field from a VectorIndexes or
 // VectorIndexUpdates entry. ProjectionType must be one of KEYS_ONLY, ALL or
 // INCLUDE (case-sensitive). NonKeyAttributes is only allowed - and
@@ -2276,14 +2346,10 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             if (range_key.empty()) {
                 throw api_error::validation("LocalSecondaryIndex requires that the base table have a range key");
             }
-            // FIXME: read and handle "Projection" parameter. This will
-            // require the MV code to copy just parts of the attrs map.
-            schema_builder view_builder(this_smp_shard_count(), keyspace_name, vname);
             auto [view_hash_key, view_range_key] = parse_key_schema(l, "Local Secondary Index");
             if (view_hash_key != hash_key) {
                 throw api_error::validation("LocalSecondaryIndex hash key must match the base table hash key");
             }
-            add_column(view_builder, view_hash_key, *attribute_definitions, column_kind::partition_key);
             unused_attribute_definitions.erase(view_hash_key);
             if (view_range_key.empty()) {
                 throw api_error::validation("LocalSecondaryIndex must specify a sort key");
@@ -2292,23 +2358,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             if (view_range_key == hash_key) {
                 throw api_error::validation("LocalSecondaryIndex sort key cannot be the same as hash key");
             }
-            add_column(view_builder, view_range_key, *attribute_definitions, column_kind::clustering_key, view_range_key != range_key);
-            // Base key columns which aren't part of the index's key need to
-            // be added to the view nonetheless, as (additional) clustering
-            // key(s).
-            if (!range_key.empty() && view_range_key != range_key) {
-                add_column(view_builder, range_key, *attribute_definitions, column_kind::clustering_key);
-            }
-            view_builder.with_column(bytes(executor::ATTRS_COLUMN_NAME), attrs_type(), column_kind::regular_column);
-            // Note above we don't need to add virtual columns, as all
-            // base columns were copied to view. TODO: reconsider the need
-            // for virtual columns when we support Projection.
-            // LSIs have no tags, but Scylla's "synchronous_updates" feature
-            // (which an LSIs need), is actually implemented as a tag so we
-            // need to add it here:
-            std::map<sstring, sstring> tags_map = {{db::SYNCHRONOUS_VIEW_UPDATES_TAG_KEY, "true"}};
-            view_builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(tags_map));
-            view_builders.emplace_back(std::move(view_builder));
+            view_builders.emplace_back(make_lsi_view_builder(*partial_schema, vname, view_range_key, *attribute_definitions));
         }
     }
 
@@ -2330,43 +2380,16 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             }
             std::string vname(view_name(table_name, index_name));
             elogger.trace("Adding GSI {}", index_name);
-            // FIXME: read and handle "Projection" parameter. This will
-            // require the MV code to copy just parts of the attrs map.
-            schema_builder view_builder(this_smp_shard_count(), keyspace_name, vname);
             const auto [view_hash_keys, view_range_keys] = parse_gsi_composite_key_schema(g, "GlobalSecondaryIndexes",
                     composite_gsi_keys_supported);
-
-            // If an attribute is already a real column in the base table
-            // (i.e., a key attribute), we can use it directly as a view key.
-            // Otherwise, we need to add it as a "computed column", which
-            // extracts and deserializes the attribute from the ":attrs" map.
-            for (const auto& view_hash_key : view_hash_keys) {
-                bool view_hash_key_real_column = partial_schema->get_column_definition(to_bytes(view_hash_key));
-                add_column(view_builder, view_hash_key, *attribute_definitions, column_kind::partition_key, !view_hash_key_real_column);
-                unused_attribute_definitions.erase(view_hash_key);
+            auto [view_builder, tags] = make_gsi_view_builder(*partial_schema, vname, view_hash_keys, view_range_keys,
+                    *attribute_definitions, composite_gsi_keys_supported);
+            for (const auto& key : view_hash_keys) {
+                unused_attribute_definitions.erase(key);
             }
-
-            for (const auto& view_range_key : view_range_keys) {
-                bool view_range_key_real_column = partial_schema->get_column_definition(to_bytes(view_range_key));
-                add_column(view_builder, view_range_key, *attribute_definitions, column_kind::clustering_key, !view_range_key_real_column);
-                unused_attribute_definitions.erase(view_range_key);
+            for (const auto& key : view_range_keys) {
+                unused_attribute_definitions.erase(key);
             }
-
-            // Base key columns which aren't part of the index's key need to
-            // be added to the view nonetheless, as (additional) clustering
-            // key(s).
-            // NOTE: DescribeTable's implementation depends on those keys being added AFTER user specified keys.
-            bool spurious_base_key_added_as_range_key = false;
-            if (!std::ranges::contains(view_hash_keys, hash_key) && !std::ranges::contains(view_range_keys, hash_key)) {
-                add_column(view_builder, hash_key, *attribute_definitions, column_kind::clustering_key);
-                spurious_base_key_added_as_range_key = true;
-            }
-            if (!range_key.empty() && !std::ranges::contains(view_hash_keys, range_key) && !std::ranges::contains(view_range_keys, range_key)) {
-                add_column(view_builder, range_key, *attribute_definitions, column_kind::clustering_key);
-                spurious_base_key_added_as_range_key = true;
-            }
-
-            auto tags = make_gsi_tags(composite_gsi_keys_supported, spurious_base_key_added_as_range_key, view_hash_keys, view_range_keys);
             validate_and_store_gsi_provisioned_throughput(tags, g, index_name, bm.provisioned, gsi_creator::create_table);
             add_warm_throughput_tags(tags, g);
             view_builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(std::move(tags)));
@@ -2541,24 +2564,15 @@ future<executor::request_return_type> executor::commit_table_creation(
     throwing_assert(this_shard_id() == 0);
 
     auto builder = std::move(validated.builder);
-    auto view_builders = std::move(validated.view_builders);
     auto keyspace_name = std::move(validated.keyspace_name);
     auto tags_map = std::move(validated.tags_map);
     auto table_name = std::move(validated.table_name);
 
     schema_ptr schema = builder.build();
-    for (auto& view_builder : view_builders) {
-        // Note below we don't need to add virtual columns, as all
-        // base columns were copied to view. TODO: reconsider the need
-        // for virtual columns when we support Projection.
-        for (const column_definition& regular_cdef : schema->regular_columns()) {
-            if (!view_builder.has_column(*cql3::to_identifier(regular_cdef))) {
-                view_builder.with_column(regular_cdef.name(), regular_cdef.type, column_kind::regular_column);
-            }
-        }
-        const bool include_all_columns = true;
-        view_builder.with_view_info(schema, include_all_columns, ""/*where clause*/);
-    }
+    const auto views = std::move(validated.view_builders)
+            | std::views::as_rvalue
+            | std::views::transform([&] (schema_builder&& view_builder) { return build_index_view(std::move(view_builder), schema); })
+            | std::ranges::to<std::vector<view_ptr>>();
 
     size_t retries = _mm.get_concurrent_ddl_retries();
     for (;;) {
@@ -2579,11 +2593,11 @@ future<executor::request_return_type> executor::commit_table_creation(
         }
         // Creating an index in tablets mode requires the keyspace to be RF-rack-valid.
         // GSI and LSI indexes are based on materialized views which require RF-rack-validity to avoid consistency issues.
-        if (!view_builders.empty() || _proxy.data_dictionary().get_config().rf_rack_valid_keyspaces()) {
+        if (!views.empty() || _proxy.data_dictionary().get_config().rf_rack_valid_keyspaces()) {
             try {
                 locator::assert_rf_rack_valid_keyspace(keyspace_name, _proxy.local_db().get_token_metadata_ptr(), *rs);
             } catch (const std::invalid_argument& ex) {
-                if (!view_builders.empty()) {
+                if (!views.empty()) {
                     co_return api_error::validation(fmt::format("GlobalSecondaryIndexes and LocalSecondaryIndexes on a table "
                         "using tablets require the number of racks in the cluster to be either 1 or 3"));
                 } else {
@@ -2664,9 +2678,7 @@ future<executor::request_return_type> executor::commit_table_creation(
         }
         std::vector<schema_ptr> schemas;
         schemas.push_back(schema);
-        for (schema_builder& view_builder : view_builders) {
-            schemas.push_back(view_builder.build());
-        }
+        schemas.append_range(views);
         co_await service::prepare_new_column_families_announcement(schema_mutations, _proxy, *ksm, schemas, ts);
         // A new table doesn't have point-in-time recovery until
         // UpdateContinuousBackups enables it, whatever its keyspace or the
@@ -2694,8 +2706,8 @@ future<executor::request_return_type> executor::commit_table_creation(
             auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
             co_await auth::grant_applicable_permissions(
                 *client_state.get_auth_service(), *client_state.user(), resource, mc);
-            for (const schema_builder& view_builder : view_builders) {
-                resource = auth::make_data_resource(view_builder.ks_name(), view_builder.cf_name());
+            for (const view_ptr& view : views) {
+                resource = auth::make_data_resource(view->ks_name(), view->cf_name());
                 co_await auth::grant_applicable_permissions(
                     *client_state.get_auth_service(), *client_state.user(), resource, mc);
             }
@@ -3294,28 +3306,16 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                         }
 
                         elogger.trace("Adding GSI {}", index_name);
-                        // FIXME: read and handle "Projection" parameter. This will
-                        // require the MV code to copy just parts of the attrs map.
-                        schema_builder view_builder(this_smp_shard_count(), keyspace_name, vname);
                         const bool composite_gsi_keys_supported = p.local().features().alternator_composite_gsi_keys;
                         const auto [view_hash_keys, view_range_keys] = parse_gsi_composite_key_schema(it->value, "GlobalSecondaryIndexUpdates",
                                 composite_gsi_keys_supported);
-                        // If an attribute is already a real column in the base
-                        // table (i.e., a key attribute in the base table),
-                        // we can use it directly as a view key. Otherwise, we
-                        // need to add it as a "computed column", which extracts
-                        // and deserializes the attribute from the ":attrs" map.
-                        for (const auto& view_hash_key : view_hash_keys) {
-                            bool view_hash_key_real_column =
-                                schema->get_column_definition(to_bytes(view_hash_key));
-                            add_column(view_builder, view_hash_key, *attribute_definitions, column_kind::partition_key, !view_hash_key_real_column);
-                            unused_attribute_definitions.erase(view_hash_key);
+                        auto [view_builder, tags] = make_gsi_view_builder(*schema, vname, view_hash_keys, view_range_keys,
+                                *attribute_definitions, composite_gsi_keys_supported);
+                        for (const auto& key : view_hash_keys) {
+                            unused_attribute_definitions.erase(key);
                         }
-                        for (const auto& view_range_key : view_range_keys) {
-                            bool view_range_key_real_column =
-                                schema->get_column_definition(to_bytes(view_range_key));
-                            add_column(view_builder, view_range_key, *attribute_definitions, column_kind::clustering_key, !view_range_key_real_column);
-                            unused_attribute_definitions.erase(view_range_key);
+                        for (const auto& key : view_range_keys) {
+                            unused_attribute_definitions.erase(key);
                         }
                         // Surprisingly, although DynamoDB checks for unused
                         // AttributeDefinitions in CreateTable, it does not
@@ -3325,39 +3325,16 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                                 "AttributeDefinitions defines spurious attributes not used by any KeySchema: {}",
                                 unused_attribute_definitions));
                         }
-                        // Base key columns which aren't part of the index's key need to
-                        // be added to the view nonetheless, as (additional) clustering
-                        // key(s).
-                        // NOTE: DescribeTable's implementation depends on those keys being added AFTER user specified keys.
-                        bool spurious_base_key_added_as_range_key = false;
-                        for (auto& def : schema->primary_key_columns()) {
-                            std::string_view target_view = def.name_as_text();
-                            if  (!std::ranges::contains(view_hash_keys, target_view) && !std::ranges::contains(view_range_keys, target_view)) {
-                                view_builder.with_column(def.name(), def.type, column_kind::clustering_key);
-                                spurious_base_key_added_as_range_key = true;
-                            }
-                        }
                         // As in CreateTable, but the table's billing mode can
                         // only be read back from its stored throughput - a table
                         // with none is PAY_PER_REQUEST, which is also what
                         // DescribeTable reports for it.
                         const bool table_provisioned = get_provisioned_throughput(db::get_tags_of_table(schema)).has_value();
-                        auto tags = make_gsi_tags(composite_gsi_keys_supported, spurious_base_key_added_as_range_key, view_hash_keys, view_range_keys);
                         validate_and_store_gsi_provisioned_throughput(tags, it->value, index_name, table_provisioned, gsi_creator::update_table);
                         check_gsi_warm_throughput_units(it->value, index_name);
                         add_warm_throughput_tags(tags, it->value);
                         view_builder.add_extension(db::tags_extension::NAME, ::make_shared<db::tags_extension>(std::move(tags)));
-                        // Note below we don't need to add virtual columns, as all
-                        // base columns were copied to view. TODO: reconsider the need
-                        // for virtual columns when we support Projection.
-                        for (const column_definition& regular_cdef : schema->regular_columns()) {
-                            if (!view_builder.has_column(*cql3::to_identifier(regular_cdef))) {
-                                view_builder.with_column(regular_cdef.name(), regular_cdef.type, column_kind::regular_column);
-                            }
-                        }
-                        const bool include_all_columns = true;
-                        view_builder.with_view_info(schema, include_all_columns, ""/*where clause*/);
-                        new_views.emplace_back(view_builder.build());
+                        new_views.emplace_back(build_index_view(std::move(view_builder), schema));
                     } else if (op == "Delete") {
                         elogger.trace("Deleting GSI {}", index_name);
                         if (!p.local().data_dictionary().has_schema(keyspace_name, vname)) {
