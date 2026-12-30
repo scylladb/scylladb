@@ -394,6 +394,16 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``table_metrics``
+     - text
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The per-table metrics a table reports: ``'none'``, ``'per_node'`` (the metrics of the table
+       summed over the shards of the node) or ``'per_shard'`` (the full set of per-table metrics,
+       per shard). When no scope sets it, the ``enable_keyspace_column_family_metrics`` and
+       ``enable_node_aggregated_table_metrics`` options in ``scylla.yaml`` decide, which by default
+       means ``'per_node'`` for the user tables and ``'none'`` for the tables of the internal
+       keyspaces (``system``, ``system_schema`` and so on). The internal keyspaces cannot be altered,
+       but ``ALTER TABLE`` accepts this option for their tables.
 
 .. _cql-cluster-config-yaml-options:
 
