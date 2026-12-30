@@ -18,10 +18,11 @@ reviews:
   # review summary. It's boilerplate for the human readers the review is
   # actually for, and it works against the terse tone asked for above.
   enable_prompt_for_ai_agents: false
-  # Submits a formal GitHub review (Reviewers section): "Request Changes"
-  # while findings are unresolved, "Approve" once resolved and pre-merge
-  # checks pass.
-  request_changes_workflow: true
+  auto_approvals:
+    # Submits a formal GitHub review (Reviewers section): "Request Changes"
+    # while findings are unresolved, "Approve" once resolved and pre-merge
+    # checks pass.
+    enabled: true
 
   # Keep the summary in CodeRabbit's own walkthrough comment instead of
   # editing the PR description, so the PR body stays identical to the
