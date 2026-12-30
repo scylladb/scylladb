@@ -437,6 +437,64 @@ def test_number_hash_key_representation(test_table_n):
             assert got5['Item']['v']['S'] == 'second'
             assert got5['Item']['p']['N'] == '1000'
 
+# Alternator stores a Number key in the form in which it was written (e.g.,
+# "1.0" is stored with scale 1), but returns numbers in normalized form ("1").
+# A partition key's token is the hash of its stored form, so a LastEvaluatedKey
+# with the normalized form led the next page to the wrong partition. This test
+# checks that paging a Query works for a partition whose number key was
+# written in non-normalized forms. DynamoDB normalizes numbers on write, so
+# there the key is stored in normalized form anyway.
+# Reproduces SCYLLADB-7262.
+def test_number_hash_key_query_paging(test_table_nn):
+    with client_no_transform(test_table_nn.meta.client) as client:
+        # A partition key which no other test uses, in three non-normalized
+        # forms.
+        for p in ['918273645.0', '918273645.500', '918273645e2']:
+            for c in ['1', '2']:
+                client.put_item(TableName=test_table_nn.name, Item={'p': {'N': p}, 'c': {'N': c}})
+            query = dict(TableName=test_table_nn.name, ConsistentRead=True, Limit=1,
+                KeyConditionExpression='p = :p', ExpressionAttributeValues={':p': {'N': p}})
+            response = client.query(**query)
+            items = response['Items']
+            # A bound on the number of pages, in case paging never ends.
+            for _ in range(5):
+                if 'LastEvaluatedKey' not in response:
+                    break
+                response = client.query(ExclusiveStartKey=response['LastEvaluatedKey'], **query)
+                items += response['Items']
+            # Check that paging ended, and returned the two items in order.
+            assert 'LastEvaluatedKey' not in response
+            assert [item['c']['N'] for item in items] == ['1', '2']
+
+# Like test_number_hash_key_query_paging, for a Scan: check that the
+# LastEvaluatedKey of a Scan page which ends in a partition whose number key
+# was written in a non-normalized form is the key of the page's last item.
+# The Scan starts (ExclusiveStartKey) after the first of two items in this
+# partition, so its page of one item has the second item, and doesn't depend
+# on the other items in the shared table.
+# Reproduces SCYLLADB-7262.
+def test_number_hash_key_scan_paging(test_table_nn):
+    with client_no_transform(test_table_nn.meta.client) as client:
+        # A partition key which no other test uses, in three non-normalized
+        # forms.
+        for p in ['546372819.0', '546372819.500', '546372819e2']:
+            for c in ['1', '2']:
+                client.put_item(TableName=test_table_nn.name, Item={'p': {'N': p}, 'c': {'N': c}})
+            response = client.scan(TableName=test_table_nn.name, ConsistentRead=True, Limit=1,
+                ExclusiveStartKey={'p': {'N': p}, 'c': {'N': '1'}})
+            assert [item['c']['N'] for item in response['Items']] == ['2']
+            # Check that LastEvaluatedKey is the key of the second item, which
+            # GetItem then finds.
+            got = client.get_item(TableName=test_table_nn.name, ConsistentRead=True,
+                Key=response['LastEvaluatedKey'])
+            assert 'Item' in got and got['Item']['c']['N'] == '2'
+            # Check that the next page, which starts after LastEvaluatedKey,
+            # is the same as a page which starts after the second item.
+            def next_page(start):
+                return client.scan(TableName=test_table_nn.name, ConsistentRead=True, Limit=1,
+                    ExclusiveStartKey=start)['Items']
+            assert next_page(response['LastEvaluatedKey']) == next_page({'p': {'N': p}, 'c': {'N': '2'}})
+
 # DynamoDB normalizes Number values on write: it strips leading zeros,
 # trailing fractional zeros, converts exponent notation to plain decimal
 # form (within the representable range), and removes explicit plus signs.
