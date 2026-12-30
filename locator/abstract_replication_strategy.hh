@@ -472,7 +472,8 @@ future<global_static_effective_replication_map> make_global_static_effective_rep
 // Used for token-based replication strategies.
 class vnode_effective_replication_map : public static_effective_replication_map {
 private:
-    replication_map _replication_map;
+    // Immutable. Shared by the maps of this shard built from the same vnode ring.
+    lw_shared_ptr<const replication_map> _replication_map;
     ring_mapping _pending_endpoints;
     ring_mapping _read_endpoints;
     std::unordered_set<locator::host_id> _dirty_endpoints;
@@ -493,7 +494,7 @@ public: // effective_replication_map
     const dht::sharder& get_sharder(const schema& s) const override;
     future<dht::token_range_vector> get_ranges(host_id ep) const override;
 public:
-    explicit vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr, replication_map replication_map,
+    explicit vnode_effective_replication_map(replication_strategy_ptr rs, token_metadata_ptr tmptr, lw_shared_ptr<const replication_map> replication_map,
             ring_mapping pending_endpoints, ring_mapping read_endpoints, std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor) noexcept
         : static_effective_replication_map(std::move(rs), std::move(tmptr), replication_factor)
         , _replication_map(std::move(replication_map))
@@ -510,6 +511,10 @@ public:
     }
 
     virtual future<mutable_static_effective_replication_map_ptr> clone_gently(replication_strategy_ptr rs, token_metadata_ptr tmptr) const override;
+
+    // Returns a map for tmptr with the replicas of this map, sharing its replica map.
+    // tmptr must have the same vnode ring as this map's token_metadata.
+    future<mutable_static_effective_replication_map_ptr> share_replicas(replication_strategy_ptr rs, token_metadata_ptr tmptr) const;
 
     // get_primary_ranges() returns the list of "primary ranges" for the given
     // endpoint. "Primary ranges" are the ranges that the node is responsible
@@ -544,6 +549,8 @@ private:
     future<dht::token_range_vector> do_get_ranges(noncopyable_function<stop_iteration(bool& add_range, const host_id& natural_endpoint)> consider_range_for_endpoint) const;
     host_id_vector_replica_set do_get_replicas(const token& tok, bool is_vnode) const;
     stop_iteration for_each_natural_endpoint_until(const token& vnode_tok, const noncopyable_function<stop_iteration(const host_id&)>& func) const;
+    future<mutable_static_effective_replication_map_ptr> make_with_replicas(replication_strategy_ptr rs, token_metadata_ptr tmptr,
+            lw_shared_ptr<const replication_map> replication_map) const;
 
 public:
     static factory_key make_factory_key(const replication_strategy_ptr& rs, const token_metadata_ptr& tmptr);
@@ -566,7 +573,7 @@ public:
     }
 };
 
-inline mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr, replication_map replication_map, ring_mapping pending_endpoints,
+inline mutable_static_erm_ptr make_vnode_effective_replication_map_ptr(replication_strategy_ptr rs, token_metadata_ptr tmptr, lw_shared_ptr<const replication_map> replication_map, ring_mapping pending_endpoints,
     ring_mapping read_endpoints, std::unordered_set<locator::host_id> dirty_endpoints, size_t replication_factor) {
     return seastar::make_shared<vnode_effective_replication_map>(
             std::move(rs), std::move(tmptr), std::move(replication_map),
@@ -679,8 +686,8 @@ public:
     //
     // Therefore create should be called first on shard 0, then on all other shards.
     //
-    // On shard 0, `reuse_from` may name a map of an earlier token_metadata version.
-    // Its replicas are cloned instead of calculated if it has the same replication
+    // `reuse_from` may name a map of this shard for an earlier token_metadata version.
+    // Its replicas are shared instead of calculated if it has the same replication
     // strategy. The caller must know that the vnode ring of `tmptr` is the same.
     future<static_erm_ptr> create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr,
             static_erm_ptr reuse_from = {});

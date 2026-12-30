@@ -521,20 +521,28 @@ future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_r
     }
 
     auto rf = rs->get_replication_factor(*tmptr);
-    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), std::move(replication_map),
+    co_return make_vnode_effective_replication_map_ptr(std::move(rs), std::move(tmptr), make_lw_shared<const locator::replication_map>(std::move(replication_map)),
         std::move(pending_endpoints), std::move(read_endpoints), std::move(dirty_endpoints), rf);
 }
 
 future<mutable_static_effective_replication_map_ptr> vnode_effective_replication_map::clone_gently(replication_strategy_ptr rs, token_metadata_ptr tmptr) const {
     replication_map replication_map;
-    ring_mapping pending_endpoints;
-    ring_mapping read_endpoints;
-    std::unordered_set<locator::host_id> dirty_endpoints;
-
-    for (auto& i : _replication_map) {
+    for (auto& i : *_replication_map) {
         replication_map.emplace(i.first, i.second);
         co_await coroutine::maybe_yield();
     }
+    co_return co_await make_with_replicas(std::move(rs), std::move(tmptr), make_lw_shared<const locator::replication_map>(std::move(replication_map)));
+}
+
+future<mutable_static_effective_replication_map_ptr> vnode_effective_replication_map::share_replicas(replication_strategy_ptr rs, token_metadata_ptr tmptr) const {
+    return make_with_replicas(std::move(rs), std::move(tmptr), _replication_map);
+}
+
+future<mutable_static_effective_replication_map_ptr> vnode_effective_replication_map::make_with_replicas(replication_strategy_ptr rs, token_metadata_ptr tmptr,
+        lw_shared_ptr<const replication_map> replication_map) const {
+    ring_mapping pending_endpoints;
+    ring_mapping read_endpoints;
+    std::unordered_set<locator::host_id> dirty_endpoints;
 
     for (const auto& i : *_pending_endpoints) {
         *pending_endpoints += i;
@@ -559,8 +567,8 @@ host_id_vector_replica_set vnode_effective_replication_map::do_get_replicas(cons
     const token& key_token = _rs->natural_endpoints_depend_on_token()
         ? (is_vnode ? tok : _tmptr->first_token(tok))
         : default_replication_map_key;
-    const auto it = _replication_map.find(key_token);
-    if (it == _replication_map.end()) {
+    const auto it = _replication_map->find(key_token);
+    if (it == _replication_map->end()) {
         on_internal_error(rslogger, format("Token {} not found in replication map: natural_endpoints_depend_on_token={} token={} vnode_token={}",
                 key_token, _rs->natural_endpoints_depend_on_token(), tok, _tmptr->first_token(tok)));
     }
@@ -629,12 +637,12 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
     mutable_static_effective_replication_map_ptr new_erm;
 
     const vnode_effective_replication_map* reuse_vnode = reuse_from ? reuse_from->maybe_as_vnode_effective_replication_map() : nullptr;
-    if (reuse_vnode && this_shard_id() == 0 && !rs->is_local()
+    if (reuse_vnode && !rs->is_local()
             && reuse_vnode->get_replication_strategy().get_type() == rs->get_type()
             && reuse_vnode->get_replication_strategy().get_config_options() == rs->get_config_options()) {
         rslogger.debug("create_static_effective_replication_map: reusing the replicas of ring version {} for {}",
                 reuse_vnode->get_token_metadata_ptr()->get_ring_version(), key);
-        new_erm = co_await reuse_vnode->clone_gently(rs, tmptr);
+        new_erm = co_await reuse_vnode->share_replicas(rs, tmptr);
         ++_stats.vnode_maps_reused;
         co_return insert_effective_replication_map(std::move(new_erm), std::move(key));
     }

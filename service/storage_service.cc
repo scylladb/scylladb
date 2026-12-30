@@ -2302,29 +2302,23 @@ future<token_metadata_change> storage_service::prepare_token_metadata_change(mut
         // TODO: at the moment create on shard 0 first
         // but in the future we may want to use hash() % this_smp_shard_count()
         // to evenly distribute the load.
-        auto replications = schema_getter.get_keyspaces_replication();
-        for (const auto& [ks_name, rs] : replications) {
-            if (rs->is_per_table()) {
-                continue;
-            }
-            locator::static_effective_replication_map_ptr reuse_from;
-            if (ring_unchanged && _db.local().has_keyspace(ks_name)) {
-                reuse_from = _db.local().find_keyspace(ks_name).get_static_effective_replication_map();
-            }
-            auto erm = co_await get_erm_factory().create_static_effective_replication_map(rs, tmptr, std::move(reuse_from));
-            change.pending_effective_replication_maps[base_shard].emplace(ks_name, std::move(erm));
-        }
-        co_await container().invoke_on_others([&] (storage_service& ss) -> future<> {
+        auto prepare_keyspace_erms = [&] (storage_service& ss) -> future<> {
+            auto tmptr = change.pending_token_metadata_ptr[this_shard_id()];
             auto replications = schema_getter.get_keyspaces_replication();
             for (const auto& [ks_name, rs] : replications) {
                 if (rs->is_per_table()) {
                     continue;
                 }
-                auto tmptr = change.pending_token_metadata_ptr[this_shard_id()];
-                auto erm = co_await ss.get_erm_factory().create_static_effective_replication_map(rs, tmptr);
+                locator::static_effective_replication_map_ptr reuse_from;
+                if (ring_unchanged && ss._db.local().has_keyspace(ks_name)) {
+                    reuse_from = ss._db.local().find_keyspace(ks_name).get_static_effective_replication_map();
+                }
+                auto erm = co_await ss.get_erm_factory().create_static_effective_replication_map(rs, tmptr, std::move(reuse_from));
                 change.pending_effective_replication_maps[this_shard_id()].emplace(ks_name, std::move(erm));
             }
-        });
+        };
+        co_await prepare_keyspace_erms(*this);
+        co_await container().invoke_on_others(prepare_keyspace_erms);
         // Prepare per-table erms.
         co_await container().invoke_on_all([&] (storage_service& ss) -> future<> {
             auto tmptr = change.pending_token_metadata_ptr[this_shard_id()];
