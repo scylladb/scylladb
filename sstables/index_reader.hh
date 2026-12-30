@@ -824,7 +824,7 @@ public:
     {
         if (sst->get_version() >= sstable_version_types::mc) [[likely]] {
             seastar::shared_ptr<cached_file> cached_file_ptr = caching
-                    ? sst->_cached_index_file
+                    ? sst->_cached_index_file->cache
                     : seastar::make_shared<cached_file>(make_tracked_index_file(*sst, permit, trace_state, caching),
                                                         sst->manager().get_cache_tracker().get_index_cached_file_stats(),
                                                         sst->manager().get_cache_tracker().get_lru(),

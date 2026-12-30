@@ -625,6 +625,17 @@ private:
     std::unordered_set<component_type, enum_hash<component_type>> _recognized_components;
     std::vector<sstring> _unrecognized_components;
 
+    // An open index file (Index.db, Partitions.db or Rows.db) and its page cache.
+    // Sstables on the same shard whose index files are the same file can share it.
+    struct shared_index_file {
+        seastar::shared_ptr<cached_file> cache;
+        // The open file refers to the error handler of the sstable that opened it,
+        // but may outlive that sstable.
+        lw_shared_ptr<const io_error_handler> error_handler;
+        // The number of sstables that use the file. The last one closes it.
+        unsigned users = 1;
+    };
+
     foreign_ptr<lw_shared_ptr<shareable_components>> _components = make_foreign(make_lw_shared<shareable_components>());
     column_translation _column_translation;
     std::optional<open_flags> _open_mode;
@@ -632,13 +643,13 @@ private:
     // it is then used to generate the ancestors metadata in the statistics or scylla components.
     std::set<generation_type> _compaction_ancestors;
     file _index_file;
-    seastar::shared_ptr<cached_file> _cached_index_file;
+    lw_shared_ptr<shared_index_file> _cached_index_file;
     file _data_file;
     file _partitions_file;
-    seastar::shared_ptr<cached_file> _cached_partitions_file;
+    lw_shared_ptr<shared_index_file> _cached_partitions_file;
     std::optional<trie::bti_partitions_db_footer> _partitions_db_footer;
     file _rows_file;
-    seastar::shared_ptr<cached_file> _cached_rows_file;
+    lw_shared_ptr<shared_index_file> _cached_rows_file;
     uint64_t _data_file_size;
     uint64_t _index_file_size = 0;
     uint64_t _partitions_file_size = 0;
@@ -723,7 +734,7 @@ private:
 
     db_clock::time_point _now;
 
-    io_error_handler _read_error_handler;
+    lw_shared_ptr<const io_error_handler> _read_error_handler;
     io_error_handler _write_error_handler;
 
     db::large_data_handler& _large_data_handler;
@@ -913,6 +924,11 @@ private:
     future<> load_first_and_last_position_in_partition();
 
     future<> create_data() noexcept;
+
+    // Adds a page cache to an open index file.
+    future<> cache_index_file(component_type type, file& f, uint64_t& size, lw_shared_ptr<shared_index_file>& cached);
+    // Closes an index file, unless another sstable uses it.
+    future<> close_index_file(component_type type, file& f, const lw_shared_ptr<shared_index_file>& cached);
 
     static bool is_component_rewrite_supported(component_type type);
     // Must be called in a seastar thread

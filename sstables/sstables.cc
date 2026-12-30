@@ -1275,7 +1275,7 @@ future<uint64_t> sstable::do_read_component(component_type type,
     auto component_name = filename(type);
     sstlog.trace("Reading {} file {}", sstable_version_constants::get_component_map(_version).at(type), component_name);
     try {
-        file fi = co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
+        file fi = co_await new_sstable_component_file(*_read_error_handler, type, open_flags::ro);
         auto size_fut = co_await coroutine::as_future(fi.size());
         if (size_fut.failed()) {
             co_await fi.close();
@@ -1471,7 +1471,7 @@ void sstable::validate_partitioner() {
 
 future<uint32_t> sstable::read_scylla_file_digest() const {
     constexpr size_t digest_size = sizeof(uint32_t);
-    auto f = co_await new_sstable_component_file(_read_error_handler, component_type::Scylla, open_flags::ro);
+    auto f = co_await new_sstable_component_file(*_read_error_handler, component_type::Scylla, open_flags::ro);
     auto size = co_await f.size();
 
     if (size < digest_size) {
@@ -1498,7 +1498,7 @@ future<uint32_t> sstable::read_scylla_file_digest() const {
 }
 
 future<uint32_t> sstable::compute_component_file_digest(component_type type, std::optional<abort_source&> as) const {
-    auto f = co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
+    auto f = co_await new_sstable_component_file(*_read_error_handler, type, open_flags::ro);
     auto size = co_await f.size();
     if (type == component_type::Scylla && _components->scylla_metadata->digest) {
         // For Scylla metadata, the digest is stored at the end of the file, so we need to exclude it from the checksum calculation.
@@ -2365,7 +2365,7 @@ future<> sstable::read_summary() noexcept {
 }
 
 future<file> sstable::open_file(component_type type, open_flags flags, file_open_options opts) const noexcept {
-    return new_sstable_component_file(_read_error_handler, type, flags, opts);
+    return new_sstable_component_file(*_read_error_handler, type, flags, opts);
 }
 
 future<> sstable::open_or_create_data(open_flags oflags, file_open_options options) noexcept {
@@ -2541,45 +2541,16 @@ future<> sstable::update_info_for_opened_data(sstable_open_config cfg) {
     _data_file_size = st.st_size;
     _data_file_write_time = db_clock::from_time_t(st.st_mtime);
 
-  if (_index_file) {
-    auto size = co_await _index_file.size();
-    _index_file_size = size;
-    parse_assert(!_cached_index_file, get_filename());
-    _cached_index_file = seastar::make_shared<cached_file>(_index_file,
-                                                            _manager.get_cache_tracker().get_index_cached_file_stats(),
-                                                            _manager.get_cache_tracker().get_lru(),
-                                                            _manager.get_cache_tracker().region(),
-                                                            _index_file_size);
-    _index_file = make_cached_seastar_file(*_cached_index_file);
-  }
+    if (_index_file) {
+        parse_assert(!_cached_index_file, get_filename());
+        co_await cache_index_file(component_type::Index, _index_file, _index_file_size, _cached_index_file);
+    }
     if (_partitions_file) {
-        auto size = co_await _partitions_file.size();
-        _partitions_file_size = size;
-        _cached_partitions_file = seastar::make_shared<cached_file>(
-            _partitions_file,
-            _manager.get_cache_tracker().get_index_cached_file_stats(),
-            _manager.get_cache_tracker().get_lru(),
-            _manager.get_cache_tracker().region(),
-            size,
-            component_name(*this, component_type::Partitions).format(),
-            trie::make_bti_page_verifier(_version, component_name(*this, component_type::Partitions).format())
-        );
-        _partitions_file = make_cached_seastar_file(*_cached_partitions_file);
+        co_await cache_index_file(component_type::Partitions, _partitions_file, _partitions_file_size, _cached_partitions_file);
         co_await read_partitions_db_footer();
     }
     if (_rows_file) {
-        auto size = co_await _rows_file.size();
-        _rows_file_size = size;
-        _cached_rows_file = seastar::make_shared<cached_file>(
-            _rows_file,
-            _manager.get_cache_tracker().get_index_cached_file_stats(),
-            _manager.get_cache_tracker().get_lru(),
-            _manager.get_cache_tracker().region(),
-            size,
-            component_name(*this, component_type::Rows).format(),
-            trie::make_bti_page_verifier(_version, component_name(*this, component_type::Rows).format())
-        );
-        _rows_file = make_cached_seastar_file(*_cached_rows_file);
+        co_await cache_index_file(component_type::Rows, _rows_file, _rows_file_size, _cached_rows_file);
     }
 
     this->set_min_max_position_range();
@@ -2603,15 +2574,46 @@ future<> sstable::create_data() noexcept {
     });
 }
 
+future<> sstable::cache_index_file(component_type type, file& f, uint64_t& size, lw_shared_ptr<shared_index_file>& cached) {
+    size = co_await f.size();
+    sstring name;
+    cached_file::page_verifier page_verifier;
+    if (type != component_type::Index) {
+        name = component_name(*this, type).format();
+        page_verifier = trie::make_bti_page_verifier(_version, name);
+    }
+    auto& tracker = _manager.get_cache_tracker();
+    cached = make_lw_shared<shared_index_file>(
+        seastar::make_shared<cached_file>(f, tracker.get_index_cached_file_stats(), tracker.get_lru(), tracker.region(),
+                size, std::move(name), std::move(page_verifier)),
+        _read_error_handler);
+    f = make_cached_seastar_file(*cached->cache);
+}
+
+future<> sstable::close_index_file(component_type type, file& f, const lw_shared_ptr<shared_index_file>& cached) {
+    if (!f || (cached && --cached->users)) {
+        co_return;
+    }
+    try {
+        co_await f.close();
+    } catch (...) {
+        sstlog.warn("sstable close {} failed: {:t}", component_name(*this, type), std::current_exception());
+        general_disk_error();
+    }
+    if (cached) {
+        co_await cached->cache->evict_gently();
+    }
+}
+
 future<> sstable::drop_caches() {
     if (_cached_index_file) {
-        co_await _cached_index_file->evict_gently();
+        co_await _cached_index_file->cache->evict_gently();
     }
     if (_cached_partitions_file) {
-        co_await _cached_partitions_file->evict_gently();
+        co_await _cached_partitions_file->cache->evict_gently();
     }
     if (_cached_rows_file) {
-        co_await _cached_rows_file->evict_gently();
+        co_await _cached_rows_file->cache->evict_gently();
     }
     co_await _index_cache->evict_gently();
 }
@@ -2873,15 +2875,15 @@ future<> sstable::load(sstables::foreign_sstable_open_info info) noexcept {
     set_components(std::move(info.components));
     // The filter isn't in `info`, because the pool of Bloom filters belongs to a shard.
     co_await load_filter();
-    _data_file = make_checked_file(_read_error_handler, info.data.to_file());
+    _data_file = make_checked_file(*_read_error_handler, info.data.to_file());
   if (info.index) {
-    _index_file = make_checked_file(_read_error_handler, info.index->to_file());
+    _index_file = make_checked_file(*_read_error_handler, info.index->to_file());
   }
     if (info.partitions) {
-        _partitions_file = make_checked_file(_read_error_handler, info.partitions->to_file());
+        _partitions_file = make_checked_file(*_read_error_handler, info.partitions->to_file());
     }
     if (info.rows) {
-        _rows_file = make_checked_file(_read_error_handler, info.rows->to_file());
+        _rows_file = make_checked_file(*_read_error_handler, info.rows->to_file());
     }
     _shards = std::move(info.owners);
     _metadata_size_on_disk = info.metadata_size_on_disk;
@@ -3496,7 +3498,7 @@ future<> sstable::generate_summary() {
         }
     };
 
-    auto index_file = co_await new_sstable_component_file(_read_error_handler, component_type::Index, open_flags::ro);
+    auto index_file = co_await new_sstable_component_file(*_read_error_handler, component_type::Index, open_flags::ro);
     auto sem = reader_concurrency_semaphore(reader_concurrency_semaphore::no_limits{}, "sstables::generate_summary()",
             reader_concurrency_semaphore::register_metrics::no);
 
@@ -4943,30 +4945,15 @@ int sstable::compare_by_max_timestamp(const sstable& other) const {
 
 future<> sstable::close_files() {
     utils::small_vector<future<>, 5> close_futures;
-    if (_index_file) {
-        close_futures.push_back(_index_file.close().handle_exception([me = shared_from_this()] (auto ep) {
-            sstlog.warn("sstable close index_file failed: {}", ep);
-            general_disk_error();
-        }));
-    }
+    close_futures.push_back(close_index_file(component_type::Index, _index_file, _cached_index_file));
     if (_data_file) {
         close_futures.push_back(_data_file.close().handle_exception([me = shared_from_this()] (auto ep) {
             sstlog.warn("sstable close data_file failed: {}", ep);
             general_disk_error();
         }));
     }
-    if (_partitions_file) {
-        close_futures.push_back(_partitions_file.close().handle_exception([me = shared_from_this()] (auto ep) {
-            sstlog.warn("sstable close partitions_db failed: {}", ep);
-            general_disk_error();
-        }));
-    }
-    if (_rows_file) {
-        close_futures.push_back(_rows_file.close().handle_exception([me = shared_from_this()] (auto ep) {
-            sstlog.warn("sstable close rows_db failed: {}", ep);
-            general_disk_error();
-        }));
-    }
+    close_futures.push_back(close_index_file(component_type::Partitions, _partitions_file, _cached_partitions_file));
+    close_futures.push_back(close_index_file(component_type::Rows, _rows_file, _cached_rows_file));
 
     if (_marked_for_deletion != mark_for_deletion::none && !_unlinked_at) {
         // If a deletion fails for some reason we
@@ -5437,7 +5424,7 @@ sstable::sstable(schema_ptr schema,
     , _index_cache(std::make_unique<partition_index_cache>(
             manager.get_cache_tracker().get_lru(), manager.get_cache_tracker().region(), manager.get_cache_tracker().get_partition_index_cache_stats()))
     , _now(now)
-    , _read_error_handler(error_handler_gen(sstable_read_error))
+    , _read_error_handler(make_lw_shared<const io_error_handler>(error_handler_gen(sstable_read_error)))
     , _write_error_handler(error_handler_gen(sstable_write_error))
     , _large_data_handler(large_data_handler)
     , _corrupt_data_handler(corrupt_data_handler)
@@ -5449,15 +5436,15 @@ sstable::sstable(schema_ptr schema,
 }
 
 file sstable::uncached_index_file() {
-    return _cached_index_file->get_file();
+    return _cached_index_file->cache->get_file();
 }
 
 file sstable::uncached_partitions_file() {
-    return _cached_partitions_file->get_file();
+    return _cached_partitions_file->cache->get_file();
 }
 
 file sstable::uncached_rows_file() {
-    return _cached_rows_file->get_file();
+    return _cached_rows_file->cache->get_file();
 }
 
 void sstable::unused() {
@@ -5478,9 +5465,6 @@ future<> sstable::destroy() {
     }
 
     co_await _index_cache->evict_gently();
-    if (_cached_index_file) {
-        co_await _cached_index_file->evict_gently();
-    }
     co_await _storage->destroy(*this);
 
     if (ex) {
@@ -5729,24 +5713,24 @@ std::unique_ptr<abstract_index_reader> sstable::make_unrestricted_index_reader(
             return trie::make_bti_page_verifier(_version, component_name(*this, c).format());
         };
         auto cached_partitions_file = caching == use_caching::yes
-            ? _cached_partitions_file
+            ? _cached_partitions_file->cache
             :  seastar::make_shared<cached_file>(
                 uncached_partitions_file(),
                 _manager.get_cache_tracker().get_index_cached_file_stats(),
                 _manager.get_cache_tracker().get_lru(),
                 _manager.get_cache_tracker().region(),
-                _cached_partitions_file->size(),
+                _cached_partitions_file->cache->size(),
                 trace_state ? component_name(*this, component_type::Partitions).format() : sstring(),
                 page_verifier(component_type::Partitions)
             );
             auto cached_rows_file = caching == use_caching::yes
-            ? _cached_rows_file
+            ? _cached_rows_file->cache
             :  seastar::make_shared<cached_file>(
                 uncached_rows_file(),
                 _manager.get_cache_tracker().get_index_cached_file_stats(),
                 _manager.get_cache_tracker().get_lru(),
                 _manager.get_cache_tracker().region(),
-                _cached_rows_file->size(),
+                _cached_rows_file->cache->size(),
                 trace_state ? component_name(*this, component_type::Rows).format() : sstring(),
                 page_verifier(component_type::Rows)
             );
