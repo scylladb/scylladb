@@ -29,7 +29,6 @@ import pytest
 from cassandra import AlreadyExists, AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, Unavailable, WriteFailure
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import NoHostAvailable, Session, EXEC_PROFILE_DEFAULT
-from cassandra.protocol import ServerError
 from cassandra.connection import UnixSocketEndPoint
 from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement, named_tuple_factory
@@ -1219,6 +1218,32 @@ class CQLAuditTester(AuditTester):
                     ks="",
                 )
 
+            # A hashed password is masked too.
+            hashed_password = "$6$aaaabbbbccccdddd$47PHiBMQlMZ2bZrMSCBtJfD9XDivV/QICFRGlvQ9MCHNKevtLomBfhrHjuVqdit0ZE5wOS6MaloqwKlunupPo0"
+            self.execute_and_validate_new_audit_entry(
+                session,
+                f"CREATE USER user3 WITH HASHED PASSWORD '{hashed_password}'",
+                category="DCL",
+                expected_operation="CREATE USER user3 WITH HASHED PASSWORD '***'",
+                user="cassandra",
+                ks="",
+            )
+            self.execute_and_validate_new_audit_entry(
+                session,
+                f"ALTER USER user3 WITH HASHED PASSWORD '{hashed_password}'",
+                category="DCL",
+                expected_operation="ALTER USER user3 WITH HASHED PASSWORD '***'",
+                user="cassandra",
+                ks="",
+            )
+            self.execute_and_validate_new_audit_entry(
+                session,
+                "DROP USER user3",
+                category="DCL",
+                user="cassandra",
+                ks="",
+            )
+
     async def _test_negative_audit_records_auth(self):
         """
         Test that failed AUTH attempts are audited.
@@ -1414,15 +1439,14 @@ class CQLAuditTester(AuditTester):
                 user="cassandra",
                 ks="",
             )
-            # ALTER ROLE doesn't support HASHED PASSWORD yet and fails with a
-            # server error (SCYLLADB-5229), but the failed statement is
-            # audited, and its hash must be masked too.
-            expected_entry = AuditEntry(category="DCL", cl="ONE", error=True, ks="", table="", user="cassandra",
-                                        statement="ALTER ROLE role3 WITH HASHED PASSWORD = '***'")
-            with self.assert_entries_were_added(session, [expected_entry]):
-                # Older drivers wrap the server error in NoHostAvailable.
-                with pytest.raises((NoHostAvailable, ServerError), match="Server error"):
-                    session.execute(f"ALTER ROLE role3 WITH HASHED PASSWORD = '{hashed_password}'")
+            self.execute_and_validate_new_audit_entry(
+                session,
+                f"ALTER ROLE role3 WITH HASHED PASSWORD = '{hashed_password}'",
+                category="DCL",
+                expected_operation="ALTER ROLE role3 WITH HASHED PASSWORD = '***'",
+                user="cassandra",
+                ks="",
+            )
             self.execute_and_validate_new_audit_entry(
                 session,
                 "DROP ROLE role3",
