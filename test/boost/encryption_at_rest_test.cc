@@ -1664,6 +1664,35 @@ SEASTAR_TEST_CASE(test_user_info_encryption_dont_allow_per_table_encryption) {
     }
 }
 
+// A misspelled option must fail the startup instead of silently leaving the data in plain text (SCYLLADB-7884).
+SEASTAR_THREAD_TEST_CASE(test_node_encryption_rejects_invalid_options) {
+    tmpdir tmp;
+
+    auto check = [&] (std::string_view section, std::string_view option, const std::string& message) {
+        testlog.info("Checking {} with {}", section, option);
+        db::extensions exts;
+        db::config cfg;
+        boost::program_options::options_description desc;
+        boost::program_options::options_description_easy_init init(&desc);
+        configurable::append_all(cfg, init);
+        cfg.read_from_yaml(fmt::format("{}:\n    {}\n    secret_key_file: {}\n", section, option, (tmp.path() / "secret_key").string()));
+        BOOST_REQUIRE_EXCEPTION(configurable::init_all(cfg, exts).get(), exceptions::configuration_exception, exception_predicate::message_equals(message));
+    };
+
+    for (auto section : {"system_info_encryption", "user_info_encryption"}) {
+        for (auto key : {"Enabled", "ENABLED", "enable"}) {
+            check(section, fmt::format("{}: true", key), fmt::format("Unrecognized {} option '{}'. It was ignored by earlier versions, "
+                    "so after correcting it, check that the existing data is encrypted as expected", section, key));
+        }
+        for (auto value : {"yes", "no"}) {
+            check(section, fmt::format("enabled: {}", value), fmt::format("The {} option 'enabled' must be true or false; found: '{}'. "
+                    "Earlier versions treated it as true", section, value));
+        }
+        check(section, "key_provider: LocalFileSystemKeyProviderFactory", fmt::format("The {} option 'enabled' is missing. Earlier versions treated it as false, "
+                "so after setting it, check that the existing data is encrypted as expected", section));
+    }
+}
+
 // Checks that a node with user_info_encryption rejects the creation of a logstor table, because logstor does not
 // encrypt its files and would keep the data in plain text (SCYLLADB-2394).
 SEASTAR_TEST_CASE(test_user_info_encryption_rejects_logstor_table) {

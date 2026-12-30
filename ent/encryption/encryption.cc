@@ -8,10 +8,12 @@
  */
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <tuple>
 #include <stdexcept>
 #include <regex>
 #include <algorithm>
+#include <ranges>
 #include <ios>
 
 #include <string.h>
@@ -58,6 +60,7 @@
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"
 #include "db/commitlog/commitlog_extensions.hh"
+#include "exceptions/exceptions.hh"
 #include "encrypted_file_impl.hh"
 #include "encryption_config.hh"
 #include "utils/UUID_gen.hh"
@@ -545,6 +548,39 @@ std::ostream& operator<<(std::ostream& os, const encryption_schema_extension& ex
 template <> struct fmt::formatter<encryption::encryption_schema_extension> : fmt::ostream_formatter {};
 
 namespace encryption {
+
+// The options read by the key providers, accepted both for a table and for a node.
+static const std::unordered_set<sstring> common_options = {
+    KEY_PROVIDER,
+    SECRET_KEY_FILE,
+    CIPHER_ALGORITHM,
+    SECRET_KEY_STRENGTH,
+    HOST_NAME,
+    TEMPLATE_NAME,
+    KEY_NAMESPACE,
+    "kms_host",
+    "gcp_host",
+    "azure_host",
+    "master_key",
+    "aws_assume_role_arn",
+    "gcp_credentials_file",
+    "gcp_impersonate_service_account",
+    "gcp_iam_endpoint_override",
+};
+
+// Accepted only in system_info_encryption and user_info_encryption.
+static const std::unordered_set<sstring> node_only_options = {
+    "enabled",
+    "key_name",
+};
+
+static void validate_option_names(const options& opts, const std::unordered_set<sstring>& extra_options, std::string_view what, std::string_view hint = {}) {
+    for (auto& key : opts | std::views::keys) {
+        if (!common_options.contains(key) && !extra_options.contains(key)) {
+            throw exceptions::configuration_exception(fmt::format("Unrecognized {} option '{}'{}", what, key, hint));
+        }
+    }
+}
 
 class encryption_schema_extension : public schema_extension {
     key_info _info;
@@ -1123,8 +1159,19 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
         auto maybe_get_options = [&](const utils::config_file::string_map& map, const sstring& what) -> std::optional<options> {
             options opts(map.begin(), map.end());
             opt_wrapper get_opt(opts);
-            if (!::strcasecmp(get_opt("enabled").value_or("false").c_str(), "false")) {
+            validate_option_names(opts, node_only_options, what,
+                    ". It was ignored by earlier versions, so after correcting it, check that the existing data is encrypted as expected");
+            auto enabled = get_opt("enabled");
+            if (!enabled) {
+                throw exceptions::configuration_exception(fmt::format("The {} option 'enabled' is missing. Earlier versions treated it as false, "
+                        "so after setting it, check that the existing data is encrypted as expected", what));
+            }
+            if (!::strcasecmp(enabled->c_str(), "false")) {
                 return std::nullopt;
+            }
+            if (::strcasecmp(enabled->c_str(), "true")) {
+                throw exceptions::configuration_exception(fmt::format("The {} option 'enabled' must be true or false; found: '{}'. "
+                        "Earlier versions treated it as true", what, *enabled));
             }
             // commitlog/system table encryption/global user encryption should not use replicated keys,
             // We default to local keys, but KMIP/KMS is ok as well (better in fact).
@@ -1141,7 +1188,7 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             return opts;
         };
 
-        auto opts = maybe_get_options(cfg.system_info_encryption(), "system table encryption");
+        auto opts = maybe_get_options(cfg.system_info_encryption(), "system_info_encryption");
 
         if (opts) {
             logg.info("Adding system info encryption using {}", *opts);
@@ -1200,7 +1247,7 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
 
         replicated_key_provider_factory::init(exts);
 
-        auto user_opts = maybe_get_options(cfg.user_info_encryption(), "user table encryption");
+        auto user_opts = maybe_get_options(cfg.user_info_encryption(), "user_info_encryption");
 
         if (user_opts) {
             logg.info("Adding user info encryption using {}", *user_opts);
