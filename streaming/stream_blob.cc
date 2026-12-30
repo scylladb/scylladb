@@ -36,6 +36,7 @@
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/all.hh>
 #include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/exception.hh>
 #include <vector>
 #include <cfloat>
 #include <filesystem>
@@ -88,9 +89,10 @@ static sstables::sstable_state sstable_state(const streaming::stream_blob_meta& 
     return meta.sstable_state.value_or(sstables::sstable_state::normal);
 }
 
-static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard) {
+static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard,
+        service::frozen_topology_guard topo_guard) {
     auto& sharded_vbw = vbw.container();
-    co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id] (replica::database& db) -> future<> {
+    co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id, topo_guard] (replica::database& db) -> future<> {
         replica::table& t = db.find_column_family(id);
         // The guard has to be taken in the same continuation as the lookup: `t` is a bare
         // reference that nothing pins, and a concurrent DROP destroys the table across the
@@ -108,6 +110,21 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
         // registry entry — the registry entry is still in "creating" state at this point,
         // as left by clone() on the caller side.
         co_await sst->load(sharder, cfg);
+        // Closing the session stops the split of the sstable. The caller holds a guard too, but
+        // that one gives the abort source of the session on its own shard, so the session is
+        // entered here as well. If it is closed already the sstable is dropped, as a stopped
+        // split would drop it.
+        std::optional<service::topology_guard> session_guard;
+        std::exception_ptr session_closed;
+        try {
+            session_guard.emplace(topo_guard);
+        } catch (...) {
+            session_closed = std::current_exception();
+        }
+        if (session_closed) {
+            co_await sst->unlink();
+            co_await coroutine::return_exception_ptr(std::move(session_closed));
+        }
         // Held back from compaction until the streaming of the tablet completes.
         // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
         const bool defer_compaction = state == sstables::sstable_state::normal;
@@ -122,7 +139,7 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
             }
             co_return;
         };
-        auto new_sstables = co_await t.add_new_sstable_and_update_cache(sst, on_add, sstables::offstrategy(defer_compaction));
+        auto new_sstables = co_await t.add_new_sstable_and_update_cache(sst, on_add, sstables::offstrategy(defer_compaction), &session_guard->abort_source());
         blogger.info("stream_sstables[{}] Loaded sstable {} successfully", ops_id, sst->toc_filename());
 
         if (state == sstables::sstable_state::staging) {
@@ -562,7 +579,7 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
                         blogger.debug("stream_sstables[{}] Loading sstable {} on shard {}", meta.ops_id, sst->toc_filename(), meta.dst_shard_id);
                         auto desc = sst->get_descriptor(sstables::component_type::TOC);
                         sst = {};
-                        co_await load_sstable_for_tablet(meta.ops_id, db, vbw, meta.table, sstable_state(meta), std::move(desc), meta.dst_shard_id);
+                        co_await load_sstable_for_tablet(meta.ops_id, db, vbw, meta.table, sstable_state(meta), std::move(desc), meta.dst_shard_id, meta.topo_guard);
                     }
                 },
                 std::move(out)
@@ -1069,7 +1086,7 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
     auto desc = co_await orig_sst->clone(new_gen, /*leave_unsealed=*/true, /*may_use_reference_sharing=*/use_reference_sharing);
     blogger.debug("stream_sstables[{}] Cloned {} -> {} on destination using {}", req.ops_id, generation, new_gen,
         use_reference_sharing ? "reference sharing" : "server-side copy");
-    co_await load_sstable_for_tablet(req.ops_id, db, vbw, req.table, state, std::move(desc), req.dst_shard_id);
+    co_await load_sstable_for_tablet(req.ops_id, db, vbw, req.table, state, std::move(desc), req.dst_shard_id, req.topo_guard);
     co_return resp;
 }
 
