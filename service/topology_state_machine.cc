@@ -82,7 +82,7 @@ static future<std::unordered_set<locator::host_id>> hosts_with_tablet_replicas(c
     co_return hosts;
 }
 
-future<> topology::update_tablet_dependent_state(const locator::tablet_metadata& tablets, const gms::feature_service& features) {
+future<bool> topology::update_tablet_dependent_state(const locator::tablet_metadata& tablets, const gms::feature_service& features) {
     std::unordered_set<locator::host_id> wanted;
     for (const auto& [id, _] : left_nodes_rs) {
         wanted.insert(locator::host_id(id.uuid()));
@@ -98,9 +98,9 @@ future<> topology::update_tablet_dependent_state(const locator::tablet_metadata&
 
     // left_nodes_rs: drop nodes that no longer have a tablet replica; new
     // `left` nodes are added by the caller, not here.
-    std::erase_if(left_nodes_rs, [&] (auto& kv) {
+    const bool left_node_dropped = std::erase_if(left_nodes_rs, [&] (auto& kv) {
         return !hosts_with_replicas.contains(locator::host_id(kv.first.uuid()));
-    });
+    }) > 0;
     excluded_tablet_nodes = ignored_nodes;
     for (const auto& [id, _] : left_nodes_rs) {
         excluded_tablet_nodes.insert(id);
@@ -117,6 +117,7 @@ future<> topology::update_tablet_dependent_state(const locator::tablet_metadata&
             }
         }
     }
+    co_return left_node_dropped;
 }
 
 raft::server_id topology::parse_replaced_node(const std::optional<request_param>& req_param) {
