@@ -11,7 +11,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError, read_barrier
 from test.pylib.skip_types import skip_env
 from test.pylib.sstable_files import glob_data_files, sstable_prefix
-from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_info
+from test.pylib.tablets import get_tablet_replica, get_tablet_replicas, get_all_tablet_replicas, get_tablet_info
 from test.pylib.repair import create_table_insert_data_for_repair
 from test.pylib.util import start_writes, scale_timeout_by_mode
 from test.cluster.tasks.task_manager_client import TaskManagerClient
@@ -1566,3 +1566,88 @@ async def test_abort_is_refused_past_the_point_of_no_return(manager: ScyllaClust
         await cluster.move_task
         await wait_for_no_pending_topology_transition(manager, time.time() + scale_timeout(60))
         await cluster.assert_rolled_forward()
+
+
+@pytest.mark.requires_error_injection
+@pytest.mark.parametrize("migration", ["file_streaming", "mutation_streaming", "intranode"])
+async def test_abort_stops_the_split_of_an_sstable_on_its_way_in(manager: ScyllaClusterManager, scale_timeout, migration: str):
+    """Reproduces SCYLLADB-3783.
+
+    While a table is being split, an sstable which arrives at the pending replica of a migration
+    is split before it is added, and that can take minutes. Aborting the migration has to stop
+    that split, or the roll-back waits for it.
+
+    Covers the three ways an sstable gets to the pending replica: file streaming, mutation
+    streaming, and the local clone of an intra-node migration.
+    """
+    intranode = migration == "intranode"
+    # The short refresh interval lets the coordinator decide on the split quickly.
+    cfg = {'enable_file_stream': migration != "mutation_streaming", 'tablet_load_stats_refresh_interval_in_seconds': 1}
+    servers = await manager.servers_add(1 if intranode else 2, config=cfg, cmdline=['--smp', '2'])
+    # Balancing stays enabled, as disabling it revokes the split decision, but only the test
+    # moves the tablet.
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, "tablet_migration_bypass", one_shot=False) for s in servers])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', "
+                                 "'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        cql = manager.get_cql()
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+        rows = 256
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k})") for k in range(rows)])
+
+        tablets = await get_all_tablet_replicas(manager, servers[0], ks, 'test')
+        assert len(tablets) == 1 and len(tablets[0].replicas) == 1
+        last_token = tablets[0].last_token
+        src_replica = tablets[0].replicas[0]
+        host_ids = [await manager.get_host_id(s.server_id) for s in servers]
+        src = servers[host_ids.index(src_replica[0])]
+        dst = src if intranode else next(s for s in servers if s != src)
+        dst_replica = (src_replica[0], 1 - src_replica[1]) if intranode else (host_ids[servers.index(dst)], 0)
+        # One sstable, which spans both halves of the tablet.
+        await manager.api.keyspace_flush(src.ip_addr, ks, 'test')
+
+        async def data_files(server) -> list[str]:
+            workdir = await manager.server_get_workdir(server.server_id)
+            return glob_data_files(os.path.join(workdir, "data", ks, "test-*"))
+        data_files_before = {s.server_id: sorted(await data_files(s)) for s in {src, dst}}
+
+        # Keeps the source from splitting its sstable, so that the sstable arrives unsplit and
+        # the split of the table isn't finalized.
+        src_log = await manager.server_open_log(src.server_id)
+        src_mark = await src_log.mark()
+        await manager.api.enable_injection(src.ip_addr, "split_storage_groups_wait", one_shot=True)
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+        await src_log.wait_for("split_storage_groups_wait: waiting for message", from_mark=src_mark, timeout=scale_timeout(120))
+
+        # Holds the split of the sstable on the pending replica. Only a stop of the split, or
+        # the test, releases it.
+        dst_log = await manager.server_open_log(dst.server_id)
+        dst_mark = await dst_log.mark()
+        await manager.api.enable_injection(dst.ip_addr, "split_new_sstable_pause_before_compaction", one_shot=True)
+        move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, 'test', *src_replica, *dst_replica, last_token))
+        await dst_log.wait_for("split_new_sstable_pause_before_compaction: waiting", from_mark=dst_mark, timeout=scale_timeout(120))
+        assert await get_tablet_stage(manager, servers[0], ks, 'test', last_token) == "streaming"
+
+        async def task_id_appears():
+            return await get_migration_task_id(manager, servers[0], ks, 'test', last_token)
+        task_id = await wait_for(task_id_appears, time.time() + scale_timeout(60), label="migration task id")
+        await TaskManagerClient(manager.api).abort_task(servers[0].ip_addr, task_id)
+
+        async def transition_ended():
+            return True if await get_tablet_stage(manager, servers[0], ks, 'test', last_token) is None else None
+        await wait_for(transition_ended, time.time() + scale_timeout(60), label="the end of the aborted migration")
+        await await_api_task(move, allowed_exception=HTTPError)
+
+        assert await get_tablet_replicas(manager, servers[0], ks, 'test', last_token) == [src_replica], "the migration was not rolled back"
+        stopped = await dst_log.grep("Failed to load SSTable .* was stopped due to: abort requested", from_mark=dst_mark)
+        assert len(stopped) == 1, f"the split of the sstable was not stopped by the abort: {stopped}"
+        # The sstable which was on its way in is not left behind.
+        assert {s.server_id: sorted(await data_files(s)) for s in {src, dst}} == data_files_before
+
+        # The tablet can still be migrated. Its sstable is split on the way in this time.
+        await manager.api.disable_injection(dst.ip_addr, "split_new_sstable_pause_before_compaction")
+        await manager.api.move_tablet(servers[0].ip_addr, ks, 'test', *src_replica, *dst_replica, last_token)
+        assert await get_tablet_replicas(manager, servers[0], ks, 'test', last_token) == [dst_replica]
+        assert (await cql.run_async(f"SELECT COUNT(*) FROM {ks}.test"))[0].count == rows
+
+        await manager.api.message_injection(src.ip_addr, "split_storage_groups_wait")

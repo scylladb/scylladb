@@ -3443,6 +3443,15 @@ compaction_manager::maybe_split_new_sstable(sstables::shared_sstable sst, compac
             stop_split();
         }
     }
+    // Holds the split until the test releases it, or until the split is stopped.
+    co_await utils::get_local_injector().inject("split_new_sstable_pause_before_compaction", [&info] (auto& handler) -> future<> {
+        cmlog.info("split_new_sstable_pause_before_compaction: waiting");
+        try {
+            co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5), &info.abort);
+        } catch (const abort_requested_exception&) {
+        }
+        cmlog.info("split_new_sstable_pause_before_compaction: released");
+    }, false);
     if (info.is_stop_requested()) {
         co_return coroutine::exception(std::make_exception_ptr(
                 compaction_stopped_exception(t.schema()->ks_name(), t.schema()->cf_name(), info.stop_requested)));
