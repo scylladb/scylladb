@@ -97,6 +97,13 @@ public:
     virtual data_sink make_data_upload_sink(object_name, object_storage_attributes, std::optional<unsigned> max_parts_per_piece, abort_source* = nullptr) = 0;
     virtual data_sink make_upload_sink(object_name, object_storage_attributes, abort_source* = nullptr) = 0;
     virtual data_source make_download_source(object_name, abort_source* = nullptr) = 0;
+    // Reads only a part of the object, which must not change while it is read.
+    // It sends a single GET request, however long the part is, and reads the
+    // response only as the caller consumes it. So the source holds a connection
+    // until everything was read or it is closed. To avoid a deadlock, a caller
+    // that stops reading it must not wait for other requests of the same
+    // scheduling group.
+    virtual data_source make_ranged_download_source(object_name, uint64_t offset, uint64_t length, abort_source* = nullptr) = 0;
     virtual future<bool> object_exists(object_name name, abort_source* as = nullptr) = 0;
     virtual future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as = nullptr) = 0;
 

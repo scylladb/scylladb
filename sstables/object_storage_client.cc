@@ -14,6 +14,7 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/util/memory-data-source.hh>
 #include <fmt/core.h>
 
 #include "utils/log.hh"
@@ -180,6 +181,15 @@ public:
     data_source make_download_source(object_name name, abort_source* as) override {
         return _client->make_chunked_download_source(name.str(), s3::full_range, as);
     }
+    data_source make_ranged_download_source(object_name name, uint64_t offset, uint64_t length, abort_source* as) override {
+        if (length == 0) {
+            // S3 can't be asked for an empty range.
+            return data_source(std::make_unique<util::memory_data_source>(std::vector<temporary_buffer<char>>()));
+        }
+        // Not make_chunked_download_source(), which needs many requests if the
+        // caller is slower than S3.
+        return _client->make_download_source(name.str(), s3::range{offset, length}, as);
+    }
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.str(), as);
     }
@@ -289,6 +299,9 @@ public:
     }
     data_source make_download_source(object_name name, abort_source* as) override {
         return _client->create_download_source(name.bucket(), name.object(), as);
+    }
+    data_source make_ranged_download_source(object_name name, uint64_t offset, uint64_t length, abort_source* as) override {
+        return _client->create_ranged_download_source(name.bucket(), name.object(), offset, length, as);
     }
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.bucket(), name.object(), as);
