@@ -758,7 +758,8 @@ async def test_replay_after_a_crash_between_the_teardown_and_the_cleanup(manager
 
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
+@pytest.mark.parametrize("o_dsync", [0, 1])
+async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager, o_dsync: int):
     """A recycled segment keeps its old contents past the point the new writer
     reached, and those sectors carry valid checksums and the previous segment's id.
     Replay reports the old contents as a segment_truncation: the point where writing
@@ -769,7 +770,10 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
     short test never recycles, so the test sets a small commitlog_total_space_in_mb
     and asserts that recycling happened. A node refuses to start with strongly
     consistent tables on a commitlog that cannot hold a group's largest raft batch,
-    so the test lowers the groups' raft log bound too."""
+    so the test lowers the groups' raft log bound too.
+
+    O_DSYNC, the production default, writes and recycles segments differently, and
+    test.py turns it off, so the test runs both ways."""
     config = {
         # Small segments and a small budget, so the commitlog reclaims and recycles
         # rather than keeping every segment it ever wrote.
@@ -777,7 +781,7 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
         'commitlog_total_space_in_mb': 5,
         'error_injections_at_startup': [{'name': 'sc_raft_max_log_size', 'value': str(512 * 1024)}],
     }
-    cmdline = ['--logger-log-level', 'commitlog=debug']
+    cmdline = ['--logger-log-level', 'commitlog=debug', '--commitlog-use-o-dsync', str(o_dsync)]
     server = await manager.server_add(config=config, cmdline=cmdline)
     cql, hosts = await manager.get_ready_cql([server])
     log = await manager.server_open_log(server.server_id)
