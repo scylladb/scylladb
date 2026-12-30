@@ -20,6 +20,7 @@
 #include "cdc/change_visitor.hh"
 #include "cdc/metadata.hh"
 #include "cdc/cdc_partitioner.hh"
+#include "utils/error_injection.hh"
 #include "bytes.hh"
 #include "index/external_index.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -543,6 +544,11 @@ bool is_log_name(const std::string_view& table_name) {
     return table_name.ends_with(cdc_log_suffix);
 }
 
+bool is_reserved_table_name(std::string_view table_name) {
+    // The injection lets tests create a table as older versions could.
+    return is_log_name(table_name) && !utils::get_local_injector().enter("cdc_allow_log_name");
+}
+
 bool is_log_schema(const schema& s) {
     return s.get_partitioner().name() == cdc::cdc_partitioner::classname;
 }
@@ -560,7 +566,8 @@ bool is_log_for_some_table(const replica::database& db, const sstring& ks_name, 
 }
 
 schema_ptr get_base_table(const replica::database& db, const schema& s) {
-    return get_base_table(db, s.ks_name(), s.cf_name());
+    // A user's own table can have the name of a log too.
+    return is_log_name(s.cf_name()) && is_log_schema(s) ? get_base_table(db, s.ks_name(), s.cf_name()) : nullptr;
 }
 
 schema_ptr get_base_table(const replica::database& db, std::string_view ks_name, std::string_view table_name) {

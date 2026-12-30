@@ -15,7 +15,7 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
 
-from test.alternator.util import is_aws, scylla_config_temporary, unique_table_name, create_test_table, new_test_table, random_string, full_scan, freeze, get_table_arn, list_tables, get_region, manual_request
+from test.alternator.util import is_aws, scylla_config_temporary, unique_table_name, create_test_table, new_test_table, random_string, full_scan, freeze, get_table_arn, list_tables, get_region, manual_request, scylla_inject_error
 from test.pylib.skip_types import skip_env
 
 TAGS = []
@@ -2669,3 +2669,18 @@ def test_streams_reenable(dynamodb, dynamodbstreams):
 
         # The old stream data should still be readable via the old ARN.
         assert _count_stream_records(dynamodbstreams, arn1) > 0
+
+# A table which a user created through CQL with the name of the CDC log of an
+# Alternator table is not a stream of that table. Reproduces SCYLLADB-7785.
+def test_table_named_like_cdc_log_is_not_a_stream(dynamodb, dynamodbstreams, cql, rest_api):
+    with create_stream_test_table(dynamodb) as table:
+        log = f'"alternator_{table.name}"."{table.name}_scylla_cdc_log"'
+        with scylla_inject_error(rest_api, 'cdc_allow_log_name'):
+            cql.execute(f'CREATE TABLE {log} (a int PRIMARY KEY)')
+        try:
+            desc = table.meta.client.describe_table(TableName=table.name)['Table']
+            assert 'LatestStreamArn' not in desc
+            assert 'StreamSpecification' not in desc
+            assert dynamodbstreams.list_streams(TableName=table.name)['Streams'] == []
+        finally:
+            cql.execute(f'DROP TABLE {log}')

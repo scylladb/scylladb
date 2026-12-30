@@ -1072,6 +1072,19 @@ def test_hide_cdc_table(scylla_only, cql, test_keyspace, cdc_enablement_query, h
         for row in ks_tables:
             assert row.table_name == t_name or row.table_name == cdc_log_name
 
+# The log left after CDC is disabled is not part of a schema dump: the user can't create
+# it, and a column named "*/..." would end a comment around it. Reproduces SCYLLADB-7785.
+def test_describe_leftover_cdc_log(scylla_only, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, '"*/ x" int PRIMARY KEY', "with cdc = {'enabled': true}") as table:
+        log_name = table.split('.')[1] + "_scylla_cdc_log"
+        # A table config override is described in a row of its own.
+        cql.execute(f"ALTER TABLE {table}_scylla_cdc_log WITH auto_repair_enabled = true")
+        cql.execute(f"ALTER TABLE {table} WITH cdc = {{'enabled': false}}")
+        for desc in [f"DESC KEYSPACE {test_keyspace} WITH INTERNALS", "DESC SCHEMA WITH INTERNALS"]:
+            assert not [r for r in cql.execute(desc) if log_name in r.create_statement]
+        [row] = cql.execute(f"DESC TABLE {table}_scylla_cdc_log")
+        assert row.create_statement.startswith("/* Do NOT execute this statement!")
+
 # Verify that the format of the result of `DESC TABLE` targeting a CDC log table
 # has the expected format.
 @pytest.mark.parametrize("cdc_enablement_query",
