@@ -29,8 +29,11 @@
 
 #include "config_file.hh"
 #include "config_file_impl.hh"
+#include "utils/log.hh"
 
 namespace bpo = boost::program_options;
+
+static logging::logger cfglog("config_file");
 
 template<>
 std::istream& std::operator>>(std::istream& is, std::unordered_map<seastar::sstring, seastar::sstring>& map) {
@@ -326,6 +329,7 @@ void utils::config_file::read_from_yaml(const char* yaml, error_handler h) {
             break;
         }
         if (node.second.IsNull()) {
+            cfglog.warn("Option {} has no value in the configuration file, so this entry is ignored", label);
             continue;
         }
         // Still, a syntax error is an error warning, not a fail

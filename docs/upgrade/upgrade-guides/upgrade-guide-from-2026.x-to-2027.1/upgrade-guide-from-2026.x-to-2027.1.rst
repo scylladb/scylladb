@@ -77,6 +77,38 @@ We recommend upgrading the Monitoring Stack to the latest version.
   OAuth token server (the ``token_uri`` in the service-account credentials) must
   support TLS 1.3. Their TLS settings cannot be overridden.
 
+**Check Security Options**
+
+|NEW_VERSION| refuses to start if ``scylla.yaml`` sets one of the following options
+to a value that it cannot use. Earlier versions start without the protection.
+
+Correcting such a value turns the protection on, which can cut off clients or other
+nodes that do not use it yet. Before the upgrade, set the value that matches the
+current behavior, for example ``internode_encryption: none``, ``enabled: false`` or
+``authenticator: AllowAllAuthenticator``. Turn the protection on after the upgrade. For
+inter-node encryption, follow
+:doc:`the procedure without downtime </operating-scylla/security/node-node-encryption>`.
+
+* ``authenticator``, ``authorizer`` and ``alternator_enforce_authorization``.
+  Earlier versions log ``Invalid value for authenticator``,
+  ``Invalid value for authorizer`` or ``bad conversion`` at startup. The names of
+  the authenticators and authorizers are case-sensitive.
+  ``alternator_enforce_authorization`` must be a YAML boolean, such as ``true``,
+  ``false``, ``yes`` or ``no``: ``1`` and ``0`` are refused in ``scylla.yaml``, although
+  the command line accepts them.
+* ``system_info_encryption`` and ``user_info_encryption``, if they are not a map, or
+  have a key without a value, or with a list. Earlier versions log ``bad conversion``, ignore the whole
+  option and write the data unencrypted.
+* ``server_encryption_options``, ``client_encryption_options`` and
+  ``alternator_encryption_options``. ``internode_encryption`` must be ``none``,
+  ``all``, ``dc``, ``rack`` or ``transitional``, the last four in lower case.
+  ``enabled`` must be ``true`` or ``false``, and ``require_client_auth`` must be
+  ``true``, ``false`` or ``optional``. ``1``, ``0``, ``no``, ``off`` and ``n`` keep their
+  meaning. For example, ``ALL``, ``yes`` and ``on`` are refused, and so are other
+  spellings of "off", such as ``disabled``. A key without a value, or with a list
+  (for example ``cipher_suites: [...]``), is refused too, even if TLS is disabled:
+  earlier versions log ``bad conversion`` and ignore the whole option.
+
 **Check Feature Updates**
 
 See the ScyllaDB Release Notes for the latest updates. The Release Notes are published 

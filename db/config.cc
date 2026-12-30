@@ -9,6 +9,7 @@
 
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <sstream>
 
 #include <boost/algorithm/string/split.hpp>
@@ -2439,6 +2440,64 @@ sstring config_value_as_json(const std::unordered_map<sstring, log_level>& v) {
     // We don't support converting this to json yet; and because the log_level config items
     // aren't part of config_file::value(), it won't be listed
     throw std::runtime_error("config_value_as_json(const std::unordered_map<sstring, log_level>& v) is not implemented");
+}
+
+static bool is_off(sstring val) {
+    std::transform(val.begin(), val.end(), val.begin(), ::tolower);
+    // Spellings which always meant "off", as intended.
+    return val.empty() || val == "none" || val == "false" || val == "no" || val == "off" || val == "n" || val == "0";
+}
+
+void validate_tls_options(const db::config& cfg) {
+    auto check = [](const auto& option, const sstring& key, std::string_view accepted, auto is_on) {
+        const auto it = option().find(key);
+        if (it != option().end() && !is_off(it->second) && !is_on(it->second)) {
+            throw std::invalid_argument(
+                    fmt::format("Refusing to start with an invalid {} in {}: got \"{}\", which is not one of {}", key, option.name(), it->second, accepted));
+        }
+    };
+    auto check_client_auth = [&](const auto& option) {
+        check(option, "require_client_auth", "true, false, optional", [](sstring val) {
+            std::transform(val.begin(), val.end(), val.begin(), ::tolower);
+            return is_true(val) || val == "optional";
+        });
+    };
+
+    // Only warn: a file written for Cassandra has keys which don't exist here.
+    static const std::unordered_set<sstring> common_keys = {
+        "certificate", "keyfile", "truststore", "certficate_revocation_list", "require_client_auth", "priority_string",
+        "enable_session_tickets",
+    };
+    auto warn_unknown_keys = [](const auto& option, std::string_view own_key) {
+        for (const auto& [key, value] : option()) {
+            if (key != own_key && !common_keys.contains(key)) {
+                cfglogger.warn("Unknown key {} in {} is ignored", key, option.name());
+            }
+        }
+    };
+    warn_unknown_keys(cfg.server_encryption_options, "internode_encryption");
+    warn_unknown_keys(cfg.client_encryption_options, "enabled");
+    warn_unknown_keys(cfg.alternator_encryption_options, "");
+
+    // require_client_auth is checked only if the node uses it, so that a value
+    // without an effect doesn't fail an upgrade.
+    const auto& server = cfg.server_encryption_options;
+    check(server, "internode_encryption", "none, all, dc, rack, transitional", [](const sstring& val) {
+        return val == "all" || val == "dc" || val == "rack" || val == "transitional";
+    });
+    if (!is_off(get_or_default(server(), "internode_encryption", "none")) || (cfg.ssl_storage_port() && server().contains("certificate"))) {
+        check_client_auth(server);
+    }
+
+    const auto& client = cfg.client_encryption_options;
+    check(client, "enabled", "true, false", is_true);
+    if (is_true(get_or_default(client(), "enabled", "false"))) {
+        check_client_auth(client);
+    }
+
+    if (cfg.alternator_https_port() || cfg.alternator_https_port_proxy_protocol()) {
+        check_client_auth(cfg.alternator_encryption_options);
+    }
 }
 
 future<> configure_tls_creds_builder(seastar::tls::credentials_builder& creds, db::config::string_map options) {

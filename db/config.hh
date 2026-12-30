@@ -764,6 +764,9 @@ inline bool is_true(sstring val) {
     return val == "true" || val == "1";
 }
 
+/// Throws std::invalid_argument if a TLS option has a value that its reader would silently take for "off".
+void validate_tls_options(const db::config& cfg);
+
 future<> configure_tls_creds_builder(seastar::tls::credentials_builder& creds, db::config::string_map options);
 future<gms::inet_address> resolve(const config_file::named_value<sstring>&, gms::inet_address::opt_family family = {}, gms::inet_address::opt_family preferred = {});
 

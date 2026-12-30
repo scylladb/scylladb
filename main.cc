@@ -10,6 +10,7 @@
 #include <exception>
 #include <functional>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 #include <ranges>
 #include <fmt/ranges.h>
@@ -222,8 +223,22 @@ public:
     sharded<abort_source>& as_sharded_abort_source() { return _abort_sources; }
 };
 
+// Options whose default is "no protection", so an unusable value must not fall back to it.
+static const std::unordered_map<sstring, std::string_view> security_options = {
+        {"authenticator", "the name of an authenticator"},
+        {"authorizer", "the name of an authorizer"},
+        {"alternator_enforce_authorization", "true or false"},
+        {"system_info_encryption", "a map in which every key has a single value"},
+        {"user_info_encryption", "a map in which every key has a single value"},
+        {"server_encryption_options", "a map in which every key has a single value"},
+        {"client_encryption_options", "a map in which every key has a single value"},
+        {"alternator_encryption_options", "a map in which every key has a single value"},
+};
+
+enum class config_read { startup, reload };
+
 static future<>
-read_config(bpo::variables_map& opts, db::config& cfg) {
+read_config(bpo::variables_map& opts, db::config& cfg, config_read reason) {
     sstring file;
 
     if (opts.contains("options-file")) {
@@ -233,7 +248,11 @@ read_config(bpo::variables_map& opts, db::config& cfg) {
     }
     try {
         co_await check_direct_io_support(file);
-        co_await cfg.read_from_file(file, [](auto & opt, auto & msg, auto status) {
+        co_await cfg.read_from_file(file, [reason](auto & opt, auto & msg, auto status) {
+            // A reload keeps the value the node already runs with, so it only logs.
+            if (auto it = security_options.find(opt); reason == config_read::startup && it != security_options.end()) {
+                throw std::invalid_argument(fmt::format("Refusing to start with an invalid {}, which must be {}: {}", opt, it->second, msg));
+            }
             auto level = log_level::warn;
             if (auto value = status.value_or(db::config::value_status::Invalid);
                 value != db::config::value_status::Invalid && value != db::config::value_status::Deprecated) {
@@ -348,7 +367,7 @@ private:
                         try {
                             startlog.info("re-reading configuration file");
                             auto lock = _cfg.lock_for_config_update().get();
-                            read_config(_opts, _cfg).get();
+                            read_config(_opts, _cfg, config_read::reload).get();
                             _cfg.broadcast_to_all_shards().get();
                             startlog.info("completed re-reading configuration file");
                         } catch (...) {
@@ -923,7 +942,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 engine().update_blocked_reactor_notify_ms(10000h);
             }).get();
             ::stop_signal stop_signal; // we can move this earlier to support SIGINT during initialization
-            read_config(opts, *cfg).get();
+            read_config(opts, *cfg, config_read::startup).get();
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
             enable_initial_error_injections(*cfg).get();
 #endif
@@ -950,6 +969,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // Registration parses the option value, so an invalid value fails
             // startup.
             register_speculative_retry_initializer(*cfg);
+
+            utils::validate_tls_options(*cfg);
 
             cfg->setup_directories();
 
