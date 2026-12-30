@@ -534,6 +534,10 @@ public:
     shared_ptr<encryption_schema_extension> get_global_user_encryption() const {
         return _per_thread_global_user_extension[this_shard_id()];
     }
+    // The tools initialize the extensions without the services of a node.
+    bool is_offline_tool() const {
+        return _db == nullptr;
+    }
     bool allow_per_table_encryption() const {
         return _allow_per_table_encryption;
     }
@@ -574,6 +578,13 @@ static const std::unordered_set<sstring> node_only_options = {
     "key_name",
 };
 
+// Accepted only in scylla_encryption_options of a table.
+static const std::unordered_set<sstring> table_only_options = {
+    SECRET_KEY_PROVIDER_FACTORY_CLASS,
+    SYSTEM_KEY_FILE,
+    "DEBUG",
+};
+
 static void validate_option_names(const options& opts, const std::unordered_set<sstring>& extra_options, std::string_view what, std::string_view hint = {}) {
     for (auto& key : opts | std::views::keys) {
         if (!common_options.contains(key) && !extra_options.contains(key)) {
@@ -605,6 +616,12 @@ public:
                 throw std::invalid_argument("Malformed extension");
             }
             extension_ptr operator()(const std::map<sstring, sstring>& opts) const {
+                // The options come from a CQL statement. The ones of an existing table are read from bytes, and are not
+                // validated, so that a table created before this check still loads. For the same reason, don't validate
+                // in the offline tools, where the statement describes an existing table, e.g. schema.cql of a snapshot.
+                if (!_ctxt.is_offline_tool()) {
+                    validate_option_names(opts, table_only_options, encryption_attribute);
+                }
                 return create(_ctxt, opts);
             }
             extension_ptr operator()(const bytes& v) const {
@@ -1200,10 +1217,9 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             // since schemas are duplicated across shards, we must call to each shard and augment
             // them all.
             // Since we are in pre-init phase, this should be safe.
-            co_await smp::invoke_on_all([&opts, &exts] () mutable {
-                auto& f = exts.schema_extensions().at(encryption_attribute);
+            co_await smp::invoke_on_all([&opts, &exts, &ctxt] () mutable {
                 for (auto& s : { db::system_keyspace::paxos(), db::system_keyspace::batchlog(), db::system_keyspace::dicts(), db::system_keyspace::raft() }) {
-                    exts.add_extension_to_schema(s, encryption_attribute, f(*opts));
+                    exts.add_extension_to_schema(s, encryption_attribute, encryption_schema_extension::create(*ctxt, *opts));
                 }
             });
         }
