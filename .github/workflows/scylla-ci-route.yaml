@@ -863,9 +863,8 @@ jobs:
           # automation (scylladbbot) adds it when a cherry-pick conflicted and the PR
           # was opened with the conflict markers committed, which GitHub reports as
           # mergeable, and a person may add it by hand. Those labels are cleared by a
-          # person (make-pr-ready-for-review.yaml then marks the PR ready, and
-          # mergify.yml drafts mergify backports while it is set), so they keep
-          # blocking CI whatever GitHub reports.
+          # person (make-pr-ready-for-review.yaml then marks the PR ready), so they
+          # keep blocking CI whatever GitHub reports.
           # LABELER is empty when the label is absent, the lookup failed
           # (LABELER_LOOKUP_FAILED=true) or no event records who added it.
           LABELER=""
