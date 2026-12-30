@@ -601,6 +601,7 @@ jobs:
           IS_DOCS_ONLY: ${{ steps.docs-check.outputs.is_docs_only }}
           TRIGGER_DOCS_CI: ${{ steps.docs-check.outputs.trigger_docs_ci }}
           EVENT_SENDER: ${{ github.event.sender.login }}
+          TARGET_FOLDER: ${{ steps.target-folder.outputs.folder }}
         run: |
           TRUSTED=false
           # The backport automation's GitHub App. An App's bot account can't be
@@ -659,7 +660,6 @@ jobs:
 
           if [ "$TRUSTED" = "false" ]; then
             echo "::warning::PR by $PR_USER is not trusted (checked: ${TRUST_USER:-nobody}), CI will not trigger automatically"
-            TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
             BODY="@scylladb/scylla-maint please review and trigger CI for this pull request"
             # The scylla-ci link below does not start docs-CI, '/trigger-ci' does
             if [ "$TRIGGER_DOCS_CI" = "true" ]; then
@@ -783,9 +783,15 @@ jobs:
 
           # Collect ci/consider-as-closed/<issue> labels
           CONSIDER_CLOSED=$(echo "$PR_JSON" | jq -r '[.labels[].name | select(startswith("ci/consider-as-closed/")) | ltrimstr("ci/consider-as-closed/")] | .[]')
-          for ISSUE in $CONSIDER_CLOSED; do
+          while IFS= read -r ISSUE; do
+            [ -z "$ISSUE" ] && continue
+            # 123, repo#123, user/repo#123 or jira:KEY-123
+            if [[ ! "$ISSUE" =~ ^(([A-Za-z0-9][A-Za-z0-9_.-]*/)?[A-Za-z0-9][A-Za-z0-9_.-]*#)?[0-9]+$ && ! "$ISSUE" =~ ^jira:[A-Za-z][A-Za-z0-9_]*-[0-9]+$ ]]; then
+              echo "::warning::Ignoring a ci/consider-as-closed/ label that does not name an issue"
+              continue
+            fi
             PYTEST_EXTRA_OPTIONS="$PYTEST_EXTRA_OPTIONS --consider-as-closed $ISSUE"
-          done
+          done <<< "$CONSIDER_CLOSED"
           PYTEST_EXTRA_OPTIONS=$(echo "$PYTEST_EXTRA_OPTIONS" | sed 's/^ //')
 
           # Map the PR's priority label to the scylla-ci BUILD_PRIORITY (1 is the
@@ -955,6 +961,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
+          LABEL_RUN_ARTIFACTS: ${{ steps.pr-details.outputs.run_artifacts }}
+          THIN_CI: ${{ steps.resolve-pr.outputs.thin_ci }}
         run: |
           # Fetch all PR files for pattern matching, renamed ones with both paths
           ALL_FILES=""
@@ -1019,7 +1027,7 @@ jobs:
           done <<< "$ALL_FILES"
 
           # Artifacts label override
-          if [ "${{ steps.pr-details.outputs.run_artifacts }}" = "true" ]; then
+          if [ "$LABEL_RUN_ARTIFACTS" = "true" ]; then
             ARTIFACTS_REQUIRED=true
           fi
 
@@ -1048,7 +1056,7 @@ jobs:
 
           # Thin CI for draft PRs: dev-mode build + unit tests only,
           # never dtest or artifact tests.
-          if [ "${{ steps.resolve-pr.outputs.thin_ci }}" = "true" ]; then
+          if [ "$THIN_CI" = "true" ]; then
             DTEST_REQUIRED=false
             ARTIFACTS_REQUIRED=false
           fi
@@ -1076,23 +1084,22 @@ jobs:
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
           PR_SHA: ${{ steps.resolve-pr.outputs.pr_sha }}
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
+          TARGET_FOLDER: ${{ steps.target-folder.outputs.folder }}
+          RUN_DTEST: ${{ steps.required-checks.outputs.dtest_required }}
+          RUN_UNITTEST: ${{ steps.required-checks.outputs.unittest_required }}
+          RUN_ARTIFACTS: ${{ steps.required-checks.outputs.artifacts_required }}
+          SKIP_UNITTEST_CUSTOM: ${{ steps.pr-details.outputs.skip_unittest_custom }}
+          FORCE_ON_CLOUD: ${{ steps.pr-details.outputs.force_on_cloud }}
+          RUN_GDB_ONLY: ${{ steps.required-checks.outputs.gdb_required }}
+          THIN_CI: ${{ steps.resolve-pr.outputs.thin_ci }}
+          BUILD_PRIORITY: ${{ steps.pr-details.outputs.build_priority }}
+          RERUN_FAILED: ${{ steps.resolve-pr.outputs.rerun_failed }}
           # From label names, so never paste it into the script
           PYTEST_EXTRA_OPTIONS: ${{ steps.pr-details.outputs.pytest_extra_options }}
           # Only a 'trigger-failed' comment replies here, so don't expose the
           # token to other events
           APP_TOKEN: ${{ github.event_name == 'issue_comment' && steps.app-token.outputs.token || '' }}
         run: |
-          TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
-          RUN_DTEST="${{ steps.required-checks.outputs.dtest_required }}"
-          RUN_UNITTEST="${{ steps.required-checks.outputs.unittest_required }}"
-          RUN_ARTIFACTS="${{ steps.required-checks.outputs.artifacts_required }}"
-          SKIP_UNITTEST_CUSTOM="${{ steps.pr-details.outputs.skip_unittest_custom }}"
-          FORCE_ON_CLOUD="${{ steps.pr-details.outputs.force_on_cloud }}"
-          RUN_GDB_ONLY="${{ steps.required-checks.outputs.gdb_required }}"
-          THIN_CI="${{ steps.resolve-pr.outputs.thin_ci }}"
-          BUILD_PRIORITY="${{ steps.pr-details.outputs.build_priority }}"
-          RERUN_FAILED="${{ steps.resolve-pr.outputs.rerun_failed }}"
-
           echo "Routing to $TARGET_FOLDER/scylla-ci with:"
           echo "  PR_NUMBER=$PR_NUMBER"
           echo "  RUN_DTEST=$RUN_DTEST"
