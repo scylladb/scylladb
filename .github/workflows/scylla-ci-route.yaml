@@ -210,6 +210,32 @@ jobs:
             echo "valid=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # An optional commit after the command, as in '/trigger-ci <sha>': run CI
+          # only if that is still the PR's head. Text we can't read as a commit
+          # becomes 'unreadable', which matches no head, so CI is refused.
+          # The old form takes no commit: only refuse one, other text is allowed.
+          EXPECTED_SHA=""
+          # An issue or PR reference such as #12345 is not a commit.
+          NO_REFS=$(echo "$CLEAN_BODY" | tr -d '\r' | sed -E 's/#[0-9]+([^[:alnum:]]|$)/#ref\1/g')
+          if [ "$LEGACY" = "true" ]; then
+            if echo "$NO_REFS" | grep -iE "${COMMAND}|run-for-draft" | grep -qiE "[0-9a-f]{7}|(${COMMAND}|run-for-draft)[^[:alnum:]]+[0-9a-f]{4,}([^[:alnum:]]|\$)"; then
+              EXPECTED_SHA=unreadable
+            fi
+          else
+            ARG=$(echo "$CLEAN_BODY" | tr -d '\r' | grep -iE "${SLASH}${COMMAND}[[:space:]]" | awk 'NF > 1 { print tolower($2); exit }' || true)
+            if [ -n "$ARG" ]; then
+              # Drop what may surround a pasted SHA: `<sha>`, **<sha>**, <sha>.
+              EXPECTED_SHA=$(echo "$ARG" | sed -E 's/^[^[:alnum:]]+//; s/[^[:alnum:]]+$//' | grep -xE '[0-9a-f]{7,40}' || echo unreadable)
+            fi
+          fi
+          # A commit on a line of its own, or after another trigger command, names
+          # what was reviewed too: refuse it rather than run CI on the current head.
+          # Not one inside other text: that is often just a link.
+          if [ -z "$EXPECTED_SHA" ] && echo "$NO_REFS" \
+            | grep -iE "^[[:space:]]*(/trigger-[a-z-]+[[:space:]]+)?[^[:alnum:]]*[0-9a-f]{4,}[^[:alnum:]]*\$" >/dev/null; then
+            EXPECTED_SHA=unreadable
+          fi
+          echo "expected_sha=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
           echo "command=$COMMAND" >> "$GITHUB_OUTPUT"
           echo "legacy=$LEGACY" >> "$GITHUB_OUTPUT"
           if [ "$COMMAND" = "help" ]; then
@@ -268,6 +294,8 @@ jobs:
           | `/review-check` | Have scylladb-releng-agent check its open review comments against the latest commit: it resolves the fixed ones (citing the commit), says why the others still apply, and approves when none is left. |
           | `/help` | Show this message. |
 
+          For a PR from an external contributor, add the full SHA of the commit you reviewed, as in `/trigger-ci <sha>`: CI runs only if it is still the head of the PR.
+
           The old `@scylladbbot <command>` form still works for now, but is deprecated.
           HELP_EOF
           )
@@ -296,6 +324,7 @@ jobs:
           # Comment event context
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           COMMENT_COMMAND: ${{ steps.comment-check.outputs.command }}
+          EXPECTED_SHA: ${{ steps.comment-check.outputs.expected_sha }}
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
           # Replies to comment commands and the CI skip comment on
           # commit-message-only pushes; the token is only created for those events
@@ -341,6 +370,20 @@ jobs:
           # until a person or conflict_reminder.yaml removes it.
           if [ "$EVENT_ACTION" = "ready_for_review" ] && [ "$EVENT_SENDER" = "scylladb-releng-agent[bot]" ] && [ "$HAD_CONFLICTS_LABEL" = "true" ]; then
             echo "PR #$PR_NUMBER still had the 'conflicts' label when it was marked ready, CI starts when the label is removed"
+            echo "should_continue=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The commenter named the commit they reviewed: don't run anything else.
+          # Only the full SHA counts, another commit can be made to match a short one.
+          if [ -n "$EXPECTED_SHA" ] && [ "$PR_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::warning::PR #$PR_NUMBER head is $PR_SHA, not the requested $EXPECTED_SHA; not triggering CI"
+            if [ "${#EXPECTED_SHA}" -lt 40 ]; then
+              REPLY="please give the full 40-digit SHA of the commit you reviewed right after the command on the same line, as in \`/${COMMENT_COMMAND} <sha>\`. To run on the current head, leave out any text after the command and any commit on a line of its own."
+            else
+              REPLY="the head of this PR is now ${PR_SHA}, not ${EXPECTED_SHA}. Please review the new commits first."
+            fi
+            post_bot_reply "$PR_REPO" "$PR_NUMBER" "@${COMMENT_ACTOR} CI was not triggered: ${REPLY}"
             echo "should_continue=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -663,7 +706,7 @@ jobs:
             BODY="@scylladb/scylla-maint please review and trigger CI for this pull request"
             # The scylla-ci link below does not start docs-CI, '/trigger-ci' does
             if [ "$TRIGGER_DOCS_CI" = "true" ]; then
-              BODY+=" by commenting \`/trigger-ci\`, which includes the docs build"
+              BODY+=" by commenting \`/trigger-ci <sha>\` with the full SHA of the commit you reviewed, which includes the docs build"
             fi
             if [ "$IS_DOCS_ONLY" != "true" ]; then
               BODY+=$'\n'"**CI Build:** ${JENKINS_URL}/job/${TARGET_FOLDER}/job/scylla-ci/parambuild/?PR_NUMBER=${PR_NUMBER}"
