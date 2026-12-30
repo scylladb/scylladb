@@ -411,5 +411,5 @@ Additional References
 
 * :doc:`Consistency Level </cql/consistency>`
 * :doc:`Data Definition (CREATE/ALTER KEYSPACE) </cql/ddl>`
-* :doc:`How to Safely Increase the Replication Factor </kb/rf-increase>`
+* :doc:`How to Safely Increase the Replication Factor </operating-scylla/procedures/cluster-management/rf-increase>`
 * :doc:`Metrics Reference </reference/metrics>`

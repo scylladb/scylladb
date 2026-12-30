@@ -259,3 +259,6 @@
 
 # Rename the CDC Stream Generations page
 /stable/features/cdc/cdc-stream-generations.html: /stable/features/cdc/cdc-stream-changes.html
+
+# Move the Increase the Replication Factor page from KB to Cluster Management Procedures
+/stable/kb/rf-increase.html: /stable/operating-scylla/procedures/cluster-management/rf-increase.html
