@@ -23,6 +23,8 @@ import random
 
 from test.pylib.skip_types import skip_env
 from test.pylib.connect_options import add_host_option, add_cql_connection_options, add_s3_options
+from test.pylib.object_storage import create_s3_server
+from test.pylib.s3mock_server import S3MockServer
 from test.pylib.scylla_cluster import ScyllaCluster
 from .util import unique_name, new_test_keyspace, new_function, keyspace_has_tablets, cql_session, local_process_id, local_process_command, is_scylla, config_value_context, is_cassandra_older_than, Clock
 from .nodetool import scylla_log
@@ -38,7 +40,6 @@ print(f"Driver name {DRIVER_NAME}, version {DRIVER_VERSION}")
 def pytest_addoption(parser):
     add_host_option(parser)
     add_cql_connection_options(parser)
-    parser.addoption('--no-s3', action="store_true", help="Signal to not run S3 related tests")
     add_s3_options(parser)
 
 
@@ -383,12 +384,19 @@ def compact_storage(cql):
         # This is fine since compact storage is enabled there by default.
         yield
 
-# Skip tests that require a running S3 server if the --no-s3 option is set, intended to be set from test/cqlpy/run
-# Otherwise, use the provided S3 server to run all S3 related tests
-@pytest.fixture
-def skip_s3_tests(request):
-    if request.config.getoption("--no-s3", default=None):
-        skip_env("Skipping S3 related tests being run from test/cqlpy/run")
+# An S3 server, with a new bucket that all the tests in the same file share. A
+# test that lists the bucket, or writes objects whose names aren't unique,
+# should use its own prefix. The server is started before pytest: always by
+# test.py, and by test/cqlpy/run only if it is given the "--mock-s3" option. If
+# there is no server, a test that uses this fixture is skipped.
+@pytest.fixture(scope="module")
+def s3_server(request, tmpdir_factory):
+    if not (request.config.getoption('--s3-server-address') or os.getenv(S3MockServer.ENV_ADDRESS)):
+        skip_env('This test needs an S3 server. Run test/cqlpy/run with "--mock-s3"')
+    server = create_s3_server(request.config, tmpdir_factory.mktemp('s3'), None)
+    server.create_test_bucket(request.node.name)
+    yield server
+    server.destroy_test_bucket()
 
 
 # Module-scoped, so vector store client settings set by mock does not leak into other test files.
