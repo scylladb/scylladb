@@ -17,12 +17,12 @@ on:
       - "docs/**"
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
-  release:
+  build:
     permissions:
-      pages: write
-      id-token: write
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -43,8 +43,45 @@ jobs:
         run: make -C docs FLAG="${{ env.FLAG }}" multiversion
       - name: Build redirects
         run: make -C docs FLAG="${{ env.FLAG }}" redirects
+      - name: Upload the site
+        if: (github.repository != 'scylladb/scylla-enterprise' && github.ref_name == 'master') || (github.repository == 'scylladb/scylla-enterprise' && github.ref_name == 'enterprise')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: docs/_build/dirhtml
+          include-hidden-files: true # .nojekyll
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job that can write to the repository. It must not run anything from
+  # the build: the docs dependencies run there.
+  deploy:
+    needs: build
+    if: (github.repository != 'scylladb/scylla-enterprise' && github.ref_name == 'master') || (github.repository == 'scylladb/scylla-enterprise' && github.ref_name == 'enterprise')
+    permissions:
+      contents: write # push the gh-pages branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the deploy script
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.DEFAULT_BRANCH }}
+          persist-credentials: false
+          sparse-checkout: docs/_utils/deploy.sh
+          sparse-checkout-cone-mode: false
+      - name: Download the site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: docs/_build/dirhtml
+      - name: Refuse a .git in the site
+        # deploy.sh runs git in a copy of it, and a .git/config can run commands
+        run: |
+          if [ -n "$(find docs/_build/dirhtml -iname .git -print -quit)" ]; then
+            echo "::error::The built site contains a .git"
+            exit 1
+          fi
       - name: Deploy docs to GitHub Pages
         run: ./docs/_utils/deploy.sh
-        if: (github.ref_name == 'master' && env.FLAG == 'opensource') || (github.ref_name == 'enterprise' && env.FLAG == 'enterprise')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
