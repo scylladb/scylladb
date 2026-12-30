@@ -844,11 +844,8 @@ async def test_damaged_segment_refuses_the_boot_and_the_override_starts_it(manag
         assert victims, "no segment holds data past its first sector"
         corrupt_commitlog_segment(victims[0], sector=1)
 
-        mark = await log.mark()
-        await manager.server_start(server.server_id, expected_error="cannot replay the raft log: segment")
-        corrupted = await log.grep('Corrupted file:', from_mark=mark)
-        assert corrupted, "the damaged segment was not reported by the replayer"
-        assert os.path.basename(victims[0]) in corrupted[0][0], f"the replayer reported another file: {corrupted[0][0]}"
+        await manager.server_start(server.server_id, expected_error=(
+            f"cannot replay the raft log: segment {get_commitlog_segment_id(victims[0])} could not be read in full"))
 
         await manager.server_update_config(server.server_id, 'strongly_consistent_tables_start_on_damaged_commitlog', True)
         mark = await log.mark()
