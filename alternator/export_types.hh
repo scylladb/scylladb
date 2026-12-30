@@ -1,0 +1,18 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#pragma once
+
+#include "utils/UUID.hh"
+
+namespace alternator {
+
+// The id of an export to S3: a time UUID of the time when a node accepted the request.
+using export_id = utils::tagged_uuid<struct export_id_tag>;
+
+} // namespace alternator
