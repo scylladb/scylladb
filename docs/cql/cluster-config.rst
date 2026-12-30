@@ -311,6 +311,18 @@ Available options
        and at least one tablet repair per node is allowed. Applies to user-requested and automatic
        tablet repair. Accepts ``1`` to ``100``. Default: ``100``, no per-node limit: each shard can
        take part in one tablet repair.
+   * - ``tablet_capacity_fraction_target``
+     - floating point
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The target fraction of a node's storage capacity that tablet replicas may use. Setting it
+       returns immediately; the tablet load balancer then moves data in the background until the
+       node holds data in proportion to it. ``0`` means no tablet replicas: the load
+       balancer moves the node's replicas to other nodes, so that a later decommission has none to
+       move, and new tables place none on the node, except replicas that replication cannot place
+       on any other node. Setting the option back, or to ``NULL``, lets the node take tablet
+       replicas again. Has no effect while tablet balancing is disabled. Accepts a number from
+       ``0`` to ``1``. Default: ``1``. See
+       :doc:`Remove a Node from a ScyllaDB Cluster </operating-scylla/procedures/cluster-management/remove-node>`.
    * - ``auto_scrub_period_seconds``
      - integer
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``

@@ -11,6 +11,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database_fwd.hh"
 #include "locator/tablets.hh"
+#include "locator/tablet_capacity_fraction_targets.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "tablet_allocator_fwd.hh"
 #include "locator/token_metadata_fwd.hh"
@@ -485,6 +486,9 @@ public:
     void set_use_table_aware_balancing(bool);
 
     future<locator::tablet_map> resize_tablets(locator::token_metadata_ptr, table_id);
+
+    /// Returns the tablet_capacity_fraction_target of every token owner, for placing tablet replicas.
+    locator::tablet_capacity_fraction_targets get_tablet_capacity_fraction_targets(const locator::token_metadata&);
 
     /// Computes target power-of-two tablet counts for tables being migrated from
     /// vnodes to tablets.
