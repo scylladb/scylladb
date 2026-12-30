@@ -1059,6 +1059,11 @@ public:
     struct all_tokens_tag {};
     future<std::unordered_map<sstring, sstring>> add_repair_tablet_request(table_id table, std::variant<utils::chunked_vector<dht::token>, all_tokens_tag> tokens_variant, std::unordered_set<locator::host_id> hosts_filter, std::unordered_set<sstring> dcs_filter, bool await_completion, locator::tablet_repair_incremental_mode incremental_mode);
     future<> del_repair_tablet_request(table_id table, locator::tablet_task_id);
+    enum class tablet_repair_state { running, done, deleted };
+    // Waits until the request that add_repair_tablet_request() added ends, but
+    // not longer than the timeout. If the table was dropped, the request is
+    // deleted. Must be called on shard 0.
+    future<tablet_repair_state> wait_for_tablet_repair(table_id table, locator::tablet_task_id, std::chrono::milliseconds timeout);
     future<> move_tablet(table_id, dht::token, locator::tablet_replica src, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);
     future<> add_tablet_replica(table_id, dht::token, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);
     future<> del_tablet_replica(table_id, dht::token, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);
