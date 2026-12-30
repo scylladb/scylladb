@@ -22,3 +22,7 @@ verb [[]] backup_snapshot_sstables(table_id table_id, sstring tag, sstring endpo
 // RPC verb for cluster level clearsnapshot. Sent by the node running the clear to the
 // nodes which hold the snapshot. Removes the node's snapshot directories of the tag.
 verb [[cancellable]] clear_snapshot_directory(sstring tag);
+
+// RPC verb for the cluster level clearsnapshot of one table. Sent by the node running the
+// clear to every node. Removes the node's snapshot directories of the tag for that table.
+verb [[cancellable]] clear_snapshot_table_directory(sstring tag, sstring ks_name, sstring cf_name);
