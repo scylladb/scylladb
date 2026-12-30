@@ -50,6 +50,7 @@ from test.pylib.host_registry import Host, HostRegistry
 from test.pylib.internal_types import ServerNum, IPAddress, HostID, ServerInfo, ServerUpState, SeastarIOMetricName
 from test.pylib.log_browsing import ScyllaLogFile
 from test.pylib.rest_client import HTTPError, ScyllaMetricsClient, ScyllaRESTAPIClient
+from test.pylib.network_proxy import ProxyServer
 from test.pylib.scylla_server import (
     SCYLLA_CMDLINE_OPTIONS,
     ScyllaServer,
@@ -57,6 +58,7 @@ from test.pylib.scylla_server import (
     get_current_version_description,
     make_scylla_conf,
     merge_cmdline_options,
+    refuse_bypassing_proxy,
 )
 from test.pylib.util import (
     gather_safely,
@@ -246,6 +248,11 @@ class ScyllaCluster:
         self.starting: dict[ServerNum, ScyllaServer] = {}       # servers starting right now, not yet running (and not included in "servers").
         # The first IP assigned to a server added to the cluster.
         self.initial_seed: IPAddress | None = None
+        # Set by enable_network_proxy(): every server added afterwards
+        # advertises the address of a proxy in front of its internode ports.
+        self.network_proxy: ProxyServer | None = None
+        # The proxy's log, kept after recycle() for the failed test's artifacts.
+        self.network_proxy_log: pathlib.Path | None = None
         # cluster is started (but it might not have running servers);
         # cleared by stop(), which is a no-op when it is False
         self.is_running: bool = True
@@ -293,6 +300,10 @@ class ScyllaCluster:
         if self.api is not None:
             self.api.close()
             self.api = None
+        if self.network_proxy is not None:
+            # stop() waits for the process to exit: keep it off the cluster's loop.
+            await asyncio.to_thread(self.network_proxy.stop)
+            self.network_proxy = None
         await gather_safely(*(self.host_registry.release_host(Host(ip)) for ip in self.leased_ips))
         self.leased_ips.clear()
 
@@ -382,11 +393,81 @@ class ScyllaCluster:
                     # cryptic "Event loop is closed".
                     self._loop = None
 
+    @staticmethod
+    def _advertised_address(server: ScyllaServer) -> IPAddress:
+        """The address the server's peers reach it at: its proxy's, when proxied."""
+        return server.proxy_address or server.ip_addr
+
+    def advertised_address_of(self, ip_addr: IPAddress) -> IPAddress:
+        """The address the peers know the server at ``ip_addr`` by, which is what gossip reports for it."""
+        if self.network_proxy is None:
+            return ip_addr
+        for server in self.servers.values():
+            if server.ip_addr == ip_addr:
+                return self._advertised_address(server)
+        return ip_addr
+
+    def _advertised_addresses[T: str](self, addrs: list[T]) -> list[T]:
+        """``addrs`` with every server's real address replaced by the one its peers know (see
+        advertised_address_of()); other entries, e.g. host ids, unchanged."""
+        return [cast(T, self.advertised_address_of(cast(IPAddress, a))) for a in addrs]
+
+    def _refuse_bypassing_proxy(self, property_file: dict[str, Any] | None, config: dict[str, Any]) -> None:
+        """Refuse a configuration under which a proxied server's internode traffic would miss its proxy.
+
+        With prefer_local=true the peers learn the server's real address (INTERNAL_IP) and
+        connect to it directly; ``config`` (the version's, the cluster's and the test's options,
+        as add_server() merges them) must leave the server's addresses to the harness, see
+        refuse_bypassing_proxy(), which ScyllaServer.update_config() applies later on.
+        """
+        if self.network_proxy is None:
+            return
+        if (property_file or {}).get("prefer_local") == "true":
+            raise NotImplementedError("prefer_local=true makes the peers connect past the network proxy, "
+                                      "to the server's real address")
+        refuse_bypassing_proxy(config)
+
     def _seeds(self) -> list[IPAddress]:
         # If the cluster is empty, all servers must use self.initial_seed to not start separate clusters.
         if not self.running:
             return [self.initial_seed] if self.initial_seed else []
-        return [server.ip_addr for server in self.running.values()]
+        return [self._advertised_address(server) for server in self.running.values()]
+
+    async def _put_behind_proxy(self, ip_addr: IPAddress, extra_config: dict) -> IPAddress | None:
+        """Put a new server at ``ip_addr`` behind the network proxy, if the cluster has one; returns its proxy's address.
+
+        A proxied server advertises the address of its proxy as its
+        broadcast_address, so that its peers reach its internode ports through
+        the proxy; clients and the REST API still reach it at its own address.
+        The proxy's address is leased, and released with the others, in recycle().
+        """
+        if self.network_proxy is None:
+            return None
+        proxy_addr = IPAddress(await self.host_registry.lease_host())
+        self.leased_ips.add(proxy_addr)
+        extra_config['broadcast_address'] = proxy_addr
+        await self.network_proxy.add_node(ip_addr, proxy_addr)
+        return proxy_addr
+
+    @cluster_op
+    async def enable_network_proxy(self) -> ProxyServer:
+        """Put every server of the cluster behind a TCP proxy on its internode ports.
+
+        Starts one network proxy process for the cluster, on a leased address, and
+        returns it; the cluster adds a proxy to it for each new server and
+        stops it in recycle(). Only an empty cluster can be proxied: a server
+        added before would be reached directly, and a cut would miss its
+        connections. See test/pylib/network_proxy.py.
+        """
+        if self.network_proxy is None:
+            if self.servers or self.starting:
+                raise RuntimeError(f"cluster {self.name} already has servers: enable the network proxy "
+                                   "before adding any (request the network_proxy fixture before adding servers)")
+            host = IPAddress(await self.host_registry.lease_host())
+            self.leased_ips.add(host)
+            self.network_proxy = await ProxyServer.start(host, self.vardir, name=self.name)
+            self.network_proxy_log = self.network_proxy.log_path
+        return self.network_proxy
 
     @cluster_op(timeout=None)
     async def add_server(self,
@@ -416,18 +497,28 @@ class ScyllaCluster:
                 f"add_server: replaced id {replaced_id} not found in existing servers"
 
             replaced_srv = self.servers[replaced_id]
+            if self.network_proxy is not None and (not replace_cfg.use_host_id or replace_cfg.reuse_ip_addr):
+                raise NotImplementedError("behind the network proxy a server can be replaced only by host id and "
+                                          "on a new address: the peers know it by its proxy's address")
             if replace_cfg.use_host_id:
                 extra_config['replace_node_first_boot'] = await replaced_srv.get_host_id(self.api)
             else:
                 extra_config['replace_address_first_boot'] = replaced_srv.ip_addr
 
             if replace_cfg.ignore_dead_nodes:
-                extra_config['ignore_dead_nodes_for_replace'] = ','.join(replace_cfg.ignore_dead_nodes)
+                # The peers know a proxied node by its proxy's address.
+                extra_config['ignore_dead_nodes_for_replace'] = ','.join(
+                    self._advertised_addresses(replace_cfg.ignore_dead_nodes))
 
             assert expected_error or replaced_id not in self.removed, \
                 f"add_server: cannot replace removed server {replaced_srv}"
             assert expected_error or replaced_id in self.stopped, \
                 f"add_server: cannot replace running server {replaced_srv}"
+
+        if version is None:
+            version = get_current_version_description(self.scylla_exe)
+        # Before anything is leased: a refused first server must not leave initial_seed behind.
+        self._refuse_bypassing_proxy(property_file, version.config | self.config_options | extra_config)
 
         if replace_cfg and replace_cfg.reuse_ip_addr:
             ip_addr = replaced_srv.ip_addr
@@ -437,18 +528,34 @@ class ScyllaCluster:
             self.logger.info("Cluster %s obtained new IP: %s", self.name, ip_addr)
             self.leased_ips.add(ip_addr)
 
-        if not self.initial_seed and not expected_error and start:
-            self.initial_seed = ip_addr
+        proxy_addr = await self._put_behind_proxy(ip_addr, extra_config)
+        advertised_addr = proxy_addr or ip_addr
 
-        if not seeds:
+        if not self.initial_seed and not expected_error and start:
+            self.initial_seed = advertised_addr
+
+        if seeds:
+            # A seed behind the proxy must be reached through it.
+            seeds = self._advertised_addresses(seeds)
+        else:
             seeds = self._seeds()
             if not seeds:
-                seeds = [ip_addr]
+                seeds = [advertised_addr]
 
         server = None
 
         async def handle_join_failure():
-            if not replace_cfg or not replace_cfg.reuse_ip_addr:
+            if proxy_addr is not None:
+                # The node is down: take it off the proxy. _server_start() puts it back if the
+                # test starts the server again.
+                try:
+                    await self.network_proxy.remove_node(ip_addr)
+                except Exception:
+                    self.logger.exception("Failed to remove the network proxy of %s", ip_addr)
+            # A proxied server that stays restartable keeps its address until recycle(): its peers
+            # know it by its proxy's address, which forwards to this one, so no other server may get it.
+            keep_address = proxy_addr is not None and server is not None
+            if (not replace_cfg or not replace_cfg.reuse_ip_addr) and not keep_address:
                 self.leased_ips.remove(ip_addr)
                 await self.host_registry.release_host(Host(ip_addr))
             # Assembling the configuration below can fail before there is a
@@ -457,9 +564,6 @@ class ScyllaCluster:
                 self.stopped[server.server_id] = server
 
         try:
-            if version is None:
-                version = get_current_version_description(self.scylla_exe)
-
             # Every source of cmdline options in one chain, in increasing
             # order of priority.
             cmdline_options = reduce(merge_cmdline_options, [
@@ -501,6 +605,7 @@ class ScyllaCluster:
                 launcher=launcher,
             )
             server._per_server_cmdline_options = list(cmdline or [])
+            server.proxy_address = proxy_addr
             self.starting[server.server_id] = server
             self.logger.info("Cluster %s adding server...", self)
             await server.install()
@@ -733,13 +838,25 @@ class ScyllaCluster:
         if server_id in self.running:
             return
         assert server_id in self.stopped, f"Server {server_id} unknown"
-        server = self.stopped.pop(server_id)
+        server = self.stopped[server_id]
         self.logger.info("Cluster %s starting server %s ip %s", self,
                          server_id, server.ip_addr)
-        if not seeds:
+        if self.network_proxy is not None and server.proxy_address is not None \
+                and server.ip_addr not in self.network_proxy.addresses:
+            # add_server() takes a server that failed to join off the proxy
+            # (handle_join_failure()); its peers know it only by its proxy's address.
+            # The server stays in `stopped` meanwhile: if this fails, the start can be retried.
+            await self.network_proxy.add_node(server.ip_addr, server.proxy_address)
+            if server_id in self.running:
+                # Another start of this server got there while this one waited for the proxy.
+                return
+        self.stopped.pop(server_id)
+        if seeds:
+            seeds = self._advertised_addresses(seeds)
+        else:
             seeds = self._seeds()
             if not seeds:
-                seeds = [server.ip_addr]
+                seeds = [self._advertised_address(server)]
         server.change_seeds(seeds)
         # Put the server in `running` before starting it.
         # Starting may fail and if we didn't add it now it might leak.
@@ -811,7 +928,8 @@ class ScyllaCluster:
         try:
             await self.api.remove_node(initiator.ip_addr,
                                        await to_remove.get_host_id(self.api),
-                                       ignore_dead,
+                                       # The peers know a proxied node by its proxy's address.
+                                       self._advertised_addresses(ignore_dead),
                                        timeout=ScyllaServer.TOPOLOGY_TIMEOUT)
         except (RuntimeError, HTTPError) as exc:
             self._check_failure_expected("removenode", details, initiator.log_filename, exc, expected_error)
@@ -1777,10 +1895,12 @@ class ScyllaCluster:
                                        other_ip: IPAddress,
                                        interval: float = 45.) -> None:
         """Wait till a server sees another specific server IP as alive."""
+        # Gossip knows a server behind the network proxy by its proxy's address.
+        other_addr = self.advertised_address_of(other_ip)
 
         await self._wait_for_alive_endpoints(
             server_ip,
-            lambda alive: other_ip in alive,
+            lambda alive: other_addr in alive,
             interval,
             "_sees_another_server",
         )
@@ -1796,10 +1916,12 @@ class ScyllaCluster:
                                            other_ip: IPAddress,
                                            interval: float = 45.) -> None:
         """Wait till a server sees another specific server IP as dead."""
+        # Gossip knows a server behind the network proxy by its proxy's address.
+        other_addr = self.advertised_address_of(other_ip)
 
         await self._wait_for_alive_endpoints(
             server_ip,
-            lambda alive: other_ip not in alive,
+            lambda alive: other_addr not in alive,
             interval,
             "_not_sees_another_server",
         )

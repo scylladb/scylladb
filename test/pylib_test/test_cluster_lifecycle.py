@@ -208,6 +208,9 @@ class LogWritingCluster:
 
     Records the cluster's lifecycle calls, and the server logs already on disk when each cluster is created.
     """
+
+    network_proxy_log = None
+
     def __init__(self, events: list[str], exit_status: int | None, logger, vardir: pathlib.Path, **kwargs) -> None:
         self.events = events
         self.exit_status = exit_status
