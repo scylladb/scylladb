@@ -397,7 +397,14 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
         auto task_id = co_await sst_loader.local().download_new_sstables(table_id, std::move(location), std::move(sstables), scope, primary_replica_only);
         co_return json::json_return_type(fmt::to_string(task_id));
     });
+}
 
+void unset_sstables_loader(http_context& ctx, routes& r) {
+    ss::load_new_ss_tables.unset(r);
+    ss::start_restore.unset(r);
+}
+
+void set_tablet_restore(http_context& ctx, routes& r, sharded<sstables_loader>& sst_loader) {
     ss::tablet_aware_restore.set(r, [&ctx, &sst_loader](std::unique_ptr<http::request> req) -> future<json_return_type> {
         std::string keyspace = req->get_query_param("keyspace");
         std::string table = req->get_query_param("table");
@@ -483,9 +490,7 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
     });
 }
 
-void unset_sstables_loader(http_context& ctx, routes& r) {
-    ss::load_new_ss_tables.unset(r);
-    ss::start_restore.unset(r);
+void unset_tablet_restore(http_context& ctx, routes& r) {
     ss::tablet_aware_restore.unset(r);
 }
 
