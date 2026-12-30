@@ -471,7 +471,8 @@ private:
             uint32_t remaining_partition_count,
             replicas_per_token_range preferred_replicas,
             service_permit permit,
-            node_local_only node_local_only);
+            node_local_only node_local_only,
+            service::want_last_replicas want_last_replicas);
 
     future<result<coordinator_query_result>> do_query(schema_ptr,
         lw_shared_ptr<query::read_command> cmd,

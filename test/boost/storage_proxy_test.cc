@@ -274,4 +274,18 @@ SEASTAR_TEST_CASE(test_single_partition_read_fills_last_replicas_only_when_wante
     });
 }
 
+// query_partition_key_range() fills last_replicas only when want_last_replicas is set.
+// A paged range scan still carries the replicas in its paging state.
+SEASTAR_TEST_CASE(test_range_scan_fills_last_replicas_only_when_wanted) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto schema = create_table_with_ten_rows_in_one_partition(e);
+        const auto full_range = dht::partition_range::make_open_ended_both_sides();
+
+        BOOST_REQUIRE(query_last_replicas(e, schema, full_range, service::want_last_replicas::no).empty());
+        require_nonempty_and_local(e, query_last_replicas(e, schema, full_range, service::want_last_replicas::yes));
+
+        require_nonempty_and_local(e, paged_select_last_replicas(e, "SELECT * FROM ks.tbl"));
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

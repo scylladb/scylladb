@@ -19,7 +19,6 @@ class storage_proxy;
 using node_local_only = bool_class<class node_local_only_tag>;
 
 // Callers that read coordinator_query_result::last_replicas pass yes. query_pager passes yes
-// so its next page goes to the same replicas. With no, query_singular() leaves last_replicas
-// empty; query_partition_key_range() fills last_replicas either way.
+// so its next page goes to the same replicas. With no, storage_proxy leaves last_replicas empty.
 using want_last_replicas = bool_class<class want_last_replicas_tag>;
 }
