@@ -1000,6 +1000,24 @@ replica without copying its data to the others. So it is refused while a table
 of the keyspace is being restored, and `RESTORE TABLE` is refused during such a
 change.
 
+#### No commitlog for the restored data
+
+The restored writes are not written to the commitlog of the new table. They can
+always be read again from the archive, so writing them twice to the local disk
+would be a waste. And if the new table has PITR too, because of its keyspace or
+the cluster, they would also be uploaded again.
+
+What makes this safe is that the nodes flush the new table before the restore
+ends, and that if a node restarted before that, everything is replayed again, as
+explained above. The writes of the repair are never in the commitlog, in any
+table.
+
+A replica decides this for each write (`table::needs_commitlog()`): a write is
+not logged if the table is marked as being restored, and the write was sent with
+this same version of the schema. When the restore ends, the mark is removed, and
+this changes the schema. So a user's write is always logged, even if it reaches
+a replica that doesn't know yet that the restore ended.
+
 #### The repair at the end
 
 The leader asks for a repair of all the tablets of the new table, like

@@ -57,6 +57,7 @@
 #include "db/snapshot_types.hh"
 #include "db/extensions.hh"
 #include "query/query-result-writer.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/view/view.hh"
 #include "db/view/view_update_generator.hh"
 #include "utils/error_injection.hh"
@@ -4170,6 +4171,7 @@ table::table(schema_ptr schema, config config, sstables::table_storage_handle_pt
     , _commitlog(nullptr)
     , _readonly(true)
     , _durable_writes(true)
+    , _being_restored(db::pitr::is_being_restored(*_schema))
     , _sstables_manager(sst_manager)
     , _index_manager(this->as_data_dictionary())
     , _flush_barrier(format("[table {}.{}] flush_barrier", _schema->ks_name(), _schema->cf_name()))
@@ -5698,6 +5700,7 @@ void table::set_schema(schema_ptr s) {
     }
     const bool large_data_guardrail_toggled = large_data_guardrail_enabled(*s) != large_data_guardrail_enabled(*_schema);
     _schema = std::move(s);
+    _being_restored = db::pitr::is_being_restored(*_schema);
     if (_logstor_index) {
         _logstor_index->set_table_schema(_schema);
         _logstor_index->set_cache_enabled(_schema->caching_options().enabled());

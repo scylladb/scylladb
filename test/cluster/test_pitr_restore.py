@@ -568,6 +568,39 @@ async def test_restore_interrupted_repair(manager: ScyllaClusterManager, s3_stor
             assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
 
 
+# Check that the restored data isn't written to the commitlog: if the new table
+# has continuous backup too, because of its keyspace, this data isn't uploaded.
+# But it must be on disk when the restore ends, so it isn't lost if all the nodes
+# crash then. What users write later is in the commitlog, and is uploaded.
+async def test_restored_data_not_in_commitlog(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 2)
+    cql = manager.get_cql()
+
+    async def uploaded_objects() -> set[str]:
+        for server in servers:
+            await manager.api.client.post('/storage_service/continuous_backup/sync', host=server.ip_addr)
+        return set(list_objects(s3_storage, 'commitlog/'))
+
+    async with keyspace(manager, 2) as ks:
+        await cql.run_async(f'ALTER KEYSPACE {ks} WITH continuous_backup_enabled = true')
+        await cql.run_async(f'CREATE TABLE {ks}.src (p int PRIMARY KEY, v int)')
+        await write(cql, f'{ks}.src', ROWS, ConsistencyLevel.ALL)
+        before = await uploaded_objects()
+        assert before
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+        await wait_for_status(cql, ks, None, 'DONE')
+        assert await uploaded_objects() == before
+        await write(cql, f'{ks}.dst', [(1000, 1)], ConsistencyLevel.ALL)
+        writers = {key.split('/')[1] for key in await uploaded_objects() - before}
+        assert len(writers) == 2
+
+        await asyncio.gather(*(manager.server_stop(server.server_id, convict=False) for server in servers))
+        await asyncio.gather(*(manager.server_start(server.server_id) for server in servers))
+        cql, hosts = await manager.get_ready_cql(servers)
+        for host in hosts:
+            assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS + [(1000, 1)]
+
+
 # Check that automatic repair doesn't repair a table while it is being restored,
 # but does it later.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

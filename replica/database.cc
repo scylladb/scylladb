@@ -2799,7 +2799,7 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
     // frames.
     db::rp_handle h;
     auto cl = cf.commitlog();
-    if (cl != nullptr && cf.durable_writes() && !cf.uses_logstor()) {
+    if (cl != nullptr && cf.needs_commitlog(*s)) {
         std::exception_ptr ex;
         try {
             commitlog_mutation_entry_writer cew(s, m, sync);
