@@ -162,7 +162,7 @@ class row_tester : public collection_tester {
     // The row's shape depends on the number of columns in the schema, so it
     // needs a regular column for every key in [0, max_key].
     static schema_ptr make_schema(per_key_t max_key) {
-        auto builder = schema_builder(smp::count, "ks", "cf")
+        auto builder = schema_builder(this_smp_shard_count(), "ks", "cf")
                 .with_column("pk", int32_type, column_kind::partition_key);
         for (per_key_t k = 0; k <= max_key; ++k) {
             builder.with_column(to_bytes(fmt::format("c{}", k)), long_type);
