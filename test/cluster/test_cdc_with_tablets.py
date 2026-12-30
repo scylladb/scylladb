@@ -7,6 +7,7 @@
 # Tests for CDC tables in tablets enabled keyspaces
 
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import wait_for
@@ -418,3 +419,48 @@ async def test_cdc_stream_garbage_collection(manager: ScyllaClusterManager):
         # cdc_streams_history is empty. we have only a base stream set
         rows = await cql.run_async("SELECT * FROM system.cdc_streams_history")
         assert len(rows) == 0
+
+# Executes a statement that creates or drops tables in the keyspace ks, and
+# pauses the server at the given injection point while it applies the change.
+# The body of the "async with" runs during the pause. An injection point may also
+# be reached by an unrelated group0 command, which is not paused for long.
+@asynccontextmanager
+async def paused_schema_change(manager: ScyllaClusterManager, server, ks, statement, pause):
+    cql = manager.get_cql()
+    async def tables():
+        return {r.table_name for r in await cql.run_async(f"SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}'")}
+    before = await tables()
+    await manager.api.enable_injection(server.ip_addr, pause, one_shot=False)
+    change = asyncio.ensure_future(cql.run_async(statement))
+    try:
+        entered = 1
+        await manager.api.wait_for_injection_enter(server.ip_addr, pause, threshold=entered)
+        while await tables() == before:
+            await manager.api.message_injection(server.ip_addr, pause)
+            entered += 1
+            await manager.api.wait_for_injection_enter(server.ip_addr, pause, threshold=entered)
+        yield
+    finally:
+        await manager.api.disable_injection(server.ip_addr, pause)
+        await manager.api.message_injection(server.ip_addr, pause)
+        await change
+
+# The streams of a CDC log table are loaded before the table is added to the
+# schema, and removed after the table is dropped from the schema. Check that
+# at these times reading system.cdc_timestamps and system.cdc_streams works,
+# and returns the streams of the other tables.
+# The DROP TABLE case reproduces SCYLLADB-7958.
+@pytest.mark.requires_error_injection
+@pytest.mark.parametrize('statement,pause', [
+    pytest.param("CREATE TABLE {ks}.other (pk int PRIMARY KEY) WITH cdc = {{'enabled': true}}", 'schema_applier_pause_before_commit', id='create'),
+    pytest.param('DROP TABLE {ks}.dropped', 'group0_state_machine_pause_before_reload_modules', id='drop')])
+async def test_cdc_virtual_tables_during_schema_change(manager: ScyllaClusterManager, statement, pause):
+    server = await manager.server_add()
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY) WITH cdc = {{'enabled': true}}")
+        await cql.run_async(f"CREATE TABLE {ks}.dropped (pk int PRIMARY KEY) WITH cdc = {{'enabled': true}}")
+        async with paused_schema_change(manager, server, ks, statement.format(ks=ks), pause):
+            for table in ['cdc_timestamps', 'cdc_streams']:
+                rows = await cql.run_async(f'SELECT table_name FROM system.{table}')
+                assert 'test' in {r.table_name for r in rows}

@@ -1521,6 +1521,11 @@ public:
         std::vector<decorated_table_name> tables;
 
         for (auto table : _ss.get_tables_with_cdc_tablet_streams()) {
+            // The streams of a table are loaded before the table is added to
+            // the schema, and removed after it is dropped from the schema.
+            if (!_db.column_family_exists(table)) {
+                continue;
+            }
             auto& cf = _db.find_column_family(table);
             auto base_schema = cdc::get_base_table(_db, *cf.schema());
             auto dk = make_partition_key(base_schema->ks_name(), base_schema->cf_name());
@@ -1593,6 +1598,11 @@ public:
         std::vector<decorated_table_name> tables;
 
         for (auto table : _ss.get_tables_with_cdc_tablet_streams()) {
+            // The streams of a table are loaded before the table is added to
+            // the schema, and removed after it is dropped from the schema.
+            if (!_db.column_family_exists(table)) {
+                continue;
+            }
             auto& cf = _db.find_column_family(table);
             auto base_schema = cdc::get_base_table(_db, *cf.schema());
             auto dk = make_partition_key(base_schema->ks_name(), base_schema->cf_name());
