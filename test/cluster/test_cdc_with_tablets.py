@@ -464,3 +464,22 @@ async def test_cdc_virtual_tables_during_schema_change(manager: ScyllaClusterMan
             for table in ['cdc_timestamps', 'cdc_streams']:
                 rows = await cql.run_async(f'SELECT table_name FROM system.{table}')
                 assert 'test' in {r.table_name for r in rows}
+
+# While group0 applies a schema change that creates a CDC log table, there is
+# a time when the new schema is already visible to requests but the change is
+# still being applied. Check that a write to the base table works at that time,
+# and is recorded in the CDC log. Creating the table with CDC and enabling CDC
+# on an existing table are the same for this purpose, but only an existing
+# table can have writes at that time.
+# Reproduces SCYLLADB-7958.
+@pytest.mark.requires_error_injection
+async def test_write_while_enabling_cdc(manager: ScyllaClusterManager):
+    server = await manager.server_add()
+    cql = manager.get_cql()
+    pause = 'group0_state_machine_pause_before_reload_modules'
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2}") as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int)')
+        async with paused_schema_change(manager, server, ks, f"ALTER TABLE {ks}.test WITH cdc = {{'enabled': true}}", pause):
+            await cql.run_async(f'INSERT INTO {ks}.test (pk, v) VALUES (1, 2)')
+        rows = await cql.run_async(f'SELECT pk, v FROM {ks}.test_scylla_cdc_log')
+        assert [(r.pk, r.v) for r in rows] == [(1, 2)]

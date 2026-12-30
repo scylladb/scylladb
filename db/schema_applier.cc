@@ -1004,6 +1004,7 @@ future<> schema_applier::update() {
     co_await merge_functions();
     co_await merge_aggregates();
     co_await open_table_storage();
+    co_await load_cdc_streams();
 }
 
 const data_dictionary::storage_options& schema_applier::keyspace_storage_options(std::string_view ks_name) const {
@@ -1036,6 +1037,18 @@ future<> schema_applier::open_table_storage() {
             });
         }
     });
+}
+
+future<> schema_applier::load_cdc_streams() {
+    // Only tables that use tablets have their own streams.
+    const auto& tablets = _pending_token_metadata.local()->tablets();
+    auto log_tables = _affected_tables_and_views.tables_and_views.local().cdc.created
+            | std::views::transform([] (const schema_ptr& s) { return s->id(); })
+            | std::views::filter([&] (table_id id) { return tablets.has_tablet_map(id); })
+            | std::ranges::to<std::unordered_set<table_id>>();
+    if (!log_tables.empty()) {
+        co_await _ss.local().load_cdc_streams(std::move(log_tables));
+    }
 }
 
 void schema_applier::commit_tables_and_views() {
