@@ -20,6 +20,7 @@ This section describes the layouts and usage of `system.*` tables.
 - [system.commitlog_cleanups](#systemcommitlog_cleanups)
 - [system.compaction_history](#systemcompaction_history)
 - [system.config](#systemconfig)
+- [system.continuous_backup_periods](#systemcontinuous_backup_periods)
 - [system.corrupt_data](#systemcorrupt_data)
 - [system.custom_indexes](#systemcustom_indexes)
 - [system.dicts](#systemdicts)
@@ -78,7 +79,7 @@ This section describes the layouts and usage of `system.*` tables.
 | **Lightweight Transactions (Paxos)** | [paxos](#systempaxos) |
 | **Compaction** | [compaction_history](#systemcompaction_history) |
 | **Repair** | [repair_history](#systemrepair_history), [repair_tasks](#systemrepair_tasks) |
-| **Backup** | [table_restores](#systemtable_restores) |
+| **Backup** | [continuous_backup_periods](#systemcontinuous_backup_periods), [table_restores](#systemtable_restores) |
 | **Diagnostic and Monitoring** | [large_partitions](#systemlarge_partitions), [large_rows](#systemlarge_rows), [large_cells](#systemlarge_cells), [clients](#systemclients), [client_routes](#systemclient_routes), [corrupt_data](#systemcorrupt_data), [custom_indexes](#systemcustom_indexes), [protocol_servers](#systemprotocol_servers), [runtime_info](#systemruntime_info) |
 | **Configuration** | [config](#systemconfig), [versions](#systemversions) |
 | **Batchlog** | [batchlog](#systembatchlog), [batchlog_v2](#systembatchlog_v2) |
@@ -565,6 +566,36 @@ UPDATE system.config SET value = '64' WHERE name = 'compaction_throughput_mb_per
 ```
 
 **Related tables:** [versions](#systemversions)
+
+---
+
+## system.continuous_backup_periods
+
+When each table had continuous backup. This tells to which times it can be
+restored. See
+[Point-in-time recovery](point-in-time-recovery.md#which-times-a-table-can-be-restored-to).
+
+Schema:
+```cql
+CREATE TABLE system.continuous_backup_periods (
+    keyspace_name text,
+    table_name text,
+    start_writetime bigint,
+    end_writetime bigint,
+    table_id uuid,
+    starts_empty boolean,
+    PRIMARY KEY (keyspace_name, table_name, start_writetime)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`: The table that is backed up
+- `start_writetime`, `end_writetime`: When the period began and ended, as write
+  timestamps in microseconds. `end_writetime` is null if it didn't end
+- `table_id`: The ID of the table that had this name in this period
+- `starts_empty`: Whether the table had no data when the period began
+
+**Note:** This table is replicated through group0.
 
 ---
 

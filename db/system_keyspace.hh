@@ -220,6 +220,7 @@ public:
     static constexpr auto VIEW_BUILDING_TASKS = "view_building_tasks";
     static constexpr auto CLIENT_ROUTES = "client_routes";
     static constexpr auto TABLE_RESTORES = "table_restores";
+    static constexpr auto CONTINUOUS_BACKUP_PERIODS = "continuous_backup_periods";
     static constexpr auto VERSIONS = "versions";
     static constexpr auto ONE_ROW = "one_row";
     static constexpr auto BATCHES = "batches";
@@ -278,6 +279,7 @@ public:
     static schema_ptr view_building_tasks();
     static schema_ptr client_routes();
     static schema_ptr table_restores();
+    static schema_ptr continuous_backup_periods();
     static schema_ptr views_builds_in_progress();
     static schema_ptr scylla_views_builds_in_progress();
 

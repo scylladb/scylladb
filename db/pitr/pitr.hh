@@ -167,16 +167,22 @@ struct table_settings {
 // refreshed.
 future<table_settings> read_table_settings(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s);
 
-// True if config updates, as cluster_config_props::config_updates() returns
-// them, set continuous_backup_enabled to true.
+// The value that config updates, as cluster_config_props::config_updates()
+// returns them, set continuous_backup_enabled to. nullopt if they don't set it,
+// or remove it.
 template <typename Updates>
-bool enables_continuous_backup(const Updates& updates) {
+std::optional<bool> new_enabled_value(const Updates& updates) {
     for (const auto& [name, value] : updates) {
-        if (name == "continuous_backup_enabled" && value && *value == "true") {
-            return true;
+        if (name == "continuous_backup_enabled" && value) {
+            return *value == "true";
         }
     }
-    return false;
+    return std::nullopt;
+}
+
+template <typename Updates>
+bool enables_continuous_backup(const Updates& updates) {
+    return new_enabled_value(updates).value_or(false);
 }
 
 }

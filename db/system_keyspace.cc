@@ -142,6 +142,7 @@ namespace {
                 system_keyspace::CLIENT_ROUTES,
                 system_keyspace::REPAIR_TASKS,
                 system_keyspace::TABLE_RESTORES,
+                system_keyspace::CONTINUOUS_BACKUP_PERIODS,
             };
             if (builder.ks_name() == system_keyspace::NAME && tables.contains(builder.cf_name())) {
                 builder.set_is_group0_table();
@@ -1380,6 +1381,23 @@ schema_ptr system_keyspace::table_restores() {
     return schema;
 }
 
+schema_ptr system_keyspace::continuous_backup_periods() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, CONTINUOUS_BACKUP_PERIODS);
+        return schema_builder(this_smp_shard_count(), NAME, CONTINUOUS_BACKUP_PERIODS, std::make_optional(id))
+                .with_column("keyspace_name", utf8_type, column_kind::partition_key)
+                .with_column("table_name", utf8_type, column_kind::clustering_key)
+                .with_column("start_writetime", long_type, column_kind::clustering_key)
+                .with_column("end_writetime", long_type)
+                .with_column("table_id", uuid_type)
+                .with_column("starts_empty", boolean_type)
+                .set_comment("When each table had continuous backup")
+                .with_hash_version()
+                .build();
+    }();
+    return schema;
+}
+
 future<system_keyspace::local_info> system_keyspace::load_local_info() {
     auto msg = co_await execute_cql(format("SELECT host_id, cluster_name, data_center, rack FROM system.{} WHERE key=?", LOCAL), sstring(LOCAL));
 
@@ -2383,7 +2401,7 @@ std::vector<schema_ptr> system_keyspace::all_tables(const db::config& cfg) {
                     raft(), raft_snapshots(), raft_snapshot_config(), group0_history(), discovery(),
                     topology(), cdc_generations_v3(), topology_requests(), service_levels_v2(), view_build_status_v2(),
                     dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history(),
-                    table_restores()
+                    table_restores(), continuous_backup_periods()
     });
 
     r.insert(r.end(), {tablets()});

@@ -595,6 +595,61 @@ it isn't needed: the restore continues even if the source is dropped. The new
 table can be in another keyspace, unless the table uses user-defined types. The
 keyspace must support PITR: for example, it must use tablets.
 
+### Which times a table can be restored to
+
+A table can be restored to any time from its creation until the present, but
+only if the backup has everything that was ever written to it. So it must have
+PITR **since it was created**, without a break:
+
+* If PITR was enabled after the table was created, the table can't be restored
+  at all, because what was written before that isn't in the backup.
+* The same is true if PITR was disabled for some time, and then enabled again.
+* A table that was created with `WITH id = ...` can't be restored. Normally each
+  new table gets a new unique ID, but this option, which `DESCRIBE ... WITH
+  INTERNALS` prints, lets the user choose it, also one that a dropped table had.
+  The backup knows a table only by its ID, so it has the writes of the two
+  tables as if they were one table, and restoring the second would also bring
+  back the rows of the first. It isn't known if there was such a first table, so
+  every table that was created in this way is refused.
+* A table that was truncated can be restored only to a time before the first
+  `TRUNCATE`. The writes that `TRUNCATE` deleted are still in the backup, and
+  nothing in the backup says that they were deleted.
+* If a column was dropped, the table can't be restored to a time before that,
+  because the new table gets the current schema, without the column.
+
+In all these cases `RESTORE TABLE` is refused, with an error that says why.
+These are limitations of the current implementation, and all of them can be
+removed later. Only the times before the table was created, and those when PITR
+was disabled, can never be restored.
+
+The backup itself can't show that something is missing from it. So the group0
+table `system.continuous_backup_periods` records when each table had PITR. A row
+is a period in which every write to the table is backed up:
+
+* `keyspace_name`, `table_name` and `start_writetime`, the primary key: the name
+  of the table, and the write timestamp of the group0 command that began the
+  period.
+* `end_writetime`: the timestamp of the command that ended it, or null.
+* `table_id`: which table had this name. If a table is dropped, and another one
+  is created with the same name, the backup keeps the data of the two separate,
+  by their IDs, so restoring the second doesn't bring back the rows of the
+  first.
+* `starts_empty`: whether the table had no data when the period began.
+
+Every group0 command that changes whether a table has PITR, in any scope, also
+changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,
+`ALTER KEYSPACE`, `ALTER CLUSTER` and `UpdateContinuousBackups`. `TRUNCATE` ends
+a period and begins another one. `DROP TABLE` deletes the rows. A table can be
+restored if its last period, or the one before a `TRUNCATE`, began when it was
+empty. If some command changed the setting without recording it, there would be
+no such row, and the restore would be refused. So a mistake there can't become a
+table that silently lacks data.
+
+This table is only in the cluster, and not in the object storage. The same is
+true for the schemas of the tables. So if the whole cluster is lost, its backups
+can't be restored, although they have all the data. To allow this, both will
+also have to be uploaded.
+
 ### Write timestamps must be real times
 
 A restore decides which writes were made until the given time only by their
@@ -818,10 +873,15 @@ have no meaning for a table that no longer exists.
 
 * The only thing that is backed up is the commitlog, from the time PITR was
   enabled. There are no copies of the sstables, so the data that a table had
-  before that is not in the backup.
-* The data can't be restored: `RESTORE TABLE` always fails. The allowed range of
-  times to restore to isn't checked, except that it can't be in the future, and
-  the latest possible time is taken to be the current time.
+  before that is not in the backup, and [such a table can't be
+  restored](#which-times-a-table-can-be-restored-to).
+* A table can't be restored to a time after it was truncated, or before a column
+  was dropped.
+* A backup can be restored only by the cluster that made it, while the original
+  table exists. If the table is dropped or the whole cluster is lost, the data
+  is still in the object storage, but not [what else is needed to restore
+  it](#which-times-a-table-can-be-restored-to).
+* The data can't be restored: `RESTORE TABLE` always fails.
 * There is no `RestoreTableToPointInTime`, and `DescribeContinuousBackups`
   doesn't return `EarliestRestorableDateTime` and `LatestRestorableDateTime`.
 * When the files that wait to be uploaded reach

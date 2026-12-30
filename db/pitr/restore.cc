@@ -13,6 +13,7 @@
 #include <ranges>
 #include <stdexcept>
 
+#include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <fmt/std.h>
 #include <seastar/core/coroutine.hh>
@@ -27,6 +28,7 @@
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
 #include "db/pitr/restore_mark.hh"
 #include "db/system_keyspace.hh"
@@ -187,6 +189,41 @@ static exceptions::invalid_request_exception cannot_restore(std::string_view rea
     return exceptions::invalid_request_exception(fmt::format("Cannot restore the table: {}", reason));
 }
 
+// A write timestamp, also as a date.
+static sstring format_time(api::timestamp_type t) {
+    if (t < 0) {
+        return fmt::to_string(t);
+    }
+    return fmt::format("{:%Y-%m-%dT%H:%M:%S}Z (USING TIMESTAMP {})", std::chrono::sys_time<std::chrono::microseconds>(std::chrono::microseconds(t)), t);
+}
+
+// Throws if the backup of the table doesn't have its state at this time.
+static future<> check_restorable(cql3::query_processor& qp, const schema& source, api::timestamp_type until) {
+    const auto name = fmt::format("{}.{}", source.ks_name(), source.cf_name());
+    const auto range = find_restorable_range(co_await read_backup_periods(qp, source));
+    if (!range) {
+        throw cannot_restore(fmt::format("the backup of {} is not complete, because continuous backup was enabled after the table was created, "
+                "or was disabled for some time, or the table was created with an explicit ID", name));
+    }
+    if (until < range->earliest) {
+        // In 2001 or earlier. In a mistaken unit, such as milliseconds, the
+        // present is much earlier than that.
+        const bool wrong_unit = until < 1'000'000'000'000'000;
+        throw cannot_restore(fmt::format("the earliest time that {} can be restored to is {}. The requested time is {}{}",
+                name, format_time(range->earliest), format_time(until), wrong_unit ? ". USING TIMESTAMP should have the number of microseconds since 1970" : ""));
+    }
+    if (range->truncated_at && until >= *range->truncated_at) {
+        throw cannot_restore(fmt::format("{} was truncated, and can only be restored to a time before that, {}. The requested time is {}",
+                name, format_time(*range->truncated_at), format_time(until)));
+    }
+    for (const auto& [column, dropped] : source.dropped_columns()) {
+        if (dropped.timestamp > until) {
+            throw cannot_restore(fmt::format("the column {} of {} was dropped after the requested time, at {}, and its data can't be restored",
+                    column, name, format_time(dropped.timestamp)));
+        }
+    }
+}
+
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
         sstring keyspace_name, sstring table_name, std::optional<api::timestamp_type> restore_timestamp, service::group0_batch& mc) {
     const auto db = qp.db();
@@ -233,10 +270,13 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         }
     }
 
-    const auto now = api::new_timestamp();
+    // This node's clock may be behind that of the node that created the source.
+    const auto now = std::max(api::new_timestamp(), mc.write_timestamp());
     if (restore_timestamp && *restore_timestamp > now) {
         throw cannot_restore("the time to restore to is in the future");
     }
+    const auto until = restore_timestamp.value_or(now);
+    co_await check_restorable(qp, *source, until);
 
     restore r{
         .state = restore::status::restoring,
@@ -246,14 +286,18 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         .source_keyspace_name = source_keyspace_name,
         .source_table_name = source_table_name,
         .source_table = source->id(),
-        .restore_timestamp = restore_timestamp.value_or(now),
+        .restore_timestamp = until,
         .start_time = db_clock::now(),
     };
     const auto s = make_restored_schema(source, r);
     if (auto reason = unsupported_reason(*ks->metadata(), *s)) {
         throw cannot_restore(fmt::format("the new table can't have a continuous backup: {}", *reason));
     }
-    mc.add_mutations(co_await service::prepare_new_column_family_announcement(qp.proxy(), s, mc.write_timestamp()));
+    auto muts = co_await service::prepare_new_column_family_announcement(qp.proxy(), s, mc.write_timestamp());
+    // If the keyspace or the cluster has continuous backup, the new table has it
+    // too. But the restored writes are not a part of its own backup.
+    co_await record_create_table(qp, *ks->metadata(), *s, std::nullopt, false, muts, mc.write_timestamp());
+    mc.add_mutations(std::move(muts));
     co_await add_restore_mutation(qp, r, mc);
     co_return r;
 }
@@ -398,6 +442,20 @@ void restorer::on_update_column_family(const sstring& ks_name, const sstring& cf
 
 void restorer::on_drop_column_family(const sstring& ks_name, const sstring& cf_name) {
     wake_up();
+}
+
+void restorer::on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    if (_qp.db().features().point_in_time_recovery) {
+        record_drop_table(s, mutations, timestamp);
+    }
+}
+
+void restorer::on_before_drop_keyspace(const sstring& ks_name, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    if (_qp.db().features().point_in_time_recovery) {
+        for (const auto& [name, s] : _qp.db().find_keyspace(ks_name).metadata()->cf_meta_data()) {
+            record_drop_table(*s, mutations, timestamp);
+        }
+    }
 }
 
 future<> restorer::coordinator_fiber() {

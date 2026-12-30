@@ -111,11 +111,17 @@ def to_micros(time):
 def test_restore_time(cql, keyspace, location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         restore = f'RESTORE TABLE {target} FROM TABLE {source}'
-        micros = to_micros(datetime(2026, 1, 2, 3, 4, 5, 678000, tzinfo=timezone.utc))
-        for time, expected in [(" WITH restore_timestamp = '2026-01-02T03:04:05.678Z'", micros),
-                               (" WITH restore_timestamp = '2026-01-02 05:04:05.678+0200'", micros),
-                               (f' USING TIMESTAMP {micros + 123}', micros + 123)]:
-            cql.execute(restore + time)
+        # A time in the past, in whole milliseconds, when the table existed.
+        time.sleep(0.002)
+        now = datetime.now(timezone.utc)
+        now -= timedelta(microseconds=now.microsecond % 1000)
+        micros = to_micros(now)
+        millis = f'{now.microsecond // 1000:03}'
+        israel = now + timedelta(hours=2)
+        for when, expected in [(f" WITH restore_timestamp = '{now:%Y-%m-%dT%H:%M:%S}.{millis}Z'", micros),
+                               (f" WITH restore_timestamp = '{israel:%Y-%m-%d %H:%M:%S}.{millis}+0200'", micros),
+                               (f' USING TIMESTAMP {micros - 123}', micros - 123)]:
+            cql.execute(restore + when)
             assert wait_until_ended(cql, target).restore_writetime == expected
         for number in [micros, micros // 1000, -1]:
             for value in [f'{number}', f"'{number}'"]:
@@ -182,11 +188,12 @@ def test_restore_table_bad_target(cql, keyspace, location):
 def test_failed_restore(cql, keyspace, location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         restore = f'RESTORE TABLE {target} FROM TABLE {source}'
-        cql.execute(restore + " WITH restore_timestamp = '2026-01-02 03:04:05+0000'")
+        micros = to_micros(datetime.now(timezone.utc))
+        cql.execute(restore + f' USING TIMESTAMP {micros}')
         row = wait_until_ended(cql, target)
         assert row.status == 'FAILED'
         assert 'not implemented' in row.error
-        assert row.restore_writetime == to_micros(datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc))
+        assert row.restore_writetime == micros
         assert row.end_time >= row.start_time
         assert f'{row.source_keyspace_name}.{row.source_table_name}' == source
         assert not table_exists(cql, target)

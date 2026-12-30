@@ -36,6 +36,7 @@
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "db/schema_tables.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
 #include "cql3/untyped_result_set.hh"
 
@@ -234,7 +235,9 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
             auto updated_ks_md = data_dictionary::keyspace_metadata::new_keyspace(*ks.metadata());
             updated_ks_md->set_config_options(std::move(updated_keyspace_configs));
             warn_skipped_by_pitr(*updated_ks_md);
-            mc.add_mutations(service::prepare_keyspace_update_announcement(qp.db().real_database(), updated_ks_md, mc.write_timestamp()), "CQL alter keyspace");
+            auto muts = service::prepare_keyspace_update_announcement(qp.db().real_database(), updated_ks_md, mc.write_timestamp());
+            co_await db::pitr::record_alter_keyspace(qp, *ks.metadata(), *updated_ks_md, muts, mc.write_timestamp());
+            mc.add_mutations(std::move(muts), "CQL alter keyspace");
 
             co_return std::make_tuple(
                     ::make_shared<event::schema_change>(event::schema_change::change_type::UPDATED, target_type, _name),
@@ -308,6 +311,7 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         } else {
             auto schema_mutations = service::prepare_keyspace_update_announcement(qp.db().real_database(), ks_md_update, ts);
             muts.insert(muts.begin(), schema_mutations.begin(), schema_mutations.end());
+            co_await db::pitr::record_alter_keyspace(qp, *ks_md, *ks_md_update, muts, ts);
         }
 
         auto rs = locator::abstract_replication_strategy::create_replication_strategy(

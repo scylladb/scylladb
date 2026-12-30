@@ -39,6 +39,7 @@
 #include "db/tags/extension.hh"
 #include "db/tags/utils.hh"
 #include "db/schema_tables.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "alternator/ttl_tag.hh"
@@ -635,6 +636,8 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
     // config write remains out-of-band and does not affect that version, per the design's
     // Schema-Backed Ownership rules.
     std::optional<mutation> config_mutation;
+    // Set if the statement sets the option, and also if it removes it.
+    std::optional<db::pitr::enabled_option> new_backup_option;
 
     if (_type == type::opts && _properties) {
         auto schema_extensions = _properties->make_schema_extensions(db.extensions());
@@ -648,7 +651,10 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
             if (auto warning = co_await db::pitr::long_retention_warning(qp, updates)) {
                 warnings.push_back(std::move(*warning));
             }
-            if (db::pitr::enables_continuous_backup(updates)) {
+            if (updates.contains("continuous_backup_enabled")) {
+                new_backup_option = db::pitr::new_enabled_value(updates);
+            }
+            if (new_backup_option && *new_backup_option == true) {
                 co_await db::pitr::check_allowed_on(qp, *db.find_keyspace(keyspace()).metadata(), *altered);
             }
             // The mutation is an incremental update of the stored `configs` map (a live
@@ -669,6 +675,10 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
             if (config_mutation) {
                 mutations.push_back(std::move(*config_mutation));
             }
+            if (new_backup_option) {
+                const auto s = db.find_schema(keyspace(), column_family());
+                co_await db::pitr::record_alter_table(qp, *db.find_keyspace(keyspace()).metadata(), *s, *s, new_backup_option, mutations, ts);
+            }
             auto ret = ::make_shared<event::schema_change>(
                     event::schema_change::change_type::UPDATED,
                     event::schema_change::target_type::TABLE,
@@ -679,10 +689,12 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
     }
 
     auto [s, view_updates] = prepare_schema_update(db, options);
-    auto m = co_await service::prepare_column_family_update_announcement(qp.proxy(), std::move(s), std::move(view_updates), ts);
+    auto m = co_await service::prepare_column_family_update_announcement(qp.proxy(), s, std::move(view_updates), ts);
     if (config_mutation) {
         m.push_back(std::move(*config_mutation));
     }
+    co_await db::pitr::record_alter_table(qp, *db.find_keyspace(keyspace()).metadata(), *db.find_schema(keyspace(), column_family()), *s,
+            new_backup_option, m, ts);
 
     using namespace cql_transport;
     auto ret = ::make_shared<event::schema_change>(

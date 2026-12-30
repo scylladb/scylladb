@@ -23,6 +23,7 @@
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
@@ -191,6 +192,7 @@ future<executor::request_return_type> executor::update_continuous_backups(client
             }
             utils::chunked_vector<mutation> m;
             m.push_back(db::schema_tables::make_scylla_table_configs_mutation(ks_name, cf_name, updates, group0_guard.write_timestamp()));
+            co_await db::pitr::record_alter_table(qp, *ks, *s, *s, enable, m, group0_guard.write_timestamp());
             try {
                 co_await mm.announce(std::move(m), std::move(group0_guard),
                         fmt::format("alternator-executor: update continuous backups of {} table", cf_name), std::nullopt, &e._stop_as);

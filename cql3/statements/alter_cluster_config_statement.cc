@@ -20,6 +20,7 @@
 #include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
@@ -219,6 +220,10 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
     auto mutations = co_await make_mutations(qp, state, mc.write_timestamp());
     if (option.name == db::cluster_config_registry::option_name::continuous_backup_location && _value) {
         co_await db::pitr::create_directory(qp, mutations, mc.write_timestamp());
+    }
+    if (option.name == db::cluster_config_registry::option_name::continuous_backup_enabled) {
+        const auto value = _value.transform([&] (const sstring& v) { return db::cluster_config_registry::canonicalize_value(option, v) == "true"; });
+        co_await db::pitr::record_alter_cluster(qp, value, mutations, mc.write_timestamp());
     }
     mc.add_mutations(std::move(mutations));
 

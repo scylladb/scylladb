@@ -21,6 +21,7 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 
@@ -119,13 +120,15 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
     //
     // A removal (value == nullopt) is meaningless on CREATE - the table is new, so there is
     // nothing stored to remove - hence only assignments are recorded.
+    std::optional<bool> continuous_backup_enabled;
     if (created && _properties && _properties->has_table_config_properties(qp.db().features())) {
         auto configs = _properties->get_config_updates(qp.db().features());
         std::erase_if(configs, [] (const auto& update) { return !update.second.has_value(); });
         if (auto warning = co_await db::pitr::long_retention_warning(qp, configs)) {
             warnings.push_back(std::move(*warning));
         }
-        if (db::pitr::enables_continuous_backup(configs)) {
+        continuous_backup_enabled = db::pitr::new_enabled_value(configs);
+        if (continuous_backup_enabled == true) {
             co_await db::pitr::check_allowed_on(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema);
         }
         if (!configs.empty()) {
@@ -138,6 +141,11 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
         warnings.emplace_back(format("Table {}.{} already exists; cluster-config properties in the "
                 "CREATE TABLE statement were not applied. Use ALTER TABLE to change them.",
                 keyspace(), column_family()));
+    }
+    if (created) {
+        // With an explicit ID, the backup may have the data of a table that had
+        // the same ID and was dropped.
+        co_await db::pitr::record_create_table(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema, continuous_backup_enabled, !_id, m, ts);
     }
 
     // If an IF NOT EXISTS clause was used and resource was already created

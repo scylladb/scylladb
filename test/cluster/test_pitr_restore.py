@@ -257,7 +257,9 @@ async def test_restore_rolling_upgrade(manager: ScyllaClusterManager) -> None:
         # started before the feature was enabled.
         await ensure_group0_leader_on(manager, servers[0])
         await set_backup_location(cql)
-        await cql.run_async(f'ALTER TABLE {ks}.src WITH continuous_backup_enabled = true')
+        # Only a table that is created now has a complete backup.
+        await cql.run_async(f'DROP TABLE {ks}.src')
+        await cql.run_async(f'CREATE TABLE {ks}.src (p int PRIMARY KEY) WITH continuous_backup_enabled = true')
         await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src', host=hosts[0])
         for host in hosts:
             await wait_for_status(cql, ks, host, 'DONE')

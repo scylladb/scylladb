@@ -50,6 +50,7 @@ target_sources(db
     pitr/archive_format.cc
     pitr/archive_storage.cc
     pitr/archiver.cc
+    pitr/backup_period.cc
     pitr/pitr.cc
     pitr/restore.cc
     pitr/restore_mark.cc

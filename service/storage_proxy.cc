@@ -42,6 +42,7 @@
 #include "db/config.hh"
 #include "db/batchlog.hh"
 #include "db/batchlog_manager.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/hints/manager.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -1241,12 +1242,16 @@ private:
     using begin_op_func = std::function<std::string()>;
     using can_replace_op_with_ongoing_func = std::function<bool(const db::system_keyspace::topology_requests_entry&, const service::global_topology_request&)>;
     using create_op_mutations_func = std::function<global_topology_request(topology_request_tracking_mutation_builder&)>;
+    // Adds to the group0 command that creates the request mutations of other
+    // tables, with the given timestamp.
+    using add_mutations_func = std::function<future<>(utils::chunked_vector<mutation>&, api::timestamp_type)>;
 
-    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin) {
+    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin,
+            add_mutations_func add_mutations = {}) {
         if (this_shard_id() != 0) {
             // group0 is only set on shard 0
             co_return co_await _sp.container().invoke_on(0, [&] (storage_proxy& sp) {
-                return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin);
+                return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin, add_mutations);
             });
         }
 
@@ -1295,6 +1300,13 @@ private:
             }
 
             topology_change change{{builder.build(), trbuilder.build()}};
+            if (add_mutations) {
+                utils::chunked_vector<mutation> more;
+                co_await add_mutations(more, guard.write_timestamp());
+                for (const auto& m : more) {
+                    change.mutations.emplace_back(m);
+                }
+            }
             group0_command g0_cmd = _group0_client.prepare_command(std::move(change), guard, reason);
             try {
                 co_await _group0_client.add_entry(std::move(g0_cmd), std::move(guard), _group0_as, raft_timeout{});
@@ -1338,6 +1350,9 @@ private:
                 return global_topology_request::truncate_table;
             }
             , "request_truncate_with_tablets"
+            , [&] (utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+                return db::pitr::record_truncate_table(_sys_ks.local().query_processor(), id, mutations, timestamp);
+            }
         );
     }
 
