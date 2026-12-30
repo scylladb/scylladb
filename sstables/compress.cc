@@ -748,7 +748,7 @@ public:
         _underlying_pos = addr.chunk_start;
         _beg_pos = _pos;
         if (!_input_stream) {
-            _input_stream = co_await _stream_creator();
+            _input_stream.emplace(co_await _stream_creator());
         }
         co_await _input_stream->skip(underlying_n);
         co_return temporary_buffer<char>();
@@ -807,7 +807,7 @@ public:
         }
 
         if (!_input_stream) {
-            _input_stream = co_await _stream_creator();
+            _input_stream.emplace(co_await _stream_creator());
         }
 
         uint64_t chunk_len;
