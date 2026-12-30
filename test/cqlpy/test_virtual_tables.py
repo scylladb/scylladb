@@ -277,11 +277,14 @@ def test_system_config_update_object_storage_endpoints(scylla_only, cql):
         return json.loads(cql.execute(select).one().value)
     def set_endpoints(value):
         cql.execute(f"UPDATE system.config SET value = '{value}' WHERE name = '{var}'")
-    # The map which system.config shows isn't a valid value for an UPDATE,
-    # so this test can only restore the original value if it is empty.
-    if get_endpoints() != {}:
-        skip_env('Scylla was started with object_storage_endpoints')
+    # Scylla may already have endpoints, for example the S3 server of test.py.
+    # Restore them at the end of the test. An UPDATE needs a list, not the map
+    # that system.config shows, so build it from the map. The map calls the
+    # parameter "https" by another name, "use_https".
+    original = get_endpoints()
+    original_list = [{'name': name, **json.loads(params.replace('"use_https"', '"https"'))} for name, params in original.items()]
     endpoint = 'http://127.0.0.1:9000'
+    assert endpoint not in original
     ksdef = ("WITH REPLICATION = { 'class' : 'NetworkTopologyStrategy', 'replication_factor' : '1' } "
              f"AND STORAGE = {{ 'type' : 'S3', 'bucket' : 'b', 'endpoint' : '{endpoint}' }}")
     # By default, a keyspace in object storage is refused while the other
@@ -291,8 +294,9 @@ def test_system_config_update_object_storage_endpoints(scylla_only, cql):
             with util.new_test_keyspace(cql, ksdef):
                 pass
         try:
-            set_endpoints(f'[{{"name": "{endpoint}", "aws_region": "us-east-1"}}]')
-            assert list(get_endpoints()) == [endpoint]
+            set_endpoints(json.dumps(original_list + [{'name': endpoint, 'aws_region': 'us-east-1'}]))
+            changed = get_endpoints()
+            assert changed.keys() == original.keys() | {endpoint}
             with util.new_test_keyspace(cql, ksdef):
                 pass
             # A value which isn't a list of endpoints is refused, and leaves
@@ -300,13 +304,13 @@ def test_system_config_update_object_storage_endpoints(scylla_only, cql):
             for bad in [f'{{"name": "{endpoint}", "aws_region": "us-east-1"}}', '[{unclosed', '']:
                 with pytest.raises(WriteFailure, match='list of endpoints'):
                     set_endpoints(bad)
-                assert list(get_endpoints()) == [endpoint]
-            # The same list in YAML syntax also works.
+                assert get_endpoints() == changed
+            # A list in YAML syntax also works.
             set_endpoints('[{name: http://127.0.0.2:9000, aws_region: us-west-1}]')
             assert list(get_endpoints()) == ['http://127.0.0.2:9000']
         finally:
-            set_endpoints('[]')
-        assert get_endpoints() == {}
+            set_endpoints(json.dumps(original_list))
+        assert get_endpoints() == original
 
 def test_token_ring_vnodes(scylla_only, cql, test_keyspace_vnodes):
     rows = list(cql.execute(f"SELECT * FROM system.token_ring WHERE keyspace_name = '{test_keyspace_vnodes}'"))
