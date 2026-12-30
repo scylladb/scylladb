@@ -26,6 +26,7 @@
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/state_machine.hh"
+#include "utils/error_injection.hh"
 
 #include "raft_commitlog.hh"
 
@@ -131,6 +132,21 @@ future<> raft_commitlog::store_log_entries(const std::vector<raft::log_entry_ptr
     logger.trace("store_log_entries: group_id={}, entries=[{}, {}], segments={}",
             _group_id, entries.front()->idx, entries.back()->idx,
             _segment_queue.size());
+
+    // Holds a store of this group's entries after they are written and accounted, and
+    // before raft's io fiber sends the batch's messages and reports commits. A node
+    // killed here has the entries in its commitlog while nobody was told it stored
+    // them. Parameter group_id: the other groups on the shard keep going.
+    co_await utils::get_local_injector().inject("raft_commitlog_pause_after_store",
+            [group_id = _group_id] (auto& handler) -> future<> {
+        const auto target = handler.get("group_id");
+        if (!target || utils::UUID(*target) != group_id.id) {
+            co_return;
+        }
+        logger.info("raft_commitlog_pause_after_store: group_id={} waits", group_id);
+        co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5));
+        logger.info("raft_commitlog_pause_after_store: group_id={} resumed", group_id);
+    });
 }
 
 const db::rp_handle& raft_commitlog::front_ref(raft::index_t idx) const {
