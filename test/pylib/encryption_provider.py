@@ -141,9 +141,6 @@ class ReplicatedKeyProviderFactory(KeyProviderFactory):
             raise RuntimeError(f'Could not generate system key: {stderr.decode()}')
         return self
 
-    def additional_cf_options(self):
-        return super().additional_cf_options() | {"system_key": self.system_key_file_name}
-
 class KmipKeyProviderFactory(KeyProviderFactory):
     """KmipKeyProviderFactory proxy"""
     def __init__(self, tmpdir):
