@@ -222,6 +222,14 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
 
         auto ks_md = ks.metadata();
         const auto tmptr = qp.proxy().get_token_metadata_ptr();
+
+        if (!_attrs->get_replication_options().empty()
+                && locator::is_keyspace_undergoing_tablets_migration(tmptr->tablets(), *ks_md)) {
+            co_await coroutine::return_exception(exceptions::invalid_request_exception(fmt::format(
+                    "Cannot alter the replication of keyspace {}: the keyspace is undergoing vnodes-to-tablets migration."
+                    " Finish the migration and retry.", _name)));
+        }
+
         const auto& topo = tmptr->get_topology();
         const auto& feat = qp.proxy().features();
         auto ks_md_update = _attrs->as_ks_metadata_update(ks_md, *tmptr, feat, qp.db().get_config());

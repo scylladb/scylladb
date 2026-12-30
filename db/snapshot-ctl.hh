@@ -162,6 +162,14 @@ public:
 
     future<> disable_all_operations();
 
+    // Rejects new local snapshots until unblock_snapshots() is called.
+    // Throws if a snapshot or backup operation is in progress.
+    // Must be called on shard 0
+    void block_snapshots();
+
+    // Must be called on shard 0
+    void unblock_snapshots() noexcept;
+
     // Must be called on shard 0
     void schedule_expiration(gc_clock::time_point when, sstring ks_name, sstring table_name, sstring tag);
 
@@ -183,6 +191,8 @@ private:
     sharded<cql3::query_processor>& _qp;
     netw::messaging_service& _ms;
     seastar::rwlock _lock;
+    // Used only on shard 0
+    bool _snapshots_blocked = false;
     seastar::named_gate _ops;
     shared_ptr<snapshot::task_manager_module> _task_manager_module;
     sstables::storage_manager& _storage_manager;
@@ -197,6 +207,7 @@ private:
     std::vector<expiration_info> _expiration_queue;
     future<> _delete_expired_snapshots = make_ready_future<>();
 
+    void check_snapshots_not_blocked();
     future<> check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter = {});
 
     // Resolve a user-provided table name that may be a logical index name
