@@ -659,14 +659,19 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
     });
 
     rtlogger.debug("reload raft topology state");
-    std::unordered_set<raft::server_id> prev_normal = _topology_state_machine._topology.normal_nodes | std::views::keys | std::ranges::to<std::unordered_set>();
-    std::optional<std::unordered_set<locator::host_id>> prev_released;
-    if (!_topology_state_machine._topology.is_empty()) {
-        prev_released = get_released_nodes(_topology_state_machine._topology, get_token_metadata());
-    }
-
     using scope = topology_change_hint::scope;
     scope reload_kind = hint.topology_hint ? hint.topology_hint->reload_scope : scope::full;
+
+    // The normal and the released nodes before the reload. sync_raft_topology_nodes() compares
+    // the new ones with them. A non-full reload calls it only when it drops a left node.
+    std::unordered_set<raft::server_id> prev_normal;
+    std::optional<std::unordered_set<locator::host_id>> prev_released;
+    if (reload_kind == scope::full || !_topology_state_machine._topology.left_nodes_rs.empty()) {
+        prev_normal = _topology_state_machine._topology.normal_nodes | std::views::keys | std::ranges::to<std::unordered_set>();
+        if (!_topology_state_machine._topology.is_empty()) {
+            prev_released = get_released_nodes(_topology_state_machine._topology, get_token_metadata());
+        }
+    }
 
     if (reload_kind == scope::full) {
         std::unordered_set<locator::host_id> tablet_hosts = co_await replica::read_required_hosts(_qp);
