@@ -203,7 +203,7 @@ public:
     // a raft read_barrier on group 0, ensuring they have applied all committed
     // entries. Failures are best-effort: logged but not propagated.
     // The call doesn't perform local read barrier.
-    future<> send_group0_read_barrier_to_live_members();
+    future<> send_group0_read_barrier_to_live_members() const;
 };
 
 using mutations_generator = coroutine::experimental::generator<mutation>;

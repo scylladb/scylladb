@@ -431,7 +431,7 @@ template group0_command raft_group0_client::prepare_command(write_mutations chan
 template group0_command raft_group0_client::prepare_command(write_mutations change, std::string_view description);
 template group0_command raft_group0_client::prepare_command(mixed_change change, group0_guard& guard, std::string_view description);
 
-future<> raft_group0_client::send_group0_read_barrier_to_live_members() {
+future<> raft_group0_client::send_group0_read_barrier_to_live_members() const {
     auto my_id = _raft_gr.get_my_raft_id();
     auto live_members = _gossiper.get_live_members();
 
