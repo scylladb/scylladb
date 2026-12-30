@@ -145,7 +145,7 @@ future<utils::chunked_vector<mutation>> initial_cluster_config::make_mutations(c
 sstring initial_cluster_config::fingerprint() const {
     auto lines = _statements | std::views::transform([] (const auto& st) {
         const auto* option = cluster_config_registry::find(st->config_name());
-        return format("{}: {} = {}", target(*st), st->config_name(), cluster_config_registry::canonicalize_value(*option, *st->value()));
+        return format("{}: {} = {}", target(*st), st->config_name(), cluster_config_registry::canonicalize_value(*option, st->value()->text));
     }) | std::ranges::to<std::vector<sstring>>();
     std::ranges::sort(lines);
     // A value cannot contain a line break, so the lines cannot run into each other.
@@ -194,7 +194,7 @@ std::vector<sstring> initial_cluster_config::describe() const {
     std::vector<sstring> result;
     result.reserve(_statements.size());
     for (const auto& st : _statements) {
-        result.push_back(format("{}: {} = {}", target(*st), st->config_name(), *st->value()));
+        result.push_back(format("{}: {} = {}", target(*st), st->config_name(), st->value()->text));
     }
     return result;
 }

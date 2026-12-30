@@ -79,6 +79,7 @@ inline constexpr std::string_view compaction_rate_matching_controller_responsive
 inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 inline constexpr std::string_view auto_repair_threshold_size_fraction = "auto_repair_threshold_size_fraction";
 inline constexpr std::string_view auto_repair_threshold_min_size_in_bytes = "auto_repair_threshold_min_size_in_bytes";
+inline constexpr std::string_view listeners = "listeners";
 
 }
 
@@ -149,6 +150,10 @@ struct option {
     // emits the option ahead of the schema and not with the config rows, which a restore may
     // apply late or skip.
     bool schema_prerequisite = false;
+    // For a text option whose value is a JSON document: ALTER also takes the value as a CQL
+    // literal, which reaches the option's parser rendered as JSON. Any other option rejects
+    // a literal.
+    bool accepts_cql_literal = false;
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());

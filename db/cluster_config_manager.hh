@@ -91,6 +91,11 @@ public:
     double resolve_floating_point_config(const cluster_config_registry::option& opt, const lookup_context& ctx) const;
     sstring resolve_text_config(const cluster_config_registry::option& opt, const lookup_context& ctx) const;
 
+    // The local node's identity, for resolving a node-oriented option through the
+    // node -> rack -> dc -> cluster chain. Built here rather than at each call site so that
+    // a poll and a callback resolve against the same node.
+    lookup_context local_node_context() const;
+
     // The same for a table, by name: the counterpart of the *_no_default() accessors above
     // for a consumer that has no fallback of its own. A table no longer in the local schema
     // gets the default too. A `config_name` that is not a registered option is an internal

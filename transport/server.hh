@@ -43,6 +43,7 @@
 #include "db/operation_type.hh"
 #include "service/maintenance_mode.hh"
 #include "service/client_routes.hh"
+#include "transport/cql_listener_config.hh"
 #include "utils/estimated_histogram.hh"
 #include "transport/forward.hh"
 #include "service/qos/service_level_controller.hh"
@@ -120,8 +121,6 @@ struct cql_server_config {
     size_t max_request_size;
     sstring partitioner_name;
     unsigned sharding_ignore_msb;
-    std::optional<uint16_t> shard_aware_transport_port;
-    std::optional<uint16_t> shard_aware_transport_port_ssl;
     bool allow_shard_aware_drivers = true;
     utils::updateable_value<uint32_t> max_concurrent_requests;
     utils::updateable_value<bool> cql_duplicate_bind_variable_names_refer_to_same_variable;
@@ -349,6 +348,9 @@ private:
     // Response bodies smaller than this are sent uncompressed.
     size_t _response_compression_threshold;
     db::cluster_config_manager::config_callback_registration _response_compression_threshold_registration;
+    // The configuration of every listening socket, keyed by the address it
+    // listens on - which is what the accepted connections know it by.
+    std::unordered_map<socket_address, cql_listener_config> _listener_configs;
 public:
     cql_server(sharded<cql3::query_processor>& qp, cql_processor& processor, auth::service&,
             service::memory_limiter& ml,
@@ -376,6 +378,20 @@ public:
     cql_sg_stats::request_kind_stats& get_cql_opcode_stats(cql_binary_opcode op) {
         return get_cql_sg_stats().get_cql_opcode_stats(op);
     }
+
+    // Listen on one more socket, serving the connections accepted on it
+    // according to \c listener_config.
+    future<> unlisten(const sstring& name);
+    future<> listen(const sstring& name, socket_address addr, cql_listener_config listener_config,
+            std::shared_ptr<seastar::tls::credentials_builder> creds,
+            bool is_shard_aware, bool keepalive,
+            std::optional<file_permissions> unix_domain_socket_permissions,
+            bool proxy_protocol,
+            std::function<generic_server::server&()> get_shard_instance);
+
+    // Tell the connections of the listener on \c addr, from now on, what \c listener_config
+    // says rather than what it was opened with, leaving the listener and its connections open.
+    void update_listener_config(socket_address addr, cql_listener_config listener_config);
 
     future<utils::chunked_vector<foreign_ptr<std::unique_ptr<client_data>>>> get_client_data();
     future<> update_connections_scheduling_group();

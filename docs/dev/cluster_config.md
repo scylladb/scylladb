@@ -686,6 +686,8 @@ An entry whose type is not a scalar needs a branch in the binding that converts 
 
 The value of a structured option is JSON text. The registry parses it strictly (`rjson`, so no YAML flow syntax, no key given twice, no member of the wrong JSON type) and stores its canonical form, the compact print of the parsed document, through the option's `custom_canonicalizer`. The size limit of a text value applies to the canonical text, and readers of the stored value can rely on that form.
 
+A structured option that sets `accepts_cql_literal` in its registry entry can also be given its value as a CQL literal (a map, a list, or the `{name: value}` form), in `ALTER` and in the initial cluster config file. The parser renders the literal as JSON, so the option's own parser and canonicalizer see no difference.
+
 `main()` runs one refresh before it loads the user keyspaces, in addition to the one after: a keyspace on object storage opens its sstables through an endpoint, and the endpoint list can be stored in cluster config only. The config tables are system tables, so the values they held at shutdown are available at that point.
 
 A consumer that decides once at boot which entry to follow (for example an updater that picks one of two entries depending on which is set) does not see an override applied to the entry it did not pick. Such a consumer has to be changed to recompute from both entries on either change before its option is migrated.

@@ -67,8 +67,8 @@ future<> ensure_superuser(const service::client_state& state) {
 
 // The list replaces the scylla.yaml list of every node, so a keyspace whose endpoint is not in it
 // has no client on any node, and no node can load that keyspace when it restarts.
-void validate_object_storage_endpoints_in_use(query_processor& qp, const std::optional<sstring>& value) {
-    const auto endpoints = value ? db::object_storage_endpoint_param::parse_list(*value) : std::vector<db::object_storage_endpoint_param>();
+void validate_object_storage_endpoints_in_use(query_processor& qp, const std::optional<alter_cluster_config_statement::config_value>& value) {
+    const auto endpoints = value ? db::object_storage_endpoint_param::parse_list(value->text) : std::vector<db::object_storage_endpoint_param>();
     for (const auto& ks : qp.db().get_keyspaces()) {
         const auto metadata = ks.metadata();
         const auto* storage = std::get_if<data_dictionary::storage_options::object_storage>(&metadata->get_storage_options().value);
@@ -105,7 +105,7 @@ void validate_object_storage_endpoints_update(query_processor& qp, const sstring
 }
 
 // Returns the resolved registry option so callers can canonicalize the value before persisting it.
-const db::cluster_config_registry::option& validate_cluster_option(query_processor& qp, alter_cluster_config_statement::scope scope, std::string_view config_name, const std::optional<sstring>& value) {
+const db::cluster_config_registry::option& validate_cluster_option(query_processor& qp, alter_cluster_config_statement::scope scope, std::string_view config_name, const std::optional<alter_cluster_config_statement::config_value>& value) {
     const auto* option = db::cluster_config_registry::find(config_name);
     // Known to this node but not yet to every node: cluster config is not enabled, or the
     // option's feature is not yet enabled cluster-wide.
@@ -153,7 +153,7 @@ void validate_scope_target_exists(query_processor& qp,
 
 }
 
-alter_cluster_config_statement::alter_cluster_config_statement(scope statement_scope, std::optional<sstring> dc_name, std::optional<sstring> rack_name, std::optional<utils::UUID> node_uuid, sstring config_name, std::optional<sstring> value)
+alter_cluster_config_statement::alter_cluster_config_statement(scope statement_scope, std::optional<sstring> dc_name, std::optional<sstring> rack_name, std::optional<utils::UUID> node_uuid, sstring config_name, std::optional<config_value> value)
     : schema_altering_statement()
     , _scope(statement_scope)
     , _dc_name(std::move(dc_name))
@@ -163,19 +163,19 @@ alter_cluster_config_statement::alter_cluster_config_statement(scope statement_s
     , _value(std::move(value)) {
 }
 
-std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_cluster(sstring config_name, std::optional<sstring> value) {
+std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_cluster(sstring config_name, std::optional<config_value> value) {
     return std::make_unique<alter_cluster_config_statement>(scope::cluster, std::nullopt, std::nullopt, std::nullopt, std::move(config_name), std::move(value));
 }
 
-std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_datacenter(sstring dc_name, sstring config_name, std::optional<sstring> value) {
+std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_datacenter(sstring dc_name, sstring config_name, std::optional<config_value> value) {
     return std::make_unique<alter_cluster_config_statement>(scope::datacenter, std::move(dc_name), std::nullopt, std::nullopt, std::move(config_name), std::move(value));
 }
 
-std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_rack(sstring dc_name, sstring rack_name, sstring config_name, std::optional<sstring> value) {
+std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_rack(sstring dc_name, sstring rack_name, sstring config_name, std::optional<config_value> value) {
     return std::make_unique<alter_cluster_config_statement>(scope::rack, std::move(dc_name), std::move(rack_name), std::nullopt, std::move(config_name), std::move(value));
 }
 
-std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_node(const sstring& node_uuid, sstring config_name, std::optional<sstring> value) {
+std::unique_ptr<alter_cluster_config_statement> alter_cluster_config_statement::for_node(const sstring& node_uuid, sstring config_name, std::optional<config_value> value) {
     return std::make_unique<alter_cluster_config_statement>(scope::node, std::nullopt, std::nullopt, utils::UUID(node_uuid), std::move(config_name), std::move(value));
 }
 
@@ -199,7 +199,7 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
         // A committed change reaches db::config in a refresh pass that runs after the group0
         // apply, so neither validate() nor the read barrier alone sees the last committed list.
         co_await qp.refresh_cluster_config();
-        validate_object_storage_endpoints_update(qp, *_value);
+        validate_object_storage_endpoints_update(qp, _value->text);
     }
 
     mc.add_mutations(co_await make_mutations(qp, state, mc.write_timestamp()));
@@ -208,7 +208,7 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
 }
 
 const db::cluster_config_registry::option&
-alter_cluster_config_statement::validate_option(scope s, std::string_view config_name, const std::optional<sstring>& value) {
+alter_cluster_config_statement::validate_option(scope s, std::string_view config_name, const std::optional<config_value>& value) {
     const auto* option = db::cluster_config_registry::find(config_name);
     if (!option) {
         throw exceptions::invalid_request_exception(format("Unknown cluster config option '{}'", config_name));
@@ -217,7 +217,11 @@ alter_cluster_config_statement::validate_option(scope s, std::string_view config
         throw exceptions::invalid_request_exception(format("Cluster config '{}' does not support this scope", config_name));
     }
     if (value) {
-        if (auto error = db::cluster_config_registry::validate_value(*option, *value)) {
+        if (value->written_as_literal && !option->accepts_cql_literal) {
+            throw exceptions::invalid_request_exception(format(
+                    "Cluster config '{}' takes a single value, not a map or a list", config_name));
+        }
+        if (auto error = db::cluster_config_registry::validate_value(*option, value->text)) {
             throw exceptions::invalid_request_exception(fmt::format("Invalid value for cluster config '{}': {}", config_name, *error));
         }
     }
@@ -238,7 +242,7 @@ alter_cluster_config_statement::make_mutations(query_processor& qp, service::que
     // The config option name is the map key and is always the first bind marker.
     values.emplace_back(_config_name);
     if (_value) {
-        values.emplace_back(db::cluster_config_registry::canonicalize_value(*option, *_value));
+        values.emplace_back(db::cluster_config_registry::canonicalize_value(*option, _value->text));
     }
 
     switch (_scope) {
