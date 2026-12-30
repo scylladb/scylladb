@@ -84,6 +84,7 @@ namespace alternator {
 
 enum class table_status;
 class rmw_operation;
+class export_service;
 class put_or_delete_item;
 
 namespace parsed {
@@ -106,6 +107,7 @@ class executor : public peering_sharded_service<executor> {
     service::migration_manager& _mm;
     db::system_distributed_keyspace& _sdks;
     db::system_keyspace& _system_keyspace;
+    export_service& _export_service;
     cdc::metadata& _cdc_metadata;
     vector_search::vector_store_client& _vsc;
     utils::updateable_value<bool> _enforce_authorization;
@@ -120,8 +122,9 @@ class executor : public peering_sharded_service<executor> {
     struct describe_table_info_manager;
     std::unique_ptr<describe_table_info_manager> _describe_table_info_manager;
 
-    // Requested by request_stop() before the server stops. It ends the group0 waits of
-    // DDL requests. These waits run on shard 0, so only shard 0's instance is used.
+    // Requested by request_stop() before the server stops. It ends the group0 waits of DDL requests
+    // and export requests. A group0 write uses the instance of shard 0. A read barrier uses the
+    // instance of the shard of the request.
     abort_source _stop_as;
     // Runs db::modify_tags() on shard 0, with the _stop_as of shard 0's executor.
     future<> modify_tags(sstring ks, sstring cf, std::function<void(std::map<sstring, sstring>&)> modify);
@@ -156,6 +159,7 @@ public:
              service::migration_manager& mm,
              db::system_distributed_keyspace& sdks,
              db::system_keyspace& system_keyspace,
+             export_service& export_service,
              cdc::metadata& cdc_metadata,
              vector_search::vector_store_client& vsc,
              smp_service_group ssg,

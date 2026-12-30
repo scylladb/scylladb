@@ -283,6 +283,15 @@ def scylla_inject_error(rest_api, err, one_shot=False, parameters={}):
         print("Disabling error injection", err)
         requests.delete(f'{rest_api}/v2/error_injection/injection/{err}')
 
+# Returns True if this build of Scylla supports error injections. A release build does not.
+def error_injection_supported(rest_api):
+    name = 'test_error_injection_supported'
+    requests.post(f'{rest_api}/v2/error_injection/injection/{name}?one_shot=false', json={})
+    try:
+        return name in requests.get(f'{rest_api}/v2/error_injection/injection').text
+    finally:
+        requests.delete(f'{rest_api}/v2/error_injection/injection/{name}')
+
 # Waits until the given error injection was entered `count` times. The enter
 # count is bumped before the injected code runs, so for a one-shot injection
 # whose code pauses until it gets a message, once the count reaches 1 the

@@ -47,6 +47,9 @@ public:
     static api_error export_not_found(std::string msg) {
         return api_error("ExportNotFoundException", std::move(msg));
     }
+    static api_error export_conflict(std::string msg) {
+        return api_error("ExportConflictException", std::move(msg));
+    }
     static api_error validation(std::string msg) {
         return api_error("ValidationException", std::move(msg));
     }

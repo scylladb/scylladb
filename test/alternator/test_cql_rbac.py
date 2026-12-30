@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from functools import cache
 
 import re
+import uuid
 
 from test.pylib.skip_types import skip_env
 from .util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn
@@ -922,13 +923,16 @@ def test_rbac_updatetimetolive(dynamodb, cql):
                         TimeToLiveSpecification={'AttributeName': 'dog', 'Enabled': True}))
 
 # Test that ExportTableToPointInTime needs both the SELECT permission on the
-# table and the MODIFY permission on ALL OBJECT STORAGE.
+# table and the MODIFY permission on ALL OBJECT STORAGE. All requests have the
+# same ClientToken, so each request after the first authorized one is a retry
+# of a recorded export. Such a retry needs the same permissions.
 def test_rbac_export_table_to_point_in_time(dynamodb, cql, test_table_s):
     table_arn = get_table_arn(test_table_s)
+    token = str(uuid.uuid4())
     with new_role(cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
-            export = lambda: d.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
+            export = lambda: d.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket', ClientToken=token)
             with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
                 with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
                     authorized(export)
@@ -990,9 +994,11 @@ def test_rbac_exports_table_creator(dynamodb, cql):
                     authorized(lambda: tab.get_item(Key={'p': random_string()}))
                     unauthorized(export)
                     with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
-                        authorized(export)
+                        export_arn = authorized(export)['ExportDescription']['ExportArn']
+            describe = lambda: client.describe_export(ExportArn=export_arn)
+            unauthorized(describe)
             with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
-                authorized(lambda: describe_unknown_export(client, table_arn))
+                assert authorized(describe)['ExportDescription']['ExportArn'] == export_arn
                 authorized(lambda: client.list_exports(TableArn=table_arn))
 
 @pytest.fixture(scope="module")
