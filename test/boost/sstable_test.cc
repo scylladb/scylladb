@@ -26,6 +26,8 @@
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_schema.hh"
+#include "test/lib/eventually.hh"
+#include "db/config.hh"
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -1664,6 +1666,90 @@ SEASTAR_TEST_CASE(test_split_in_place_local_copy) {
     return test_env::do_with_async([] (test_env& env) {
         scoped_error_injection copy{"clone_data_range_copy"};
         test_split_in_place(env, true);
+    });
+}
+
+// An sstable which is split in place, and the sstables split off it, share the Bloom
+// filter in memory and the page cache of the index files. The sstables manager counts
+// the filter once, and reclaims and reloads it for all of them.
+SEASTAR_TEST_CASE(test_split_in_place_shares_components_in_memory) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("v", int32_type)
+            .build();
+        std::vector<mutation> muts;
+        for (int32_t i = 0; i < 300; ++i) {
+            mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(i)));
+            m.set_clustered_cell(clustering_key::make_empty(), "v", data_value(i), api::timestamp_type(1));
+            muts.push_back(std::move(m));
+        }
+        std::ranges::sort(muts, mutation_decorated_key_less_comparator());
+        auto split_at = [&] (shared_sstable sst, size_t split_point) {
+            auto bound = muts[split_point].token();
+            abort_source as;
+            auto children = sst->split_in_place([&] (shared_sstable sst) {
+                return env.make_sstable(sst->get_schema(), sst->get_version());
+            }, [&] (dht::token t) {
+                return t < bound ? dht::token_range::make_ending_with({bound, false}) : dht::token_range::make_starting_with({bound, true});
+            }, env.make_reader_permit(), as).get();
+            BOOST_REQUIRE_EQUAL(children.size(), 2);
+            return children;
+        };
+        auto check_contents = [&] (shared_sstable sst, size_t from, size_t to) {
+            // Read the index from the file, not from the cache.
+            sst->drop_caches().get();
+            check_split_sstable_contents(env, sst, query::full_partition_range, std::vector<mutation>(muts.begin() + from, muts.begin() + to));
+            check_split_sstable_contents(env, sst, dht::partition_range::make_singular(muts[from].decorated_key()), {muts[from]});
+        };
+
+        auto& manager = env.manager();
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable_version_types::mu), utils::chunked_vector<mutation>(muts.begin(), muts.end())).get();
+        const auto filter_size = sst->filter_memory_size();
+        BOOST_REQUIRE_GT(filter_size, 0);
+        BOOST_REQUIRE_EQUAL(manager.get_total_reclaimable_memory(), filter_size);
+
+        auto check_shared = [&] (const std::vector<shared_sstable>& ssts) {
+            for (const auto& sst : ssts) {
+                BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), filter_size);
+                BOOST_REQUIRE(sstables::test(sst).get_cached_partitions_file() == sstables::test(ssts[0]).get_cached_partitions_file());
+                BOOST_REQUIRE(sstables::test(sst).get_cached_rows_file() == sstables::test(ssts[0]).get_cached_rows_file());
+            }
+            BOOST_REQUIRE_EQUAL(manager.get_total_reclaimable_memory(), filter_size);
+        };
+
+        auto children = split_at(sst, 100);
+        check_shared({sst, children[0], children[1]});
+        auto grandchildren = split_at(children[1], 200);
+        check_shared({sst, children[0], children[1], grandchildren[0], grandchildren[1]});
+
+        // The shared components outlive the sstable that loaded them.
+        sst->unlink().get();
+        sst = nullptr;
+        children[1]->unlink().get();
+        children.pop_back();
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_active_list().size(); }, 3);
+        check_shared({children[0], grandchildren[0], grandchildren[1]});
+        check_contents(children[0], 0, 100);
+        check_contents(grandchildren[0], 100, 200);
+        check_contents(grandchildren[1], 200, 300);
+
+        // The filter is reclaimed from all the sstables, and reloaded for them once,
+        // though the sstable that loaded it first is gone.
+        env.db_config().components_memory_reclaim_threshold.set(0);
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_total_memory_reclaimed(); }, filter_size);
+        for (const auto& sst : {children[0], grandchildren[0], grandchildren[1]}) {
+            BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), 0);
+        }
+        BOOST_REQUIRE_EQUAL(manager.get_total_reclaimable_memory(), 0);
+        BOOST_REQUIRE_EQUAL(manager.get_reclaimed_set().size(), 1);
+        env.db_config().components_memory_reclaim_threshold.set(0.2);
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_total_memory_reclaimed(); }, 0);
+        check_shared({children[0], grandchildren[0], grandchildren[1]});
+
+        children.clear();
+        grandchildren.clear();
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_total_reclaimable_memory(); }, 0);
     });
 }
 

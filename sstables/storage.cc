@@ -128,6 +128,7 @@ public:
         return sst.get_filename(type).format();
     }
     bool is_object_storage() const override { return false; }
+    bool open_files_survive_deletion() const override { return true; }
     future<bool> exists(const sstable& sst, component_type type) const override {
         return exists(sst.get_filename(type).format());
     }
@@ -1108,6 +1109,8 @@ public:
     future<> create_reference(sstable_id sid, generation_type gen, locator::host_id node_owner) const;
 
     bool is_object_storage() const override { return true; }
+    // Files are read by the name of the object.
+    bool open_files_survive_deletion() const override { return false; }
 
     // The attributes are deliberately not defaulted: every object this class
     // writes either carries the sstable descriptor or knowingly carries nothing,

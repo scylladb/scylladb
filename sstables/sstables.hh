@@ -927,6 +927,9 @@ private:
 
     // Adds a page cache to an open index file.
     future<> cache_index_file(component_type type, file& f, uint64_t& size, lw_shared_ptr<shared_index_file>& cached);
+    // Uses the Bloom filter, and if possible the open index files, of an sstable on
+    // the same shard which has the same components.
+    void share_filter_and_index_files(const sstable& other);
     // Closes an index file, unless another sstable uses it.
     future<> close_index_file(component_type type, file& f, const lw_shared_ptr<shared_index_file>& cached);
 

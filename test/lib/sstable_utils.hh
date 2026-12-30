@@ -242,6 +242,14 @@ public:
         _sst->write_filter();
     }
 
+    const cached_file* get_cached_partitions_file() const {
+        return _sst->_cached_partitions_file->cache.get();
+    }
+
+    const cached_file* get_cached_rows_file() const {
+        return _sst->_cached_rows_file->cache.get();
+    }
+
     size_t reclaim_filter() {
         return _sst->_bloom_filter.get()->reclaim();
     }

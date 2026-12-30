@@ -2204,6 +2204,7 @@ future<shared_sstable> sstable::split_off_part(std::function<shared_sstable(shar
     }
     new_sst->_components->statistics = _components->statistics;
     new_sst->_components->checksum = _components->checksum;
+    new_sst->share_filter_and_index_files(*this);
 
     // Digest.db is that of the new Data.db, if there's one. The TOC changes with it.
     co_await _storage->clone(*this, generation, {
@@ -2222,7 +2223,6 @@ future<shared_sstable> sstable::split_off_part(std::function<shared_sstable(shar
 
     co_await when_all_succeed(
         [&] { return new_sst->read_compression(); },
-        [&] { return new_sst->load_filter(); },
         [&] { return new_sst->read_summary(); }
     );
     new_sst->_metadata_size_on_disk = _metadata_size_on_disk - co_await component_filesize(component_type::Scylla);
@@ -2370,7 +2370,7 @@ future<file> sstable::open_file(component_type type, open_flags flags, file_open
 
 future<> sstable::open_or_create_data(open_flags oflags, file_open_options options) noexcept {
     utils::small_vector<future<>, 4> futures;
-  if (has_component(component_type::Index)) {
+  if (has_component(component_type::Index) && !_cached_index_file) {
     futures.push_back(open_file(component_type::Index, oflags, options).then([this] (file f) { _index_file = std::move(f); }));
   }
     futures.push_back(open_file(component_type::Data, oflags, options).then([this] (file f) { _data_file = std::move(f); }));
@@ -2380,7 +2380,7 @@ future<> sstable::open_or_create_data(open_flags oflags, file_open_options optio
         // If we care about that, we should close _partition_file and reopen it here.
         futures.push_back(open_file(component_type::Partitions, oflags, options).then([this] (file f) { _partitions_file = std::move(f); }));
     }
-    if (has_component(component_type::Rows)) {
+    if (has_component(component_type::Rows) && !_cached_rows_file) {
         futures.push_back(open_file(component_type::Rows, oflags, options).then([this] (file f) { _rows_file = std::move(f); }));
     }
     return when_all_succeed(futures.begin(), futures.end()).discard_result();
@@ -2541,15 +2541,17 @@ future<> sstable::update_info_for_opened_data(sstable_open_config cfg) {
     _data_file_size = st.st_size;
     _data_file_write_time = db_clock::from_time_t(st.st_mtime);
 
-    if (_index_file) {
-        parse_assert(!_cached_index_file, get_filename());
+    // They have a cache already if they are shared with another sstable.
+    if (_index_file && !_cached_index_file) {
         co_await cache_index_file(component_type::Index, _index_file, _index_file_size, _cached_index_file);
     }
     if (_partitions_file) {
-        co_await cache_index_file(component_type::Partitions, _partitions_file, _partitions_file_size, _cached_partitions_file);
+        if (!_cached_partitions_file) {
+            co_await cache_index_file(component_type::Partitions, _partitions_file, _partitions_file_size, _cached_partitions_file);
+        }
         co_await read_partitions_db_footer();
     }
-    if (_rows_file) {
+    if (_rows_file && !_cached_rows_file) {
         co_await cache_index_file(component_type::Rows, _rows_file, _rows_file_size, _cached_rows_file);
     }
 
@@ -2588,6 +2590,25 @@ future<> sstable::cache_index_file(component_type type, file& f, uint64_t& size,
                 size, std::move(name), std::move(page_verifier)),
         _read_error_handler);
     f = make_cached_seastar_file(*cached->cache);
+}
+
+void sstable::share_filter_and_index_files(const sstable& other) {
+    _bloom_filter.share(other._bloom_filter);
+    if (!_storage->open_files_survive_deletion()) {
+        return;
+    }
+    auto share = [] (file& f, uint64_t& size, lw_shared_ptr<shared_index_file>& cached,
+            const file& other_f, uint64_t other_size, const lw_shared_ptr<shared_index_file>& other_cached) {
+        if (other_cached) {
+            f = other_f;
+            size = other_size;
+            cached = other_cached;
+            ++cached->users;
+        }
+    };
+    share(_index_file, _index_file_size, _cached_index_file, other._index_file, other._index_file_size, other._cached_index_file);
+    share(_partitions_file, _partitions_file_size, _cached_partitions_file, other._partitions_file, other._partitions_file_size, other._cached_partitions_file);
+    share(_rows_file, _rows_file_size, _cached_rows_file, other._rows_file, other._rows_file_size, other._cached_rows_file);
 }
 
 future<> sstable::close_index_file(component_type type, file& f, const lw_shared_ptr<shared_index_file>& cached) {
