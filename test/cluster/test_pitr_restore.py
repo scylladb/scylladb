@@ -7,7 +7,8 @@
 # Tests for how a point-in-time restore of a table, which RESTORE TABLE starts,
 # is run: by the group0 leader, with its state in group0, and by all the nodes,
 # which write the data. What the statement itself does, and which data is
-# restored on a single node, is tested by test/cqlpy/test_pitr_restore.py.
+# restored on a single node, is tested by test/cqlpy/test_pitr_restore.py, and
+# the similar operation of Alternator by test/alternator/test_pitr.py.
 
 import asyncio
 import glob
@@ -15,12 +16,15 @@ import json
 import time
 
 import pytest
+from botocore.exceptions import ClientError
 from cassandra import ConsistencyLevel
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
+from test.alternator.util import full_scan
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.tasks.task_manager_types import State
+from test.cluster.test_alternator import alternator_config, get_alternator
 from test.cluster.test_hints import await_sync_point, create_sync_point
 from test.cluster.test_pitr_archive import PREFIX, backup_objects, list_objects
 from test.cluster.util import disable_schema_agreement_wait, ensure_group0_leader_on, get_coordinator_host, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
@@ -38,6 +42,12 @@ PAUSE_REPLAY = 'pitr_replay_pause'
 PAUSE_REPAIR = 'repair_tablet_repair_task_impl_run'
 # After the new table can be used, before the status is DONE.
 PAUSE_WHEN_READY = 'pitr_restore_pause_when_ready'
+# While building a view, on each node.
+PAUSE_BUILD_VIEW = 'view_building_worker_pause_build_range_task'
+
+# In the log of the leader. If the leader changes right after it created the
+# indexes, only the next one writes this.
+BUILDING_INDEXES = 'Building 1 indexes of the restored table|Continuing to build the indexes of the restored table'
 
 ROWS = [(p, p * 10) for p in range(200)]
 
@@ -83,9 +93,19 @@ async def start_restore(cql, ks: str, host=None) -> None:
     await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src', host=host)
 
 
-async def wait_for_status(cql, ks: str, host, status: str):
+async def enable_alternator_backup(client, table: str) -> None:
+    """Enables continuous backup, and waits until the table can be restored: after its first snapshot is backed up"""
+    await asyncio.to_thread(client.update_continuous_backups, TableName=table, PointInTimeRecoverySpecification={'PointInTimeRecoveryEnabled': True})
+
+    async def restorable():
+        description = await asyncio.to_thread(client.describe_continuous_backups, TableName=table)
+        return 'LatestRestorableDateTime' in description['ContinuousBackupsDescription']['PointInTimeRecoveryDescription'] or None
+    await wait_for(restorable, time.time() + 60, period=0.05)
+
+
+async def wait_for_status(cql, ks: str, host, status: str, table: str = 'dst'):
     async def has_status():
-        rows = await cql.run_async(f"SELECT * FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = 'dst'", host=host)
+        rows = await cql.run_async(f"SELECT * FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = '{table}'", host=host)
         return rows[0] if rows and rows[0].status == status else None
     return await wait_for(has_status, time.time() + 60)
 
@@ -883,3 +903,91 @@ async def test_expiration_during_restore(manager: ScyllaClusterManager, s3_stora
         # disk.
         rows = await cql.run_async(f'SELECT c, e, v FROM {ks}.dst BYPASS CACHE')
         assert sorted(rows) == [(1, future, None), (2, None, None), (3, None, None)]
+
+
+# Check that a restore of an Alternator table, whose indexes are created and
+# built after its data is restored, continues if the leader crashes while they
+# are being built, without restoring the data again. The table can't be used
+# until its indexes are built on all the nodes, including the crashed one.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_alternator_table_with_index(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 3, config=alternator_config)
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    dynamodb = get_alternator(servers[0].ip_addr)
+    client = dynamodb.meta.client
+    source = await asyncio.to_thread(dynamodb.create_table, TableName='src', BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}, {'AttributeName': 'x', 'AttributeType': 'S'}],
+        GlobalSecondaryIndexes=[{'IndexName': 'gsi', 'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}], 'Projection': {'ProjectionType': 'ALL'}}])
+    await enable_alternator_backup(client, 'src')
+    items = [{'p': str(p), 'x': str(p % 10)} for p in range(100)]
+
+    def put_items():
+        with source.batch_writer() as batch:
+            for item in items:
+                batch.put_item(item)
+    await asyncio.to_thread(put_items)
+    for server in servers:
+        await manager.api.enable_injection(server.ip_addr, PAUSE_BUILD_VIEW, one_shot=False)
+    await asyncio.to_thread(client.restore_table_to_point_in_time, SourceTableName='src', TargetTableName='dst', UseLatestRestorableTime=True)
+    await wait_for_any_log(manager, servers, BUILDING_INDEXES)
+    # From now on, nobody should restore the data again.
+    marks = await mark_logs(manager, servers)
+    leader = await get_coordinator_host(manager)
+    others = [server for server in servers if server != leader]
+    await manager.server_stop(leader.server_id, convict=True)
+    await wait_for_any_log(manager, others, 'Continuing to build', [mark for server, mark in zip(servers, marks) if server != leader])
+    dynamodb = get_alternator(others[0].ip_addr)
+    for server in others:
+        await manager.api.disable_injection(server.ip_addr, PAUSE_BUILD_VIEW)
+    table = dynamodb.Table('dst')
+    with pytest.raises(ClientError, match='ResourceNotFoundException'):
+        await asyncio.to_thread(table.scan)
+    await manager.server_start(leader.server_id)
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    for host in hosts:
+        await wait_for_status(cql, 'alternator_dst', host, 'DONE')
+    for server, mark in zip(servers, marks):
+        log = await manager.server_open_log(server.server_id)
+        assert not await log.grep('Restoring table .* from the commitlogs', from_mark=mark)
+    for server in servers:
+        table = get_alternator(server.ip_addr).Table('dst')
+        for index in [{}, {'IndexName': 'gsi', 'ConsistentRead': False}]:
+            assert sorted(await asyncio.to_thread(full_scan, table, **index), key=lambda item: int(item['p'])) == items
+    # New writes also change the index, on all the nodes.
+    items[3]['x'] = 'changed'
+    await asyncio.to_thread(table.put_item, Item=items[3])
+    await asyncio.to_thread(table.delete_item, Key={'p': items.pop()['p']})
+    items.append({'p': '1000', 'x': 'new'})
+    await asyncio.to_thread(table.put_item, Item=items[-1])
+
+    async def index_changed() -> bool | None:
+        found = [await asyncio.to_thread(full_scan, get_alternator(server.ip_addr).Table('dst'), IndexName='gsi', ConsistentRead=False) for server in servers]
+        return all(sorted(f, key=lambda item: int(item['p'])) == items for f in found) or None
+    await wait_for(index_changed, time.time() + 60)
+
+
+# Check that the new table of an Alternator restore has the replication of the
+# source table, and not the default one, if ALTER KEYSPACE changed it.
+async def test_restored_alternator_replication(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 3, config=alternator_config)
+    cql = manager.get_cql()
+    dynamodb = get_alternator(servers[0].ip_addr)
+    client = dynamodb.meta.client
+    source = await asyncio.to_thread(dynamodb.create_table, TableName='src', BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+
+    async def replicas(table: str) -> set[str]:
+        tablets = await get_all_tablet_replicas(manager, servers[0], f'alternator_{table}', table)
+        return {host for tablet in tablets for host, _ in tablet.replicas}
+    assert len(await replicas('src')) == 3
+    await cql.run_async("ALTER KEYSPACE alternator_src WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1', 'rack2']}")
+    assert len(await replicas('src')) == 2
+
+    await enable_alternator_backup(client, 'src')
+    await asyncio.to_thread(source.put_item, Item={'p': 'hello'})
+    await asyncio.to_thread(client.restore_table_to_point_in_time, SourceTableName='src', TargetTableName='dst', UseLatestRestorableTime=True)
+    await wait_for_status(cql, 'alternator_dst', None, 'DONE')
+    assert await replicas('dst') == await replicas('src')
+    assert await asyncio.to_thread(full_scan, dynamodb.Table('dst')) == [{'p': 'hello'}]

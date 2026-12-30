@@ -9,15 +9,21 @@ import json
 import os
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import boto3
+import botocore
 import pytest
 import requests
 from botocore.exceptions import ClientError
+from cassandra.protocol import InvalidRequest
+from packaging.version import Version
 
 from test.pylib.skip_types import skip_env
-from .util import is_aws, new_test_table
+from .util import (full_query, full_scan, get_table_arn, is_aws, list_tables,
+                   multiset, new_test_table, scylla_inject_error, unique_table_name)
 
 #############################################################################
 # Tests for UpdateContinuousBackups, which enables or disables point-in-time
@@ -181,11 +187,14 @@ def test_update_continuous_backups_bad_specification(pitr_location, test_table_s
     assert describe_pitr(test_table_s)['PointInTimeRecoveryStatus'] == 'DISABLED'
 
 # Test that DescribeContinuousBackups of a table with PITR enabled reports
-# the range of times it can be restored to.
-@pytest.mark.xfail(reason='Restorable times not reported yet - issue #5063')
-def test_describe_continuous_backups_restorable_times(dynamodb, pitr_location):
+# the range of times it can be restored to. On Scylla, this is only after the
+# first snapshot of the table was uploaded, so this test needs an S3 server.
+def test_describe_continuous_backups_restorable_times(dynamodb, request):
+    if not is_aws(dynamodb):
+        request.getfixturevalue('pitr_s3_location')
     with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
         update_pitr(table, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(table)
         pitr = describe_pitr(table)
         assert 'EarliestRestorableDateTime' in pitr
         assert 'LatestRestorableDateTime' in pitr
@@ -263,3 +272,718 @@ def test_continuous_backups_upload_only_while_enabled(dynamodb, rest_api, pitr_s
         update_pitr(table, PointInTimeRecoveryEnabled=False)
         table.put_item(Item={'p': 'after'})
         assert uploaded() == while_enabled
+
+#############################################################################
+# Tests for RestoreTableToPointInTime, which restores a table that has PITR
+# into a new table.
+#
+# On Scylla, the tests that restore data need an S3 server for the backup.
+# test.py always runs one, and test/alternator/run does it with the "--mock-s3"
+# option; without it these tests are skipped.
+#
+# On AWS, each restore takes many minutes, and a table can only be restored to
+# a time that is at least 5 minutes ago. So the tests that restore a table run
+# there only with the "--runveryslow" option.
+#############################################################################
+
+# A place for backups that can be restored.
+@pytest.fixture(scope='function')
+def restorable_location(dynamodb, request):
+    if is_aws(dynamodb):
+        if not request.config.getoption('--runveryslow'):
+            pytest.skip('restoring a table on AWS is very slow, use --runveryslow')
+    else:
+        request.getfixturevalue('pitr_s3_location')
+
+def key_schema(hash_key, range_key=None):
+    ret = [{'AttributeName': hash_key, 'KeyType': 'HASH'}]
+    return ret + [{'AttributeName': range_key, 'KeyType': 'RANGE'}] if range_key else ret
+
+def index(name, *keys):
+    return {'IndexName': name, 'KeySchema': key_schema(*keys), 'Projection': {'ProjectionType': 'ALL'}}
+
+# A table with a sort key and with indexes of both kinds. The tag is explained
+# above HASH_ONLY_SCHEMA.
+INDEXED_SCHEMA = {
+    'KeySchema': key_schema('p', 'c'),
+    'AttributeDefinitions': [{'AttributeName': name, 'AttributeType': 'S'} for name in ['p', 'c', 'x', 'y']],
+    'GlobalSecondaryIndexes': [index('gsi_x', 'x'), index('gsi_yx', 'y', 'x')],
+    'LocalSecondaryIndexes': [index('lsi_y', 'p', 'y')],
+    'Tags': [{'Key': 'system:initial_tablets', 'Value': '0'}],
+}
+
+# A table with PITR that can be restored to the present and to any later time.
+@contextmanager
+def new_pitr_table(dynamodb, **schema):
+    with new_test_table(dynamodb, **schema) as table:
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(table)
+        yield table
+
+# Returns the present, as a time that is surely after all the previous writes
+# and before all the next ones.
+def time_between_writes(dynamodb):
+    margin = 2 if is_aws(dynamodb) else 0.001
+    time.sleep(margin)
+    ret = datetime.now(timezone.utc)
+    time.sleep(margin)
+    return ret
+
+# Waits until the table can be restored to the time t, or to any time if it
+# isn't given. On AWS, the present can be restored only 5 minutes later. On
+# Scylla, a table can be restored only after its first snapshot was uploaded, a
+# moment after PITR is enabled.
+def wait_until_restorable(table, t=None):
+    aws = is_aws(table)
+    deadline = time.monotonic() + (600 if aws else 60)
+    while (latest := describe_pitr(table).get('LatestRestorableDateTime')) is None or (t and latest < t):
+        assert time.monotonic() < deadline
+        time.sleep(10 if aws else 0.05)
+
+# Starts to restore the source, with these parameters of the request. Returns the
+# description of the new table.
+def restore(source, target_name, **kwargs):
+    client = source.meta.client
+    request = {'SourceTableName': source.name, 'TargetTableName': target_name} | kwargs
+    if 'RestoreDateTime' in kwargs and Version(botocore.__version__) < Version('1.43.93'):
+        return restore_with_old_botocore(client, request)['TableDescription']
+    return client.restore_table_to_point_in_time(**request)['TableDescription']
+
+# Our tests need RestoreDateTime with a fraction of a second, because they write
+# many times in one second. Both DynamoDB and Alternator accept this, but
+# botocore before version 1.43.93 silently drops the fraction, and so asks to
+# restore to the beginning of the second, before the writes of the test (see
+# https://github.com/boto/botocore/issues/3255). To support these versions, this
+# function replaces the time in the request that botocore built, before botocore
+# signs and sends it, by the exact time. When we no longer need to support these
+# versions, this function and its call can be deleted.
+def restore_with_old_botocore(client, request):
+    def set_exact_time(params, **_):
+        body = json.loads(params['body'])
+        body['RestoreDateTime'] = request['RestoreDateTime'].timestamp()
+        params['body'] = json.dumps(body).encode()
+    event = 'before-call.dynamodb.RestoreTableToPointInTime'
+    client.meta.events.register(event, set_exact_time)
+    try:
+        return client.restore_table_to_point_in_time(**request)
+    finally:
+        client.meta.events.unregister(event, set_exact_time)
+
+def describe(table):
+    return table.meta.client.describe_table(TableName=table.name)['Table']
+
+def wait_for_restore(table):
+    aws = is_aws(table)
+    deadline = time.monotonic() + (3600 if aws else 60)
+    while (description := describe(table))['TableStatus'] != 'ACTIVE':
+        assert time.monotonic() < deadline
+        time.sleep(5 if aws else 0.02)
+    return description
+
+# A table that doesn't exist yet. If it exists at the end, it is deleted.
+@contextmanager
+def new_table_name(dynamodb):
+    table = dynamodb.Table(unique_table_name())
+    try:
+        yield table
+    finally:
+        try:
+            if is_aws(dynamodb):
+                # DynamoDB can't delete a table while it is being restored.
+                wait_for_restore(table)
+            table.meta.client.delete_table(TableName=table.name)
+        except ClientError as e:
+            if e.response['Error']['Code'] != 'ResourceNotFoundException':
+                raise
+
+# Restores the source into a new table, and waits until this is done.
+@contextmanager
+def restored_table(dynamodb, source, **kwargs):
+    with new_table_name(dynamodb) as table:
+        restore(source, table.name, **kwargs)
+        wait_for_restore(table)
+        yield table
+
+# Keeps the tables that are being restored in this state. On AWS a restore is
+# slow enough without it.
+@contextmanager
+def paused_restores(dynamodb, optional_rest_api):
+    if is_aws(dynamodb):
+        yield
+    else:
+        with scylla_inject_error(optional_rest_api, 'pitr_restore_pause'):
+            yield
+
+def restore_row(cql, table):
+    return cql.execute('SELECT * FROM system.table_restores WHERE keyspace_name = %s AND table_name = %s', [f'alternator_{table.name}', table.name]).one()
+
+def wait_until_restore_ends(cql, table):
+    deadline = time.monotonic() + 60
+    while (row := restore_row(cql, table)).status == 'RESTORING':
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return row
+
+def keyspace_exists(cql, table):
+    return bool(list(cql.execute('SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = %s', [f'alternator_{table.name}'])))
+
+# Test that a table can be restored to any time since PITR was enabled, and then
+# has exactly the items that it had at that time. Changes of the table's
+# settings between the writes don't matter.
+def test_restore_to_different_times(dynamodb, restorable_location):
+    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table:
+        client = table.meta.client
+        arn = get_table_arn(table)
+        # The expected items at each time.
+        history = []
+        def remember():
+            history.append((time_between_writes(dynamodb), full_scan(table)))
+        remember()
+        values = {'number': Decimal('3.14'), 'bytes': b'\x00\xff', 'none': None, 'bool': True, 'set': {'a', 'b'},
+                  'map': {'list': [1, 'x', {'y': []}]}, 'empty': ''}
+        for i in range(10):
+            table.put_item(Item={'p': f'p{i % 3}', 'c': f'c{i}', 'x': f'x{i % 2}', 'y': f'y{i}', **values})
+        remember()
+        client.tag_resource(ResourceArn=arn, Tags=[{'Key': 'animal', 'Value': 'dog'}])
+        table.update_item(Key={'p': 'p0', 'c': 'c0'}, UpdateExpression='SET #m.#l[1] = :v, x = :v REMOVE #n',
+            ExpressionAttributeNames={'#m': 'map', '#l': 'list', '#n': 'number'}, ExpressionAttributeValues={':v': 'new'})
+        table.delete_item(Key={'p': 'p1', 'c': 'c1'})
+        remember()
+        client.update_time_to_live(TableName=table.name, TimeToLiveSpecification={'AttributeName': 'expiration', 'Enabled': True})
+        with table.batch_writer() as batch:
+            batch.put_item({'p': 'p1', 'c': 'c1', 'again': 1})
+            batch.put_item({'p': 'p2', 'c': 'c2', 'replaced': 1})
+            batch.delete_item({'p': 'p0', 'c': 'c3'})
+        remember()
+        table.delete_item(Key={'p': 'p0', 'c': 'c0'})
+        remember()
+        for item in full_scan(table):
+            table.delete_item(Key={'p': item['p'], 'c': item['c']})
+        remember()
+        assert len({len(items) for _, items in history}) > 3
+        wait_until_restorable(table, history[-1][0])
+        with ExitStack() as stack:
+            targets = []
+            for t, items in history:
+                target = stack.enter_context(new_table_name(dynamodb))
+                restore(table, target.name, RestoreDateTime=t)
+                targets.append((target, items))
+            for target, items in targets:
+                wait_for_restore(target)
+                assert multiset(full_scan(target)) == multiset(items)
+
+# Scylla takes a snapshot of a table every 30 minutes, and a restore begins with
+# one. This gives a function that waits until a table has a new snapshot, without
+# waiting so long. It must be used before PITR is enabled on the table. On AWS,
+# we can't know when DynamoDB does something like this, so the function does
+# nothing.
+@contextmanager
+def quick_snapshots(dynamodb, request):
+    if is_aws(dynamodb):
+        yield lambda table: None
+        return
+    cql = request.getfixturevalue('cql')
+    rest_api = request.getfixturevalue('rest_api')
+    def last_snapshot(table):
+        return cql.execute('SELECT last_base_writetime FROM system.continuous_backup_periods WHERE keyspace_name = %s AND table_name = %s',
+            [f'alternator_{table.name}', table.name]).one().last_base_writetime
+    def wait_for_next_snapshot(table):
+        before = last_snapshot(table)
+        with scylla_inject_error(rest_api, 'pitr_base_interval_seconds', parameters={'value': '0'}):
+            deadline = time.monotonic() + 60
+            while last_snapshot(table) == before:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+    # Scylla usually checks only every 10 seconds if a snapshot is needed.
+    with scylla_inject_error(rest_api, 'pitr_base_check_interval_ms', parameters={'value': '50'}):
+        yield wait_for_next_snapshot
+
+# A test of the whole life of a backup: write items, enable PITR, and then
+# continue to write, with a snapshot between the writes, in addition to the one
+# taken when PITR was enabled. Check that the table can be restored to the times
+# between the writes, before and after this snapshot, and that each restored
+# table has exactly the items of that time, including those from before PITR was
+# enabled. One of the restores begins in the middle, to check that the backup
+# continues as usual during it and after it.
+def test_restore_between_snapshots(dynamodb, request, restorable_location):
+    schema = {
+        'KeySchema': key_schema('p', 'c'),
+        'AttributeDefinitions': [{'AttributeName': name, 'AttributeType': 'S'} for name in ['p', 'c', 'x']],
+        'GlobalSecondaryIndexes': [index('gsi_x', 'x')],
+        'Tags': INDEXED_SCHEMA['Tags'],
+    }
+    with quick_snapshots(dynamodb, request) as wait_for_next_snapshot, new_test_table(dynamodb, **schema) as table, ExitStack() as stack:
+        with table.batch_writer() as batch:
+            for i in range(100):
+                batch.put_item({'p': f'p{i % 10}', 'c': str(i), 'x': f'x{i % 7}', 'v': 0})
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(table)
+        # The expected items at each time, and the tables restored to it.
+        history = []
+        targets = []
+        def remember():
+            history.append((time_between_writes(dynamodb), full_scan(table)))
+        def start_restore(t, items):
+            target = stack.enter_context(new_table_name(dynamodb))
+            restore(table, target.name, RestoreDateTime=t)
+            targets.append((target, items))
+        # Replaces some items, adds an item, and deletes an item. Each version
+        # changes other items, but some of them were changed by the last one.
+        def change(version):
+            with table.batch_writer() as batch:
+                for i in range(version * 5, version * 5 + 10):
+                    batch.put_item({'p': f'p{i % 10}', 'c': str(i), 'x': f'x{version}', 'v': version})
+            table.put_item(Item={'p': 'new', 'c': str(version), 'x': 'x1'})
+            table.delete_item(Key={'p': f'p{version}', 'c': str(90 + version)})
+        remember()
+        change(1)
+        remember()
+        change(2)
+        wait_until_restorable(table, history[1][0])
+        start_restore(*history[1])
+        remember()
+        wait_for_next_snapshot(table)
+        change(3)
+        remember()
+        change(4)
+        wait_until_restorable(table, history[-1][0])
+        for i in [0, 2, 3]:
+            start_restore(*history[i])
+        for target, items in targets:
+            wait_for_restore(target)
+            assert multiset(full_scan(target)) == multiset(items)
+            in_index = [item for item in items if 'x' in item]
+            assert multiset(full_scan(target, IndexName='gsi_x', ConsistentRead=False)) == multiset(in_index)
+
+# Test that a restore with UseLatestRestorableTime has all the data. On DynamoDB
+# this is only the data from 5 minutes ago.
+def test_restore_to_latest_time(dynamodb, restorable_location):
+    with new_pitr_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        with table.batch_writer() as batch:
+            for i in range(100):
+                batch.put_item({'p': str(i), 'v': i})
+        wait_until_restorable(table, time_between_writes(dynamodb))
+        with restored_table(dynamodb, table, UseLatestRestorableTime=True) as restored:
+            assert multiset(full_scan(restored)) == multiset(full_scan(table))
+            # Check that the new table can be used as any other table, and that
+            # the two tables are separate.
+            restored.put_item(Item={'p': '1', 'v': 'new'})
+            restored.delete_item(Key={'p': '2'})
+            restored.update_item(Key={'p': '3'}, UpdateExpression='SET v = v + :one', ConditionExpression='v = :three',
+                ExpressionAttributeValues={':one': 1, ':three': 3})
+            assert restored.get_item(Key={'p': '1'}, ConsistentRead=True)['Item'] == {'p': '1', 'v': 'new'}
+            assert 'Item' not in restored.get_item(Key={'p': '2'}, ConsistentRead=True)
+            assert restored.get_item(Key={'p': '3'}, ConsistentRead=True)['Item'] == {'p': '3', 'v': 4}
+            assert table.get_item(Key={'p': '1'}, ConsistentRead=True)['Item'] == {'p': '1', 'v': 1}
+
+# Test which settings of a table are restored: its keys and indexes are, but its
+# tags, TTL, stream, and point-in-time recovery aren't.
+def test_restored_settings(dynamodb, dynamodbstreams, restorable_location):
+    schema = INDEXED_SCHEMA | {'StreamSpecification': {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'}}
+    with new_pitr_table(dynamodb, **schema) as table:
+        client = table.meta.client
+        client.tag_resource(ResourceArn=get_table_arn(table), Tags=[{'Key': 'animal', 'Value': 'dog'}])
+        client.update_time_to_live(TableName=table.name, TimeToLiveSpecification={'AttributeName': 'expiration', 'Enabled': True})
+        items = [{'p': f'p{i % 2}', 'c': f'c{i}', 'x': f'x{i % 3}', 'y': f'y{i % 4}', 'z': i} for i in range(12)]
+        with table.batch_writer() as batch:
+            for item in items:
+                batch.put_item(item)
+        t = time_between_writes(dynamodb)
+        wait_until_restorable(table, t)
+        with restored_table(dynamodb, table, RestoreDateTime=t) as restored:
+            old = describe(table)
+            new = describe(restored)
+            assert new['KeySchema'] == old['KeySchema']
+            assert new['BillingModeSummary']['BillingMode'] == old['BillingModeSummary']['BillingMode']
+            def by_name(definitions):
+                return sorted(definitions, key=lambda d: d['AttributeName'])
+            assert by_name(new['AttributeDefinitions']) == by_name(old['AttributeDefinitions'])
+            for kind in ['GlobalSecondaryIndexes', 'LocalSecondaryIndexes']:
+                def indexes(description):
+                    return {i['IndexName']: (i['KeySchema'], i['Projection'], i.get('IndexStatus')) for i in description[kind]}
+                assert indexes(new) == indexes(old)
+            assert new['TableId'] != old['TableId']
+            assert new['CreationDateTime'] > old['CreationDateTime']
+            # Check that the indexes have the data.
+            def expected(attribute, value):
+                return multiset([item for item in items if item[attribute] == value])
+            assert multiset(full_scan(restored)) == multiset(items)
+            assert multiset(full_query(restored, IndexName='gsi_x', ConsistentRead=False,
+                KeyConditions={'x': {'AttributeValueList': ['x1'], 'ComparisonOperator': 'EQ'}})) == expected('x', 'x1')
+            assert multiset(full_query(restored, IndexName='gsi_yx', ConsistentRead=False,
+                KeyConditions={'y': {'AttributeValueList': ['y1'], 'ComparisonOperator': 'EQ'}})) == expected('y', 'y1')
+            assert multiset(full_query(restored, IndexName='lsi_y',
+                KeyConditions={'p': {'AttributeValueList': ['p1'], 'ComparisonOperator': 'EQ'},
+                               'y': {'AttributeValueList': ['y1'], 'ComparisonOperator': 'EQ'}})) == expected('y', 'y1')
+            # Check that new writes also reach the indexes. The LSI allows a
+            # consistent read.
+            restored.put_item(Item={'p': 'p1', 'c': 'new', 'x': 'x', 'y': 'new'})
+            assert full_query(restored, IndexName='lsi_y', KeyConditions={'p': {'AttributeValueList': ['p1'], 'ComparisonOperator': 'EQ'},
+                'y': {'AttributeValueList': ['new'], 'ComparisonOperator': 'EQ'}}) == [{'p': 'p1', 'c': 'new', 'x': 'x', 'y': 'new'}]
+            # Check the settings that aren't restored.
+            tags = client.list_tags_of_resource(ResourceArn=new['TableArn'])['Tags']
+            assert [tag for tag in tags if not tag['Key'].startswith('system:')] == []
+            assert client.describe_time_to_live(TableName=restored.name)['TimeToLiveDescription'] == {'TimeToLiveStatus': 'DISABLED'}
+            assert not new.get('StreamSpecification', {}).get('StreamEnabled')
+            assert dynamodbstreams.list_streams(TableName=restored.name)['Streams'] == []
+            assert describe_pitr(restored) == {'PointInTimeRecoveryStatus': 'DISABLED'}
+
+# Test that GlobalSecondaryIndexOverride and LocalSecondaryIndexOverride can
+# choose which of the indexes to restore, and rename them.
+def test_restore_index_overrides(dynamodb, restorable_location):
+    item = {'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y'}
+    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table:
+        table.put_item(Item=item)
+        wait_until_restorable(table, time_between_writes(dynamodb))
+        with new_table_name(dynamodb) as without_indexes, new_table_name(dynamodb) as renamed_index:
+            description = restore(table, without_indexes.name, UseLatestRestorableTime=True, GlobalSecondaryIndexOverride=[], LocalSecondaryIndexOverride=[])
+            assert {d['AttributeName'] for d in description['AttributeDefinitions']} == {'p', 'c'}
+            restore(table, renamed_index.name, UseLatestRestorableTime=True, GlobalSecondaryIndexOverride=[index('other', 'x')])
+            description = wait_for_restore(without_indexes)
+            assert 'GlobalSecondaryIndexes' not in description and 'LocalSecondaryIndexes' not in description
+            assert full_scan(without_indexes) == [item]
+            description = wait_for_restore(renamed_index)
+            assert [i['IndexName'] for i in description['GlobalSecondaryIndexes']] == ['other']
+            assert [i['IndexName'] for i in description['LocalSecondaryIndexes']] == ['lsi_y']
+            assert full_scan(renamed_index, IndexName='other', ConsistentRead=False) == [item]
+            assert full_scan(renamed_index, IndexName='lsi_y') == [item]
+
+def throughput(read, write):
+    return {'ReadCapacityUnits': read, 'WriteCapacityUnits': write}
+
+# Checks the billing mode of a table which has the index gsi_x, and the
+# throughput of both. If expected is None, the mode should be PAY_PER_REQUEST.
+def check_billing(description, expected, expected_gsi):
+    def units(d):
+        return throughput(d['ProvisionedThroughput']['ReadCapacityUnits'], d['ProvisionedThroughput']['WriteCapacityUnits'])
+    # DynamoDB doesn't always return BillingModeSummary in PROVISIONED mode.
+    mode = description.get('BillingModeSummary', {}).get('BillingMode', 'PROVISIONED')
+    assert mode == ('PROVISIONED' if expected else 'PAY_PER_REQUEST')
+    assert units(description) == (expected or throughput(0, 0))
+    [gsi] = description['GlobalSecondaryIndexes']
+    assert units(gsi) == (expected_gsi or throughput(0, 0))
+
+BILLING_SCHEMA = {
+    'KeySchema': key_schema('p'),
+    'AttributeDefinitions': [{'AttributeName': name, 'AttributeType': 'S'} for name in ['p', 'x']],
+    'Tags': [{'Key': 'system:initial_tablets', 'Value': '0'}],
+}
+PROVISIONED_SCHEMA = BILLING_SCHEMA | {
+    'BillingMode': 'PROVISIONED',
+    'ProvisionedThroughput': throughput(3, 4),
+    'GlobalSecondaryIndexes': [index('gsi_x', 'x') | {'ProvisionedThroughput': throughput(5, 6)}],
+}
+ON_DEMAND_SCHEMA = BILLING_SCHEMA | {
+    'BillingMode': 'PAY_PER_REQUEST',
+    'GlobalSecondaryIndexes': [index('gsi_x', 'x')],
+}
+
+# Test the billing mode and the throughput of a restored table and of its GSI:
+# they are the source's, unless the request overrides them.
+@pytest.mark.parametrize('schema,overrides,expected,expected_gsi', [
+    (PROVISIONED_SCHEMA, {}, throughput(3, 4), throughput(5, 6)),
+    (PROVISIONED_SCHEMA, {'ProvisionedThroughputOverride': throughput(1, 2)}, throughput(1, 2), throughput(5, 6)),
+    (PROVISIONED_SCHEMA, {'GlobalSecondaryIndexOverride': [index('gsi_x', 'x') | {'ProvisionedThroughput': throughput(1, 2)}]},
+        throughput(3, 4), throughput(1, 2)),
+    (PROVISIONED_SCHEMA, {'BillingModeOverride': 'PAY_PER_REQUEST'}, None, None),
+    (ON_DEMAND_SCHEMA, {}, None, None),
+    (ON_DEMAND_SCHEMA, {'BillingModeOverride': 'PROVISIONED', 'ProvisionedThroughputOverride': throughput(1, 2),
+        'GlobalSecondaryIndexOverride': [index('gsi_x', 'x') | {'ProvisionedThroughput': throughput(7, 8)}]},
+        throughput(1, 2), throughput(7, 8)),
+], ids=['provisioned', 'throughput', 'gsi_throughput', 'to_on_demand', 'on_demand', 'to_provisioned'])
+def test_restore_billing(dynamodb, restorable_location, schema, overrides, expected, expected_gsi):
+    with new_pitr_table(dynamodb, **schema) as table:
+        wait_until_restorable(table, time_between_writes(dynamodb))
+        with new_table_name(dynamodb) as restored:
+            check_billing(restore(table, restored.name, UseLatestRestorableTime=True, **overrides), expected, expected_gsi)
+            check_billing(wait_for_restore(restored), expected, expected_gsi)
+
+# Test that billing overrides which CreateTable wouldn't accept are refused.
+@pytest.mark.parametrize('schema,bad_overrides', [
+    (PROVISIONED_SCHEMA, [
+        {'BillingModeOverride': 'dog'},
+        {'BillingModeOverride': 'PAY_PER_REQUEST', 'ProvisionedThroughputOverride': throughput(1, 2)},
+        {'BillingModeOverride': 'PAY_PER_REQUEST',
+            'GlobalSecondaryIndexOverride': [index('gsi_x', 'x') | {'ProvisionedThroughput': throughput(1, 2)}]},
+        {'ProvisionedThroughputOverride': throughput(0, 2)},
+        # If the mode is overridden, even with the same one, the throughput of
+        # the table and of the GSI must be overridden too.
+        {'BillingModeOverride': 'PROVISIONED'},
+        {'BillingModeOverride': 'PROVISIONED', 'ProvisionedThroughputOverride': throughput(1, 2)},
+    ]),
+    (ON_DEMAND_SCHEMA, [
+        {'BillingModeOverride': 'PROVISIONED'},
+        {'ProvisionedThroughputOverride': throughput(1, 2)},
+        {'GlobalSecondaryIndexOverride': [index('gsi_x', 'x') | {'ProvisionedThroughput': throughput(1, 2)}]},
+        # The throughput of the GSI is missing.
+        {'BillingModeOverride': 'PROVISIONED', 'ProvisionedThroughputOverride': throughput(1, 2)},
+    ]),
+], ids=['provisioned', 'on_demand'])
+def test_restore_bad_billing(dynamodb, pitr_location, schema, bad_overrides):
+    with new_test_table(dynamodb, **schema) as table, new_table_name(dynamodb) as target:
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        for overrides in bad_overrides:
+            with pytest.raises(ClientError, match='ValidationException'):
+                restore(table, target.name, UseLatestRestorableTime=True, **overrides)
+
+# Test that the index overrides can't add an index that the source doesn't have,
+# or have two indexes with the same name.
+def test_restore_bad_index_overrides(dynamodb, pitr_location):
+    with new_test_table(dynamodb, **INDEXED_SCHEMA) as table, new_table_name(dynamodb) as target:
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        for override in [{'GlobalSecondaryIndexOverride': [index('gsi_c', 'c')]},
+                         {'GlobalSecondaryIndexOverride': [index('gsi_x', 'x', 'y')]},
+                         {'LocalSecondaryIndexOverride': [index('lsi_x', 'p', 'x')]},
+                         # An LSI isn't a GSI.
+                         {'GlobalSecondaryIndexOverride': [index('lsi_y', 'p', 'y')]},
+                         {'GlobalSecondaryIndexOverride': [index('same', 'x'), index('same', 'y', 'x')]},
+                         {'GlobalSecondaryIndexOverride': [index('lsi_y', 'x')]},
+                         {'GlobalSecondaryIndexOverride': [index('bad name!', 'x')]}]:
+            with pytest.raises(ClientError, match='ValidationException'):
+                restore(table, target.name, UseLatestRestorableTime=True, **override)
+
+# Test the state of a table while it is being restored: DescribeTable and
+# ListTables show it, but it can't be used.
+def test_table_being_restored(dynamodb, dynamodbstreams, optional_rest_api, restorable_location):
+    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table, new_table_name(dynamodb) as target:
+        client = table.meta.client
+        name = target.name
+        with paused_restores(dynamodb, optional_rest_api):
+            response = restore(table, name, UseLatestRestorableTime=True)
+            for description in [response, describe(target)]:
+                assert description['TableName'] == name
+                assert description['TableStatus'] == 'CREATING'
+                assert description['KeySchema'] == INDEXED_SCHEMA['KeySchema']
+                assert description['RestoreSummary']['RestoreInProgress']
+                assert description['RestoreSummary']['SourceTableArn'] == get_table_arn(table)
+                assert abs(description['RestoreSummary']['RestoreDateTime'] - datetime.now(timezone.utc)) < timedelta(minutes=10)
+                assert {i['IndexName'] for i in description['GlobalSecondaryIndexes']} == {'gsi_x', 'gsi_yx'}
+                assert {i['IndexName'] for i in description['LocalSecondaryIndexes']} == {'lsi_y'}
+            assert name in list_tables(dynamodb)
+            assert dynamodbstreams.list_streams(TableName=name)['Streams'] == []
+            key = {'p': 'p', 'c': 'c'}
+            condition = {'KeyConditions': {'p': {'AttributeValueList': ['p'], 'ComparisonOperator': 'EQ'}}}
+            for f in [lambda: target.put_item(Item=key),
+                      lambda: target.get_item(Key=key),
+                      lambda: target.update_item(Key=key),
+                      lambda: target.delete_item(Key=key),
+                      lambda: target.scan(),
+                      lambda: target.scan(IndexName='gsi_x'),
+                      lambda: target.query(**condition),
+                      lambda: target.query(IndexName='lsi_y', **condition),
+                      lambda: client.batch_write_item(RequestItems={name: [{'PutRequest': {'Item': key}}]}),
+                      lambda: client.batch_get_item(RequestItems={name: {'Keys': [key]}}),
+                      lambda: client.update_table(TableName=name, BillingMode='PAY_PER_REQUEST'),
+                      lambda: client.describe_time_to_live(TableName=name),
+                      lambda: client.update_time_to_live(TableName=name, TimeToLiveSpecification={'AttributeName': 'e', 'Enabled': True}),
+                      lambda: client.list_tags_of_resource(ResourceArn=description['TableArn']),
+                      lambda: client.tag_resource(ResourceArn=description['TableArn'], Tags=[{'Key': 'k', 'Value': 'v'}]),
+                      lambda: client.untag_resource(ResourceArn=description['TableArn'], TagKeys=['k'])]:
+                with pytest.raises(ClientError, match='ResourceNotFoundException'):
+                    f()
+            for f in [lambda: describe_pitr(target),
+                      lambda: client.update_continuous_backups(TableName=name, PointInTimeRecoverySpecification={'PointInTimeRecoveryEnabled': True}),
+                      lambda: restore(target, unique_table_name(), UseLatestRestorableTime=True)]:
+                with pytest.raises(ClientError, match='TableNotFoundException'):
+                    f()
+            with pytest.raises(ClientError, match='TableInUseException'):
+                restore(table, name, UseLatestRestorableTime=True)
+            with pytest.raises(ClientError, match='ResourceInUseException'):
+                client.create_table(TableName=name, BillingMode='PAY_PER_REQUEST', **HASH_ONLY_SCHEMA)
+        assert 'RestoreSummary' not in wait_for_restore(target)
+        target.put_item(Item=key)
+        assert full_scan(target) == [key]
+
+# Test that the source table can be deleted while a table is restored from it.
+def test_delete_source_during_restore(dynamodb, optional_rest_api, restorable_location):
+    item = {'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y'}
+    with new_table_name(dynamodb) as source, new_table_name(dynamodb) as target:
+        dynamodb.create_table(TableName=source.name, BillingMode='PAY_PER_REQUEST', **INDEXED_SCHEMA)
+        source.meta.client.get_waiter('table_exists').wait(TableName=source.name)
+        update_pitr(source, PointInTimeRecoveryEnabled=True)
+        source.put_item(Item=item)
+        wait_until_restorable(source, time_between_writes(dynamodb))
+        with paused_restores(dynamodb, optional_rest_api):
+            restore(source, target.name, UseLatestRestorableTime=True)
+            source.meta.client.delete_table(TableName=source.name)
+            source.meta.client.get_waiter('table_not_exists').wait(TableName=source.name)
+        wait_for_restore(target)
+        assert full_scan(target) == [item]
+        assert full_scan(target, IndexName='gsi_x', ConsistentRead=False) == [item]
+
+# Test that a table can be restored to the times that DescribeContinuousBackups
+# reports, given as they are or without the fraction of the second, and not to
+# times outside this range.
+def test_restorable_times(dynamodb, restorable_location):
+    with new_pitr_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        table.put_item(Item={'p': 'p'})
+        wait_until_restorable(table, time_between_writes(dynamodb))
+        pitr = describe_pitr(table)
+        earliest = pitr['EarliestRestorableDateTime']
+        latest = pitr['LatestRestorableDateTime']
+        with new_table_name(dynamodb) as at_earliest, new_table_name(dynamodb) as at_latest, new_table_name(dynamodb) as at_whole_second:
+            for bad in [earliest - timedelta(seconds=1), latest + timedelta(hours=1), datetime(1970, 1, 1, tzinfo=timezone.utc)]:
+                with pytest.raises(ClientError, match='InvalidRestoreTimeException'):
+                    restore(table, at_earliest.name, RestoreDateTime=bad)
+            restore(table, at_earliest.name, RestoreDateTime=earliest)
+            restore(table, at_latest.name, RestoreDateTime=latest)
+            restore(table, at_whole_second.name, RestoreDateTime=latest.replace(microsecond=0))
+            wait_for_restore(at_earliest)
+            assert full_scan(at_earliest) == []
+            wait_for_restore(at_latest)
+            assert full_scan(at_latest) == [{'p': 'p'}]
+            wait_for_restore(at_whole_second)
+
+# Test the errors of RestoreTableToPointInTime for wrong parameters.
+def test_restore_bad_parameters(dynamodb, pitr_location):
+    with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        client = table.meta.client
+        now = datetime.now(timezone.utc)
+        source = {'SourceTableName': table.name}
+        target = {'TargetTableName': unique_table_name()}
+        latest = {'UseLatestRestorableTime': True}
+        for request, error in [
+                (source | latest, 'ValidationException'),
+                (target | latest, 'ValidationException'),
+                (source | target, 'ValidationException'),
+                (source | target | {'UseLatestRestorableTime': False}, 'ValidationException'),
+                (source | target | latest | {'RestoreDateTime': now}, 'ValidationException'),
+                (source | target | latest | {'SourceTableArn': get_table_arn(table)}, 'ValidationException'),
+                (target | latest | {'SourceTableArn': 'dog'}, 'ValidationException'),
+                (source | latest | {'TargetTableName': 'a b'}, 'ValidationException'),
+                (source | latest | {'TargetTableName': 'a'}, 'ValidationException'),
+                (target | latest | {'SourceTableName': unique_table_name()}, 'TableNotFoundException'),
+                (source | latest | {'TargetTableName': table.name}, 'TableAlreadyExistsException')]:
+            with pytest.raises(ClientError, match=error):
+                client.restore_table_to_point_in_time(**request)
+
+# Test that VectorIndexOverride isn't silently ignored. Alternator doesn't
+# restore vector indexes yet, so it refuses to restore any. DynamoDB should
+# refuse this one because the source table doesn't have it.
+def test_restore_vector_index_override(dynamodb, pitr_location):
+    with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table, new_table_name(dynamodb) as target:
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        operation = table.meta.client.meta.service_model.operation_model('RestoreTableToPointInTime')
+        if 'VectorIndexOverride' not in operation.input_shape.members:
+            skip_env('this version of botocore does not know VectorIndexOverride')
+        vector_index = {'IndexName': 'ind', 'VectorAttribute': {'AttributeName': 'v'}, 'Dimensions': 3,
+            'DistanceFunction': 'COSINE', 'Projection': {'ProjectionType': 'KEYS_ONLY'}}
+        with pytest.raises(ClientError, match='ValidationException'):
+            restore(table, target.name, UseLatestRestorableTime=True, VectorIndexOverride=[vector_index])
+
+# Test that a table that doesn't have PITR can't be restored.
+def test_restore_without_pitr(test_table_s):
+    with pytest.raises(ClientError, match='PointInTimeRecoveryUnavailableException'):
+        restore(test_table_s, unique_table_name(), UseLatestRestorableTime=True)
+
+# Test that the source can also be given by its ARN.
+def test_restore_source_arn(dynamodb, restorable_location):
+    with new_pitr_table(dynamodb, **HASH_ONLY_SCHEMA) as table, new_table_name(dynamodb) as target:
+        response = table.meta.client.restore_table_to_point_in_time(SourceTableArn=get_table_arn(table),
+            TargetTableName=target.name, UseLatestRestorableTime=True)
+        assert response['TableDescription']['TableName'] == target.name
+        wait_for_restore(target)
+
+# Test that DeleteTable of a table that is being restored aborts the restore,
+# and that the same name can immediately be restored again. DynamoDB doesn't
+# allow to delete such a table: the user can only wait.
+def test_delete_table_being_restored(dynamodb, scylla_only, cql, rest_api, restorable_location):
+    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table, new_table_name(dynamodb) as target:
+        table.put_item(Item={'p': 'p', 'c': 'c'})
+        with scylla_inject_error(rest_api, 'pitr_restore_pause'):
+            restore(table, target.name, UseLatestRestorableTime=True)
+            response = target.meta.client.delete_table(TableName=target.name)
+            assert response['TableDescription']['TableStatus'] == 'DELETING'
+            with pytest.raises(ClientError, match='ResourceNotFoundException'):
+                describe(target)
+            assert not keyspace_exists(cql, target)
+            assert wait_until_restore_ends(cql, target).status == 'ABORTED'
+            restore(table, target.name, UseLatestRestorableTime=True)
+        wait_for_restore(target)
+        assert restore_row(cql, target).status == 'DONE'
+        assert full_scan(target) == [{'p': 'p', 'c': 'c'}]
+
+# Test that DeleteTable also aborts a restore whose data was already restored, but
+# whose indexes are still being built.
+def test_delete_table_while_building_indexes(dynamodb, scylla_only, cql, rest_api, restorable_location):
+    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table, new_table_name(dynamodb) as target:
+        table.put_item(Item={'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y'})
+        with scylla_inject_error(rest_api, 'view_building_worker_pause_build_range_task'):
+            restore(table, target.name, UseLatestRestorableTime=True)
+            view = f'"alternator_{target.name}"."{target.name}:gsi_x"'
+            # Wait until the views, which are created together, exist. The
+            # schema tables have them a bit before they can be used.
+            deadline = time.monotonic() + 60
+            while True:
+                with pytest.raises(InvalidRequest) as e:
+                    cql.execute(f'SELECT * FROM {view}')
+                if 'does not exist' not in str(e.value):
+                    break
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            # Check that the indexes can't be used yet either.
+            for index_name in ['gsi_x', 'lsi_y']:
+                with pytest.raises(ClientError, match='ResourceNotFoundException'):
+                    target.scan(IndexName=index_name)
+            # CQL also can't use them, or drop one of them, which would let the
+            # restore end without it.
+            for statement in [f'SELECT * FROM {view}', f"ALTER MATERIALIZED VIEW {view} WITH comment = 'x'", f'DROP MATERIALIZED VIEW {view}']:
+                with pytest.raises(InvalidRequest, match='being restored'):
+                    cql.execute(statement)
+            assert describe(target)['TableStatus'] == 'CREATING'
+            target.meta.client.delete_table(TableName=target.name)
+            assert wait_until_restore_ends(cql, target).status == 'ABORTED'
+            assert not keyspace_exists(cql, target)
+
+# Test that nothing remains of a table that couldn't be restored: its backup has
+# a newer format than this version of Scylla knows.
+def test_failed_restore(dynamodb, scylla_only, cql, pitr_s3_location):
+    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table, new_table_name(dynamodb) as target:
+        table.put_item(Item={'p': 'p', 'c': 'c'})
+        with restored_table(dynamodb, table, UseLatestRestorableTime=True):
+            pass
+        # The version is in the last 16 bytes, before a checksum and 8 constant
+        # characters.
+        for o in pitr_s3_location():
+            if '/commitlog/' in o.key:
+                body = o.get()['Body'].read()
+                o.put(Body=body[:-16] + (1000).to_bytes(4, 'little') + body[-12:])
+        restore(table, target.name, UseLatestRestorableTime=True)
+        assert wait_until_restore_ends(cql, target).status == 'FAILED'
+        # The table is dropped together with the change of the status, but the
+        # new status can be read a moment before the table disappears.
+        deadline = time.monotonic() + 60
+        with pytest.raises(ClientError, match='ResourceNotFoundException'):
+            while time.monotonic() < deadline:
+                describe(target)
+                time.sleep(0.01)
+        assert not keyspace_exists(cql, target)
+        # The name can be used again.
+        with new_test_table(dynamodb, name=target.name, **HASH_ONLY_SCHEMA):
+            assert 'RestoreSummary' not in describe(target)
+
+# Test that the new table doesn't have PITR, even if the administrator enabled it
+# for the whole cluster in CQL.
+def test_restored_table_disables_continuous_backups(dynamodb, scylla_only, cql, restorable_location):
+    with new_pitr_table(dynamodb, **HASH_ONLY_SCHEMA) as table, cluster_option(cql, 'continuous_backup_enabled', True):
+        with restored_table(dynamodb, table, UseLatestRestorableTime=True) as restored:
+            assert describe_pitr(restored) == {'PointInTimeRecoveryStatus': 'DISABLED'}
+
+# Test that Scylla's own tags are restored, unlike those of the user: they are
+# settings that the table needs in order to work as the old one.
+def test_restored_system_tags(dynamodb, scylla_only, restorable_location):
+    schema = HASH_ONLY_SCHEMA | {'Tags': HASH_ONLY_SCHEMA['Tags'] + [
+        {'Key': 'system:write_isolation', 'Value': 'only_rmw_uses_lwt'}, {'Key': 'animal', 'Value': 'dog'}]}
+    with new_pitr_table(dynamodb, **schema) as table:
+        with restored_table(dynamodb, table, UseLatestRestorableTime=True) as restored:
+            tags = restored.meta.client.list_tags_of_resource(ResourceArn=get_table_arn(restored))['Tags']
+            assert {tag['Key']: tag['Value'] for tag in tags} == {'system:initial_tablets': '0', 'system:write_isolation': 'only_rmw_uses_lwt'}
+
+# Test that the CQL statement RESTORE TABLE refuses Alternator tables. It doesn't
+# know what else an Alternator table needs.
+def test_cql_restore_of_alternator_table(dynamodb, scylla_only, cql, pitr_location):
+    with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        with pytest.raises(Exception, match='RestoreTableToPointInTime'):
+            cql.execute(f'RESTORE TABLE "alternator_{table.name}".x FROM TABLE "alternator_{table.name}"."{table.name}"')

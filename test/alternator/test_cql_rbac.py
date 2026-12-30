@@ -22,12 +22,13 @@ from functools import cache
 import re
 
 from test.pylib.skip_types import skip_env
-from .util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn
+from .util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn, scylla_inject_error
 from .test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
 from .test_gsi import assert_index_query
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore, need_tablets_for_vector_search
 from .test_export import unknown_export_id
-from .test_pitr import pitr_location, HASH_ONLY_SCHEMA
+from .test_pitr import pitr_location, pitr_s3_location, update_pitr, HASH_ONLY_SCHEMA
+from .test_pitr import wait_for_restore, wait_until_restorable
 
 @contextmanager
 def new_dynamodb_streams(dynamodb, role, key):
@@ -953,6 +954,61 @@ def test_rbac_updatecontinuousbackups(dynamodb, cql, pitr_location):
                 with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
                     unauthorized(enable)
                     unauthorized(disable)
+
+# Test the permissions of RestoreTableToPointInTime: it needs the CREATE
+# permission on ALL KEYSPACES, like CreateTable, and the SELECT permission on ALL
+# OBJECT STORAGE, but no permission on the source table. Like CreateTable, it
+# gives the user permissions on the new table and its indexes, and DeleteTable
+# revokes them, also if it aborts the restore.
+def test_rbac_restoretabletopointintime(dynamodb, cql, rest_api, pitr_s3_location):
+    schema = {
+        'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}, {'AttributeName': 'x', 'AttributeType': 'S'}],
+        'GlobalSecondaryIndexes': [{'IndexName': 'gsi', 'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}],
+                                    'Projection': {'ProjectionType': 'ALL'}}],
+        'Tags': HASH_ONLY_SCHEMA['Tags'],
+    }
+    target = unique_table_name()
+    with new_test_table(dynamodb, **schema) as table, new_role(cql) as (role, key), new_role(cql) as (role2, key2):
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(table)
+        table.put_item(Item={'p': 'p', 'x': 'x'})
+        with new_dynamodb(dynamodb, role, key) as d, new_dynamodb(dynamodb, role2, key2) as d2:
+            def restore(d):
+                d.meta.client.restore_table_to_point_in_time(SourceTableName=table.name, TargetTableName=target, UseLatestRestorableTime=True)
+            unauthorized(lambda: restore(d))
+            # Check that each permission alone is not enough.
+            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
+                unauthorized(lambda: restore(d))
+            for permission in ['SELECT', 'MODIFY']:
+                with temporary_grant(cql, permission, 'ALL OBJECT STORAGE', role):
+                    unauthorized(lambda: restore(d))
+            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role), temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
+                # Check that a user who aborts a restore, also by dropping its
+                # table in CQL, loses the permissions on this table.
+                def drop_in_cql():
+                    cql.execute(f'DROP TABLE "alternator_{target}"."{target}"')
+                    # DeleteTable would also drop the keyspace.
+                    assert not list(cql.execute('SELECT role FROM system.role_permissions WHERE resource = %s ALLOW FILTERING', [f'data/alternator_{target}/{target}:gsi']))
+                    cql.execute(f'DROP KEYSPACE "alternator_{target}"')
+                for drop in [lambda: authorized(lambda: d.meta.client.delete_table(TableName=target)), drop_in_cql]:
+                    with scylla_inject_error(rest_api, 'pitr_restore_pause'):
+                        authorized(lambda: restore(d))
+                        drop()
+                    with new_named_table(dynamodb, target, **schema):
+                        unauthorized(lambda: d.Table(target).get_item(Key={'p': 'p'}))
+                        unauthorized(lambda: d.Table(target).scan(IndexName='gsi'))
+                authorized(lambda: restore(d))
+            try:
+                wait_for_restore(dynamodb.Table(target))
+                # Check that the restoring user may use the new table and its
+                # index, but still not the source, and another user may not.
+                authorized(lambda: d.Table(target).put_item(Item={'p': 'new'}))
+                assert authorized(lambda: d.Table(target).scan(IndexName='gsi'))['Items'] == [{'p': 'p', 'x': 'x'}]
+                unauthorized(lambda: d.Table(table.name).get_item(Key={'p': 'p'}))
+                unauthorized(lambda: d2.Table(target).get_item(Key={'p': 'p'}))
+            finally:
+                authorized(lambda: d.meta.client.delete_table(TableName=target))
 
 # Test that ExportTableToPointInTime needs both the SELECT permission on the
 # table and the MODIFY permission on ALL OBJECT STORAGE.
