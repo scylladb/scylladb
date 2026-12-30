@@ -624,6 +624,21 @@ future<> group0_state_machine::transfer_snapshot(raft::server_id from_id, raft::
 
     auto read_apply_mutex_holder = co_await _client.hold_read_apply_mutex(as);
 
+    // If the snapshot has streams of CDC log tables, write them to the system
+    // tables now, and not with the rest of raft_snp below. They must be readable
+    // before the schema is merged, because merging a schema which has a new log
+    // table loads its streams. See schema_applier::load_cdc_streams().
+    if (raft_snp) {
+        auto& muts = raft_snp->mutations;
+        auto it = std::partition(muts.begin(), muts.end(), [] (const canonical_mutation& m) {
+            return m.column_family_id() != db::system_keyspace::cdc_streams_state()->id()
+                && m.column_family_id() != db::system_keyspace::cdc_streams_history()->id();
+        });
+        utils::chunked_vector<canonical_mutation> cdc_streams(std::make_move_iterator(it), std::make_move_iterator(muts.end()));
+        muts.erase(it, muts.end());
+        co_await mutate_locally(std::move(cdc_streams), _sp);
+    }
+
     if (_in_memory_state_machine_enabled) {
         try {
             co_await _mm.merge_schema_from(hid, std::move(*cm));

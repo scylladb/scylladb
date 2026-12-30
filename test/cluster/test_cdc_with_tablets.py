@@ -12,7 +12,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import wait_for
 from test.pylib.tablets import get_tablet_count, get_base_table, get_tablet_replicas
-from test.cluster.util import new_test_keyspace
+from test.cluster.util import ensure_group0_leader_on, new_test_keyspace, trigger_snapshot
 
 import asyncio
 import logging
@@ -481,5 +481,45 @@ async def test_write_while_enabling_cdc(manager: ScyllaClusterManager):
         await cql.run_async(f'CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int)')
         async with paused_schema_change(manager, server, ks, f"ALTER TABLE {ks}.test WITH cdc = {{'enabled': true}}", pause):
             await cql.run_async(f'INSERT INTO {ks}.test (pk, v) VALUES (1, 2)')
+        rows = await cql.run_async(f'SELECT pk, v FROM {ks}.test_scylla_cdc_log')
+        assert [(r.pk, r.v) for r in rows] == [(1, 2)]
+
+# The same as test_write_while_enabling_cdc, but on a node that missed the
+# schema change and gets it later as part of a group0 snapshot. In a snapshot
+# the CDC streams arrive separately from the schema.
+# Reproduces SCYLLADB-7958.
+@pytest.mark.requires_error_injection
+async def test_write_while_enabling_cdc_by_snapshot(manager: ScyllaClusterManager):
+    servers = await manager.servers_add(3, auto_rack_dc='dc1')
+    cql, hosts = await manager.get_ready_cql(servers)
+    leader, lagging = servers[0], servers[2]
+    drop = 'raft_drop_incoming_append_entries_for_specified_group'
+    pause = 'schema_applier_pause_before_post_commit'
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 2}") as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int)')
+        await ensure_group0_leader_on(manager, leader)
+        group0_id = (await cql.run_async("SELECT value FROM system.scylla_local WHERE key = 'raft_group0_id'"))[0].value
+        await manager.api.enable_injection(lagging.ip_addr, drop, one_shot=False, parameters={'value': group0_id})
+        # The driver waits for some time until all the nodes have the new
+        # schema, so don't wait here for this request to end.
+        alter = asyncio.ensure_future(cql.run_async(f"ALTER TABLE {ks}.test WITH cdc = {{'enabled': true}}", host=hosts[0]))
+        try:
+            async def cdc_enabled_on_leader():
+                return await cql.run_async(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'test_scylla_cdc_log'", host=hosts[0]) or None
+            await wait_for(cdc_enabled_on_leader, time.time() + 60)
+            # Truncate the leader's log, so the lagging node needs a snapshot.
+            await trigger_snapshot(manager, leader)
+            await manager.api.enable_injection(lagging.ip_addr, pause, one_shot=True)
+            log = await manager.server_open_log(lagging.server_id)
+            mark = await log.mark()
+            await manager.api.disable_injection(lagging.ip_addr, drop)
+            await manager.api.wait_for_injection_enter(lagging.ip_addr, pause)
+            await cql.run_async(f'INSERT INTO {ks}.test (pk, v) VALUES (1, 2)', host=hosts[2])
+        finally:
+            await manager.api.disable_injection(lagging.ip_addr, drop)
+            await manager.api.message_injection(lagging.ip_addr, pause)
+            await alter
+        # Check that the lagging node indeed got the change from a snapshot.
+        await log.wait_for('transfer snapshot from .* completed', from_mark=mark, timeout=60)
         rows = await cql.run_async(f'SELECT pk, v FROM {ks}.test_scylla_cdc_log')
         assert [(r.pk, r.v) for r in rows] == [(1, 2)]
