@@ -1790,6 +1790,8 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
             co_return json_void();
         } catch (const data_dictionary::no_such_column_family& e) {
             throw httpd::bad_param_exception(e.what());
+        } catch (const std::invalid_argument& e) {
+            throw httpd::bad_param_exception(e.what());
         } catch (...) {
             apilog.error("take_snapshot failed: {:t}", std::current_exception());
             throw;
@@ -1817,6 +1819,8 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         try {
             co_await snap_ctl.local().take_cluster_column_family_snapshot(std::move(ks_tables), tag, opts);
             co_return json_void();
+        } catch (const std::invalid_argument& e) {
+            throw httpd::bad_param_exception(e.what());
         } catch (...) {
             apilog.error("take_cluster_snapshot failed: {:t}", std::current_exception());
             throw;

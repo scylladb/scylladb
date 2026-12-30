@@ -971,6 +971,15 @@ SEASTAR_TEST_CASE(snapshot_skip_flush_works) {
     });
 }
 
+// The request may come from a node of an older version, which doesn't check the tag.
+// Reproduces SCYLLADB-7780.
+SEASTAR_TEST_CASE(snapshot_with_too_long_tag_is_refused) {
+    return do_with_some_data_in_thread({"cf"}, [] (cql_test_env& e) {
+        BOOST_REQUIRE_THROW(take_snapshot(e, "ks", "cf", sstring(256, 'a')).get(), std::invalid_argument);
+        take_snapshot(e, "ks", "cf", sstring(255, 'a')).get();
+    });
+}
+
 SEASTAR_THREAD_TEST_CASE(test_auto_snapshot_ttl) {
     bool tablets_enabled = true;
     bool create_mvs = false;

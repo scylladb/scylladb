@@ -112,6 +112,43 @@ async def test_simple_backup(manager: ScyllaClusterManager, object_storage, move
         assert len(res) == 1 and res[0][1].group(1) == 'bckp'
 
 
+async def test_backup_stays_in_snapshot_directory(manager: ScyllaClusterManager, object_storage):
+    '''A backup whose keyspace or snapshot name leads out of the snapshot's
+       directory must be refused, and must not move the files it leads to.
+       Reproduces SCYLLADB-7450.'''
+    cfg = {'object_storage_endpoints': object_storage.create_endpoint_conf(),
+           'task_ttl_in_seconds': 300
+           }
+    server = await manager.server_add(config=cfg)
+    cql = manager.get_cql()
+    cf = 'test_cf'
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': '1'}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.{cf} ( name text primary key, value text );")
+        await cql.run_async(f"INSERT INTO {ks}.{cf} ( name, value ) VALUES ('0', 'zero');")
+        snap_name, _ = await take_snapshot_on_one_server(ks, server, manager, logger)
+        workdir = await manager.server_get_workdir(server.server_id)
+        cf_dir = os.listdir(f'{workdir}/data/{ks}')[0]
+        table_dir = f'{workdir}/data/{ks}/{cf_dir}'
+        outside_dir = f'{workdir}/outside/{cf_dir}/snapshots/{snap_name}'
+        os.makedirs(outside_dir)
+        with open(f'{outside_dir}/file', 'w') as f:
+            f.write('data')
+
+        for bad_ks, bad_snapshot, victim_dir in [
+                (ks, '..', table_dir),
+                (ks, '..\0', table_dir),
+                (ks, f'{snap_name}/../..', table_dir),
+                (ks, outside_dir, outside_dir),
+                ('../outside', snap_name, outside_dir)]:
+            files = sorted(os.listdir(victim_dir))
+            # A NUL ends the error message.
+            with pytest.raises(HTTPError, match=re.escape(f"(snapshot {bad_snapshot.split(chr(0))[0]}")):
+                tid = await manager.api.backup(server.ip_addr, bad_ks, cf, bad_snapshot, object_storage.address, object_storage.bucket_name,
+                                               unique_name('backup_'), move_files=True)
+                await manager.api.wait_task(server.ip_addr, tid)
+            assert sorted(os.listdir(victim_dir)) == files, f'backup of {bad_ks=} {bad_snapshot=} removed files'
+
+
 @pytest.mark.parametrize("ne_parameter", [ "endpoint", "bucket", "snapshot" ])
 async def test_backup_with_non_existing_parameters(manager: ScyllaClusterManager, object_storage, ne_parameter):
     '''backup should fail if either of the parameters does not exist'''
@@ -3487,6 +3524,43 @@ async def test_cluster_backup_rejects_table_missing_from_snapshot(manager: Scyll
         status = await manager.api.wait_task(server.ip_addr, tid)
         assert status is not None and status['state'] == 'done', f"Cluster backup failed: {status}"
         assert set(bucket_objects(object_storage, f'{prefix}/snapshots/')) == {f'{prefix}/snapshots/{ks}/t1/{snapshot_name}/manifest.json'}
+
+
+@pytest.mark.asyncio
+async def test_snapshot_tag_stays_in_snapshots_directory(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that a tag which names a directory other than its own one under snapshots/ is refused by
+    a cluster backup, which would take the snapshot itself, and by both kinds of snapshot,
+    and that the table's own files are left alone.
+    Reproduces SCYLLADB-7403.
+    """
+    servers, _ = await create_cluster(topo(rf=3, nodes=3, racks=3, dcs=1), manager, logger, object_storage)
+    server = servers[0]
+    workdirs = [await manager.server_get_workdir(s.server_id) for s in servers]
+
+    def table_files(ks, cf):
+        return {f for w in workdirs for f in glob.glob(f'{w}/data/{ks}/{cf}-*/*')}
+
+    async with new_test_keyspace(manager, "WITH REPLICATION = { 'replication_factor' : 3 } AND tablets = {'initial': 1 }") as ks:
+        # One table for each tag, as a table's first snapshot creates its snapshots/ directory.
+        tags = {'t1': '..', 't2': '..\0', 't3': '.'}
+        await create_tables_with_data(manager.get_cql(), [ks], list(tags))
+        await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+        for cf, tag in tags.items():
+            files = table_files(ks, cf)
+            assert any(f.endswith('-Data.db') for f in files)
+            with pytest.raises(HTTPError, match='Invalid snapshot tag'):
+                tid = await manager.api.client.post_json("/storage_service/tablets/backup", host=server.ip_addr,
+                                                         params={'keyspace': ks, 'table': cf, 'snapshot': tag, 'move_files': 'true'},
+                                                         json=[cluster_backup_location(server, object_storage, unique_name('backup_'))])
+                await manager.api.wait_task(server.ip_addr, tid)
+            assert files <= table_files(ks, cf), f'backup of {tag=} removed files of the table'
+            with pytest.raises(HTTPError, match='Invalid snapshot tag'):
+                await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            for tables in [None, [cf]]:
+                with pytest.raises(HTTPError, match='Invalid snapshot tag'):
+                    await manager.api.take_snapshot(server.ip_addr, ks, tag, tables=tables)
+            assert table_files(ks, cf) == files
 
 
 @pytest.mark.asyncio
