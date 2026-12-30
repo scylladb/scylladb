@@ -14,5 +14,5 @@ permissions:
 
 jobs:
   validate_pr_author_email:
-    uses: scylladb/github-automation/.github/workflows/validate_pr_author_email.yml@main
+    uses: scylladb/github-automation/.github/workflows/validate_pr_author_email.yml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
 

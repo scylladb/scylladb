@@ -8,7 +8,7 @@ permissions: {}
 
 jobs:
   sync-milestone-to-jira:
-    uses: scylladb/github-automation/.github/workflows/main_sync_milestone_to_jira_release.yml@main
+    uses: scylladb/github-automation/.github/workflows/main_sync_milestone_to_jira_release.yml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
     with:
       # Comma-separated list of Jira project keys
       jira_project_keys: "SCYLLADB,CUSTOMER,SMI,RELENG,VECTOR"
