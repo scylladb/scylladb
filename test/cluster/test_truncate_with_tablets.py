@@ -468,6 +468,79 @@ async def test_split_emitted_during_truncate(manager: ScyllaClusterManager, stor
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_split_does_not_capture_sstables_during_truncate(manager: ScyllaClusterManager, storage_config: FeatureConfig):
+    """Tests that a split doesn't capture the sstables that a truncate removes.
+
+    Reproduces SCYLLADB-6095:
+    1. Truncation stops and disables compaction on all compaction groups, then pauses.
+    2. While paused, the split monitor runs a split compaction, which captures the
+       sstables and waits for the maintenance permit.
+    3. Truncation resumes, removes the sstables and enables compaction.
+    4. The split gets the permit and rewrites the removed sstables, failing with
+       "Unable to remove input SSTable" on completion.
+
+    With the fix, truncation fences compaction, and the split captures nothing
+    until the truncation is done.
+    """
+    cfg = { 'tablets_mode_for_new_keyspaces': 'enabled',
+            'tablet_load_stats_refresh_interval_in_seconds': 1,
+          }
+    cfg = storage_config.get_cluster_cfg(cfg)
+    cmdline = [
+        '--logger-log-level', 'compaction_manager=debug',
+        '--logger-log-level', 'debug_error_injection=debug',
+    ]
+    server = (await manager.servers_add(1, cmdline=cmdline, config=cfg))[0]
+
+    cql = manager.get_cql()
+    keyspace_opts = storage_config.get_keyspace_opts(
+        "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    async with new_test_keyspace(manager, keyspace_opts) as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int) WITH tablets = {{'min_tablet_count': 1}};")
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k});") for k in range(10)])
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+
+        await manager.api.enable_injection(server.ip_addr, "database_truncate_wait", True)
+        await manager.api.enable_injection(server.ip_addr, "tablet_split_monitor_wait", True)
+        await manager.api.enable_injection(server.ip_addr, "split_compaction_wait_for_permit", False)
+
+        log = await manager.server_open_log(server.server_id)
+        mark = await log.mark()
+
+        expected_tablet_count = 2
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': {expected_tablet_count}}}")
+        await manager.api.wait_for_injection_enter(server.ip_addr, "tablet_split_monitor_wait")
+
+        truncate_task = cql.run_async(f"TRUNCATE {ks}.test")
+        await manager.api.wait_for_injection_enter(server.ip_addr, "database_truncate_wait")
+
+        await manager.api.message_injection(server.ip_addr, "tablet_split_monitor_wait")
+
+        # Either the split captured the sstables and waits for the permit (the bug), or it was fenced.
+        fenced = "skipped: its sstables are being removed"
+        _, matches = await log.wait_for(f"split_compaction_wait_for_permit: waiting|{fenced}", from_mark=mark, timeout=120)
+        captured = fenced not in matches[0][0]
+
+        await manager.api.message_injection(server.ip_addr, "database_truncate_wait")
+        await truncate_task
+
+        if captured:
+            await manager.api.message_injection(server.ip_addr, "split_compaction_wait_for_permit")
+        await manager.api.disable_injection(server.ip_addr, "split_compaction_wait_for_permit")
+
+        async def finished_splitting():
+            tablet_count = await get_tablet_count(manager, server, ks, 'test')
+            return tablet_count >= expected_tablet_count or None
+        await wait_for(finished_splitting, time.time() + 120)
+
+        assert not await log.grep("Unable to remove input SSTable", from_mark=mark)
+        assert not captured, "split captured the sstables of the table being truncated"
+
+        row = await cql.run_async(SimpleStatement(f'SELECT COUNT(*) FROM {ks}.test', consistency_level=ConsistencyLevel.ALL))
+        assert row[0].count == 0
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_truncate_by_stale_coordinator_with_foreign_session(manager: ScyllaClusterManager):
     """A coordinator which loses leadership while parked in handle_topology_ordered_op()
     must not truncate under a session it does not own.
