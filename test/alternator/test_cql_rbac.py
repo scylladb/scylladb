@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from functools import cache
 
 import re
+import uuid
 
 from test.pylib.skip_types import skip_env
 from .util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn
@@ -921,14 +922,29 @@ def test_rbac_updatetimetolive(dynamodb, cql):
                     authorized(lambda: d.meta.client.update_time_to_live(TableName=table.name,
                         TimeToLiveSpecification={'AttributeName': 'dog', 'Enabled': True}))
 
+# Starts an export of the table as `client`. A request that passes the
+# permission checks can still fail on the configuration of the export to S3 (an
+# S3 endpoint and the backup bucket), which these tests do not set. Such a
+# failure is a ValidationException, not AccessDeniedException, so it counts as
+# authorized.
+def start_export(client, table_arn, token):
+    try:
+        client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket', ClientToken=token)
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ValidationException':
+            raise
+
 # Test that ExportTableToPointInTime needs both the SELECT permission on the
-# table and the MODIFY permission on ALL OBJECT STORAGE.
+# table and the MODIFY permission on ALL OBJECT STORAGE. All requests have the
+# same ClientToken. So if the first authorized request records an export, each
+# later request is a retry, which needs the same permissions.
 def test_rbac_export_table_to_point_in_time(dynamodb, cql, test_table_s):
     table_arn = get_table_arn(test_table_s)
+    token = str(uuid.uuid4())
     with new_role(cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
-            export = lambda: d.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
+            export = lambda: start_export(d.meta.client, table_arn, token)
             with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
                 with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
                     authorized(export)
@@ -986,13 +1002,15 @@ def test_rbac_exports_table_creator(dynamodb, cql):
             with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
                 with new_named_table(d, unique_table_name(), **schema) as tab:
                     table_arn = get_table_arn(tab)
-                    export = lambda: client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
+                    export = lambda: start_export(client, table_arn, str(uuid.uuid4()))
                     authorized(lambda: tab.get_item(Key={'p': random_string()}))
                     unauthorized(export)
                     with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
                         authorized(export)
+            describe = lambda: describe_unknown_export(client, table_arn)
+            unauthorized(describe)
             with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
-                authorized(lambda: describe_unknown_export(client, table_arn))
+                authorized(describe)
                 authorized(lambda: client.list_exports(TableArn=table_arn))
 
 @pytest.fixture(scope="module")

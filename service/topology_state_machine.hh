@@ -35,6 +35,10 @@ namespace locator {
     class tablet_metadata;
 }
 
+namespace raft {
+    class server;
+}
+
 namespace service {
 
 class raft_group0;
@@ -262,6 +266,24 @@ struct raft_snapshot_pull_params {
     std::vector<table_id> tables;
 };
 
+// Connects the Alternator exports to S3 (alternator/export_service.hh) to group0 and to the topology
+// coordinator, which do not depend on the export code. Used on shard 0.
+struct alternator_export_hooks {
+    // Broadcast when group0 changed system.alternator_exports, and when `coordinator` changes.
+    condition_variable event;
+    // Bumped on every change of system.alternator_exports.
+    uint64_t version = 0;
+    // The coordinator of the exports: the topology coordinator runs it in a fiber of its own, on the
+    // group0 leader. It returns when the topology coordinator or the export service stops. The export
+    // service sets it while it runs.
+    std::function<future<>(raft::server&, raft::term_t, abort_source&)> coordinator;
+
+    void on_group0_change() {
+        ++version;
+        event.broadcast();
+    }
+};
+
 // State machine that is responsible for topology change
 struct topology_state_machine {
     using topology_type = topology;
@@ -273,6 +295,8 @@ struct topology_state_machine {
     // for a table are split-ready, to trigger an early load stats
     // refresh so the coordinator can finalize the resize promptly.
     std::function<void()> on_tablet_split_ready;
+
+    alternator_export_hooks alternator_exports;
 
     future<> await_not_busy(abort_source& as);
     // Waits until the request is done and returns its error, empty on success. Throws

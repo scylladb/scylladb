@@ -56,6 +56,7 @@ set(idl_headers
   sstable_dicts.idl.hh
   sstables.idl.hh
   sstables_loader.idl.hh
+  alternator_export.idl.hh
   storage_proxy.idl.hh
   storage_service.idl.hh
   strong_consistency/state_machine.idl.hh

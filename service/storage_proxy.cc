@@ -516,9 +516,10 @@ public:
         }
     }
 
-    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts,
+            std::function<future<>()> check) {
         co_await seastar::with_gate(_snapshot_gate, [&] () -> future<> {
-            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts);
+            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts, check);
         });
     }
 
@@ -1242,11 +1243,12 @@ private:
     using can_replace_op_with_ongoing_func = std::function<bool(const db::system_keyspace::topology_requests_entry&, const service::global_topology_request&)>;
     using create_op_mutations_func = std::function<global_topology_request(topology_request_tracking_mutation_builder&)>;
 
-    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin) {
+    future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin,
+            std::function<future<>()> check = {}) {
         if (this_shard_id() != 0) {
             // group0 is only set on shard 0
             co_return co_await _sp.container().invoke_on(0, [&] (storage_proxy& sp) {
-                return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin);
+                return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin, check);
             });
         }
 
@@ -1255,6 +1257,9 @@ private:
         while (true) {
             group0_guard guard = co_await _group0_client.start_operation(_group0_as, raft_timeout{});
 
+            if (check) {
+                co_await check();
+            }
             auto desc = begin();
 
             if (!_sp._features.topology_global_request_queue) {
@@ -1341,7 +1346,8 @@ private:
         );
     }
 
-    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts,
+            std::function<future<>()> check) {
         std::unordered_set<table_id> ids;
         co_await do_topology_request("Snapshot table"
             , [&] {
@@ -1361,7 +1367,7 @@ private:
                 if (global_request == global_topology_request::snapshot_tables) {
                     const std::optional<topology::transition_state>& tstate = _topology_state_machine._topology.tstate;
                     if (!tstate || *tstate != topology::transition_state::snapshot_tables) {
-                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag;
+                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag && entry.snapshot_dc == opts.dc;
                     }
                 }
                 return false;
@@ -1373,10 +1379,14 @@ private:
                 if (opts.expires_at) {
                     trbuilder.set("snapshot_expiry", db_clock::from_time_t(gc_clock::to_time_t(*opts.expires_at)));
                 }
+                if (opts.dc) {
+                    trbuilder.set("snapshot_dc", *opts.dc);
+                }
                 slogger.info("Creating SNAPSHOT global topology request for tables {}", ks_cf_names);
                 return global_topology_request::snapshot_tables;
             }
             , "request_snapshot_with_tablets"
+            , std::move(check)
         );
     }
 
@@ -6978,38 +6988,11 @@ storage_proxy::query_result(schema_ptr query_schema,
     const auto &injection_params = utils::get_local_injector().get_injection_parameters("alternator_query_result_timeout");
     if (!injection_params.empty()) {
         auto it = injection_params.find(sstring{ "table_name" });
-        // Optional "error" parameter selects the error to fail with (default: read_timeout).
-        auto error_it = injection_params.find(sstring{ "error" });
-        const sstring error = error_it != injection_params.end() ? error_it->second : sstring("read_timeout");
         if (it != injection_params.end() && it->second == query_schema->cf_name() && utils::get_local_injector().enter("alternator_query_result_timeout")) {
             // Note: we don't care about the actual values of the exception fields, since this is just for testing Alternator's error handling.
-            if (error == "read_timeout") {
-                return make_ready_future<result<coordinator_query_result>>(
-                    exceptions::read_timeout_exception{ "Alternator's error injection: timeout", cl, 0, 1, false }
-                );
-            }
-            if (error == "read_failure") {
-                return make_ready_future<result<coordinator_query_result>>(
-                    exceptions::read_failure_exception{ "Alternator's error injection: read failure", cl, 0, 1, 1, false }
-                );
-            }
-            if (error == "read_failure_with_timeout") {
-                return make_ready_future<result<coordinator_query_result>>(
-                    exceptions::read_failure_exception_with_timeout{ query_schema->ks_name(), query_schema->cf_name(), cl, 0, 1, 1, false, lowres_clock::now() }
-                );
-            }
-            if (error == "overloaded") {
-                return make_ready_future<result<coordinator_query_result>>(
-                    exceptions::overloaded_exception{ "Alternator's error injection: overloaded" }
-                );
-            }
-            if (error == "unavailable") {
-                // `coordinator_result` cannot carry `unavailable_exception`, so throw it.
-                return make_exception_future<result<coordinator_query_result>>(
-                    exceptions::unavailable_exception{ "Alternator's error injection: unavailable", cl, 1, 0 }
-                );
-            }
-            on_internal_error(slogger, format("alternator_query_result_timeout: unknown error \"{}\"", error));
+            return make_ready_future<result<coordinator_query_result>>(
+                exceptions::read_timeout_exception{ "Alternator's error injection: timeout", cl, 0, 1, false }
+            );
         }
 
     }
@@ -7543,9 +7526,13 @@ future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std:
     }
 }
 
-future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts) {
+future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts,
+        std::function<future<>()> check) {
     if (!features().snapshot_as_topology_operation) {
         throw std::runtime_error("Cannot do cluster wide snapshot. Feature 'snapshot_as_topology_operation' is not available in cluster");
+    }
+    if (opts.dc && !features().snapshot_of_one_dc) {
+        throw std::runtime_error("Cannot take a cluster snapshot of one datacenter. Feature 'SNAPSHOT_OF_ONE_DC' is not available in cluster");
     }
 
     for (auto& [ksname, _] : ks_tables) {
@@ -7563,7 +7550,7 @@ future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstri
     auto table_pairs = ks_tables | std::views::transform([](auto& p) { return std::pair<sstring, sstring>(p.first, p.second); }) 
         | std::ranges::to<std::vector>()
         ;
-    co_await remote().snapshot_with_tablets(table_pairs, tag, opts);
+    co_await remote().snapshot_with_tablets(table_pairs, tag, opts, std::move(check));
 }
 
 future<bool> storage_proxy::snapshot_in_progress(sstring tag) {
