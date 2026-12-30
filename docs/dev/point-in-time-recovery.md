@@ -7,9 +7,10 @@ SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 Point-in-time recovery (PITR), also called continuous backup, lets a table be
 restored to its state at any moment within a retention period. It is
-available through CQL and through Alternator, which implements the DynamoDB
-API to it: `UpdateContinuousBackups`, `DescribeContinuousBackups` and
-`RestoreTableToPointInTime` (<https://github.com/scylladb/scylla/issues/5063>).
+available through CQL, and partly through Alternator, which implements the
+DynamoDB operations `UpdateContinuousBackups` and `DescribeContinuousBackups`,
+but not `RestoreTableToPointInTime` yet
+(<https://github.com/scylladb/scylla/issues/5063>).
 
 ## Settings
 
@@ -89,9 +90,9 @@ UpdateContinuousBackups, are rejected until every node supports it.
 
 ### Which tables can have PITR
 
-PITR restores a table by replaying the writes recorded in the commitlog on top
-of an earlier copy of its sstables, so only a table whose writes are all in the
-commitlog, and that a restore can recreate on its own, can have it.
+PITR restores a table by replaying the writes recorded in the commitlog, so only
+a table whose writes are all in the commitlog, and that a restore can recreate
+on its own, can have it.
 `db::pitr::unsupported_reason()` says why a table can't:
 
 * A table of an internal keyspace.
@@ -123,14 +124,14 @@ next to it can't:
   not, so a restored table doesn't have the change history of the original.
   The history would be of little use there: its stream IDs belong to the
   tablets of the original table. Backing it up would also archive most writes
-  a second time, as log entries.
+  a second time, as log entries. CDC is not enabled for the restored table.
 * **LWT:** a committed transaction is backed up like any other write.
   `paxos_state::learn()` applies it to the table through the commitlog, with
   the timestamp of the transaction's ballot. This matters especially for
   Alternator, which uses LWT for many of its writes. The `$paxos` table is only
   needed to finish transactions that are in progress. A restored table starts
   without that state, so a transaction that was accepted by replicas but never
-  committed is not restored.
+  committed is not restored. LWT works on the restored table as on any other.
 
   The ballot is chosen when the transaction starts, so its timestamp can be
   somewhat earlier than the time it was committed. The timestamp is what
@@ -329,6 +330,11 @@ doesn't: as in DynamoDB, disabling gives up the table's backup, so what wasn't
 uploaded yet is never uploaded, and after PITR is enabled again the backup is
 not continuous with what was there before.
 
+The source tables of the running restores are also archived, even if they no
+longer have PITR or no longer exist. The archiver learns about tables only in
+its rounds, and a restore that began before its source was dropped or disabled
+still needs the source's last writes.
+
 If an upload fails, it is retried until it succeeds or there are no more tables
 to archive: PITR was disabled for all of them, or they were dropped and
 `continuous_backup_location` was removed. Meanwhile, the segments that the
@@ -424,12 +430,16 @@ Each shard has these metrics:
   approaches the limit, writes are about to stop.
 * `scylla_pitr_errors`: failed attempts to upload. They are retried.
 * `scylla_pitr_uploaded_objects` and `scylla_pitr_uploaded_bytes`.
+* `scylla_pitr_restored_writes` and `scylla_pitr_restored_bytes`: what this shard
+  replayed to restore tables. A write is counted once for each replica that
+  received it. `scylla_pitr_restore_errors`: requests to replay that failed.
 
 ### Uploading now
 
 `POST /storage_service/continuous_backup/sync` starts a round on all the shards
 without waiting for the interval, and returns when everything that was written
-before the call was uploaded. It fails if an upload fails. The tests use it.
+before the call was uploaded. It fails if an upload fails. A restore does the
+same on every live node.
 
 ### The cost of requests
 
@@ -444,8 +454,8 @@ size. The estimates here use the prices of S3 Standard in us-east-1: $0.005 for
 * A shard that writes more than 1 MB per interval, after compression, makes its
   own PUT. But keeping 1 MB for 35 days costs 5 times more than this request.
 
-The price of a longer interval is that the last writes are archived later, so
-the latest time that a table can be restored to is further in the past.
+The price of a longer interval is that if a node is lost, more of its last
+writes were not archived yet.
 
 ## Archived commitlog
 
@@ -580,10 +590,10 @@ this time. The time can be given in one of two ways:
 can: CQL takes a number that is given as a `timestamp` as milliseconds, not
 microseconds, and this would be too easy to confuse.
 
-Without a time, the table is restored to the latest possible time.
-
-**Restoring the data itself is not implemented yet.** Everything else that is
-described here is, so for now every restore fails, and says so.
+Without a time, the table is restored to the present: it has everything that was
+written before the statement, as far as the clocks of the nodes and the clients
+agree. [Below](#how-recent-a-restore-can-be) is what happens to the last writes
+if nodes are down or lost.
 
 The statement only starts the restore, and returns nothing, like `CREATE TABLE`.
 It is an error if `ks.new` exists, also if it is being restored. So when a
@@ -649,6 +659,58 @@ This table is only in the cluster, and not in the object storage. The same is
 true for the schemas of the tables. So if the whole cluster is lost, its backups
 can't be restored, although they have all the data. To allow this, both will
 also have to be uploaded.
+
+### How recent a restore can be
+
+While the nodes are up, a table can be restored to the present. The writes of
+the last seconds are usually not in the backup yet, only in the commitlogs of
+the nodes, so a restore begins by asking all the nodes to upload them, and waits
+until they do.
+
+A node that is down can't do this. This doesn't matter when restoring to a time
+that is early enough: for example, if the node went down 5 minutes ago, it
+normally uploaded long ago what it received an hour ago. But if it went down
+before it uploaded all its writes until the requested time, the restore waits
+for it, and the status stays `RESTORING`. Otherwise the new table could silently
+lack writes, for example those with `CL=ONE` that no other node received. The
+restore can't know whether there are such writes.
+
+The restore continues when the node is up again. If the node will never be up,
+it should be removed from the cluster. Then the restore [doesn't wait for
+it](#which-nodes-a-restore-waits-for), and what it didn't upload is missing from
+the new table, unless another replica received it too. So losing one node
+usually loses nothing: for example, a write with `CL=QUORUM` and RF=3 is in the
+commitlogs of at least two nodes. But if all the replicas are lost, and in
+particular if the whole cluster is, nobody can upload the last writes, and the
+backup has only what was already uploaded. (Restoring the backup of a lost
+cluster is [not implemented yet](#not-implemented-yet).)
+
+So how often the nodes upload doesn't limit the times that can be given to
+`RESTORE TABLE`. It decides how many of the last writes are lost in such a
+disaster, which is called the recovery point objective (RPO) of a backup. With
+the default `continuous_backup_sealing_seconds` these are normally the writes of
+the last two minutes or so. The goal is that they are never more than the last 5
+minutes. If the object storage is unreachable, the backup falls further behind,
+until it is reachable again; `scylla_pitr_lag_seconds` shows by how much.
+
+DynamoDB is different: it never restores the last minutes. The latest time that
+it accepts is "typically 5 minutes" in the past.
+
+### How exact a restore is
+
+* Each write is restored whole, or not at all. A batch is several writes, one
+  for each partition, and like in the original table they are not isolated from
+  each other. But by default they have the same timestamp, so all or none of
+  them are restored, unless the batch was still in progress when the restore
+  started.
+* A write that ended successfully before `RESTORE TABLE` was sent, and isn't
+  newer than the requested time, is always restored. A write that is still in
+  progress then may be restored or not.
+* The time is compared to write timestamps, which come from the clocks of
+  different nodes or clients. So for writes to different partitions, "before"
+  and "after" are only as exact as these clocks are synchronized. For example,
+  if a client wrote X, and then Y through a node whose clock is behind, a
+  restore may have Y without X.
 
 ### Write timestamps must be real times
 
@@ -838,6 +900,8 @@ crashes:
   still has the `table_id` of the restore that it runs. Otherwise the first
   restore, whose table was dropped, would set the status of the second one to
   `ABORTED`.
+* How the data itself is restored is described
+  [below](#how-the-data-is-restored).
 * After all the data was restored, one group0 command makes the table an
   ordinary one. When all the live nodes have applied it, another command sets
   the status to `DONE`. So a user who sees `DONE` can use the table immediately,
@@ -854,6 +918,106 @@ crashes:
 * These commands do nothing if the restore already ended, for example because it
   was aborted at the same time. Aborting does nothing after the table was made
   an ordinary one, because users may have written to it.
+
+### How the data is restored
+
+`db::pitr::replayer` reads the archived commitlog of the source table, and
+writes it again to the new table with the original write timestamps. It doesn't
+use the source table, only its `table_id`.
+
+1. The leader asks every live node to upload what it wrote until now, as
+   [above](#uploading-now). If a node that was down comes back before the end,
+   the leader asks it too, and what it uploaded is also replayed.
+2. It lists the archive, to find which nodes ever wrote to it. These may be
+   nodes that no longer exist.
+3. It divides the work between all the shards of all the live nodes. The objects
+   of each node are divided by their number to up to 32 parts, so that all the
+   shards have something to do. A piece of work, one RPC request, is to replay
+   one part, from a given object. After about 10 seconds the request returns the
+   object that it reached, and any shard can continue from there. So when a
+   node crashes, only its last requests are repeated. Repeating a write has no
+   effect.
+4. For each object that may have older writes than the given time, a shard takes
+   only the source table's part,
+   [trims](#reading-the-writes-until-a-point-in-time) the writes, and sends them
+   in batches of about 1 MB as ordinary writes to all the replicas (`CL=ALL`).
+   It runs in the streaming scheduling group, but the other replicas handle
+   these writes in the main group. A shard reads up to 8 small objects at a time
+   and has one batch of each in progress, which limits the memory it needs. A
+   write larger than 256 KB is split between rows, to avoid reactor stalls. Its
+   atomicity isn't needed, because nobody can read the table yet.
+
+The work is sent and answered by RPC, and not through group0, which would be
+slow with many shards: every command would be written by a majority of the
+voters and applied by all the nodes. A restore writes to group0 only when it
+begins and when it ends, regardless of the number of shards or the amount of
+data.
+
+The archives have each write once for every replica that received it, and the
+restore writes all of them to all the replicas. So it needs no repair
+afterwards, but it does more work than necessary.
+
+Each node uploads at least one object every two minutes, so there may be very
+many of them: a cluster with 100 nodes has 2.5 million objects from 35 days, or
+more if it is busy. A restore shouldn't open or even list all of them:
+
+* To find the nodes that wrote to the archive, the leader lists only the names
+  of the "directories": one LIST request for each node.
+* The names of the objects begin with their number. So a list of what a node
+  wrote can start from the object that the restore already reached. For now a
+  restore begins from when the table was created. Later it will begin from a
+  snapshot of the table, and need only the objects after it. Each of the parts
+  of a node's archive is listed separately, which repeats these LIST requests.
+* The list ends with the first object whose number is more than 10 minutes after
+  the requested time, so a restore to an old time doesn't list everything that
+  was written since then. Older writes that were archived later are in the [late
+  objects](#objects), which are listed separately.
+* The names also have the minimum write timestamp. So an object that has only
+  later writes isn't read.
+* An object of up to 1 MB is read with one GET request. Up to 8 such objects are
+  read in parallel, because most of the time is waiting for the object storage.
+  Of a larger object, only the footer and the table's sections are read. If the
+  table's sections are larger than 1 MB, a shard reads only one such object at a
+  time.
+
+Writing with a lower consistency level, and leaving hints for a replica that is
+down, isn't enough. Hints are saved only during the first hours that a node is
+down (`max_hint_window_in_ms`), and only until they fill a limited part of the
+disk, but a restore writes a whole table. After that they are dropped, without
+an error. The table would become ready although one of its replicas doesn't have
+all the data, until somebody repairs it.
+
+If something fails, the leader tries again, after a delay that grows up to 30
+seconds, and continues from where it was. Only a malformed archive object fails
+the restore. The positions that were reached are only in the memory of the
+leader, so a new leader begins from the start.
+
+Nothing must be written to the new table by the restore after users can write to
+it. For example, `tombstone_gc` is not `disabled` any more, so an old tombstone
+may already have been purged. So before the leader makes the table ready, it
+waits until every live node stopped all the requests of this restore, including
+those of a previous leader. A node also doesn't write to a table that isn't
+marked as being restored. There is still a small hole: a node that the leader
+can't reach, but that can reach the replicas, may continue its last request for
+about 10 seconds.
+
+`continuous_backup_location` can't be changed or removed during a restore.
+
+#### Which nodes a restore waits for
+
+A restore doesn't end while one of these nodes is down:
+
+* A node that is a replica of the new table, because of `CL=ALL`.
+* A node that may have writes from before the requested time that it didn't
+  upload. The leader reads the node's `archived_until` from its
+  [`nodes/` object](#objects), and waits if this isn't at least 5 seconds
+  after the requested time. The 5 seconds are for writes that reached the node
+  later than their timestamp, because they were slow or because the clocks
+  aren't exactly the same. A node that was removed from the cluster, or was
+  marked as permanently down by `nodetool excludenode`, isn't waited for.
+
+The leader first replays all that it can, and only then waits. The reason why it
+waits, with the ID of the node, is in the leader's log.
 
 ### Permissions to restore
 
@@ -881,7 +1045,10 @@ have no meaning for a table that no longer exists.
   table exists. If the table is dropped or the whole cluster is lost, the data
   is still in the object storage, but not [what else is needed to restore
   it](#which-times-a-table-can-be-restored-to).
-* The data can't be restored: `RESTORE TABLE` always fails.
+* Data that was added to a table as sstables, for example by `nodetool refresh`,
+  isn't written to the commitlog, so it is not in the backup, and a restored
+  table doesn't have it. The same is true for the writes of a node whose
+  commitlog is disabled. There is no warning about either.
 * There is no `RestoreTableToPointInTime`, and `DescribeContinuousBackups`
   doesn't return `EarliestRestorableDateTime` and `LatestRestorableDateTime`.
 * When the files that wait to be uploaded reach

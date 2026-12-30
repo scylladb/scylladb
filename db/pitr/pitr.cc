@@ -31,6 +31,7 @@
 #include "db/cluster_config_registry.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "db/schema_tables.hh"
+#include "db/system_keyspace.hh"
 #include "exceptions/exceptions.hh"
 #include "schema/schema.hh"
 #include "service/client_state.hh"
@@ -336,6 +337,19 @@ future<> check_new_location(cql3::query_processor& qp, const std::optional<sstri
         throw exceptions::invalid_request_exception(fmt::format(
                 "continuous_backup_location cannot be {} while continuous_backup_enabled is true for {}: disable continuous backup first",
                 location_value ? "changed" : "removed", *where));
+    }
+    std::optional<sstring> restoring;
+    co_await qp.query_internal(fmt::format("SELECT keyspace_name, table_name, status FROM system.{}", db::system_keyspace::TABLE_RESTORES),
+            [&] (const cql3::untyped_result_set_row& row) {
+        if (row.get_as<sstring>("status") == "RESTORING") {
+            restoring = fmt::format("{}.{}", row.get_as<sstring>("keyspace_name"), row.get_as<sstring>("table_name"));
+        }
+        return make_ready_future<stop_iteration>(stop_iteration(restoring.has_value()));
+    });
+    if (restoring) {
+        throw exceptions::invalid_request_exception(fmt::format(
+                "continuous_backup_location cannot be {} while the table {} is being restored from it",
+                location_value ? "changed" : "removed", *restoring));
     }
 }
 

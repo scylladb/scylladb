@@ -227,8 +227,11 @@ enum class messaging_verb : int32_t {
     TRUNCATE_STRONGLY_CONSISTENT_TABLET = 96,
     CLEAR_SNAPSHOT_DIRECTORY = 97,
     STOP_SNAPSHOT_BACKUP = 98,
+    PITR_ARCHIVE_COMMITLOG = 99,
+    PITR_REPLAY = 100,
+    PITR_STOP_REPLAY = 101,
 
-    LAST = 99,
+    LAST = 102,
 };
 
 } // namespace netw

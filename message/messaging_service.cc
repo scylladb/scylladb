@@ -125,6 +125,7 @@
 #include "idl/gossip.dist.impl.hh"
 #include "idl/migration_manager.dist.impl.hh"
 #include "idl/snapshot_backup.dist.impl.hh"
+#include "idl/pitr_replay.dist.impl.hh"
 #include <seastar/rpc/lz4_compressor.hh>
 #include <seastar/rpc/lz4_fragmented_compressor.hh>
 #include <seastar/rpc/multi_algo_compressor_factory.hh>
@@ -834,6 +835,9 @@ static constexpr unsigned do_get_rpc_client_idx(messaging_verb verb) {
     case messaging_verb::TRUNCATE_STRONGLY_CONSISTENT_TABLET:
     case messaging_verb::CLEAR_SNAPSHOT_DIRECTORY:
     case messaging_verb::STOP_SNAPSHOT_BACKUP:
+    case messaging_verb::PITR_ARCHIVE_COMMITLOG:
+    case messaging_verb::PITR_REPLAY:
+    case messaging_verb::PITR_STOP_REPLAY:
         return 1;
     case messaging_verb::CLIENT_ID:
     case messaging_verb::MUTATION:

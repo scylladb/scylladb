@@ -11,6 +11,8 @@
 #include <optional>
 #include <string>
 
+#include <seastar/core/abort_source.hh>
+#include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
 
 #include "db/pitr/archive_storage.hh"
@@ -34,5 +36,7 @@ std::string node_object_key(const location& loc, locator::host_id host);
 /// The contents of the object. `shards` is only for the administrator.
 std::string to_json(const node_object& object, unsigned shards);
 
+/// Everything is empty if there is no such object, or if it can't be read.
+future<node_object> read_node_object(const archive_storage& storage, locator::host_id host, abort_source& as);
 
 }

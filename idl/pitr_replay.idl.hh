@@ -1,0 +1,47 @@
+/*
+ * Copyright 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#include "db/pitr/replay_request.hh"
+
+#include "idl/uuid.idl.hh"
+
+namespace db {
+namespace pitr {
+
+struct replay_request {
+    table_id table;
+    table_id source_table;
+    api::timestamp_type until;
+    locator::host_id writer_host;
+    uint32_t part;
+    uint32_t parts;
+    bool late;
+    uint64_t from;
+    uint32_t shard;
+};
+
+struct replay_result {
+    uint64_t done_until;
+    bool done;
+    uint64_t writes;
+    sstring error;
+};
+
+}
+}
+
+// The leader of group0 sends these to the live nodes when it restores a table to
+// a point in time. They are sent only after the cluster feature
+// POINT_IN_TIME_RECOVERY is enabled, because there are no restores before that.
+
+// Upload to the archive everything that is now in the node's commitlog.
+verb [[cancellable]] pitr_archive_commitlog ();
+// Write again a part of what one node wrote to its commitlog.
+verb [[cancellable]] pitr_replay (db::pitr::replay_request request) -> db::pitr::replay_result;
+// Stop the replay into this table, and wait until it stops.
+verb [[cancellable]] pitr_stop_replay (table_id table);

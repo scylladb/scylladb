@@ -59,12 +59,6 @@ static logging::logger rlogger("pitr_restore");
 // How long the result of a restore can still be read after it ended.
 static constexpr std::chrono::seconds ended_restore_ttl = std::chrono::days(7);
 
-// An error that trying again won't solve.
-class restore_error : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
-
 static sstring status_name(restore::status s) {
     switch (s) {
     case restore::status::restoring: return "RESTORING";
@@ -116,6 +110,16 @@ static future<> for_each_restore(cql3::query_processor& qp, noncopyable_function
         f(parse_restore(row));
         return make_ready_future<stop_iteration>(stop_iteration::no);
     });
+}
+
+future<std::vector<table_id>> restore_sources(cql3::query_processor& qp) {
+    std::vector<table_id> sources;
+    co_await for_each_restore(qp, [&] (restore r) {
+        if (r.state == restore::status::restoring) {
+            sources.push_back(r.source_table);
+        }
+    });
+    co_return sources;
 }
 
 // Replaces the whole row of the table, if there is one.
@@ -382,11 +386,13 @@ private:
     }
 };
 
-restorer::restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth, tasks::task_manager& tm)
+restorer::restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth,
+        sharded<replayer>& replayer, tasks::task_manager& tm)
     : _qp(qp)
     , _mm(mm)
     , _group0(group0)
     , _auth(auth)
+    , _replayer(replayer.local())
     , _task_module(tm.make_module("table_restore"))
 {
     if (this_shard_id() == 0) {
@@ -517,8 +523,11 @@ future<> restorer::run(restore r, abort_source& as) {
     co_await yield();
     rlogger.info("Restoring {}.{} from {}.{} to the write timestamp {} (table id {})", r.keyspace_name, r.table_name,
             r.source_keyspace_name, r.source_table_name, r.restore_timestamp, r.table);
+    replayer::progress progress;
     bool replayed = false;
-    while (!as.abort_requested()) {
+    // Usually a failure is short, for example when a node restarts.
+    constexpr std::chrono::milliseconds first_delay{100}, max_delay{30'000};
+    for (auto delay = first_delay; !as.abort_requested(); delay = std::min(delay * 2, max_delay)) {
         auto result = restore_result::success;
         sstring error;
         try {
@@ -531,12 +540,19 @@ future<> restorer::run(restore r, abort_source& as) {
             } else if (!replayed && is_being_restored(*table->schema())) {
                 // Otherwise, another leader already made the table ready, and
                 // users may have written to it.
+                const auto left = progress.left.size();
+                const auto writes = progress.writes;
                 try {
-                    co_await replay(r, as);
+                    co_await replay(r, progress, as);
                     replayed = true;
                 } catch (const restore_error& e) {
                     result = restore_result::failure;
                     error = e.what();
+                } catch (...) {
+                    if (progress.left.size() != left || progress.writes != writes) {
+                        delay = first_delay;
+                    }
+                    throw;
                 }
             }
             if (result == restore_result::success) {
@@ -552,20 +568,22 @@ future<> restorer::run(restore r, abort_source& as) {
             rlogger.warn("Failed to restore {}.{} (table id {}), will try again: {}", r.keyspace_name, r.table_name, r.table, std::current_exception());
         }
         try {
-            co_await sleep_abortable(std::chrono::seconds(1), as);
+            co_await sleep_abortable(delay, as);
         } catch (const sleep_aborted&) {
         }
     }
     rlogger.info("Stopped restoring {}.{} on this node (table id {})", r.keyspace_name, r.table_name, r.table);
 }
 
-future<> restorer::replay(const restore& r, abort_source& as) {
+future<> restorer::replay(const restore& r, replayer::progress& progress, abort_source& as) {
     co_await utils::get_local_injector().inject("pitr_restore_pause", utils::wait_for_message(std::chrono::minutes(5), &as));
     utils::get_local_injector().inject("pitr_restore_temporary_failure", [] { throw std::runtime_error("injected failure"); });
-    if (utils::get_local_injector().enter("pitr_restore_replay_nothing")) {
-        co_return;
-    }
-    throw restore_error("restoring the data is not implemented yet");
+    // The nodes that replay need to know the table.
+    co_await _group0.client().send_group0_read_barrier_to_live_members();
+    co_await _replayer.replay_in_cluster(r.table, r.source_table, r.restore_timestamp, progress, as);
+    // If this node became the leader during the restore, the requests of the
+    // previous leader may still be running.
+    co_await _replayer.stop_in_cluster(r.table, as);
 }
 
 future<std::optional<restore>> restorer::find_unended(const restore& r) {

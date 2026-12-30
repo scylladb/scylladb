@@ -53,6 +53,7 @@ target_sources(db
     pitr/archiver.cc
     pitr/backup_period.cc
     pitr/pitr.cc
+    pitr/replay.cc
     pitr/restore.cc
     pitr/restore_mark.cc
     pitr/node_object.cc

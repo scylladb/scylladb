@@ -22,6 +22,8 @@
 #include "db/commitlog/commitlog_extensions.hh"
 #include "db/extensions.hh"
 #include "db/pitr/node_object.hh"
+#include "db/pitr/restore.hh"
+#include "db/system_keyspace.hh"
 #include "locator/token_metadata.hh"
 #include "replica/database.hh"
 #include "sstables/object_storage_client.hh"
@@ -78,9 +80,9 @@ static commitlog::segment_archiver& get_move_always() {
     return instance;
 }
 
-archiver::archiver(config cfg, replica::database& db, sstables::storage_manager& sstm, cluster_config_manager& ccm,
+archiver::archiver(config cfg, replica::database& db, db::system_keyspace& sys_ks, sstables::storage_manager& sstm, cluster_config_manager& ccm,
         const locator::shared_token_metadata& stm)
-    : _cfg(cfg), _db(db), _sstm(sstm), _ccm(ccm), _stm(stm)
+    : _cfg(cfg), _db(db), _sys_ks(sys_ks), _sstm(sstm), _ccm(ccm), _stm(stm)
 {}
 
 future<> archiver::attach() {
@@ -242,6 +244,13 @@ future<> archiver::update_tables() {
                 tables.insert(id);
             }
         }
+    }
+    // A restore needs all the writes that were made before it started. When it
+    // starts its source has continuous backup, but then the source may be
+    // dropped, or its continuous backup disabled, before these writes are
+    // archived, and maybe before any round saw it.
+    for (auto id : co_await restore_sources(_sys_ks.query_processor())) {
+        tables.insert(id);
     }
     _tables = std::move(tables);
     _active = enabled || !_tables.empty() || _enabled_now;

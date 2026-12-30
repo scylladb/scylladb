@@ -26,6 +26,10 @@
 #include "locator/host_id.hh"
 #include "seastarx.hh"
 
+namespace db {
+class system_keyspace;
+}
+
 namespace replica {
 class database;
 }
@@ -57,7 +61,7 @@ public:
         scheduling_group sched_group;
     };
 
-    archiver(config cfg, replica::database& db, sstables::storage_manager& sstm, cluster_config_manager& ccm,
+    archiver(config cfg, replica::database& db, db::system_keyspace& sys_ks, sstables::storage_manager& sstm, cluster_config_manager& ccm,
             const locator::shared_token_metadata& stm);
 
     /// Starts to keep the commitlog's segments until they are archived. Must be
@@ -173,6 +177,7 @@ private:
 
     config _cfg;
     replica::database& _db;
+    db::system_keyspace& _sys_ks;
     sstables::storage_manager& _sstm;
     cluster_config_manager& _ccm;
     const locator::shared_token_metadata& _stm;
@@ -183,8 +188,9 @@ private:
     condition_variable _segment_moved;
     // The segments from before start that the commitlog still had.
     std::unordered_set<segment_id_type> _old_segments;
-    // The tables to archive: those with continuous backup, and those that were
-    // dropped while they had it, until a round archives their last writes.
+    // The tables to archive: those with continuous backup, those that were
+    // dropped while they had it, until a round archives their last writes, and
+    // those that another table is being restored from.
     std::unordered_set<table_id> _tables;
     // Whether the commitlog must be kept until it is archived. It is set as
     // soon as a table gets continuous backup, while _tables is updated only in

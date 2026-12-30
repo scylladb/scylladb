@@ -20,6 +20,11 @@
 
 namespace db::pitr {
 
+static logging::logger nlogger("pitr_node_object");
+
+// The object is much smaller.
+static constexpr uint64_t max_size = 64 << 10;
+
 static std::string key_prefix(const location& loc) {
     return archive_key(loc, "nodes/");
 }
@@ -38,5 +43,33 @@ std::string to_json(const node_object& object, unsigned shards) {
     return rjson::print(doc);
 }
 
+future<node_object> read_node_object(const archive_storage& storage, locator::host_id host, abort_source& as) {
+    const auto name = sstables::object_name(storage.loc.bucket, node_object_key(storage.loc, host));
+    if (!co_await storage.client->object_exists(name, &as)) {
+        co_return node_object{};
+    }
+    if (const auto size = co_await storage.client->get_object_size(name, &as); size > max_size) {
+        nlogger.warn("The object that node {} wrote about itself to the archive has {} bytes, so it is ignored", host, size);
+        co_return node_object{};
+    }
+    auto in = input_stream<char>(storage.client->make_download_source(name, &as));
+    const auto text = co_await with_closeable(std::move(in), [] (input_stream<char>& in) {
+        return util::read_entire_stream_contiguous(in);
+    });
+    try {
+        const auto doc = rjson::parse(text);
+        if (const auto version = rjson::get<int>(doc, "version"); version > json_format_version) {
+            throw rjson::error(fmt::format("its format has version {}, which this version of Scylla doesn't know", version));
+        }
+        co_return node_object{
+            .archived_until = db_clock::time_point(std::chrono::milliseconds(rjson::get<int64_t>(doc, "archived_until_ms"))),
+            .dc = rjson::get<std::string>(doc, "dc"),
+            .rack = rjson::get<std::string>(doc, "rack"),
+        };
+    } catch (const rjson::error& e) {
+        nlogger.warn("The object that node {} wrote about itself to the archive can't be read, so it is ignored: {}", host, e.what());
+        co_return node_object{};
+    }
+}
 
 }

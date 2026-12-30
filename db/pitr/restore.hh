@@ -10,6 +10,7 @@
 
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/condition-variable.hh>
@@ -18,6 +19,7 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/util/noncopyable_function.hh>
 
+#include "db/pitr/replay.hh"
 #include "db_clock.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
@@ -36,6 +38,8 @@
 /// restorer): in the end it makes the table ready, or drops it if there was an
 /// error, and writes the result in the same row. All this state is in group0,
 /// so if the leader changes, the new one runs the restores that didn't end.
+///
+/// Restoring the data itself, which all the nodes do together, is in replay.hh.
 
 namespace auth {
 class service;
@@ -101,13 +105,18 @@ struct restore {
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
         sstring keyspace_name, sstring table_name, std::optional<api::timestamp_type> restore_timestamp, service::group0_batch& mc);
 
+/// The tables that other tables are being restored from now, on this node's
+/// knowledge. They may have been dropped.
+future<std::vector<table_id>> restore_sources(cql3::query_processor& qp);
+
 /// Runs the restores. Only shard 0 of the group0 leader does this. The state of
 /// the restores is in group0, so when the leader changes, the new one continues
 /// them. The other shards only have the module of the task manager. See
 /// docs/dev/point-in-time-recovery.md.
 class restorer final : private service::migration_listener::empty_listener {
 public:
-    restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth, tasks::task_manager& tm);
+    restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth,
+            sharded<replayer>& replayer, tasks::task_manager& tm);
     ~restorer();
 
     future<> start_coordinator();
@@ -139,7 +148,7 @@ private:
     future<> update_running();
     // Runs the restore until it ends, or until `as` is aborted.
     future<> run(restore r, abort_source& as);
-    future<> replay(const restore& r, abort_source& as);
+    future<> replay(const restore& r, replayer::progress& progress, abort_source& as);
     enum class restore_result {
         success,
         failure,
@@ -165,6 +174,7 @@ private:
     service::migration_manager& _mm;
     service::raft_group0& _group0;
     const auth::service& _auth;
+    replayer& _replayer;
     tasks::task_manager::module_ptr _task_module;
 
     bool _is_leader = false;

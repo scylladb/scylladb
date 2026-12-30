@@ -7,14 +7,16 @@
 # continuous backup (point-in-time recovery, PITR) into a new table.
 # See docs/dev/point-in-time-recovery.md.
 #
-# Restoring the data isn't implemented yet, so a restore always fails. Tests
-# that need it to succeed use the error injection pitr_restore_replay_nothing,
-# with which it succeeds without restoring any data. To see a table while it is
-# being restored, they use pitr_restore_pause.
+# Tests that restore data need an S3 server for the backup. test.py starts one,
+# and test/cqlpy/run does it only with "--mock-s3"; without it these tests are
+# skipped. To see a table while it is being restored, tests use the error
+# injection pitr_restore_pause.
 #
 # The statement is a Scylla extension, so all tests are scylla_only.
 #############################################################################
 
+import json
+import random
 import re
 import time
 from contextlib import contextmanager
@@ -23,11 +25,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from cassandra import AlreadyExists, Unauthorized
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
+from cassandra.query import BatchStatement, BatchType
 
-from . import rest_api
+from . import nodetool, rest_api
 from .test_permissions import ensure_updated_permissions, eventually_authorized, grant
-from .test_pitr_option import location, new_tablets_keyspace, table_configs
-from .util import new_cql, new_session, new_test_keyspace, new_test_table, new_type, new_user, unique_name
+from .test_pitr_option import cluster_configs, cluster_options_unset, location, new_tablets_keyspace, table_configs
+from .util import new_cql, new_session, new_test_keyspace, new_test_table, new_type, new_user, sleep_till_whole_second, unique_name
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -42,6 +45,24 @@ PITR = 'WITH continuous_backup_enabled = true'
 def keyspace(cql):
     with new_tablets_keyspace(cql) as ks:
         yield ks
+
+
+# Sets continuous_backup_location to a new place in the S3 server, so that data
+# can really be backed up and restored. Yields the prefix of everything that is
+# written there: the location's prefix and the directory of this cluster.
+@contextmanager
+def new_s3_location(cql, s3_server, bucket=None):
+    prefix = unique_name()
+    location = {'endpoint': s3_server.address, 'bucket': bucket or s3_server.bucket_name, 'prefix': prefix}
+    with cluster_options_unset(cql):
+        cql.execute(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(location)}'")
+        yield f"{prefix}/{cluster_configs(cql)['continuous_backup_directory']}"
+
+
+@pytest.fixture(scope='function')
+def s3_location(cql, s3_server):
+    with new_s3_location(cql, s3_server) as prefix:
+        yield prefix
 
 
 # The name of a new table, which is dropped at the end if it exists.
@@ -72,6 +93,28 @@ def wait_until_ended(cql, table):
     return row
 
 
+def restore_and_wait(cql, target, source, time=''):
+    cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}')
+    row = wait_until_ended(cql, target)
+    assert row.status == 'DONE', row.error
+    return row
+
+
+def contents(cql, table, columns='*'):
+    return sorted(cql.execute(f'SELECT {columns} FROM {table}'), key=repr)
+
+
+# The time as a write timestamp, in microseconds since the epoch.
+def to_micros(time):
+    return (time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
+
+
+# The present as a write timestamp. Tests that restore to an exact time write
+# with the timestamps after it: now_micros() + 1, + 2, and so on.
+def now_micros():
+    return to_micros(datetime.now(timezone.utc))
+
+
 # Check that a restore_timestamp that isn't a time in the past, and options that
 # don't exist, are refused, and that nothing is created.
 def test_restore_table_syntax(cql, keyspace, location):
@@ -99,11 +142,6 @@ def test_restore_table_syntax(cql, keyspace, location):
         assert not table_exists(cql, target)
 
 
-# The time as a write timestamp, in microseconds since the epoch.
-def to_micros(time):
-    return (time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
-
-
 # Check the two ways to give the time to restore to: restore_timestamp with a
 # date, and USING TIMESTAMP with a number of microseconds, which is exact. Check
 # that a number isn't allowed in restore_timestamp, where it could be mistaken
@@ -122,7 +160,13 @@ def test_restore_time(cql, keyspace, location):
                                (f" WITH restore_timestamp = '{israel:%Y-%m-%d %H:%M:%S}.{millis}+0200'", micros),
                                (f' USING TIMESTAMP {micros - 123}', micros - 123)]:
             cql.execute(restore + when)
-            assert wait_until_ended(cql, target).restore_writetime == expected
+            assert restore_row(cql, target).restore_writetime == expected
+            cql.execute(f'DROP TABLE {target}')
+        # Without a time, it is the present.
+        before = now_micros()
+        cql.execute(restore)
+        assert before <= restore_row(cql, target).restore_writetime <= now_micros()
+        cql.execute(f'DROP TABLE {target}')
         for number in [micros, micros // 1000, -1]:
             for value in [f'{number}', f"'{number}'"]:
                 with pytest.raises(InvalidRequest, match='restore_timestamp.*number.*USING TIMESTAMP.*microseconds'):
@@ -182,30 +226,35 @@ def test_restore_table_bad_target(cql, keyspace, location):
                 cql.execute(f'RESTORE TABLE {vnodes}.t FROM TABLE {source}')
 
 
-# Check that after a restore failed, nothing is left of the table,
-# system.table_restores says why, and the same statement can be tried again.
-# Check also which time is chosen if the statement doesn't have it.
-def test_failed_restore(cql, keyspace, location):
-    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
-        restore = f'RESTORE TABLE {target} FROM TABLE {source}'
-        micros = to_micros(datetime.now(timezone.utc))
-        cql.execute(restore + f' USING TIMESTAMP {micros}')
+# Check that a restore fails if the backup is corrupted, that then nothing is
+# left of the table and system.table_restores says why, and that the same
+# statement can be tried again.
+def test_failed_restore(cql, keyspace, s3_server):
+    with new_s3_location(cql, s3_server) as prefix, new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        restore_and_wait(cql, target, source)
+        cql.execute(f'DROP TABLE {target}')
+        objects = list(s3_server.get_resource().Bucket(s3_server.bucket_name).objects.filter(Prefix=f'{prefix}/commitlog/'))
+        assert objects
+        good = {o.key: o.get()['Body'].read() for o in objects}
+        for key, body in good.items():
+            s3_server.put_object(key, bytes(len(body)))
+        cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
         row = wait_until_ended(cql, target)
         assert row.status == 'FAILED'
-        assert 'not implemented' in row.error
-        assert row.restore_writetime == micros
+        assert any(key in row.error for key in good)
         assert row.end_time >= row.start_time
         assert f'{row.source_keyspace_name}.{row.source_table_name}' == source
-        assert not table_exists(cql, target)
-        # The second time, without a time to restore to.
-        before = to_micros(datetime.now(timezone.utc))
-        cql.execute(restore)
-        after = to_micros(datetime.now(timezone.utc))
-        row2 = wait_until_ended(cql, target)
-        assert row2.status == 'FAILED'
-        assert before <= row2.restore_writetime <= after
-        assert row2.table_id != row.table_id
-        assert not table_exists(cql, target)
+        # The table is dropped together with the change of the status, but the
+        # new status can be read a moment earlier.
+        deadline = time.monotonic() + 60
+        while table_exists(cql, target):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        for key, body in good.items():
+            s3_server.put_object(key, body)
+        assert restore_and_wait(cql, target, source).table_id != row.table_id
+        assert contents(cql, target) == [(1,)]
 
 
 # Check that a table can't be used while it is being restored, except for DROP
@@ -257,19 +306,19 @@ def test_table_being_restored_old_prepared_statements(cql, keyspace, location):
 
 # Check that a user can drop a table that is being restored, and immediately
 # start another restore with the same name. Only the second one continues.
-def test_drop_and_restore_again(cql, keyspace, location):
+def test_drop_and_restore_again(cql, keyspace, s3_location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
-        with rest_api.scylla_inject_error(cql, 'pitr_restore_replay_nothing'):
-            with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
-                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-                first = restore_row(cql, target)
-                cql.execute(f'DROP TABLE {target}')
-                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-                second = restore_row(cql, target)
-                assert first.table_id != second.table_id
-            row = wait_until_ended(cql, target)
-            assert (row.table_id, row.status) == (second.table_id, 'DONE')
-            assert list(cql.execute(f'SELECT * FROM {target}')) == []
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            first = restore_row(cql, target)
+            cql.execute(f'DROP TABLE {target}')
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            second = restore_row(cql, target)
+            assert first.table_id != second.table_id
+        row = wait_until_ended(cql, target)
+        assert (row.table_id, row.status) == (second.table_id, 'DONE')
+        assert contents(cql, target) == [(1,)]
 
 
 # Check that dropping the keyspace of a table that is being restored aborts the
@@ -285,49 +334,373 @@ def test_drop_keyspace_during_restore(cql, keyspace, location):
 
 
 # Check that after a restore started it doesn't need the source table: a user can
-# alter or drop the source, and the restore continues and succeeds. Check that
-# the new table gets the tombstone_gc that the source had when it started.
-def test_drop_source_during_restore(cql, keyspace, location):
+# alter or drop the source, and the restore continues and has all the data, even
+# if none of it was uploaded before the source was dropped. Check that the new
+# table gets the tombstone_gc that the source had when the restore started.
+def test_drop_source_during_restore(cql, keyspace, s3_location):
     with new_name(cql, keyspace) as source, new_name(cql, keyspace) as target:
         cql.execute(f"CREATE TABLE {source} (p int PRIMARY KEY) {PITR} AND tombstone_gc = {{'mode': 'immediate'}}")
-        with rest_api.scylla_inject_error(cql, 'pitr_restore_replay_nothing'):
-            with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
-                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-                cql.execute(f"ALTER TABLE {source} WITH tombstone_gc = {{'mode': 'timeout'}}")
-                cql.execute(f'DROP TABLE {source}')
-                assert restore_row(cql, target).status == 'RESTORING'
-            assert wait_until_ended(cql, target).status == 'DONE'
-            assert list(cql.execute(f'SELECT * FROM {target}')) == []
-            description = cql.execute(f'DESC TABLE {target}').one().create_statement
-            assert re.search("tombstone_gc = {'mode': *'immediate'", description)
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            cql.execute(f"ALTER TABLE {source} WITH tombstone_gc = {{'mode': 'timeout'}}")
+            cql.execute(f'DROP TABLE {source}')
+            assert restore_row(cql, target).status == 'RESTORING'
+        assert wait_until_ended(cql, target).status == 'DONE'
+        assert contents(cql, target) == [(1,)]
+        description = cql.execute(f'DESC TABLE {target}').one().create_statement
+        assert re.search("tombstone_gc = {'mode': *'immediate'", description)
+
+
+# Check that a restore that started before continuous backup of the source was
+# disabled has all the data, although none of it was uploaded before that.
+def test_disable_backup_during_restore(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
+        assert wait_until_ended(cql, target).status == 'DONE'
+        assert contents(cql, target) == [(1,)]
+
+
+# Check that a table that has continuous backup only because of its keyspace, or
+# because of the cluster, is backed up and restored too.
+def test_restore_table_enabled_by_wider_scope(cql, s3_location):
+    with new_tablets_keyspace(cql) as ks:
+        for scope in [f'KEYSPACE {ks}', 'CLUSTER']:
+            cql.execute(f'ALTER {scope} WITH continuous_backup_enabled = true')
+            with new_test_table(cql, ks, 'p int PRIMARY KEY') as source, new_name(cql, ks) as target:
+                cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+                restore_and_wait(cql, target, source)
+                assert contents(cql, target) == [(1,)]
+            cql.execute(f'ALTER {scope} WITH continuous_backup_enabled = null')
 
 
 # Check that RESTORE TABLE into a table that is being restored, or that was
 # restored, is an error and changes nothing. So it is safe to send the statement
 # again if it isn't known whether it succeeded.
-def test_restore_twice(cql, keyspace, location):
+def test_restore_twice(cql, keyspace, s3_location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         restore = f'RESTORE TABLE {target} FROM TABLE {source}'
-        with rest_api.scylla_inject_error(cql, 'pitr_restore_replay_nothing'):
-            with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
-                cql.execute(restore)
-                row = restore_row(cql, target)
-                assert row.status == 'RESTORING'
-                with pytest.raises(AlreadyExists):
-                    cql.execute(restore)
-                assert restore_row(cql, target) == row
-            row = wait_until_ended(cql, target)
-            assert row.status == 'DONE'
-            cql.execute(f'INSERT INTO {target} (p) VALUES (1)')
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+            cql.execute(restore)
+            row = restore_row(cql, target)
+            assert row.status == 'RESTORING'
             with pytest.raises(AlreadyExists):
                 cql.execute(restore)
             assert restore_row(cql, target) == row
-            assert list(cql.execute(f'SELECT p FROM {target}')) == [(1,)]
+        row = wait_until_ended(cql, target)
+        assert row.status == 'DONE'
+        cql.execute(f'INSERT INTO {target} (p) VALUES (1)')
+        with pytest.raises(AlreadyExists):
+            cql.execute(restore)
+        assert restore_row(cql, target) == row
+        assert list(cql.execute(f'SELECT p FROM {target}')) == [(1,)]
+
+
+# Check that all kinds of writes are restored, with their timestamps and
+# expiration times, by comparing the restored table to the source.
+def test_restore_all_kinds_of_writes(cql, keyspace, s3_location):
+    with new_type(cql, keyspace, '(a int, b text)') as udt, new_name(cql, keyspace) as target:
+        schema = f"""p int, c1 int, c2 text, s int static, v int, t text, l list<int>, m map<text, int>, ss set<int> static,
+                     u {udt}, fu frozen<{udt}>, fl frozen<list<int>>, PRIMARY KEY (p, c1, c2)"""
+        with new_test_table(cql, keyspace, schema, PITR) as source:
+            for p in range(5):
+                for c in range(4):
+                    cql.execute(f"INSERT INTO {source} (p, c1, c2, v, t, l, m, u, fu, fl) VALUES "
+                                f"({p}, {c}, 'x{c}', {c}, 'hello', [1, 2, 3], {{'a': 1, 'b': 2}}, {{a: 1, b: 'y'}}, {{a: 2}}, [4, 5])")
+                cql.execute(f'UPDATE {source} SET s = {p}, ss = {{1, 2, 3}} WHERE p = {p}')
+            for statement in ["DELETE FROM {} WHERE p = 0",
+                              "INSERT INTO {} (p, c1, c2, v) VALUES (0, 7, 'after delete', 1)",
+                              "DELETE FROM {} WHERE p = 1 AND c1 = 1",
+                              "DELETE FROM {} WHERE p = 1 AND c1 > 2",
+                              "DELETE FROM {} WHERE p = 1 AND c1 = 0 AND c2 = 'x0'",
+                              "DELETE v, u FROM {} WHERE p = 2 AND c1 = 0 AND c2 = 'x0'",
+                              "DELETE s FROM {} WHERE p = 2",
+                              "UPDATE {} SET l = l + [9], m['c'] = 3, u.a = 7 WHERE p = 2 AND c1 = 1 AND c2 = 'x1'",
+                              "UPDATE {} SET l[0] = 8, m = m - {{'a'}} WHERE p = 2 AND c1 = 2 AND c2 = 'x2'",
+                              "UPDATE {} SET l = [], m = {{'z': 1}}, fu = null WHERE p = 2 AND c1 = 3 AND c2 = 'x3'",
+                              "UPDATE {} SET ss = ss - {{2}} WHERE p = 2",
+                              # A row without a row marker.
+                              "UPDATE {} SET v = 5 WHERE p = 3 AND c1 = 100 AND c2 = ''",
+                              "UPDATE {} USING TTL 100000 SET v = 6 WHERE p = 3 AND c1 = 0 AND c2 = 'x0'",
+                              "INSERT INTO {} (p, c1, c2, v) VALUES (3, 101, 'x', 1) USING TTL 100000",
+                              "BEGIN BATCH INSERT INTO {0} (p, c1, c2) VALUES (10, 1, 'b'); INSERT INTO {0} (p, c1, c2) VALUES (11, 1, 'b'); APPLY BATCH",
+                              # Lightweight transactions: one that is applied and
+                              # one that isn't.
+                              "INSERT INTO {} (p, c1, c2, v) VALUES (12, 1, 'lwt', 1) IF NOT EXISTS",
+                              "UPDATE {} SET v = 2 WHERE p = 12 AND c1 = 1 AND c2 = 'lwt' IF v = 7"]:
+                cql.execute(statement.format(source))
+            restore_and_wait(cql, target, source)
+            columns = 'p, c1, c2, s, v, t, l, m, ss, u, fu, fl, writetime(s), writetime(v), writetime(t), writetime(fu), writetime(fl), ttl(v)'
+            def without_ttl(rows):
+                # The remaining time gets shorter between the two reads.
+                return [row[:-1] + (row[-1] is not None,) for row in rows]
+            expected = without_ttl(contents(cql, source, columns))
+            assert len(expected) == 19 and any(row[-1] for row in expected)
+            assert without_ttl(contents(cql, target, columns)) == expected
+            assert cql.execute(f"SELECT v FROM {target} WHERE p = 12").one().v == 1
+            # Check that a lightweight transaction works on the new table.
+            assert not cql.execute(f"INSERT INTO {target} (p, c1, c2, v) VALUES (12, 1, 'lwt', 3) IF NOT EXISTS").one().applied
+            assert cql.execute(f"UPDATE {target} SET v = 2 WHERE p = 12 AND c1 = 1 AND c2 = 'lwt' IF v = 1").one().applied
+
+
+# Check that a large write is restored correctly. The restore splits it into
+# several smaller writes, which together must have all its rows and deletions.
+def test_restore_large_write(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int, c int, s int static, v blob, PRIMARY KEY (p, c)', PITR) as source, new_name(cql, keyspace) as target:
+        t = now_micros()
+        # Older rows, for the large write to delete.
+        for c in range(0, 600, 10):
+            cql.execute(f'INSERT INTO {source} (p, c, v) VALUES (1, {c + 1}, 0x01) USING TIMESTAMP {t}')
+            cql.execute(f'INSERT INTO {source} (p, c, v) VALUES (1, {c + 5}, 0x02) USING TIMESTAMP {t + 2}')
+        insert = cql.prepare(f'INSERT INTO {source} (p, c, v) VALUES (1, ?, ?) USING TIMESTAMP {t + 4}')
+        batch = BatchStatement(BatchType.UNLOGGED)
+        batch.add(f'DELETE FROM {source} USING TIMESTAMP {t + 1} WHERE p = 1')
+        batch.add(f'INSERT INTO {source} (p, s) VALUES (1, 7) USING TIMESTAMP {t + 4}')
+        for c in range(0, 600, 20):
+            batch.add(f'DELETE FROM {source} USING TIMESTAMP {t + 3} WHERE p = 1 AND c > {c} AND c < {c + 10}')
+        for c in range(0, 600, 2):
+            batch.add(insert, [c, bytes([c % 256]) * 2000])
+        cql.execute(batch)
+        restore_and_wait(cql, target, source)
+        columns = 'p, c, s, v, writetime(s), writetime(v)'
+        expected = contents(cql, source, columns)
+        # Half of the rows with an odd c were deleted.
+        assert len([row for row in expected if row.p == 1]) == 300 + 30
+        assert contents(cql, target, columns) == expected
+
+
+# Check that a table can be restored to several times, and has exactly the
+# writes until each of them, also when an ALTER TABLE was between the writes.
+def test_restore_to_different_times(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int, c int, v int, PRIMARY KEY (p, c)', PITR) as source, new_name(cql, keyspace) as target:
+        t = now_micros()
+        cql.execute(f'INSERT INTO {source} (p, c, v) VALUES (1, 1, 1) USING TIMESTAMP {t + 1}')
+        cql.execute(f'INSERT INTO {source} (p, c, v) VALUES (1, 2, 2) USING TIMESTAMP {t + 2}')
+        cql.execute(f"ALTER TABLE {source} WITH comment = 'hello'")
+        cql.execute(f'UPDATE {source} USING TIMESTAMP {t + 3} SET v = 3 WHERE p = 1 AND c = 1')
+        cql.execute(f'ALTER TABLE {source} ADD w text')
+        cql.execute(f"INSERT INTO {source} (p, c, v, w) VALUES (1, 3, 4, 'x') USING TIMESTAMP {t + 4}")
+        cql.execute(f'DELETE FROM {source} USING TIMESTAMP {t + 5} WHERE p = 1')
+        cql.execute(f'INSERT INTO {source} (p, c, v) VALUES (1, 4, 5) USING TIMESTAMP {t + 6}')
+        # The new table always has the columns that the source has now.
+        for until, expected in [(t, []),
+                                (t + 1, [(1, 1, 1, None)]),
+                                (t + 2, [(1, 1, 1, None), (1, 2, 2, None)]),
+                                (t + 3, [(1, 1, 3, None), (1, 2, 2, None)]),
+                                (t + 4, [(1, 1, 3, None), (1, 2, 2, None), (1, 3, 4, 'x')]),
+                                (t + 5, []),
+                                (t + 6, [(1, 4, 5, None)])]:
+            restore_and_wait(cql, target, source, f' USING TIMESTAMP {until}')
+            assert contents(cql, target, 'p, c, v, w') == expected
+            cql.execute(f'DROP TABLE {target}')
+
+
+# Check that a time before a column was dropped is refused, because the data of
+# this column can't be restored, and that a later time isn't.
+def test_restore_dropped_column(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p, v, w) VALUES (1, 2, 3)')
+        before = now_micros()
+        cql.execute(f'ALTER TABLE {source} DROP w')
+        with pytest.raises(InvalidRequest, match='column w .*was dropped'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target) == [(1, 2)]
+        # Check that if the column is added again, it doesn't get its old data.
+        cql.execute(f'DROP TABLE {target}')
+        cql.execute(f'ALTER TABLE {source} ADD w int')
+        cql.execute(f'INSERT INTO {source} (p, w) VALUES (4, 5)')
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target, 'p, v, w') == [(1, 2, None), (4, None, 5)]
+
+
+# Check that a time before the table was created is refused, and that the error
+# says what is wrong if the number isn't in microseconds.
+def test_restore_too_early(cql, keyspace, location):
+    before = now_micros()
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        restore = f'RESTORE TABLE {target} FROM TABLE {source}'
+        with pytest.raises(InvalidRequest, match='earliest time') as e:
+            cql.execute(restore + f' USING TIMESTAMP {before}')
+        assert 'number of microseconds' not in str(e.value)
+        with pytest.raises(InvalidRequest, match='earliest time'):
+            cql.execute(restore + " WITH restore_timestamp = '2026-01-01'")
+        for number in [before // 1000, before // 1000000, 5, 0, -1]:
+            with pytest.raises(InvalidRequest, match='earliest time.*number of microseconds'):
+                cql.execute(restore + f' USING TIMESTAMP {number}')
+        assert restore_row(cql, target) is None
+
+
+# Check that a table is refused if its backup may not have everything: if
+# continuous backup was enabled after the table was created, in any scope, or
+# was disabled for some time. Check also that a new table with the ID of a dropped
+# table is refused, because the backup still has the data of the dropped table.
+def test_restore_incomplete_backup(cql, keyspace, location):
+    with new_tablets_keyspace(cql) as ks, new_name(cql, ks) as target:
+        def check_incomplete(source):
+            with pytest.raises(InvalidRequest, match='not complete'):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+        def check_complete(source):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            cql.execute(f'DROP TABLE {target}')
+        with new_test_table(cql, ks, 'p int PRIMARY KEY', PITR) as source:
+            check_complete(source)
+            # Check that setting the same value again doesn't disturb the backup.
+            cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = true')
+            check_complete(source)
+            cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
+            cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = true')
+            check_incomplete(source)
+        with new_test_table(cql, ks, 'p int PRIMARY KEY', PITR) as source:
+            check_complete(source)
+            table_id = cql.execute(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{source.split('.')[1]}'").one().id
+            cql.execute(f'DROP TABLE {source}')
+            cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY) {PITR} AND id = {table_id}')
+            check_incomplete(source)
+        for scope in ['TABLE', 'KEYSPACE', 'CLUSTER']:
+            with new_test_table(cql, ks, 'p int PRIMARY KEY') as source:
+                name = {'TABLE': source, 'KEYSPACE': ks, 'CLUSTER': ''}[scope]
+                cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = true')
+                check_incomplete(source)
+                if scope == 'TABLE':
+                    continue
+                with new_test_table(cql, ks, 'p int PRIMARY KEY') as created_later:
+                    check_complete(created_later)
+                    # Check that what matters is whether it is enabled for the
+                    # table, and not in which scope.
+                    cql.execute(f'ALTER TABLE {created_later} WITH continuous_backup_enabled = true')
+                    cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = null')
+                    check_complete(created_later)
+                    cql.execute(f'ALTER TABLE {created_later} WITH continuous_backup_enabled = null')
+                    cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = true')
+                    check_incomplete(created_later)
+                cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = null')
+
+
+# Check that if a table is dropped and another one is created with the same
+# name, restoring the second doesn't bring back the data of the first.
+def test_restore_recreated_table(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 1)')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 1)')
+        before = now_micros()
+        cql.execute(f'DROP TABLE {source}')
+        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY, v int) {PITR}')
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (3, 2)')
+        # Check that a time when the first table existed is refused.
+        with pytest.raises(InvalidRequest, match='earliest time'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target) == [(2, None), (3, 2)]
+
+
+# Check that a table that was truncated can be restored to a time before the
+# TRUNCATE, with the data that it deleted, and not to a later one.
+def test_restore_truncated_table(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        before = now_micros()
+        cql.execute(f'TRUNCATE {source}')
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
+        with pytest.raises(InvalidRequest, match='was truncated'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+        restore_and_wait(cql, target, source, f' USING TIMESTAMP {before}')
+        assert contents(cql, target) == [(1,)]
+
+
+# Check that deleted data doesn't come back to life if the tombstone is restored
+# before the older write that it deletes. By the table's tombstone_gc it can be
+# purged at once, but this must not happen before everything is restored.
+def test_restore_keeps_tombstones(cql, keyspace, s3_location):
+    extra = PITR + " AND tombstone_gc = {'mode': 'immediate'}"
+    with new_test_table(cql, keyspace, 'p int, c int, v blob, PRIMARY KEY (p, c)', extra) as source, new_name(cql, keyspace) as target:
+        t = now_micros()
+        cql.execute(f'DELETE FROM {source} USING TIMESTAMP {t} WHERE p = 1 AND c = 1')
+        # Data is restored in batches, and this is enough to end the first one.
+        cql.execute(f'INSERT INTO {source} (p, c, v) VALUES (1, 2, %s)', [bytes(1024 * 1024)])
+        cql.execute(f"INSERT INTO {source} (p, c, v) VALUES (1, 1, 0x01) USING TIMESTAMP {t - 1000}")
+        # A tombstone isn't purged if it is from the same second as the oldest
+        # write to the new table that is in the commitlog, or later.
+        sleep_till_whole_second()
+        with rest_api.scylla_inject_error(cql, 'pitr_replay_pause'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            rest_api.wait_for_injection_enter(cql, 'pitr_replay_pause')
+            nodetool.compact(cql, target)
+        assert wait_until_ended(cql, target).status == 'DONE'
+        # The cache may still have a tombstone that was already purged from disk.
+        assert sorted(cql.execute(f'SELECT p, c FROM {target} BYPASS CACHE')) == [(1, 2)]
+
+
+# The archive of one node is replayed by several requests if this takes long.
+# Check that no write is lost between them, by having each request end after one
+# object.
+def test_restore_many_requests(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int, c int, PRIMARY KEY (p, c)', PITR) as source, new_name(cql, keyspace) as target:
+        for c in range(5):
+            cql.execute(f'INSERT INTO {source} (p, c) VALUES (1, {c})')
+            # Ends the object.
+            rest_api.post_request(cql, 'storage_service/continuous_backup/sync')
+        with rest_api.scylla_inject_error(cql, 'pitr_replay_short_requests'):
+            restore_and_wait(cql, target, source)
+        assert [row.c for row in cql.execute(f'SELECT c FROM {target}')] == list(range(5))
+
+
+# Check that a write with a much older timestamp, like a hint, is restored. It is
+# in another directory of the backup than the others. Of the others, a restore
+# doesn't look at those that began to be written long after the requested time:
+# here one of these is damaged, and there is no warning.
+def test_restore_late_writes(cql, keyspace, s3_server, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
+
+        def objects():
+            rest_api.post_request(cql, 'storage_service/continuous_backup/sync')
+            keys = [o.key.removeprefix(f'{s3_location}/commitlog/') for o in bucket.objects.filter(Prefix=f'{s3_location}/commitlog/')]
+            return [k for k in keys if '/late/' not in k], [k for k in keys if '/late/' in k]
+
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        [name], [] = objects()
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2) USING TIMESTAMP {now_micros() - 3600 * 10**6}')
+        [_], [_] = objects()
+        host_id = name.split('/')[0]
+        s3_server.put_object(f'{s3_location}/commitlog/{host_id}/{now_micros() // 1000 + 3600 * 1000:020}_{now_micros()}_5', b'wrong')
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target) == [(1,), (2,)]
+
+
+# Check that a table with CDC is restored, without its CDC log.
+def test_restore_cdc(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR + " AND cdc = {'enabled': true}") as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 2)')
+        cql.execute(f'UPDATE {source} SET v = 3 WHERE p = 1')
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target) == [(1, 3)]
+        assert table_exists(cql, f'{source}_scylla_cdc_log')
+        assert not table_exists(cql, f'{target}_scylla_cdc_log')
+
+
+# Check that the backup location can't be changed while a table is being
+# restored from it, also if no table has continuous backup any more.
+def test_change_location_during_restore(cql, keyspace, location):
+    with new_name(cql, keyspace) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY) {PITR}')
+        cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+        cql.execute(f'DROP TABLE {source}')
+        for value in ['null', """'{"endpoint": "pitr_test_endpoint", "bucket": "other"}'"""]:
+            with pytest.raises((ConfigurationException, InvalidRequest), match='being restored'):
+                cql.execute(f'ALTER CLUSTER WITH continuous_backup_location = {value}')
+        cql.execute(f'DROP TABLE {target}')
+        wait_until_ended(cql, target)
+        cql.execute('ALTER CLUSTER WITH continuous_backup_location = null')
 
 
 # Check that after the restore the table is an ordinary table, and which of the
 # properties of the source it has.
-def test_restored_table_schema(cql, keyspace, location):
+def test_restored_table_schema(cql, keyspace, s3_location):
     schema = 'p int, c text, s int static, v frozen<map<int, text>>, d int, e bigint TTL, PRIMARY KEY (p, c)'
     extra = PITR + (" AND CLUSTERING ORDER BY (c DESC) AND comment = 'hello' AND gc_grace_seconds = 1234 "
                     "AND tombstone_gc = {'mode': 'immediate'} AND compression = {'sstable_compression': 'ZstdCompressor'} "
@@ -335,9 +708,8 @@ def test_restored_table_schema(cql, keyspace, location):
     with new_test_table(cql, keyspace, schema, extra) as source, new_name(cql, keyspace) as target:
         cql.execute(f'ALTER TABLE {source} DROP d')
         cql.execute(f'CREATE INDEX ON {source} (s)')
-        with rest_api.scylla_inject_error(cql, 'pitr_restore_replay_nothing'):
-            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-            assert wait_until_ended(cql, target).status == 'DONE'
+        cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+        assert wait_until_ended(cql, target).status == 'DONE'
         # WITH INTERNALS also describes the dropped column.
         def describe(table):
             rows = cql.execute(f'DESC TABLE {table} WITH INTERNALS')
@@ -355,17 +727,17 @@ def test_restored_table_schema(cql, keyspace, location):
 
 # Check that a table can be restored to another keyspace, but not if it uses a
 # user-defined type, which the other keyspace may not have.
-def test_restore_to_another_keyspace(cql, keyspace, location):
+def test_restore_to_another_keyspace(cql, keyspace, s3_location):
     with new_tablets_keyspace(cql) as other, new_name(cql, other) as target:
         with new_type(cql, keyspace, '(a int)') as udt:
             with new_test_table(cql, keyspace, f'p int PRIMARY KEY, v map<int, frozen<list<frozen<{udt}>>>>', PITR) as source:
                 with pytest.raises(InvalidRequest, match=udt.split('.')[1]):
                     cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
         with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source:
-            with rest_api.scylla_inject_error(cql, 'pitr_restore_replay_nothing'):
-                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-                assert wait_until_ended(cql, target).status == 'DONE'
-            assert list(cql.execute(f'SELECT * FROM {target}')) == []
+            cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            assert wait_until_ended(cql, target).status == 'DONE'
+            assert contents(cql, target) == [(1,)]
 
 
 # Check that names without a keyspace are in the current keyspace.
@@ -375,13 +747,12 @@ def test_restore_table_current_keyspace(cql, keyspace, location):
             session.execute(f'USE {keyspace}')
             session.execute(f"RESTORE TABLE {target.split('.')[1]} FROM TABLE {source.split('.')[1]}")
         assert f'{keyspace}.{restore_row(cql, target).source_table_name}' == source
-        wait_until_ended(cql, target)
 
 
 # Check that RESTORE TABLE needs the CREATE permission on the keyspace of the
 # new table and SELECT on ALL OBJECT STORAGE, that no permission on the source
 # table is needed, and that the user gets all the permissions on the new table.
-def test_restore_table_permissions(cql, keyspace, location):
+def test_restore_table_permissions(cql, keyspace, s3_location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         restore = f'RESTORE TABLE {target} FROM TABLE {source}'
         with new_user(cql) as user, new_session(cql, user) as session:
@@ -395,10 +766,9 @@ def test_restore_table_permissions(cql, keyspace, location):
             with pytest.raises(Unauthorized, match='CREATE permission on <keyspace'):
                 session.execute(restore)
             grant(cql, 'CREATE', f'KEYSPACE {keyspace}', user)
-            with rest_api.scylla_inject_error(cql, 'pitr_restore_replay_nothing'):
-                eventually_authorized(lambda: session.execute(restore))
-                # Every user can see the state of the restores.
-                assert wait_until_ended(session, target).status == 'DONE'
+            eventually_authorized(lambda: session.execute(restore))
+            # Every user can see the state of the restores.
+            assert wait_until_ended(session, target).status == 'DONE'
             eventually_authorized(lambda: session.execute(f'SELECT * FROM {target}'))
             eventually_authorized(lambda: session.execute(f'DROP TABLE {target}'))
 

@@ -74,6 +74,7 @@
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/pitr/archiver.hh"
+#include "db/pitr/replay.hh"
 #include "db/pitr/restore.hh"
 #include "db/view/view_builder.hh"
 #include "utils/error_injection.hh"
@@ -2476,7 +2477,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // drain, which releases the last segments.
             static sharded<db::pitr::archiver> archiver;
             archiver.start(db::pitr::archiver::config{.sched_group = dbcfg.commitlog_scheduling_group},
-                    std::ref(db), std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata)).get();
+                    std::ref(db), std::ref(sys_ks), std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata)).get();
             auto stop_archiver = defer_verbose_shutdown("commitlog archiver", [] {
                 archiver.invoke_on_all(&db::pitr::archiver::stop_archiving).get();
                 archiver.stop().get();
@@ -3041,8 +3042,15 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             utils::get_local_injector().inject("stop_after_starting_auth_service",
                 [] { std::raise(SIGSTOP); });
 
+            static sharded<db::pitr::replayer> pitr_replayer;
+            pitr_replayer.start(db::pitr::replayer::config{.sched_group = dbcfg.streaming_scheduling_group}, std::ref(db), std::ref(proxy),
+                    std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper), std::ref(archiver), std::ref(messaging)).get();
+            auto stop_pitr_replayer = defer_verbose_shutdown("point-in-time replay", [] {
+                pitr_replayer.stop().get();
+            });
+
             static sharded<db::pitr::restorer> pitr_restorer;
-            pitr_restorer.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(auth_service), std::ref(task_manager)).get();
+            pitr_restorer.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(auth_service), std::ref(pitr_replayer), std::ref(task_manager)).get();
             auto stop_pitr_restorer = defer_verbose_shutdown("point-in-time restores", [] {
                 pitr_restorer.stop().get();
             });
