@@ -970,8 +970,23 @@ tablets_mode_for_new_keyspaces: enabled
 #
 # When set to true, CREATE KEYSPACE and ALTER KEYSPACE statements that
 # would produce an RF-rack-invalid keyspace are rejected.
-# When set to false, such statements are allowed but emit a warning.
+# When set to false, such statements are allowed but emit a warning,
+# unless enforce_rack_list (below, on by default) refuses them.
 rf_rack_valid_keyspaces: false
+
+#
+# Use rack lists for the replication of tablet keyspaces.
+#
+# When on, CREATE KEYSPACE expands a numeric replication factor to a list
+# of racks, and refuses one larger than the number of racks in the DC.
+# ALTER KEYSPACE can change replication factors only with rack lists.
+#
+# On by default. If the option is not set and a tablet keyspace has a
+# numeric replication factor in any DC, the node turns it off and logs a
+# warning; it turns on at the first restart after those keyspaces use
+# rack lists. Set to true, the node refuses to start while such keyspaces
+# exist. Set to false, it stays off.
+# enforce_rack_list: true
 
 #
 # Alternator options

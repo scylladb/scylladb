@@ -768,7 +768,7 @@ async def test_index_requires_rf_rack_valid_keyspace(manager: ScyllaClusterManag
     keyspace will always be RF-rack-valid and it won't be possible to get the
     error.
     """
-    config = alternator_config | {"rf_rack_valid_keyspaces": False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    config = alternator_config | {"rf_rack_valid_keyspaces": False, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
     # 4 nodes in 4 racks, default RF=3, therefore not RF-rack-valid
     servers = await manager.servers_add(4, config=config, property_file=[
         {'dc': 'dc1', 'rack': 'rack1'},
@@ -873,7 +873,7 @@ async def test_rf_rack_flag_enforces_rf_rack_validity(manager: ScyllaClusterMana
     keyspace will always be RF-rack-valid and it won't be possible to get the
     error.
     """
-    config = alternator_config | {"rf_rack_valid_keyspaces": True, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    config = alternator_config | {"rf_rack_valid_keyspaces": True, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
 
     # Add 4 nodes in 4 racks
     servers_rack1 = await manager.servers_add(4, config=config, property_file=[

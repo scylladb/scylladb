@@ -28,7 +28,7 @@ async def test_add_node_in_new_rack_violating_rf_rack(manager: ScyllaClusterMana
     When enforce=True: Node addition should be rejected with an error
     When enforce=False: Node addition should succeed but with a warning log
     """
-    cfg = {'rf_rack_valid_keyspaces': enforce, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    cfg = {'rf_rack_valid_keyspaces': enforce, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     servers = await manager.servers_add(3, config=cfg, cmdline=cmdline, property_file=[
@@ -75,7 +75,7 @@ async def test_remove_node_violating_rf_rack(manager: ScyllaClusterManager, enfo
     When enforce=True: Second node removal should be rejected with an error
     When enforce=False: Second node removal should succeed but with a warning log
     """
-    cfg = {'rf_rack_valid_keyspaces': enforce, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    cfg = {'rf_rack_valid_keyspaces': enforce, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     async def remove_node(server_id: str, expected_error: str = None):
@@ -140,7 +140,7 @@ async def test_keyspace_creation_during_node_join(manager: ScyllaClusterManager,
     - Creating keyspace with RF=3 should fail (4 racks would violate RF-rack constraints)
     - Node join should complete successfully
     """
-    cfg = {'rf_rack_valid_keyspaces': True, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    cfg = {'rf_rack_valid_keyspaces': True, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     # Create initial 3-node cluster with 3 racks
@@ -240,7 +240,7 @@ async def test_keyspace_creation_during_node_remove(manager: ScyllaClusterManage
     - But when the operation completes, there will be only 2 racks
     - RF=3 with 2 racks would violate RF-rack constraints
     """
-    cfg = {'rf_rack_valid_keyspaces': True, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    cfg = {'rf_rack_valid_keyspaces': True, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     # Create initial 3-node cluster with 3 racks
@@ -444,7 +444,7 @@ async def test_alter_to_rack_without_normal_nodes_without_rf_rack_valid_keyspace
     The keyspace doesn't use rack lists before the change, so it's the new
     replication options that have to be taken into account.
     """
-    cfg = {'rf_rack_valid_keyspaces': False}
+    cfg = {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False}
     await manager.server_add(config=cfg, property_file={"dc": "dc1", "rack": "r1"})
     await manager.server_add(config=cfg | {'join_ring': False}, property_file={"dc": "dc1", "rack": "r2"})
     cql = manager.get_cql()

@@ -239,10 +239,41 @@ Requiring every tablet keyspace to use the rack list replication factor exclusiv
 :term:`RF-rack-valid <RF-rack-valid keyspace>`. It reduces restrictions and provides stronger guarantees compared
 to ``rf_rack_valid_keyspaces`` option.
 
-To enforce rack list in tablet keyspaces, use ``enforce_rack_list`` option. It can be set only if all tablet keyspaces use
-rack list. To ensure that, follow a procedure of :ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`.
-After that restart all nodes in the cluster, with ``enforce_rack_list`` enabled and ``rf_rack_valid_keyspaces`` disabled. Make
-sure to avoid setting or updating replication factor (with CREATE KEYSPACE or ALTER KEYSPACE) while nodes are being restarted.
+The ``enforce_rack_list`` option enforces rack lists in tablet keyspaces, and it is on by default. When it is on:
+
+* CREATE KEYSPACE expands a numeric replication factor of a tablet keyspace into a rack list. A replication factor
+  larger than the number of racks in the datacenter is refused. For example, in a datacenter with a single rack, a
+  tablet keyspace can have at most one replica there.
+* ALTER KEYSPACE of a tablet keyspace can change replication factors only with rack lists.
+
+A node does not start with the option on while a tablet keyspace uses a numeric replication factor, for example a
+keyspace created before an upgrade. If ``enforce_rack_list`` is not set in the configuration and such keyspaces exist,
+the node starts with the option off and logs a warning naming them:
+
+.. code-block:: none
+
+    Tablet keyspaces ks1, ks2 use numeric replication factors, so `enforce_rack_list` is off on this node. Convert them
+    to rack lists and restart the node to turn it on. With `enforce_rack_list: true` set explicitly the node refuses to
+    start instead.
+
+To turn it on, follow the procedure of :ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`
+for those keyspaces, then restart all nodes in the cluster, with ``rf_rack_valid_keyspaces`` disabled. A keyspace whose
+replication factor is larger than the number of racks in a datacenter cannot be converted; to keep it, set
+``enforce_rack_list: false`` on all nodes.
+
+Each node decides at startup, so nodes can disagree. While they do, a numeric replication factor in CREATE KEYSPACE is
+expanded or not depending on the node which runs the statement, and a keyspace created with a numeric replication
+factor turns the option off again on every node at its next restart. Avoid setting or updating replication factors
+(with CREATE KEYSPACE or ALTER KEYSPACE) while nodes are being restarted. To see the value a node uses, run on it:
+
+.. code-block:: cql
+
+    SELECT value, source FROM system.config WHERE name = 'enforce_rack_list';
+
+The source is ``internal`` when the node turned the option off.
+
+If ``enforce_rack_list: true`` is set explicitly, a node refuses to start while a tablet keyspace uses a numeric
+replication factor. If ``enforce_rack_list: false`` is set, the option stays off.
 
 .. _tablets-limitations:
 

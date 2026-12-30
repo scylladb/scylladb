@@ -901,7 +901,9 @@ async def test_vnodes_to_tablets_recovery_after_out_of_space(manager: ScyllaClus
     """
     num_rows = 64
 
-    async with space_limited_servers(manager, volumes_factory, ["20M"], cmdline=global_cmdline) as servers:
+    # The migration is refused while enforce_rack_list is on.
+    async with space_limited_servers(manager, volumes_factory, ["20M"], cmdline=global_cmdline,
+                                     config={"enforce_rack_list": False}) as servers:
         server = servers[0]
         cql, _ = await manager.get_ready_cql(servers)
         workdir = await manager.server_get_workdir(server.server_id)

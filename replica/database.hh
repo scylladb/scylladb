@@ -2510,6 +2510,16 @@ public:
     //   that use numeric replication factors, but no exception should be thrown.
     void check_rack_list_everywhere(const bool enforce_rack_list) const;
 
+    // The tablet keyspaces that use a numeric replication factor in some DC.
+    std::vector<sstring> tablet_keyspaces_without_rack_lists() const;
+
+    // enforce_rack_list is on by default. A cluster that already has tablet keyspaces
+    // with numeric replication factors would then refuse to start after an upgrade.
+    // If the option is not set explicitly and such keyspaces exist, turn it off on all
+    // shards of this node and warn. It turns on at the first restart after they have
+    // been converted to rack lists. An explicit setting is left alone.
+    future<> relax_default_enforce_rack_list(db::config& cfg) const;
+
 private:
     // SSTable sampling might require considerable amounts of memory,
     // so we want to limit the number of concurrent sampling operations.

@@ -67,7 +67,7 @@ async def test_replace(manager: ScyllaClusterManager):
         '--logger-log-level', 'raft_topology=trace',
     ]
 
-    config = {"rf_rack_valid_keyspaces": False}
+    config = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
     servers = await manager.servers_add(3, cmdline=cmdline, config=config)
 
     cql = manager.get_cql()
@@ -144,7 +144,7 @@ async def test_removenode(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = ['--logger-log-level', 'storage_service=trace']
 
-    config = {"rf_rack_valid_keyspaces": False}
+    config = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
 
     # 4 nodes so that we can find new tablet replica for the RF=3 table on removenode
     servers = await manager.servers_add(4, cmdline=cmdline, config=config)

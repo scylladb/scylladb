@@ -69,7 +69,7 @@ async def test_create_mv_and_index_restrictions_in_tablet_keyspaces(manager: Scy
 
     config = {'rf_rack_valid_keyspaces': False}
     if rf_kind == "numeric":
-        config = config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+        config = config | {'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
 
     servers = await manager.servers_add(3, config=config, cmdline=['--logger-log-level', 'tablets=debug'], property_file=[
         {'dc': 'dc1', 'rack': 'rack1'},
@@ -111,7 +111,7 @@ async def test_alter_keyspace_rf_rack_restriction_with_mv_and_index(manager: Scy
     """
     config = {'rf_rack_valid_keyspaces': False}
     if rf_kind == "numeric":
-        config = config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+        config = config | {'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
 
     servers = await manager.servers_add(3, config=config, cmdline=['--logger-log-level', 'tablets=debug'], property_file=[
         {'dc': 'dc1', 'rack': 'rack1'},
@@ -183,7 +183,7 @@ async def test_add_node_in_new_rack_restriction_with_mv(manager: ScyllaClusterMa
     Creates a cluster with 3 racks and a keyspace with RF=3 and a MV, then attempts to add a 4th node
     in a new rack which would make the keyspace RF-rack-invalid.
     """
-    cfg = {'rf_rack_valid_keyspaces': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    cfg = {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     servers = await manager.servers_add(3, config=cfg, cmdline=cmdline, property_file=[
@@ -216,7 +216,7 @@ async def test_remove_node_violating_rf_rack(manager: ScyllaClusterManager, op: 
     Then attempts to remove the other node from the same rack, which would eliminate
     that rack entirely and make the keyspace RF-rack-invalid - should be rejected.
     """
-    cfg = {'rf_rack_valid_keyspaces': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
+    cfg = {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False, 'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'RACK_LIST_RF'}]}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     async def remove_node(srv_to_remove, expected_error: str = None):

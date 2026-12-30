@@ -24,7 +24,8 @@ async def test_create_keyspace_with_default_replication_factor(manager: ScyllaCl
 
     normal_cfg = {
         'tablets_mode_for_new_keyspaces': 'enabled' if tablets_enabled else 'disabled',
-        'rf_rack_valid_keyspaces': rf_rack_valid_keyspaces
+        'rf_rack_valid_keyspaces': rf_rack_valid_keyspaces,
+        'enforce_rack_list': rf_rack_valid_keyspaces,
     }
     zero_token_cfg = normal_cfg | {'join_ring': False}
 

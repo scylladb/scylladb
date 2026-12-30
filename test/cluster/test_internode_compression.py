@@ -23,7 +23,7 @@ SSL_PORT = 7001
 # case puts both dc1 nodes in one rack, so RF=2 in dc1 is not rf-rack-valid.
 DC_RACK_PARAMS = [
     pytest.param("dc", (('dc1','rack1'), ('dc1', 'rack2'), ('dc2', 'rack3')), {}, id="dc"),
-    pytest.param("rack", (('dc1','rack1'), ('dc1', 'rack1'), ('dc2', 'rack2')), {'rf_rack_valid_keyspaces': False}, id="rack"),
+    pytest.param("rack", (('dc1','rack1'), ('dc1', 'rack1'), ('dc2', 'rack2')), {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False}, id="rack"),
 ]
 
 # Refs #27429
@@ -265,7 +265,7 @@ def remote_ports(conns, src: set[str], dst: set[str]) -> list[int]:
 async def test_internode_encryption_listen_address_is_broadcast(request, manager: ScyllaClusterManager, encryption) -> None:
     dcs = (('dc1', 'rack1'), ('dc1', 'rack1'), ('dc1', 'rack2'), ('dc2', 'rack3'))
     # RF=3 in dc1 over two racks is not rf-rack-valid.
-    config = {"ssl_storage_port": SSL_PORT, "rf_rack_valid_keyspaces": False}
+    config = {"ssl_storage_port": SSL_PORT, "rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
     servers = [await manager.server_add(config=config, server_encryption=encryption, property_file={"dc": dc, "rack": rack})
                for dc, rack in dcs]
     cql, hosts = await manager.get_ready_cql(servers)

@@ -115,7 +115,7 @@ async def test_multi_column_lwt_during_migration(manager: ScyllaClusterManager, 
     # Setup cluster
     cfg = {
         "tablets_mode_for_new_keyspaces": "enabled",
-        "rf_rack_valid_keyspaces": False,
+        "rf_rack_valid_keyspaces": False, "enforce_rack_list": False,
     }
     cfg = storage_config.get_cluster_cfg(cfg)
 

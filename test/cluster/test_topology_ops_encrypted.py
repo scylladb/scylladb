@@ -27,7 +27,7 @@ async def test_topology_ops_encrypted(request, manager: ScyllaClusterManager, ta
     k.write_text('AES/CBC/PKCS5Padding:128:ApvJEoFpQmogvam18bb54g==')
     # A background write to a node that stops pins the old topology until it times out,
     # stalling the next topology operation for the whole write timeout.
-    common_cfg = {'rf_rack_valid_keyspaces': False,
+    common_cfg = {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False,
                   'write_request_timeout_in_ms': scale_timeout_by_mode(build_mode, 5000)}
     cfg = {'tablets_mode_for_new_keyspaces': 'enabled' if tablets_enabled else 'disabled',
            'user_info_encryption': {'enabled': True, 'key_provider': 'LocalFileSystemKeyProviderFactory'},

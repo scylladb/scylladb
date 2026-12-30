@@ -79,8 +79,8 @@ Keyspace and table configuration
   If the keyspace has materialized views or secondary indexes, or the
   ``rf_rack_valid_keyspaces`` option is enabled, the migration refuses to
   start unless the keyspace is RF-rack-valid. Migration with the
-  ``enforce_rack_list`` option enabled is not currently supported. Check the
-  Limitations section below for more details.
+  ``enforce_rack_list`` option enabled (the default) is not currently
+  supported. Check the Limitations section below for more details.
 * All tables, materialized views and secondary indexes in the keyspace should
   have ``tombstone_gc`` mode set to ``repair`` to prevent tombstone garbage
   collection from running during migration. For guidance, see
@@ -98,9 +98,12 @@ The current migration procedure has the following limitations:
 
 * Clusters with the ``enforce_rack_list`` option enabled are not yet
   supported: the migrated keyspace would keep its numeric replication factors,
-  which the option rejects. Disable the option, run the migration, convert the
-  replication factors to rack lists with ``ALTER KEYSPACE``, then enable it
-  again.
+  which the option rejects. The option is on by default, unless the nodes
+  turned it off because a tablet keyspace uses a numeric replication factor.
+  Set ``enforce_rack_list: false`` on all nodes and restart them, run the
+  migration, convert the replication factors to rack lists with
+  :ref:`ALTER KEYSPACE <conversion-to-rack-list-rf>`, then remove the setting
+  and restart the nodes again.
 
 * **Limited schema changes** during the migration. Creating tables, views, or
   indexes, dropping the migrating keyspace, and dropping its last table are

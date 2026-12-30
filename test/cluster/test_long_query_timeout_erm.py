@@ -60,7 +60,7 @@ async def test_long_query_timeout_erm(request, manager: ScyllaClusterManager, qu
     # Override config:
     #  - rf_rack_valid_keyspaces=False to keep number of nodes small as in-rack redundancy is required
     #  - request_timeout_on_shutdown_in_seconds=10 to shorten waiting afters cylladb#24499 was implemented
-    servers = await manager.servers_add(4, config={"rf_rack_valid_keyspaces": False, "request_timeout_on_shutdown_in_seconds": 10})
+    servers = await manager.servers_add(4, config={"rf_rack_valid_keyspaces": False, "enforce_rack_list": False, "request_timeout_on_shutdown_in_seconds": 10})
 
     selected_server = servers[0]
     logger.info(f"Creating a client with selected_server: {selected_server}")
@@ -360,7 +360,7 @@ async def test_read_with_failed_extra_target_releases_erm(manager: ScyllaCluster
     versions to be released.
     Reproduces SCYLLADB-6015.
     """
-    servers = await manager.servers_add(3, config={"rf_rack_valid_keyspaces": False})
+    servers = await manager.servers_add(3, config={"rf_rack_valid_keyspaces": False, "enforce_rack_list": False})
     cql = await manager.get_cql_exclusive(servers[0])
     await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}")
     await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int) WITH speculative_retry = 'ALWAYS'")
@@ -396,7 +396,7 @@ async def test_read_with_failed_extra_target_releases_erm(manager: ScyllaCluster
     logger.info(f"The request to the failing replica was {outcome}")
 
     logger.info("Add a new node - ERM should not be blocked")
-    await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False}), timeout=query_timeout/4)
+    await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}), timeout=query_timeout/4)
     await manager.api.disable_injection(servers[1].ip_addr, 'storage_proxy::handle_read')
 
 async def get_read_failures(manager: ScyllaClusterManager, server):
@@ -427,7 +427,7 @@ async def test_read_with_stuck_extra_target_releases_erm(manager: ScyllaClusterM
     The request to the paused replica is cancelled, so it must count as a
     cancelled read, not as a failed read or a dropped message.
     """
-    servers = await manager.servers_add(3, config={"rf_rack_valid_keyspaces": False})
+    servers = await manager.servers_add(3, config={"rf_rack_valid_keyspaces": False, "enforce_rack_list": False})
     cql = await manager.get_cql_exclusive(servers[0])
     await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}")
     await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int) WITH speculative_retry = 'ALWAYS'")
@@ -455,7 +455,7 @@ async def test_read_with_stuck_extra_target_releases_erm(manager: ScyllaClusterM
     assert [(r.pk, r.v) for r in rows] == [(0, 0)]
 
     logger.info("Add a new node while the replica is paused - ERM should not be blocked")
-    await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False}), timeout=40)
+    await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}), timeout=40)
     read_errors, cancelled_reads, dropped_reads = read_failures
     assert await get_read_failures(manager, servers[0]) == (read_errors, cancelled_reads + 1, dropped_reads)
     await handler.message()

@@ -135,6 +135,7 @@ cql_test_config::cql_test_config(shared_ptr<db::config> cfg)
     db_config->commitlog_use_o_dsync(false);
 
     db_config->rf_rack_valid_keyspaces(true);
+    db_config->enforce_rack_list(true);
 
     // Preallocating and zero-filling logstor files wastes disk space and I/O
     // for data that is thrown away when the test ends.

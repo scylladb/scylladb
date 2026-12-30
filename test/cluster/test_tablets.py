@@ -48,7 +48,7 @@ async def test_tablet_replication_factor_enough_nodes(manager: ScyllaClusterMana
     # keyspaces being enforced. We could go over this constraint by creating 3 nodes and then
     # decommissioning one of them before attempting to create a table, but if we decide to constraint
     # decommission later on, this test will have to be modified again. Let's simply disable the option.
-    cfg = cfg | {'rf_rack_valid_keyspaces': False}
+    cfg = cfg | {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False}
     servers = await manager.servers_add(2, config=cfg)
 
     cql = manager.get_cql()
@@ -484,7 +484,7 @@ async def test_tablets_api_consistency(manager: ScyllaClusterManager, endpoint):
 # In this test, we verify that in a simple scenario with one DC. We explicitly disable
 # enforcing RF-rack-valid keyspaces to be able to perform more flexible alterations.
 async def test_singledc_alter_tablets_rf(manager: ScyllaClusterManager):
-    await manager.server_add(config={"rf_rack_valid_keyspaces": "false", "enable_tablets": "true"}, property_file={"dc": "dc1", "rack": "r1"})
+    await manager.server_add(config={"rf_rack_valid_keyspaces": "false", "enforce_rack_list": "false", "enable_tablets": "true"}, property_file={"dc": "dc1", "rack": "r1"})
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}") as ks:
@@ -507,7 +507,7 @@ async def test_singledc_alter_tablets_rf(manager: ScyllaClusterManager):
             await change_rf(0) # Trying to decrease the RF by more than 2 should fail.
 
 async def test_arbitrary_multi_rf_change_fails(manager: ScyllaClusterManager):
-    config = {"rf_rack_valid_keyspaces": "false", "enable_tablets": "true", "tablet_load_stats_refresh_interval_in_seconds": 1}
+    config = {"rf_rack_valid_keyspaces": "false", "enforce_rack_list": "false", "enable_tablets": "true", "tablet_load_stats_refresh_interval_in_seconds": 1}
     cmdline = ['--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
     await manager.server_add(config=config, cmdline=cmdline, property_file={"dc": "dc1", "rack": "r1"})
     await manager.server_add(config=config, cmdline=cmdline, property_file={"dc": "dc1", "rack": "r2"})
@@ -708,6 +708,55 @@ async def test_numeric_rf_to_rack_list_conversion(request: pytest.FixtureRequest
     assert len(repl['dc2']) == 1
     assert repl['dc2'][0] == 'rack2a'
 
+async def test_enforce_rack_list_default_with_numeric_rf(manager: ScyllaClusterManager) -> None:
+    """enforce_rack_list is on by default. A node whose configuration does not set it
+    starts with it off while a tablet keyspace has a numeric replication factor, as after
+    an upgrade, and turns it on at the first restart after the keyspace uses a rack list.
+    Setting it to true explicitly keeps the startup check (test_enforce_rack_list_option)."""
+    async def enforce_rack_list() -> str:
+        cql = await reconnect_driver(manager)
+        await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
+        rows = await cql.run_async("SELECT value FROM system.config WHERE name = 'enforce_rack_list'")
+        return rows[0].value
+
+    server = await manager.server_add(config={'enforce_rack_list': False, 'rf_rack_valid_keyspaces': False},
+                                      property_file={'dc': 'dc1', 'rack': 'rack1'})
+    await manager.get_cql().run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}"
+                                      " AND tablets = {'enabled': true}")
+
+    await manager.server_stop_gracefully(server.server_id)
+    await manager.server_remove_config_option(server.server_id, 'enforce_rack_list')
+    log = await manager.server_open_log(server.server_id)
+    mark = await log.mark()
+    await manager.server_start(server.server_id)
+    await log.wait_for("use numeric replication factors, so `enforce_rack_list` is off on this node", from_mark=mark, timeout=60)
+    assert await enforce_rack_list() == 'false'
+
+    await manager.get_cql().run_async("ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1']}")
+    await manager.server_restart(server.server_id)
+    assert await enforce_rack_list() == 'true'
+
+async def test_enforce_rack_list_default_on_joining_node(manager: ScyllaClusterManager) -> None:
+    """A node joining for the first time has no schema yet when it first decides on the
+    default of enforce_rack_list. It decides again after join_cluster(): with a tablet
+    keyspace with a numeric replication factor in the cluster, it starts with the option
+    off instead of refusing to start."""
+    cfg = {'enforce_rack_list': False, 'rf_rack_valid_keyspaces': False}
+    await manager.server_add(config=cfg, property_file={'dc': 'dc1', 'rack': 'rack1'})
+    await manager.get_cql().run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}"
+                                      " AND tablets = {'enabled': true}")
+
+    new_server = await manager.server_add(start=False, config=cfg, property_file={'dc': 'dc1', 'rack': 'rack2'})
+    await manager.server_remove_config_option(new_server.server_id, 'enforce_rack_list')
+    await manager.server_start(new_server.server_id)
+
+    log = await manager.server_open_log(new_server.server_id)
+    assert await log.grep("use numeric replication factors, so `enforce_rack_list` is off on this node")
+    cql = manager.get_cql()
+    host = (await wait_for_cql_and_get_hosts(cql, [new_server], time.time() + 60))[0]
+    rows = await cql.run_async("SELECT value, source FROM system.config WHERE name = 'enforce_rack_list'", host=host)
+    assert (rows[0].value, rows[0].source) == ('false', 'internal')
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     async def get_replication_options(ks: str, host, ip_addr):
@@ -720,6 +769,8 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
     config = {
         "tablets_mode_for_new_keyspaces": "enabled",
         "rf_rack_valid_keyspaces": "false",
+        # Start with the option off; the rolling restart below turns it on.
+        "enforce_rack_list": "false",
         "error_injections_at_startup": [injection],
         # The RF change waits until every node has complete tablet load stats; the default 60s refresh dominates the runtime.
         "tablet_load_stats_refresh_interval_in_seconds": 1,

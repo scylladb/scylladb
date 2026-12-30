@@ -3979,4 +3979,104 @@ SEASTAR_TEST_CASE(test_sample_data_files_with_replacement) {
     });
 }
 
+namespace {
+
+using config_source = utils::config_file::config_source;
+
+// Sets enforce_rack_list on every shard and records where the value came from.
+// config_source::None makes it look as if the configuration did not set it.
+void set_enforce_rack_list(db::config& cfg, bool value, config_source src) {
+    smp::invoke_on_all([&cfg, value] {
+        cfg.enforce_rack_list(value, config_source::None);
+    }).get();
+    cfg.enforce_rack_list.restore(value, src);
+}
+
+unsigned shards_enforcing_rack_list(db::config& cfg) {
+    std::vector<char> on(this_smp_shard_count());
+    smp::invoke_on_all([&cfg, &on] {
+        on[this_shard_id()] = cfg.enforce_rack_list();
+    }).get();
+    return std::ranges::count(on, char(true));
+}
+
+// Lets the test create a tablet keyspace with a numeric replication factor.
+cql_test_config numeric_rf_config() {
+    cql_test_config cfg;
+    cfg.db_config->rf_rack_valid_keyspaces(false);
+    cfg.db_config->enforce_rack_list(false);
+    return cfg;
+}
+
+void create_numeric_rf_tablet_keyspace(cql_test_env& e) {
+    e.execute_cql("CREATE KEYSPACE numeric_rf_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+            " AND tablets = {'enabled': true}").get();
+    const auto keyspaces = e.local_db().tablet_keyspaces_without_rack_lists();
+    BOOST_REQUIRE(std::ranges::find(keyspaces, "numeric_rf_ks") != keyspaces.end());
+}
+
+} // anonymous namespace
+
+// enforce_rack_list is on by default. A node of a cluster that already has a
+// tablet keyspace with a numeric replication factor turns it off and starts,
+// unless the configuration sets the option.
+SEASTAR_TEST_CASE(test_default_enforce_rack_list_off_with_numeric_rf) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        create_numeric_rf_tablet_keyspace(e);
+        auto& cfg = e.db_config();
+        set_enforce_rack_list(cfg, true, config_source::None);
+
+        e.local_db().relax_default_enforce_rack_list(cfg).get();
+
+        BOOST_REQUIRE_EQUAL(shards_enforcing_rack_list(cfg), 0);
+        BOOST_REQUIRE(cfg.enforce_rack_list.source() == config_source::Internal);
+        e.local_db().check_rack_list_everywhere(cfg.enforce_rack_list());
+    }, numeric_rf_config());
+}
+
+SEASTAR_TEST_CASE(test_default_enforce_rack_list_stays_on_with_rack_lists) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto& tm = e.local_db().get_token_metadata();
+        const auto& location = tm.get_topology().get_location(tm.get_my_id());
+        e.execute_cql(seastar::format("CREATE KEYSPACE rack_list_ks WITH replication = {{'class': 'NetworkTopologyStrategy', '{}': ['{}']}}"
+                " AND tablets = {{'enabled': true}}", location.dc, location.rack)).get();
+        BOOST_REQUIRE(e.local_db().tablet_keyspaces_without_rack_lists().empty());
+        auto& cfg = e.db_config();
+        set_enforce_rack_list(cfg, true, config_source::None);
+
+        e.local_db().relax_default_enforce_rack_list(cfg).get();
+
+        BOOST_REQUIRE_EQUAL(shards_enforcing_rack_list(cfg), this_smp_shard_count());
+        BOOST_REQUIRE(cfg.enforce_rack_list.source() == config_source::None);
+    }, numeric_rf_config());
+}
+
+// Set explicitly, the option is left alone and the startup check still fails.
+SEASTAR_TEST_CASE(test_explicit_enforce_rack_list_kept_with_numeric_rf) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        create_numeric_rf_tablet_keyspace(e);
+        auto& cfg = e.db_config();
+        set_enforce_rack_list(cfg, true, config_source::SettingsFile);
+
+        e.local_db().relax_default_enforce_rack_list(cfg).get();
+
+        BOOST_REQUIRE_EQUAL(shards_enforcing_rack_list(cfg), this_smp_shard_count());
+        BOOST_REQUIRE_EXCEPTION(e.local_db().check_rack_list_everywhere(cfg.enforce_rack_list()), std::invalid_argument,
+                testing::exception_predicate::message_contains("The option `enforce_rack_list` is enabled"));
+    }, numeric_rf_config());
+}
+
+SEASTAR_TEST_CASE(test_explicit_enforce_rack_list_off_kept) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        create_numeric_rf_tablet_keyspace(e);
+        auto& cfg = e.db_config();
+        set_enforce_rack_list(cfg, false, config_source::SettingsFile);
+
+        e.local_db().relax_default_enforce_rack_list(cfg).get();
+
+        BOOST_REQUIRE_EQUAL(shards_enforcing_rack_list(cfg), 0);
+        BOOST_REQUIRE(cfg.enforce_rack_list.source() == config_source::SettingsFile);
+    }, numeric_rf_config());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

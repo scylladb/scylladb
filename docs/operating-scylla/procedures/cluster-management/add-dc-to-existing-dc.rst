@@ -189,7 +189,7 @@ Add New DC
       CREATE KEYSPACE system_distributed WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3};
       CREATE KEYSPACE system_traces WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3};
 
-   For tablet keyspaces, update the replication factor one by one:
+   For tablet keyspaces with a numeric replication factor, update the replication factor one by one:
 
    .. code-block:: cql
 
@@ -204,7 +204,7 @@ Add New DC
       ALTER KEYSPACE mykeyspace2 WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3} AND tablets = { 'enabled': true };
 
    .. note::
-         If ``rf_rack_valid_keyspaces`` option is set, a tablet keyspace needs to use rack list replication factor, so that a new DC (rack) can be added. See :ref:`the conversion procedure <conversion-to-rack-list-rf>`. In this case, to add a datacenter:
+         Tablet keyspaces use rack list replication factors when the ``enforce_rack_list`` option is on, which is the default. If ``rf_rack_valid_keyspaces`` option is set, a tablet keyspace needs to use rack list replication factor, so that a new DC (rack) can be added. See :ref:`the conversion procedure <conversion-to-rack-list-rf>`. For a keyspace with rack lists, to add a datacenter:
 
          Before
 
@@ -229,7 +229,7 @@ Add New DC
             DESCRIBE KEYSPACE mykeyspace3;
             CREATE KEYSPACE mykeyspace3 WITH REPLICATION = {'class': 'NetworkTopologyStrategy', '<existing_dc>' : ['<existing_rack1>', '<existing_rack2>', '<existing_rack3>'], '<new_dc>' : ['<new_rack1>', '<new_rack2>', '<new_rack3>']} AND tablets = { 'enabled': true };
 
-         Consider :ref:`upgrading rf_rack_valid_keyspaces option to enforce_rack_list option <keyspace-rf-rack-valid-to-enforce-rack-list>` to ensure all tablet keyspaces use rack lists.
+         If some tablet keyspaces still use numeric replication factors, see :ref:`Enforcing Rack-List Replication for Tablet Keyspaces <keyspace-rf-rack-valid-to-enforce-rack-list>` to convert them and turn ``enforce_rack_list`` on.
 
    If the keyspace uses rack list replication, update the replication factor in one ``ALTER KEYSPACE`` statement, under the following rules:
       * Existing datacenters must keep their current replication factor.

@@ -271,7 +271,8 @@ async def test_cluster_config_auto_repair_survives_restart_and_join(manager: Scy
 # keyspace-scope override is silently erased.
 @pytest.mark.asyncio
 async def test_keyspace_config_survives_vnodes_to_tablets_migration(manager: ScyllaClusterManager) -> None:
-    server = await manager.server_add(config={"num_tokens": 16})
+    # The migration is refused while enforce_rack_list is on.
+    server = await manager.server_add(config={"num_tokens": 16, "enforce_rack_list": False})
     await manager.driver_connect()
     cql, hosts = await manager.get_ready_cql([server])
 

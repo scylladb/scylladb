@@ -29,13 +29,15 @@ logger = logging.getLogger(__name__)
 async def test_upgrade_and_rollback(manager: ScyllaClusterManager, scylla_2025_1: ScyllaVersionDescription, scylla_binary: pathlib.Path):
 
     logger.info("Bootstrapping cluster")
+    # The keyspace gets a numeric RF on 2025.1, and the harness turns enforce_rack_list on explicitly,
+    # which makes the upgraded nodes refuse to start while such a keyspace exists.
     servers = (await manager.servers_add(2, cmdline=[
         '--logger-log-level=storage_service=debug',
         '--logger-log-level=api=trace',
         '--logger-log-level=database=debug',
         '--abort-on-seastar-bad-alloc',
         '--dump-memory-diagnostics-on-alloc-failure-kind=all',
-    ], config={'rf_rack_valid_keyspaces': False}, version=scylla_2025_1))
+    ], config={'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False}, version=scylla_2025_1))
 
     logger.info("Creating tables")
     cql = manager.get_cql()

@@ -120,7 +120,9 @@ async def test_default_compression_on_upgrade(manager: ScyllaClusterManager, scy
             f"Expected {expected_compression} for {table_name} ({context}), got: {actual_compression}"
 
     logger.info("Starting servers with version 2025.1")
-    servers = await manager.servers_add(2, version=scylla_2025_1)
+    # The keyspace gets a numeric RF on 2025.1, and the harness turns enforce_rack_list on explicitly,
+    # which makes the upgraded nodes refuse to start while such a keyspace exists.
+    servers = await manager.servers_add(2, config={'enforce_rack_list': False}, version=scylla_2025_1)
 
     logger.info("Creating a test keyspace")
     cql = manager.get_cql()

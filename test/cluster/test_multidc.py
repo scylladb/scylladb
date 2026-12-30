@@ -406,14 +406,14 @@ async def test_startup_with_keyspaces_violating_rf_rack_valid_keyspaces(manager:
     For more context, see: scylladb/scylladb#23300.
     """
 
-    cfg_false = {"rf_rack_valid_keyspaces": "false"}
+    cfg_false = {"rf_rack_valid_keyspaces": "false", "enforce_rack_list": "false"}
 
     s1 = await manager.server_add(config=cfg_false, property_file={"dc": "dc1", "rack": "r1"})
     _ = await manager.server_add(config=cfg_false, property_file={"dc": "dc1", "rack": "r2"})
     _ = await manager.server_add(config=cfg_false, property_file={"dc": "dc1", "rack": "r3"})
     _ = await manager.server_add(config=cfg_false, property_file={"dc": "dc2", "rack": "r4"})
     # Note: This rack should behave as if it never existed.
-    _ = await manager.server_add(config={"join_ring": "false", "rf_rack_valid_keyspaces": "false"}, property_file={"dc": "dc1", "rack": "rzerotoken"})
+    _ = await manager.server_add(config={"join_ring": "false"} | cfg_false, property_file={"dc": "dc1", "rack": "rzerotoken"})
 
     # Current situation:
     # DC1: {r1, r2, r3}, DC2: {r4}
@@ -510,7 +510,7 @@ async def test_startup_with_keyspaces_violating_rf_rack_valid_keyspaces_but_not_
     For more context, see issue: scylladb/scylladb#23330.
     """
 
-    cfg = {"rf_rack_valid_keyspaces": False}
+    cfg = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
 
     # One DC, 4 racks.
     dc = "dc1"
@@ -567,7 +567,7 @@ async def test_warn_create_and_alter_rf_rack_invalid_ks(manager: ScyllaClusterMa
     For more context, see issue: scylladb/scylladb#23330.
     """
 
-    cfg = {"rf_rack_valid_keyspaces": False}
+    cfg = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
 
     # Setup: DC1: 3 racks, DC2: 2 racks.
     start_node_tasks = [
