@@ -32,6 +32,7 @@
 #include "cql3/result_set.hh"
 #include "db/tags/utils.hh"
 #include "query/query-request.hh"
+#include "replica/database.hh"
 #include "schema/schema.hh"
 #include "service/client_state.hh"
 #include "service/pager/query_pagers.hh"
@@ -188,6 +189,11 @@ get_table_or_view(service::storage_proxy& proxy, const rjson::value& request) {
     if (index_name) {
         if (index_name->IsString()) {
             orig_table_name = std::move(table_name);
+            // The index may already exist, but it can't be used yet.
+            const auto& tables = proxy.local_db().get_tables_metadata();
+            if (const auto base = tables.get_table_if_exists(tables.get_table_id_if_exists({keyspace_name, orig_table_name}))) {
+                check_not_being_restored(*base);
+            }
             table_name = view_name(orig_table_name, rjson::to_string_view(*index_name));
             type = table_or_view_type::gsi;
         } else {
@@ -202,7 +208,9 @@ get_table_or_view(service::storage_proxy& proxy, const rjson::value& request) {
     }
 
     try {
-        return { proxy.data_dictionary().find_schema(keyspace_name, table_name), type };
+        const auto& table = proxy.local_db().find_column_family(keyspace_name, table_name);
+        check_not_being_restored(table);
+        return { table.schema(), type };
     } catch(data_dictionary::no_such_column_family&) {
         if (index_name) {
             // DynamoDB returns a different error depending on whether the

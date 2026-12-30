@@ -17,6 +17,7 @@
 #include "db_clock.hh"
 #include "db/config.hh"
 #include "db/consistency_level.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/timeout_clock.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
@@ -953,6 +954,9 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
     } catch (const data_dictionary::no_such_column_family&) {
         co_return api_error::table_not_found(
                 fmt::format("TableArn: Invalid table ARN `{}` - not found", table_arn));
+    }
+    if (db::pitr::is_being_restored(*schema)) {
+        co_return api_error::table_not_found(fmt::format("TableArn: table {} is being restored", parts.table_name));
     }
     get_stats_from_schema(_proxy, *schema)->api_operations.export_table_to_point_in_time++;
 

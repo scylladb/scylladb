@@ -23,9 +23,10 @@ namespace db::pitr {
 extern const sstring RESTORING_TAG_KEY;
 
 /// Whether the table is being restored. Until the restore ends the table has
-/// only a part of its data, so CQL statements can't use it. This is checked
-/// when a statement is prepared, and not when it is executed (except for
-/// TRUNCATE). Alternator requests don't check it.
+/// only a part of its data, so users can't use it. CQL checks this when a
+/// statement is prepared, and not when it is executed (except for TRUNCATE).
+/// Alternator checks it in each request, with the cached
+/// replica::table::is_being_restored().
 bool is_being_restored(const schema& s);
 
 /// Throws if the table is being restored.

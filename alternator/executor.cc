@@ -871,7 +871,7 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
     _stats.api_operations.describe_table++;
     elogger.trace("Describing table {}", request);
 
-    schema_ptr schema = get_table(_proxy, request);
+    schema_ptr schema = get_table(_proxy, request, allow_restoring::yes);
 
     maybe_audit(audit_info, audit::statement_category::QUERY, schema->ks_name(), schema->cf_name(), "DescribeTable", request);
 
@@ -922,7 +922,9 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
     tracing::add_alternator_table_name(trace_state, table_name);
     auto& p = _proxy.container();
 
-    schema_ptr schema = get_table(_proxy, request);
+    // Deleting a table that is being restored aborts the restore. DynamoDB
+    // doesn't allow this.
+    schema_ptr schema = get_table(_proxy, request, allow_restoring::yes);
     std::variant<rjson::value, api_error> table_description_result = co_await fill_table_description(schema, table_status::deleting, client_state, trace_state, permit);
     if (auto error = std::get_if<api_error>(&table_description_result)) {
         co_return std::move(*error);
@@ -1226,7 +1228,9 @@ static schema_ptr get_table_from_arn(service::storage_proxy& proxy, std::string_
     // must be ready for handling AccessDeniedException instances anyway.
     try {
         auto parts = parse_arn(arn, "ResourceArn", "table", "");
-        return proxy.data_dictionary().find_schema(parts.keyspace_name, parts.table_name);
+        const auto& table = proxy.local_db().find_column_family(parts.keyspace_name, parts.table_name);
+        check_not_being_restored(table);
+        return table.schema();
     } catch (const data_dictionary::no_such_column_family& e) {
         throw api_error::resource_not_found(fmt::format("ResourceArn: Invalid table ARN `{}` - not found", arn));
     } catch (const std::out_of_range& e) {

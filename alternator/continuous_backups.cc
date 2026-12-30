@@ -25,6 +25,7 @@
 #include "db/cluster_config_registry.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "exceptions/exceptions.hh"
@@ -50,7 +51,11 @@ static constexpr int64_t max_recovery_period_in_days = 35;
 static schema_ptr find_table_for_continuous_backups(service::storage_proxy& proxy, const std::string& table_name) {
     const sstring ks_name = fmt::format("{}{}", executor::KEYSPACE_NAME_PREFIX, table_name);
     try {
-        return proxy.data_dictionary().find_schema(ks_name, table_name);
+        auto schema = proxy.data_dictionary().find_schema(ks_name, table_name);
+        if (db::pitr::is_being_restored(*schema)) {
+            throw api_error::table_not_found(fmt::format("Table {} is being restored", table_name));
+        }
+        return schema;
     } catch (data_dictionary::no_such_column_family&) {
         // DynamoDB returns a validation error, not TableNotFoundException,
         // when the table name is invalid.

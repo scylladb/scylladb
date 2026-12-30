@@ -108,17 +108,28 @@ std::string get_table_name(const rjson::value& request) {
     return *name;
 }
 
-schema_ptr find_table(service::storage_proxy& proxy, const rjson::value& request) {
+schema_ptr find_table(service::storage_proxy& proxy, const rjson::value& request, allow_restoring allow) {
     auto table_name = find_table_name(request);
     if (!table_name) {
         return nullptr;
     }
-    return find_table(proxy, *table_name);
+    return find_table(proxy, *table_name, allow);
 }
 
-schema_ptr find_table(service::storage_proxy& proxy, std::string_view table_name) {
+void check_not_being_restored(const replica::table& table) {
+    if (table.is_being_restored()) {
+        throw api_error::resource_not_found(fmt::format(
+                "Requested resource not found: Table: {} is being restored, and can't be used until its TableStatus is ACTIVE", table.schema()->cf_name()));
+    }
+}
+
+schema_ptr find_table(service::storage_proxy& proxy, std::string_view table_name, allow_restoring allow) {
     try {
-        return proxy.data_dictionary().find_schema(sstring(executor::KEYSPACE_NAME_PREFIX) + sstring(table_name), table_name);
+        const auto& table = proxy.local_db().find_column_family(sstring(executor::KEYSPACE_NAME_PREFIX) + sstring(table_name), table_name);
+        if (!allow) {
+            check_not_being_restored(table);
+        }
+        return table.schema();
     } catch(data_dictionary::no_such_column_family&) {
         // DynamoDB returns validation error even when table does not exist
         // and the table name is invalid.
@@ -129,8 +140,8 @@ schema_ptr find_table(service::storage_proxy& proxy, std::string_view table_name
     }
 }
 
-schema_ptr get_table(service::storage_proxy& proxy, const rjson::value& request) {
-    auto schema = find_table(proxy, request);
+schema_ptr get_table(service::storage_proxy& proxy, const rjson::value& request, allow_restoring allow) {
+    auto schema = find_table(proxy, request, allow);
     if (!schema) {
         // if we get here then the name was missing, since syntax or missing actual CF
         // checks throw. Slow path, but just call get_table_name to generate exception.
@@ -476,16 +487,8 @@ schema_ptr try_get_internal_table(const data_dictionary::database& db, std::stri
     }
 }
 
-schema_ptr get_table_from_batch_request(const service::storage_proxy& proxy, const rjson::value::ConstMemberIterator& batch_request) {
-    sstring table_name = rjson::to_sstring(batch_request->name); // JSON keys are always strings
-    try {
-        return proxy.data_dictionary().find_schema(sstring(executor::KEYSPACE_NAME_PREFIX) + table_name, table_name);
-    } catch(data_dictionary::no_such_column_family&) {
-        // DynamoDB returns validation error even when table does not exist
-        // and the table name is invalid.
-        validate_table_name(table_name);
-        throw api_error::resource_not_found(format("Requested resource not found: Table: {} not found", table_name));
-    }
+schema_ptr get_table_from_batch_request(service::storage_proxy& proxy, const rjson::value::ConstMemberIterator& batch_request) {
+    return find_table(proxy, rjson::to_string_view(batch_request->name)); // JSON keys are always strings
 }
 
 lw_shared_ptr<stats> get_stats_from_schema(service::storage_proxy& sp, const schema& schema) {

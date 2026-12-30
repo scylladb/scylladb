@@ -1396,6 +1396,12 @@ public:
         _durable_writes = dw;
     }
 
+    // Whether a point-in-time restore is filling this table. See
+    // db/pitr/restore_mark.hh.
+    bool is_being_restored() const noexcept {
+        return _being_restored;
+    }
+
     // Whether a write with the given schema should be written to the commitlog.
     // While a point-in-time restore fills the table, its writes are not: the
     // restore flushes the table before it ends, and if a node restarts before
