@@ -16,6 +16,8 @@
 #include "utils/phased_barrier.hh"
 #include <seastar/core/timer.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/util/alloc_failure_injector.hh>
+#include <seastar/util/defer.hh>
 
 using namespace std::chrono_literals;
 
@@ -164,6 +166,50 @@ SEASTAR_THREAD_TEST_CASE(test_serialized_action_abort) {
     BOOST_REQUIRE_THROW(f3.get(), abort_requested_exception);
     BOOST_REQUIRE_NO_THROW(f4.get());
     BOOST_REQUIRE(c == 2);
+}
+
+// Checks that a trigger whose wait for the semaphore fails does not keep its failure for the triggers
+// after it. The wait allocates a waiter while an action runs, so each round runs an action that
+// waits, and fails the allocations of a second trigger, one later in each round, until a round has
+// no failed allocation.
+SEASTAR_THREAD_TEST_CASE(test_serialized_action_failed_wait) {
+    int count = 0;
+    bool hold = false;
+    promise<> held;
+    seastar::semaphore started{0};
+    serialized_action action([&] {
+        ++count;
+        if (std::exchange(hold, false)) {
+            started.signal(1);
+            return held.get_future();
+        }
+        return make_ready_future<>();
+    });
+
+    auto& injector = memory::local_failure_injector();
+    auto cancel = defer([&injector] noexcept { injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        hold = true;
+        auto running = action.trigger();
+        started.wait().get();
+
+        injector.fail_after(round);
+        auto next = futurize_invoke([&] { return action.trigger(); });
+        const bool injected = injector.failed();
+        injector.cancel();
+
+        std::exchange(held, promise<>()).set_value();
+        running.get();
+        // The second trigger fails or runs the action again. Either is correct.
+        next.then_wrapped([] (future<> f) { f.ignore_ready_future(); }).get();
+
+        const auto count_before = count;
+        action.trigger().get();
+        BOOST_REQUIRE_EQUAL(count, count_before + 1);
+        if (!injected) {
+            break;
+        }
+    }
 }
 
 SEASTAR_THREAD_TEST_CASE(test_phased_barrier_reassignment) {
