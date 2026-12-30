@@ -5,7 +5,8 @@
 #
 
 from test.cluster.test_strong_consistency import wait_for_leader
-from test.cluster.util import commitlog_sector_has_data, commitlog_segments, corrupt_commitlog_segment, new_test_keyspace, reconnect_driver
+from test.cluster.util import commitlog_sector_has_data, commitlog_segment_payload, commitlog_segments, \
+    corrupt_commitlog_segment, get_commitlog_segment_id, new_test_keyspace, reconnect_driver
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.pylib.tablets import get_tablet_replica
@@ -931,3 +932,203 @@ async def test_fragmented_raft_batch_survives_crash(manager: ScyllaClusterManage
         cql = manager.get_cql()
         got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = 0")
         assert len(got) == 1 and got[0].c == value, "the row did not survive the crash"
+
+
+# Raft entries that together span several 1 MB segments: each a command just under the
+# 100 KB raft command limit.  A burst of concurrent writes usually makes the leader write
+# most of it as one batch, which is larger than an unfragmented commitlog entry may be
+# (half a segment), so the commitlog spreads it over several segments as fragments.
+# How the burst splits into batches depends on timing; whatever it is, 1.9 MB of entries
+# do not fit in one segment.
+SPANNING_PAYLOAD = 80 * 1024
+SPANNING_WRITES = 24
+# One shard, so that every segment in the commitlog directory is the group's shard's.
+SPANNING_CMDLINE = ['--smp', '1']
+SC_UNAPPLIED_ENTRIES = 'scylla_strong_consistency_raft_unapplied_entries'
+
+
+def segments_holding_burst(workdir: str) -> set[int]:
+    """The segments on disk that hold any of the burst's payload, by id.
+
+    Read from the files: the raft_commitlog trace names only the first segment of a
+    batch that the commitlog wrote as fragments.
+    """
+    held = set()
+    for path in commitlog_segments(workdir):
+        if b'x' * 1024 in commitlog_segment_payload(path):
+            held.add(get_commitlog_segment_id(path))
+    return held
+
+
+def write_spanning_burst(cql, ks: str) -> list[asyncio.Future]:
+    """Start SPANNING_WRITES concurrent writes of SPANNING_PAYLOAD bytes each; pk i gets c = i."""
+    insert = cql.prepare(f"INSERT INTO {ks}.test (pk, c, padding) VALUES (?, ?, ?)")
+    padding = b'x' * SPANNING_PAYLOAD
+    return [cql.run_async(insert, (pk, pk, padding)) for pk in range(SPANNING_WRITES)]
+
+
+async def assert_spanning_rows(cql, ks: str) -> None:
+    # One partition at a time: a strongly consistent query cannot span them.
+    for pk in range(SPANNING_WRITES):
+        got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = {pk}")
+        assert [r.c for r in got] == [pk], f"pk={pk}: {[r.c for r in got]}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_unapplied_entries_spanning_segments_survive_a_graceful_stop(manager: ScyllaClusterManager):
+    """
+    Committed raft entries that were never applied keep every segment they span
+    through a graceful stop, and come back on the restart.
+
+    A graceful stop flushes every memtable and lets the commitlog delete each
+    segment no reference holds. The group's records then let go of theirs without
+    releasing them (raft_commitlog's destructor detaches the references), so the
+    segments stay for the replay. A crash never takes this path: it deletes nothing.
+
+    The entries span several segments. A batch the commitlog wrote as fragments has
+    one reference, on its first segment, and the later ones stay only because the
+    commitlog deletes segments oldest first. With a single replica the restarted
+    node has nothing but its own commitlog to recover the entries from.
+
+    A failed apply would take the node down, so the apply is held on an injection,
+    and the stop aborts it: resumed once the group is being stopped, it finds no
+    schema and waits for the group0 barrier, which the stop aborts.
+
+    Refs SCYLLADB-3748.
+    """
+    config = {
+        'commitlog_segment_size_in_mb': 1,
+        # No flush of its own: only the test's flush below decides what is deleted.
+        'commitlog_total_space_in_mb': 10000,
+    }
+    cmdline = SPANNING_CMDLINE + [
+        '--logger-log-level', 'sc_groups_manager=debug',
+        '--logger-log-level', 'sc_state_machine=debug',
+    ]
+    server = await manager.server_add(config=config, cmdline=cmdline)
+    cql, _ = await manager.get_ready_cql([server])
+    workdir = await manager.server_get_workdir(server.server_id)
+    log = await manager.server_open_log(server.server_id)
+    wait_injection = "strong_consistency_state_machine_wait_before_apply"
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', "
+                                 "'replication_factor': 1} AND tablets = {'initial': 1} "
+                                 "AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int, padding blob)")
+        table_id = await manager.get_table_id(ks.replace('"', ''), "test")
+        [tablet] = await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}")
+        group_id = str(tablet.raft_group_id)
+        # Start a fresh segment, so that the earlier entries of the group (its
+        # configuration) keep no segment of the burst alive.
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (-1, -1)")
+        await manager.api.flush_all_keyspaces(server.ip_addr)
+
+        # Hold the applier while the burst is committed: every entry of the burst is
+        # committed and none is applied.
+        await manager.api.enable_injection(server.ip_addr, wait_injection, one_shot=True)
+        await manager.api.enable_injection(server.ip_addr, "sc_state_machine_return_empty_schema", one_shot=True)
+        writes = write_spanning_burst(cql, ks)
+
+        labels = {'ks': ks, 'cf': 'test'}
+        async def all_committed():
+            unapplied = (await manager.metrics.query(server.ip_addr)).get(SC_UNAPPLIED_ENTRIES, labels) or 0
+            return True if unapplied >= SPANNING_WRITES else None
+        await wait_for(all_committed, time.time() + 60)
+
+        burst = segments_holding_burst(workdir)
+        logger.info(f"The burst went to segments {sorted(burst)}")
+        assert len(burst) >= 2, f"the burst did not span segments: {sorted(burst)}"
+
+        # Close the active segment and flush every memtable, then stop: the
+        # commitlog deletes every segment no reference holds, at the flush and at
+        # the stop.
+        await manager.api.flush_all_keyspaces(server.ip_addr)
+        mark = await log.mark()
+        stop = asyncio.create_task(manager.server_stop_gracefully(server.server_id))
+        # From here on the group's raft server is being aborted, so the resumed
+        # apply cannot get past the barrier.
+        await log.wait_for(rf"schedule_raft_group_deletion\(\): group id {group_id}: starting", from_mark=mark, timeout=120)
+        await manager.api.message_injection(server.ip_addr, wait_injection)
+        await log.wait_for(rf"apply\(\): execution for tablet \S+, group_id={group_id} aborted", from_mark=mark, timeout=120)
+        await stop
+        await asyncio.gather(*writes, return_exceptions=True)
+
+        left = segments_holding_burst(workdir)
+        assert burst <= left, f"segments {sorted(burst - left)} of unapplied entries were deleted at the stop"
+
+        mark = await log.mark()
+        await manager.server_start(server.server_id)
+        await log.wait_for('Log replay complete for user tables', from_mark=mark, timeout=120)
+        cql, _ = await manager.get_ready_cql([server])
+        await assert_spanning_rows(cql, ks)
+
+
+@pytest.mark.asyncio
+async def test_segments_of_applied_entries_spanning_segments_are_reclaimed(manager: ScyllaClusterManager):
+    """
+    Once raft entries that span several segments are applied and their memtable
+    is flushed, the commitlog reclaims every one of those segments.
+
+    A reference kept past the apply would leak the segment. The boost test
+    test_segment_of_applied_entries_is_reclaimed_strong_consistency checks the same
+    for entries in a single segment.
+
+    A group lets go of a segment in a flush round that names it, and the segment
+    goes once the descriptor the release writes is flushed too. A one-second data
+    lifetime and a 100 ms commitlog timer run such a round for every segment older
+    than a second.
+
+    Refs SCYLLADB-3748.
+    """
+    config = {
+        'commitlog_segment_size_in_mb': 1,
+        'commitlog_max_data_lifetime_in_seconds': 1,
+        'commitlog_sync_period_in_ms': 100,
+    }
+    server = await manager.server_add(config=config, cmdline=SPANNING_CMDLINE + ['--logger-log-level', 'raft_commitlog=trace'])
+    cql, _ = await manager.get_ready_cql([server])
+    workdir = await manager.server_get_workdir(server.server_id)
+    log = await manager.server_open_log(server.server_id)
+
+    async def batch_segments(mark: int) -> list[int]:
+        """The segment each raft batch written since `mark` starts in."""
+        lines = await log.grep(r"wrote raft batch: .*, rp=\{\d+, (\d+), \d+\}", from_mark=mark)
+        return [int(match.group(1)) for _, match in lines]
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', "
+                                 "'replication_factor': 1} AND tablets = {'initial': 1} "
+                                 "AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int, padding blob)")
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (-1, -1)")
+        await manager.api.flush_all_keyspaces(server.ip_addr)
+
+        # The burst's segments are those from its first batch to a write after it:
+        # segment ids only grow, and the shard is the only one.  Taken from the log and
+        # not from the directory, since the one-second lifetime runs flush rounds, and
+        # reclaims segments, while the burst is still being written.
+        mark = await log.mark()
+        await asyncio.gather(*write_spanning_burst(cql, ks))
+        first = min(await batch_segments(mark))
+        mark = await log.mark()
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (-2, -2)")
+        last = max(await batch_segments(mark))
+        logger.info(f"The burst went to segments {first} to {last}")
+        assert first < last, f"the burst did not span segments: {first} to {last}"
+
+        # A strongly consistent read runs a read barrier, which waits until every
+        # committed entry is applied; an unapplied one would hold its segment.
+        await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = 0")
+
+        await manager.api.flush_all_keyspaces(server.ip_addr)
+        async def burst_reclaimed():
+            on_disk = {get_commitlog_segment_id(path) for path in commitlog_segments(workdir)}
+            held = sorted(id for id in on_disk if first <= id <= last)
+            if held:
+                logger.info(f"Segments of the burst still on disk: {held}")
+                return None
+            return True
+        await wait_for(burst_reclaimed, time.time() + 60, period=1)
+
+        # Reclaiming the segments must not have lost the rows.
+        await assert_spanning_rows(cql, ks)
