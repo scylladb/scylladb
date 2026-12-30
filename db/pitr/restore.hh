@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -20,6 +21,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/sstring.hh>
+#include <seastar/core/shared_ptr.hh>
 #include <seastar/util/noncopyable_function.hh>
 
 #include "db/pitr/base.hh"
@@ -33,6 +35,7 @@
 #include "service/migration_listener.hh"
 #include "tasks/task_manager.hh"
 #include "utils/observable.hh"
+#include "utils/rjson.hh"
 
 /// Restores of tables to a point in time: their state, how one is started, and
 /// how it is run until it ends.
@@ -53,6 +56,10 @@ class service;
 
 namespace cql3 {
 class query_processor;
+}
+
+namespace data_dictionary {
+class keyspace_metadata;
 }
 
 namespace service {
@@ -147,15 +154,59 @@ struct restore_plan_needed : public std::runtime_error {
 future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
         std::optional<api::timestamp_type> restore_timestamp, abort_source& as);
 
+/// What start_restore() needs to know to restore an Alternator table.
+struct alternator_target {
+    // Each Alternator table has its own keyspace. This one is created with the
+    // table, unless a keyspace with this name exists.
+    lw_shared_ptr<data_dictionary::keyspace_metadata> keyspace;
+    // The tags that the new table will have.
+    std::map<sstring, sstring> tags;
+    // The indexes that the new table will have, in the format of
+    // alternator::describe_indexes(). They are created and built after the data
+    // is restored: until then, each write that is restored would also need to
+    // update them.
+    rjson::value indexes;
+};
+
 /// Adds to `mc` the mutations that start to restore the table
 /// `source_keyspace_name.source_table_name` into a new table: they create the
 /// table and register the restore. Later, the group0 leader runs it (see
 /// restorer). Throws if there can be no such restore, for example if the new
-/// table exists, and restore_plan_needed as explained above.
+/// table exists, and restore_plan_needed as explained above. `alternator` is
+/// needed if the tables are Alternator's, and must be nullptr if they are not.
 ///
 /// Doesn't check permissions.
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
-        sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc);
+        sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc,
+        const alternator_target* alternator = nullptr);
+
+/// The times that a table can be restored to, both included. There may be times
+/// between them that it can't be restored to: from when the table was
+/// truncated, or sstables were loaded into it, until the next base.
+struct restorable_times {
+    api::timestamp_type earliest;
+    api::timestamp_type latest;
+};
+
+/// The times that the table can be restored to now, for showing them to users.
+/// `settings` are the settings of the table, which must have continuous backup.
+/// Returns nullopt if it can't be restored to any time.
+future<std::optional<restorable_times>> find_restorable_times(cql3::query_processor& qp, const schema& s, const table_settings& settings);
+
+/// The last restore into a table with this name, if it is running or ended
+/// lately. Its table may have been dropped, and may not be the one that has
+/// this name now.
+future<std::optional<restore>> find_restore(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name);
+
+/// The indexes that this Alternator table, which is being restored, will have:
+/// alternator_target::indexes.
+rjson::value indexes_after_restore(const schema& s);
+
+/// The names of the views of these indexes. The views may not exist yet, but the
+/// user that started the restore already has permissions on them. So whoever
+/// drops the table needs to revoke these permissions. Empty for a table that
+/// isn't an Alternator table that is being restored.
+std::vector<sstring> index_views_after_restore(const schema& s);
 
 /// The tables that other tables are being restored from now, on this node's
 /// knowledge. They may have been dropped.
@@ -220,6 +271,9 @@ private:
         // There is no table.
         dropped,
     };
+    // Creates the indexes that the table should have, if it doesn't have them
+    // yet, and waits until they are built.
+    future<> build_indexes(const restore& r, abort_source& as);
     // Makes the table an ordinary table, and waits until all the live nodes
     // know this.
     future<> make_table_ready(const restore& r, abort_source& as);

@@ -7,10 +7,9 @@ SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 Point-in-time recovery (PITR), also called continuous backup, lets a table be
 restored to its state at any moment within a retention period. It is
-available through CQL, and partly through Alternator, which implements the
-DynamoDB operations `UpdateContinuousBackups` and `DescribeContinuousBackups`,
-but not `RestoreTableToPointInTime` yet
-(<https://github.com/scylladb/scylla/issues/5063>).
+available through CQL, and through Alternator, which implements the DynamoDB
+operations `UpdateContinuousBackups`, `DescribeContinuousBackups` and
+`RestoreTableToPointInTime`.
 
 ## Settings
 
@@ -244,6 +243,14 @@ report `PointInTimeRecoveryStatus` and, when it is `ENABLED`,
 whole days and at least 1. It can be more than DynamoDB's limit of 35 days if a
 longer retention was set in CQL. `ContinuousBackupsStatus` is the same as
 `PointInTimeRecoveryStatus`, since Alternator has no other kind of backup.
+`EarliestRestorableDateTime` and `LatestRestorableDateTime` are [the times that
+the table can be restored to](#restoring-an-alternator-table).
+
+After PITR is enabled, a restore is possible only when the first
+[base](#which-times-a-table-can-be-restored-to) was taken. Until then, usually
+a few seconds, `EarliestRestorableDateTime` and `LatestRestorableDateTime` are
+missing, and `RestoreTableToPointInTime` fails with
+`PointInTimeRecoveryUnavailableException`.
 
 `CreateTable` stores `continuous_backup_enabled = false` at TABLE scope, so a
 new Alternator table doesn't have PITR, whatever its keyspace or the cluster
@@ -1005,8 +1012,13 @@ the last two minutes or so. The goal is that they are never more than the last 5
 minutes. If the object storage is unreachable, the backup falls further behind,
 until it is reachable again; `scylla_pitr_lag_seconds` shows by how much.
 
-DynamoDB is different: it never restores the last minutes. The latest time that
-it accepts is "typically 5 minutes" in the past.
+DynamoDB is different: it never restores the last minutes. According to its
+documentation, the latest time that it accepts is "typically" 5 minutes in the
+past. When we tried it (in December 2026, with a small idle table),
+`LatestRestorableDateTime` was always exactly 5 minutes before the request, to
+the millisecond. The exception is the first 5 minutes after PITR is enabled,
+when it is the time when it was enabled, the same as
+`EarliestRestorableDateTime`.
 
 ### How exact a restore is
 
@@ -1128,9 +1140,11 @@ restore: it is tried again until it succeeds or is aborted.
 
 The new table is created when the restore starts, but until it ends CQL
 statements can't read, write or change it: they fail with an error that says
-that the table is being restored. This prevents reading partial data, and mixing
-new writes with the restored ones. The table can be described and dropped, also
-together with its keyspace, and permissions on it can be granted.
+that the table is being restored. [Alternator
+requests](#restoring-an-alternator-table) can't use it either. This prevents
+reading partial data, and mixing new writes with the restored ones. The table
+can be described and dropped, also together with its keyspace, and permissions
+on it can be granted.
 
 This doesn't protect from administrative operations that aren't CQL. For
 example, `nodetool refresh` can still add data to the table.
@@ -1154,10 +1168,11 @@ The new table has the source's current schema, except for these:
 
 * It has no CDC, even if the source has. This is also what DynamoDB (for its
   streams) and Amazon Keyspaces do. CDC can be enabled after the restore.
-* It has no materialized views and no indexes.
+* It has no materialized views and no indexes. (But [Alternator's
+  indexes](#restoring-an-alternator-table) are restored.)
 * PITR isn't enabled for it, as in DynamoDB, and unlike in Amazon Keyspaces. If
   PITR is enabled for its keyspace or for the cluster, it applies to this table
-  too.
+  too, except in Alternator.
 * Other [cluster configuration options](cluster_config.md) that were set for the
   source table itself, such as `auto_repair_enabled`, are not copied either.
   They are not a part of the backup, so they need to be set again on the new
@@ -1220,15 +1235,17 @@ crashes:
   `ABORTED`.
 * How the data itself is restored is described
   [below](#how-the-data-is-restored).
-* After all the data was restored, one group0 command makes the table an
-  ordinary one. When all the live nodes have applied it, another command sets
-  the status to `DONE`. So a user who sees `DONE` can use the table immediately,
-  on any of these nodes. A node that was down gets both changes when it starts,
-  because it catches up with group0 before it serves requests. There are two
-  exceptions, in which a node may refuse statements that use the table until it
-  catches up, as after any schema change: a node that started when group0 had no
-  quorum, and a running node that didn't answer the leader for a minute. If the
-  leader changes between the two commands, the new one only sends the second.
+* After all the data was restored, the [indexes of an Alternator
+  table](#restoring-an-alternator-table) are created and built. Then one group0
+  command makes the table an ordinary one. When all the live nodes have applied
+  it, another command sets the status to `DONE`. So a user who sees `DONE` can
+  use the table immediately, on any of these nodes. A node that was down gets
+  both changes when it starts, because it catches up with group0 before it
+  serves requests. There are two exceptions, in which a node may refuse
+  statements that use the table until it catches up, as after any schema change:
+  a node that started when group0 had no quorum, and a running node that didn't
+  answer the leader for a minute. If the leader changes between the two
+  commands, the new one only sends the second.
 * If the restore failed, one group0 command drops the table and sets the status
   to `FAILED`. If a user dropped the table, the leader notices this and sets the
   status to `ABORTED`. Aborting the task, from any node, does both in one group0
@@ -1530,10 +1547,81 @@ A restore doesn't end while one of these nodes is down:
 The leader first replays all that it can, and only then waits. The reason why it
 waits, with the ID of the node, is in the leader's log.
 
+### Restoring an Alternator table
+
+`RestoreTableToPointInTime` starts the same kind of restore as `RESTORE TABLE`,
+with the same code (`db::pitr::start_restore()`), so all of the above applies to
+it too. `RESTORE TABLE` refuses Alternator tables, because it doesn't know how
+to create the keyspace that each Alternator table has, or its indexes.
+
+**The restorable times.** `EarliestRestorableDateTime` is the time of the first
+base, or of the creation of the table if it was created with PITR, or the
+beginning of the retention period.
+`LatestRestorableDateTime` is the present, and not 5 minutes ago as in DynamoDB,
+because a restore begins by [uploading the last
+writes](#how-recent-a-restore-can-be). Neither is returned if the table [can't
+be restored](#which-times-a-table-can-be-restored-to). `RestoreDateTime` can
+have a fraction of a second, down to a microsecond. Without a fraction it means
+the beginning of the second. Some clients never send the fraction, so a time
+that is before PITR was enabled, but in the same second, is also accepted.
+
+**Indexes.** The new table gets the global and local secondary indexes that the
+source has when the restore starts, whatever it had at the requested time, as in
+DynamoDB. `GlobalSecondaryIndexOverride` and `LocalSecondaryIndexOverride` can
+choose only some of them, and rename them. The indexes are materialized views,
+and they aren't in the backup. They are created only after the data of the table
+was restored and repaired, and are then built like any new view. If they existed
+earlier, each restored write would also update them, which is slower: it needs
+to read the previous value of the item, and the writes aren't restored in order,
+so a view row could be written and deleted many times. Until then, their
+definitions are in the value of the tag `system:restoring`, as a JSON object
+with the parameters that `CreateTable` would get, and `DescribeTable` shows
+them. If the leader changes while they are being built, the new leader sees that
+the views exist, so it doesn't restore the data again. The restore ends when the
+indexes are built on all the nodes, so if the table has indexes, a node that is
+down delays the end until it is up or removed, and a node that is joining the
+cluster delays it until it has joined. Until then CQL can't read, alter or drop
+the views of these indexes either.
+
+**Settings.** Tags whose names begin with `system:` are Scylla's own settings of
+the table, such as `system:write_isolation`, so they are copied. As in DynamoDB,
+the user's tags, the TTL setting, the stream and PITR are not. The table never
+starts with PITR, whatever is set for the cluster. Vector indexes are not
+restored yet, although DynamoDB restores them.
+
+The billing mode and the provisioned throughput of a table and of its GSIs are
+also stored in such tags, so they are copied too. `BillingModeOverride`,
+`ProvisionedThroughputOverride` and the `ProvisionedThroughput` of an index in
+`GlobalSecondaryIndexOverride` replace them, and the result has to be valid in
+`CreateTable`. If `BillingModeOverride` is `PROVISIONED`, the request must also
+have the throughput of the table and of each GSI. As in DynamoDB, this is so even
+if the source is already `PROVISIONED`.
+
+**Replication.** The keyspace of the new table gets the replication that the
+source's keyspace has when the restore starts, and not the default for new
+tables, because it may have been changed with `ALTER KEYSPACE`, for example when
+a data center was added. DynamoDB has no such setting.
+
+**While the table is being restored**, `DescribeTable` returns the `TableStatus`
+`CREATING`, and `ListTables` lists it. Other operations behave as if there was
+no such table, with a `ResourceNotFoundException` or a `TableNotFoundException`,
+as in DynamoDB. The exception is `DeleteTable`, which aborts the restore.
+DynamoDB doesn't have a way to abort it. If the restore fails, the table
+disappears, and the reason is only in
+[`system.table_restores`](#the-state-of-a-restore) and in the log.
+`DescribeTable` returns a `RestoreSummary` only until the restore ends, as in
+DynamoDB.
+
+An Alternator request doesn't prepare a statement, so it checks the mark each
+time that it looks for its table. This is only the check of one boolean, which
+`replica::table` updates when its schema changes.
+
 ### Permissions to restore
 
 `RESTORE TABLE` needs the CREATE permission on the keyspace of the new table,
-and SELECT on ALL OBJECT STORAGE. The user gets all the permissions on the new
+and SELECT on ALL OBJECT STORAGE. `RestoreTableToPointInTime` needs CREATE on
+ALL KEYSPACES, because it creates a keyspace, and the same SELECT. The user gets
+all the permissions on the new table, including the indexes of an Alternator
 table.
 
 **These permissions are enough to read every table that is backed up.** The
@@ -1556,8 +1644,6 @@ have no meaning for a table that no longer exists.
   it](#which-times-a-table-can-be-restored-to).
 * The writes of a node whose commitlog is disabled aren't in the backup, and
   there is no warning about it.
-* There is no `RestoreTableToPointInTime`, and `DescribeContinuousBackups`
-  doesn't return `EarliestRestorableDateTime` and `LatestRestorableDateTime`.
 * When the files that wait to be uploaded reach
   `continuous_backup_max_pending_mb`, writes stop. There is no option to let
   them continue and accept a gap in the backup.

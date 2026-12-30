@@ -14,6 +14,7 @@
 #include "cql3/query_processor.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
+#include "validation.hh"
 #include "view_info.hh"
 #include "data_dictionary/data_dictionary.hh"
 
@@ -45,6 +46,11 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
 drop_view_statement::prepare_schema_mutations(query_processor& qp, const query_options&, api::timestamp_type ts) const {
     ::shared_ptr<cql_transport::event::schema_change> ret;
     utils::chunked_vector<mutation> m;
+
+    if (qp.db().has_schema(keyspace(), column_family())) {
+        // Throws if the restore of the base table is now building this view.
+        validation::validate_column_family(qp.db(), keyspace(), column_family());
+    }
 
     try {
         m = co_await service::prepare_view_drop_announcement(qp.proxy(), keyspace(), column_family(), ts);

@@ -7,7 +7,8 @@
  */
 
 // The DynamoDB API to point-in-time recovery (PITR), which DynamoDB calls
-// "continuous backups": UpdateContinuousBackups and DescribeContinuousBackups.
+// "continuous backups": UpdateContinuousBackups, DescribeContinuousBackups and
+// RestoreTableToPointInTime.
 // A table's PITR settings are the cluster config options
 // continuous_backup_enabled and continuous_backup_retention_seconds, which
 // UpdateContinuousBackups sets at TABLE scope. See
@@ -19,15 +20,24 @@
 
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
+#include "alternator/restore.hh"
+#include "alternator/ttl_tag.hh"
+#include "auth/permission.hh"
+#include "auth/resource.hh"
+#include "auth/service.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/untyped_result_set.hh"
+#include "cql3/util.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
+#include "db/pitr/restore.hh"
 #include "db/pitr/restore_mark.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
+#include "db/tags/utils.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
 #include "service/migration_manager.hh"
@@ -64,6 +74,17 @@ static schema_ptr find_table_for_continuous_backups(service::storage_proxy& prox
     }
 }
 
+// Changes a time that is before the beginning of the table's backup, but in the
+// same second, to the beginning of the backup. EarliestRestorableDateTime is
+// this whole second, and some clients can send only whole seconds.
+static future<api::timestamp_type> adjust_restore_timestamp(cql3::query_processor& qp, const schema& source, api::timestamp_type t) {
+    const auto ranges = db::pitr::find_restorable_ranges(co_await db::pitr::read_backup_periods(qp, source));
+    if (!ranges.empty() && t < ranges.front().earliest && t / 1'000'000 == ranges.front().earliest / 1'000'000) {
+        co_return ranges.front().earliest;
+    }
+    co_return t;
+}
+
 // The ContinuousBackupsDescription that both operations return.
 static future<rjson::value> describe_continuous_backups_of(cql3::query_processor& qp, const data_dictionary::database& dd, const schema& s) {
     const auto ks = dd.find_keyspace(s.ks_name()).metadata();
@@ -75,8 +96,12 @@ static future<rjson::value> describe_continuous_backups_of(cql3::query_processor
         // A retention that isn't a whole number of days (it can be set in CQL)
         // is rounded down: a restore is possible at least that far back.
         rjson::add(pitr, "RecoveryPeriodInDays", std::max(min_recovery_period_in_days, settings.retention_seconds / seconds_per_day));
-        // FIXME: EarliestRestorableDateTime and LatestRestorableDateTime,
-        // once there is something to restore from.
+        if (const auto times = co_await db::pitr::find_restorable_times(qp, s, settings)) {
+            // As in DynamoDB, the latest has whole milliseconds, and the
+            // earliest is a whole second (see adjust_restore_timestamp()).
+            rjson::add(pitr, "EarliestRestorableDateTime", rjson::value(seconds_since_epoch(times->earliest / 1'000'000 * 1'000'000)));
+            rjson::add(pitr, "LatestRestorableDateTime", rjson::value(seconds_since_epoch(times->latest)));
+        }
     }
     rjson::value desc = rjson::empty_object();
     // Scylla has no on-demand backups yet, so the only continuous backups it
@@ -216,6 +241,301 @@ future<executor::request_return_type> executor::update_continuous_backups(client
     rjson::value response = rjson::empty_object();
     rjson::add(response, "ContinuousBackupsDescription",
             co_await describe_continuous_backups_of(_system_keyspace.query_processor(), _proxy.data_dictionary(), *schema));
+    co_return rjson::print(std::move(response));
+}
+
+// The table given in SourceTableName or SourceTableArn.
+static std::string get_restore_source(const rjson::value& request) {
+    const rjson::value* name = rjson::find(request, "SourceTableName");
+    const rjson::value* arn = rjson::find(request, "SourceTableArn");
+    if (bool(name) == bool(arn)) {
+        throw api_error::validation("RestoreTableToPointInTime requires exactly one of SourceTableName and SourceTableArn");
+    }
+    if (name) {
+        return get_string_attribute(request, "SourceTableName");
+    }
+    try {
+        return std::string(parse_arn(get_string_attribute(request, "SourceTableArn"), "SourceTableArn", "table", "").table_name);
+    } catch (const api_error& e) {
+        // Not the AccessDeniedException of other operations.
+        throw api_error::validation(e._msg);
+    }
+}
+
+// The write timestamp given in RestoreDateTime, or nullopt for
+// UseLatestRestorableTime.
+static std::optional<api::timestamp_type> get_restore_timestamp(const rjson::value& request) {
+    const bool use_latest = get_bool_attribute(request, "UseLatestRestorableTime", false);
+    const rjson::value* time = rjson::find(request, "RestoreDateTime");
+    if (use_latest == bool(time)) {
+        throw api_error::validation("RestoreTableToPointInTime requires exactly one of RestoreDateTime and UseLatestRestorableTime");
+    }
+    if (use_latest) {
+        return std::nullopt;
+    }
+    if (!time->IsNumber()) {
+        throw api_error::serialization("RestoreDateTime must be a number");
+    }
+    const double seconds = time->GetDouble();
+    // Avoid an overflow. The exact range is checked later.
+    if (!(seconds >= 0 && seconds < 1e11)) {
+        throw api_error::invalid_restore_time(fmt::format("RestoreDateTime {} is not a valid time", seconds));
+    }
+    return std::llround(seconds * 1e6);
+}
+
+std::vector<sstring> index_view_names(std::string_view table_name, const rjson::value& indexes) {
+    std::vector<sstring> names;
+    if (const auto* gsis = rjson::find(indexes, "GlobalSecondaryIndexes")) {
+        for (const rjson::value& gsi : gsis->GetArray()) {
+            names.push_back(view_name(table_name, rjson::to_string_view(gsi["IndexName"])));
+        }
+    }
+    if (const auto* lsis = rjson::find(indexes, "LocalSecondaryIndexes")) {
+        for (const rjson::value& lsi : lsis->GetArray()) {
+            names.push_back(lsi_name(table_name, rjson::to_string_view(lsi["IndexName"])));
+        }
+    }
+    return names;
+}
+
+// The tags of the new table when the table `source` is restored. As in DynamoDB,
+// a restore copies neither the user's tags nor the TTL setting. But tags with
+// the "system:" prefix configure the table, so they are copied, also the two
+// that the user can set.
+static std::map<sstring, sstring> tags_for_restored_table(const schema& source) {
+    std::map<sstring, sstring> ret;
+    if (const auto* tags = db::get_tags_of_table(source.shared_from_this())) {
+        for (const auto& [key, value] : *tags) {
+            if (key.starts_with("system:") && key != TTL_TAG_KEY) {
+                ret.emplace(key, value);
+            }
+        }
+    }
+    set_table_creation_time(ret, db_clock::now());
+    return ret;
+}
+
+// Changes the description of a table's indexes, returned by
+// describe_indexes(), as asked by GlobalSecondaryIndexOverride or
+// LocalSecondaryIndexOverride: only the listed indexes are restored. As in
+// DynamoDB, they can be renamed and get another throughput, but otherwise must
+// be the same as existing indexes.
+static void override_indexes(const rjson::value& request, const char* parameter, rjson::value& indexes, const char* kind) {
+    const rjson::value* overrides = rjson::find(request, parameter);
+    if (!overrides) {
+        return;
+    }
+    if (!overrides->IsArray()) {
+        throw api_error::serialization(fmt::format("{} must be an array", parameter));
+    }
+    rjson::value restored = rjson::empty_array();
+    for (const rjson::value& index : overrides->GetArray()) {
+        if (!index.IsObject()) {
+            throw api_error::serialization(fmt::format("{} must have only objects", parameter));
+        }
+        const auto name = get_string_attribute(index, "IndexName");
+        const rjson::value* key_schema = rjson::find(index, "KeySchema");
+        const auto& existing = indexes[kind];
+        // Prefer the index with this name, as two indexes may have the same
+        // keys.
+        const rjson::value* match = nullptr;
+        for (const rjson::value& candidate : existing.GetArray()) {
+            if (key_schema && candidate["KeySchema"] == *key_schema && (!match || rjson::to_string_view(candidate["IndexName"]) == name)) {
+                match = &candidate;
+            }
+        }
+        if (!match) {
+            throw api_error::validation(fmt::format("{}: index {} does not match an index of the source table", parameter, name));
+        }
+        rjson::value copy = rjson::copy(*match);
+        rjson::replace_with_string_name(copy, "IndexName", rjson::from_string(name));
+        if (kind == std::string_view("GlobalSecondaryIndexes")) {
+            for (const char* throughput : {"ProvisionedThroughput", "WarmThroughput"}) {
+                if (const rjson::value* value = rjson::find(index, throughput)) {
+                    rjson::replace_with_string_name(copy, throughput, rjson::copy(*value));
+                }
+            }
+        }
+        rjson::push_back(restored, std::move(copy));
+    }
+    rjson::replace_with_string_name(indexes, kind, std::move(restored));
+}
+
+// Verifies the names of the indexes that the new table will have, as CreateTable
+// does.
+static void validate_index_names(std::string_view table_name, const rjson::value& indexes) {
+    // Checks the length and the characters of each name.
+    index_view_names(table_name, indexes);
+    std::set<std::string_view> names;
+    for (const char* kind : {"GlobalSecondaryIndexes", "LocalSecondaryIndexes"}) {
+        for (const rjson::value& index : indexes[kind].GetArray()) {
+            const auto name = rjson::to_string_view(index["IndexName"]);
+            if (!names.insert(name).second) {
+                throw api_error::validation(fmt::format("Duplicate IndexName '{}'", name));
+            }
+        }
+    }
+}
+
+// Throws again the current exception, which db::pitr::plan_restore() or
+// db::pitr::start_restore() threw, as DynamoDB's error if it has one.
+[[noreturn]] static void throw_as_api_error() {
+    try {
+        throw;
+    } catch (const db::pitr::invalid_restore_time_exception& ex) {
+        throw api_error::invalid_restore_time(ex.what());
+    } catch (const db::pitr::backup_unavailable_exception& ex) {
+        throw api_error::point_in_time_recovery_unavailable(ex.what());
+    } catch (const exceptions::invalid_request_exception& ex) {
+        throw api_error::validation(ex.what());
+    }
+}
+
+future<db::pitr::restore_plan> plan_restore(service::storage_proxy& proxy, cql3::query_processor& qp, const std::string& source_name,
+        std::optional<api::timestamp_type> restore_timestamp, abort_source& as) {
+    const auto source = find_table_for_continuous_backups(proxy, source_name);
+    if (restore_timestamp) {
+        restore_timestamp = co_await adjust_restore_timestamp(qp, *source, *restore_timestamp);
+    }
+    try {
+        co_return co_await db::pitr::plan_restore(qp, source->ks_name(), source->cf_name(), restore_timestamp, as);
+    } catch (...) {
+        throw_as_api_error();
+    }
+}
+
+future<started_restore> start_restore(service::storage_proxy& proxy, gms::gossiper& gossiper, cql3::query_processor& qp, const std::string& source_name,
+        const std::string& target_name, const std::optional<db::pitr::restore_plan>& plan, const rjson::value& overrides, service::group0_batch& mc) {
+    if (target_name.starts_with(executor::INTERNAL_TABLE_PREFIX)) {
+        throw api_error::validation(fmt::format("Prefix {} is reserved for accessing internal tables", executor::INTERNAL_TABLE_PREFIX));
+    }
+    const auto db = proxy.data_dictionary();
+    const std::string ks_name = executor::KEYSPACE_NAME_PREFIX + target_name;
+    const auto source = find_table_for_continuous_backups(proxy, source_name);
+    if (const auto target = db.try_find_table(ks_name, target_name)) {
+        if (db::pitr::is_being_restored(*target->schema())) {
+            throw api_error::table_in_use(fmt::format("Table is in the process of being restored: {}", target_name));
+        }
+        throw api_error::table_already_exists(fmt::format("Table already exists: {}", target_name));
+    }
+    auto indexes = describe_indexes(db.find_column_family(source).views());
+    auto tags = tags_for_restored_table(*source);
+    override_billing_mode(overrides, tags, indexes);
+    override_indexes(overrides, "GlobalSecondaryIndexOverride", indexes, "GlobalSecondaryIndexes");
+    override_indexes(overrides, "LocalSecondaryIndexOverride", indexes, "LocalSecondaryIndexes");
+    validate_index_names(target_name, indexes);
+    normalize_index_throughput(tags, indexes);
+    auto view_names = index_view_names(target_name, indexes);
+    // The source has PITR, so it uses tablets, and so should the new table,
+    // whatever is the default for new tables. The replication is also the
+    // source's, which ALTER KEYSPACE may have changed.
+    const db::pitr::alternator_target target{
+        .keyspace = make_keyspace_for_new_table(proxy, gossiper, ks_name, target_name, tags, db::tablets_mode_t::mode::enabled,
+                !view_names.empty(), false, mc.write_timestamp(), db.find_keyspace(source->ks_name()).metadata().get()),
+        .tags = std::move(tags),
+        .indexes = std::move(indexes),
+    };
+    try {
+        auto restore = co_await db::pitr::start_restore(qp, source->ks_name(), source->cf_name(), ks_name, target_name, plan, mc, &target);
+        co_return started_restore{.restore = std::move(restore), .index_views = std::move(view_names)};
+    } catch (...) {
+        throw_as_api_error();
+    }
+}
+
+future<executor::request_return_type> executor::restore_table_to_point_in_time(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+    _stats.api_operations.restore_table_to_point_in_time++;
+    if (!_proxy.features().point_in_time_recovery) {
+        co_return api_error::unknown_operation("RestoreTableToPointInTime not yet supported. Upgrade all nodes to a version that supports it.");
+    }
+    const auto table_name = get_string_attribute(request, "TargetTableName");
+    validate_table_name(table_name, "TargetTableName");
+    const std::string ks_name = KEYSPACE_NAME_PREFIX + table_name;
+    maybe_audit(audit_info, audit::statement_category::DDL, ks_name, table_name, "RestoreTableToPointInTime", request);
+    tracing::add_alternator_table_name(trace_state, table_name);
+
+    const auto source_name = get_restore_source(request);
+    const auto restore_timestamp = get_restore_timestamp(request);
+    if (const rjson::value* sse = rjson::find(request, "SSESpecificationOverride"); sse && sse->IsObject() && get_bool_attribute(*sse, "Enabled", false)) {
+        co_return api_error::validation("SSESpecificationOverride: configuring encryption-at-rest is not yet supported.");
+    }
+    if (const rjson::value* vector_indexes = rjson::find(request, "VectorIndexOverride"); vector_indexes && !(vector_indexes->IsArray() && vector_indexes->Empty())) {
+        co_return api_error::validation("VectorIndexOverride: restoring vector indexes is not yet supported.");
+    }
+
+    co_await verify_create_permission(_enforce_authorization, _warn_authorization, client_state, _stats);
+    // Whoever may read the object storage may read all the backups in it, so
+    // there is no check of the permissions on the source table.
+    co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::SELECT, _stats);
+    get_stats_from_schema(_proxy, *find_table_for_continuous_backups(_proxy, source_name))->api_operations.restore_table_to_point_in_time++;
+
+    co_await container().invoke_on(0, [&request, &table_name, &ks_name, &source_name, restore_timestamp, cs = client_state.move_to_other_shard()] (executor& e) -> future<> {
+        auto& mm = e._mm;
+        auto& qp = e._system_keyspace.query_processor();
+        size_t retries = mm.get_concurrent_ddl_retries();
+        std::optional<db::pitr::restore_plan> plan;
+        for (;;) {
+            service::group0_batch mc(co_await mm.start_group0_operation(std::nullopt, &e._stop_as));
+            started_restore started;
+            bool plan_needed = false;
+            try {
+                started = co_await start_restore(e._proxy, e._gossiper, qp, source_name, table_name, plan, request, mc);
+            } catch (const db::pitr::restore_plan_needed&) {
+                if (!retries--) {
+                    throw;
+                }
+                plan_needed = true;
+            }
+            if (plan_needed) {
+                // Not with the guard: this reads the object storage.
+                { auto release = std::move(mc); }
+                plan = co_await plan_restore(e._proxy, qp, source_name, restore_timestamp, e._stop_as);
+                continue;
+            }
+            // As in CreateTable, whoever creates the table may use it. This
+            // includes the indexes, which will be created later.
+            if (cs.get().user()) {
+                std::vector<sstring> names{table_name};
+                names.append_range(started.index_views);
+                for (const auto& name : names) {
+                    co_await auth::grant_applicable_permissions(*cs.get().get_auth_service(), *cs.get().user(), auth::make_data_resource(ks_name, name), mc);
+                }
+            }
+            auto [mutations, guard] = co_await std::move(mc).extract();
+            try {
+                co_await mm.announce(std::move(mutations), std::move(guard), fmt::format("alternator-executor: restore {} table from {}", table_name, source_name),
+                        std::nullopt, &e._stop_as);
+                break;
+            } catch (const service::group0_concurrent_modification&) {
+                cblogger.info("Failed to start restoring table {} due to concurrent schema modifications. {}.",
+                        table_name, retries ? "Retrying" : "Number of retries exceeded, giving up");
+                if (retries--) {
+                    continue;
+                }
+                throw;
+            }
+        }
+        co_await wait_for_schema_agreement_after_ddl(mm, e._proxy.local_db());
+    });
+
+    rjson::value response = rjson::empty_object();
+    if (const auto target = _proxy.data_dictionary().try_find_table(ks_name, table_name)) {
+        auto description = co_await describe_existing_table(target->schema(), client_state, trace_state, permit);
+        if (auto* error = std::get_if<api_error>(&description)) {
+            co_return std::move(*error);
+        }
+        rjson::add(response, "TableDescription", std::move(std::get<rjson::value>(description)));
+    } else {
+        // The restore started, but already failed or was aborted, and this
+        // deleted the table. The user will find this out like for any other
+        // restore that fails: DescribeTable will not find the table.
+        rjson::value description = rjson::empty_object();
+        rjson::add(description, "TableName", rjson::from_string(table_name));
+        rjson::add(description, "TableStatus", "CREATING");
+        rjson::add(description, "TableArn", generate_arn_for_table(ks_name, table_name));
+        rjson::add(response, "TableDescription", std::move(description));
+    }
     co_return rjson::print(std::move(response));
 }
 

@@ -2845,6 +2845,17 @@ future<system_keyspace::view_build_status_map> system_keyspace::get_view_build_s
     co_return map;
 }
 
+future<std::map<locator::host_id, view::build_status>> system_keyspace::get_view_build_status(system_keyspace_view_name view_name) {
+    static const sstring query = format("SELECT host_id, status FROM {}.{} WHERE keyspace_name = ? AND view_name = ?", NAME, VIEW_BUILD_STATUS_V2);
+
+    std::map<locator::host_id, view::build_status> statuses;
+    const auto rows = co_await _qp.execute_internal(query, {view_name.first, view_name.second}, cql3::query_processor::cache_internal::yes);
+    for (const auto& row : *rows) {
+        statuses.emplace(locator::host_id(row.get_as<utils::UUID>("host_id")), view::build_status_from_string(row.get_as<sstring>("status")));
+    }
+    co_return statuses;
+}
+
 future<mutation> system_keyspace::make_view_build_status_mutation(api::timestamp_type ts, system_keyspace_view_name view_name, locator::host_id host_id, view::build_status status) {
     static const sstring stmt = format("INSERT INTO {}.{} (keyspace_name, view_name, host_id, status) VALUES (?, ?, ?, ?)", NAME, VIEW_BUILD_STATUS_V2);
 

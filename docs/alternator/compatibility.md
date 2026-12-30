@@ -185,9 +185,10 @@ The following permissions are needed to run the following API operations:
 
  * `SELECT`:      GetItem, Query, Scan, BatchGetItem, GetRecords, ExportTableToPointInTime
  * `MODIFY`:      PutItem, DeleteItem, UpdateItem, BatchWriteItem
- * `CREATE`:      CreateTable
+ * `CREATE`:      CreateTable, RestoreTableToPointInTime
  * `DROP`:        DeleteTable
- * `ALTER`:       UpdateTable, TagResource, UntagResource, UpdateTimeToLive
+ * `ALTER`:       UpdateTable, TagResource, UntagResource, UpdateTimeToLive,
+                  UpdateContinuousBackups
  * _none needed_: ListTables, DescribeTable, DescribeEndpoints,
                   ListTagsOfResource, DescribeTimeToLive,
                   DescribeContinuousBackups, ListStreams, DescribeStream,
@@ -202,6 +203,14 @@ ExportTableToPointInTime needs both SELECT on the table and MODIFY on ALL
 OBJECT STORAGE. DescribeExport and ListExports, with or without a TableArn,
 need only SELECT on ALL OBJECT STORAGE, and no permission on the table.
 
+UpdateContinuousBackups also needs MODIFY on ALL OBJECT STORAGE, unless it only
+disables the backup. RestoreTableToPointInTime needs, in addition to CREATE on
+ALL KEYSPACES, SELECT on ALL OBJECT STORAGE, but no permission on the source
+table. So a role with these two permissions can read a copy of **any** table
+that has continuous backup, even one that it isn't allowed to read. The
+permission can't be limited to some of the tables or of the object storage, so
+grant it only to roles that may read all the backed-up tables.
+
 Permissions are separate for a base table and each of its GSI/LSI and CDC
 log, so it's possible to give a role permissions to read one index and
 not the base, or vice versa, and so on. To build the GRANT command, you
@@ -210,6 +219,62 @@ name of GSI "abc" of Alternator table "xyz" is `alternator_xyz.xyz:abc`.
 If you don't know the name of the table, you can try a forbidden operation
 and the AccessDeniedException error will contain the name of the table
 that was lacking permissions.
+
+## Point-in-time recovery
+
+Alternator supports DynamoDB's point-in-time recovery (PITR), also called
+continuous backups: UpdateContinuousBackups, DescribeContinuousBackups and
+RestoreTableToPointInTime. There are some differences from DynamoDB:
+
+* The administrator must first choose where the backups are kept, by setting the
+  CQL cluster options `object_storage_endpoints` and
+  `continuous_backup_location`. Until then, UpdateContinuousBackups fails with a
+  ContinuousBackupsUnavailableException.
+* After PITR is enabled, a restore is possible only when the first snapshot of
+  the table was uploaded, usually a few seconds later. Until then,
+  DescribeContinuousBackups doesn't return EarliestRestorableDateTime and
+  LatestRestorableDateTime, and RestoreTableToPointInTime fails with
+  PointInTimeRecoveryUnavailableException.
+* Only tables that use tablets, which is the default, can have PITR. Tables with
+  encryption at rest can't have it yet.
+* A table can be restored to any time until the present. In DynamoDB the latest
+  time is about 5 minutes ago: when we tried it, LatestRestorableDateTime was
+  exactly 5 minutes before the request. In Alternator, LatestRestorableDateTime
+  is the current time. This is possible because the nodes upload their last
+  writes when a restore starts. If the last writes are only on nodes that are
+  down, the restore waits for these nodes to return, or to be removed from the
+  cluster.
+* After a disaster in which all the replicas of some data are lost, the writes
+  that weren't uploaded yet are lost. Normally these are the writes of the last
+  two minutes or so.
+* RestoreDateTime is compared to the timestamps of the writes, which come from
+  the clocks of the nodes. So for writes to different items, the order is only
+  as exact as these clocks are synchronized.
+* DeleteTable of a table that is being restored aborts the restore. DynamoDB
+  returns ResourceInUseException instead. Also, there is no limit on the number
+  of restores that run at the same time.
+* As in DynamoDB, the tags, the TTL setting, the stream and the PITR setting are
+  not restored. But tags whose names begin with `system:`, which are settings of
+  Alternator, such as `system:write_isolation`, are.
+* The administrator can limit how long backups are kept, with the CQL cluster
+  option `continuous_backup_retention_seconds`. Then a RecoveryPeriodInDays that
+  is longer than that fails with a ValidationException, also if it is less than
+  the 35 days that DynamoDB allows.
+* Vector indexes are not restored yet. DynamoDB restores them, unless
+  VectorIndexOverride chooses only some of them. In Alternator,
+  VectorIndexOverride can only be an empty list.
+* The new table has the same replication as the source table, also if it was
+  changed with the CQL command `ALTER KEYSPACE`.
+* As in CreateTable, the billing mode and the provisioned throughput, which are
+  the source's or those in BillingModeOverride, ProvisionedThroughputOverride
+  and GlobalSecondaryIndexOverride, are stored and returned by DescribeTable,
+  but not enforced. OnDemandThroughputOverride is ignored, and
+  SSESpecificationOverride can't enable encryption.
+* If a restore fails, for example because the backup was damaged, the new table
+  disappears. The CQL table `system.table_restores` has the reason.
+* Backups of a deleted table can't be restored yet.
+* Old backups aren't deleted yet, also when they are older than the recovery
+  period.
 
 ## Workload Isolation
 
@@ -477,10 +542,6 @@ they should be easy to detect. Here is a list of these unimplemented features:
   For now, users can use ScyllaDB's existing backup solutions such as snapshots
   or ScyllaDB Manager.
   <https://github.com/scylladb/scylla/issues/5063>
-
-* Continuous backup (the ability to restore any point in time) is also not
-  supported: UpdateContinuousBackups, DescribeContinuousBackups,
-  RestoreTableToPointInTime.
 
 * DynamoDB's encryption-at-rest settings are not supported. The Encryption-
   at-rest feature is available in ScyllaDB, but needs to be

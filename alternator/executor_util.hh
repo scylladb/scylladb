@@ -31,6 +31,7 @@
 #include "schema/schema_fwd.hh"
 #include "types/types.hh"
 #include "auth/permission.hh"
+#include "mutation/timestamp.hh"
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"
 #include "audit/audit_info.hh"
@@ -43,8 +44,8 @@ namespace query { class partition_slice; class result; }
 namespace cql3::selection { class selection; }
 namespace auth { class service; }
 namespace data_dictionary { class database; class table; }
-namespace replica { class table; }
-namespace service { class storage_proxy; class client_state; class group0_batch; }
+namespace replica { class database; class table; }
+namespace service { class storage_proxy; class client_state; class group0_batch; class migration_manager; }
 
 namespace alternator {
 class api_error;
@@ -159,6 +160,13 @@ void validate_cdc_log_name_length(std::string_view table_name);
 /// This just checks if the name begins in executor::KEYSPACE_NAME_PREFIX,
 /// a prefix that all keyspaces created by Alternator's CreateTable use.
 bool is_alternator_keyspace(std::string_view ks_name);
+
+/// Waits until all the live nodes know the current schema. See executor.cc.
+future<> wait_for_schema_agreement_after_ddl(service::migration_manager& mm, const replica::database& db);
+
+/// A write timestamp in the format of DynamoDB's times: seconds since the epoch.
+/// Rounded down to milliseconds, like the times that DynamoDB returns.
+double seconds_since_epoch(api::timestamp_type timestamp);
 
 /// Adds to `mc` the mutations that drop an Alternator table, its indexes and
 /// its keyspace, and revoke all the permissions on them.

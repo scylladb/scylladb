@@ -16,6 +16,7 @@
 #include "service/storage_proxy.hh"
 #include "mutation/mutation.hh"
 #include "cdc/log.hh"
+#include "db/pitr/restore.hh"
 #include "auth/service.hh"
 
 namespace cql3 {
@@ -62,6 +63,11 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, cql3::cql_w
     {
         const auto& as = *state.get_client_state().get_auth_service();
         co_await auth::revoke_all(as, auth::make_data_resource(keyspace(), column_family()), mc);
+        if (const auto table = qp.db().try_find_table(keyspace(), column_family())) {
+            for (const auto& view : db::pitr::index_views_after_restore(*table->schema())) {
+                co_await auth::revoke_all(as, auth::make_data_resource(keyspace(), view), mc);
+            }
+        }
     }
 
     co_return std::make_tuple(std::move(ret), std::vector<sstring>());

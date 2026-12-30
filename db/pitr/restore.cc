@@ -20,6 +20,7 @@
 #include <seastar/core/sleep.hh>
 
 #include "alternator/executor_util.hh"
+#include "alternator/restore.hh"
 #include "auth/resource.hh"
 #include "auth/service.hh"
 #include "cdc/cdc_extension.hh"
@@ -28,11 +29,13 @@
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/base_loader.hh"
 #include "db/pitr/pitr.hh"
 #include "db/pitr/repair.hh"
 #include "db/pitr/restore_mark.hh"
+#include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "db/tags/extension.hh"
 #include "db/tags/utils.hh"
@@ -103,7 +106,7 @@ static restore parse_restore(const cql3::untyped_result_set_row& row) {
     };
 }
 
-static future<std::optional<restore>> find_restore(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
+future<std::optional<restore>> find_restore(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
     auto rows = co_await qp.execute_internal(
             fmt::format("SELECT * FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
             {keyspace_name, table_name}, cql3::query_processor::cache_internal::yes);
@@ -152,15 +155,19 @@ static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r
     mc.add_mutations(std::move(muts));
 }
 
-// The name, in the value of the tag, of the tablet options of the source. Only
-// if the restore begins with a base.
+// The name, in the value of the tag, of the indexes of an Alternator table.
+static constexpr std::string_view ALTERNATOR_INDEXES = "alternator_indexes";
+// The name there of the tablet options of the source. Only if the restore
+// begins with a base.
 static constexpr std::string_view TABLET_OPTIONS = "tablets";
 
 // The schema of the new table while it is being restored: that of the source,
 // except for what a restore doesn't copy, and what the table gets only later,
 // which is kept in the value of the tag. When the restore ends it gets the
-// source's tombstone_gc and tablet options.
-static schema_ptr make_restored_schema(const schema_ptr& source, const restore& r, const std::optional<base_summary>& from_base) {
+// source's tombstone_gc and tablet options, and the indexes of an Alternator
+// table.
+static schema_ptr make_restored_schema(const schema_ptr& source, const restore& r, const std::optional<base_summary>& from_base,
+        const alternator_target* alternator) {
     schema_builder builder(source);
     builder.set_uuid(r.table);
     builder.set_name(r.keyspace_name, r.table_name);
@@ -177,11 +184,16 @@ static schema_ptr make_restored_schema(const schema_ptr& source, const restore& 
         const auto count = fmt::to_string(from_base->max_tablets);
         builder.set_tablet_options({{"min_tablet_count", count}, {"max_tablet_count", count}});
     }
-    std::map<sstring, sstring> tags{{RESTORING_TAG_KEY, rjson::print(final_options)}};
-    // The only tag to keep is a part of the table's definition: the TTL column.
-    if (auto ttl_column = db::find_tag(*source, TTL_TAG_KEY)) {
+    std::map<sstring, sstring> tags;
+    if (alternator) {
+        rjson::add_with_string_name(final_options, ALTERNATOR_INDEXES, rjson::copy(alternator->indexes));
+        tags = alternator->tags;
+    } else if (auto ttl_column = db::find_tag(*source, TTL_TAG_KEY)) {
+        // The only tag to keep is a part of the table's definition: the TTL
+        // column.
         tags.emplace(TTL_TAG_KEY, *ttl_column);
     }
+    tags.emplace(RESTORING_TAG_KEY, rjson::print(final_options));
     extensions[db::tags_extension::NAME] = ::make_shared<db::tags_extension>(std::move(tags));
     // The writes will not be restored in the order of their timestamps. If a
     // tombstone could be purged before an older write that it deletes was
@@ -189,6 +201,20 @@ static schema_ptr make_restored_schema(const schema_ptr& source, const restore& 
     extensions[tombstone_gc_extension::NAME] = ::make_shared<tombstone_gc_extension>(tombstone_gc_options(tombstone_gc_mode::disabled));
     builder.set_extensions(std::move(extensions));
     return builder.build();
+}
+
+rjson::value indexes_after_restore(const schema& s) {
+    if (const auto tag = db::find_tag(s, RESTORING_TAG_KEY)) {
+        const auto options = rjson::parse(*tag);
+        if (const auto* indexes = rjson::find(options, ALTERNATOR_INDEXES)) {
+            return rjson::copy(*indexes);
+        }
+    }
+    return rjson::empty_object();
+}
+
+std::vector<sstring> index_views_after_restore(const schema& s) {
+    return alternator::index_view_names(s.cf_name(), indexes_after_restore(s));
 }
 
 // The schema of the table after it was restored.
@@ -254,6 +280,24 @@ static const restorable_range& find_range(const schema& source, std::span<const 
                 format_time(until)));
     }
     return range;
+}
+
+future<std::optional<restorable_times>> find_restorable_times(cql3::query_processor& qp, const schema& s, const table_settings& settings) {
+    const auto ranges = find_restorable_ranges(co_await read_backup_periods(qp, s));
+    if (ranges.empty()) {
+        co_return std::nullopt;
+    }
+    // There is no need to stay behind the present: a restore begins by
+    // uploading what was written until the requested time.
+    const auto now = api::new_timestamp();
+    restorable_times times{
+        .earliest = std::max(ranges.front().earliest, (now / 1'000'000 - settings.retention_seconds + 1) * 1'000'000),
+        .latest = std::min(now, ranges.back().latest.value_or(now)),
+    };
+    if (times.earliest > times.latest) {
+        co_return std::nullopt;
+    }
+    co_return times;
 }
 
 static data_dictionary::table find_source(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
@@ -349,14 +393,16 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
 }
 
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
-        sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc) {
+        sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc,
+        const alternator_target* alternator) {
     const auto db = qp.db();
     if (!db.features().point_in_time_recovery) {
         throw cannot_restore("not all the nodes in the cluster support it yet");
     }
 
-    if (alternator::is_alternator_keyspace(source_keyspace_name) || alternator::is_alternator_keyspace(keyspace_name)) {
-        throw cannot_restore("Alternator tables are not supported yet");
+    if (alternator::is_alternator_keyspace(source_keyspace_name) != bool(alternator)
+            || alternator::is_alternator_keyspace(keyspace_name) != bool(alternator)) {
+        throw cannot_restore("an Alternator table can only be restored with RestoreTableToPointInTime, into another Alternator table");
     }
 
     // The source.
@@ -368,10 +414,11 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     co_await check_source_settings(qp, *source);
 
     // The new table.
-    const auto ks = db.try_find_keyspace(keyspace_name);
-    if (!ks) {
+    const auto existing_ks = db.try_find_keyspace(keyspace_name);
+    if (!existing_ks && !alternator) {
         throw cannot_restore(fmt::format("the keyspace {} doesn't exist", keyspace_name));
     }
+    const lw_shared_ptr<data_dictionary::keyspace_metadata> ks = existing_ks ? existing_ks->metadata() : alternator->keyspace;
     // Also if it is being restored.
     if (db.has_schema(keyspace_name, table_name)) {
         throw exceptions::already_exists_exception(keyspace_name, table_name);
@@ -412,14 +459,24 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         .start_time = db_clock::now(),
     };
     r.warnings = fmt::to_string(fmt::join(plan->warnings, "\n"));
-    const auto s = make_restored_schema(source, r, plan->from_base);
-    if (auto reason = unsupported_reason(*ks->metadata(), *s)) {
+    const auto s = make_restored_schema(source, r, plan->from_base, alternator);
+    if (auto reason = unsupported_reason(*ks, *s)) {
         throw cannot_restore(fmt::format("the new table can't have a continuous backup: {}", *reason));
     }
-    auto muts = co_await service::prepare_new_column_family_announcement(qp.proxy(), s, mc.write_timestamp());
-    // If the keyspace or the cluster has continuous backup, the new table has it
-    // too. But the restored writes are not a part of its own backup.
-    co_await record_create_table(qp, *ks->metadata(), *s, std::nullopt, false, muts, mc.write_timestamp());
+    utils::chunked_vector<mutation> muts;
+    if (!existing_ks) {
+        muts = service::prepare_new_keyspace_announcement(qp.proxy().local_db(), ks, mc.write_timestamp());
+    }
+    co_await service::prepare_new_column_family_announcement(muts, qp.proxy(), *ks, s, mc.write_timestamp());
+    if (alternator) {
+        // As in CreateTable, a new table doesn't have continuous backup.
+        muts.push_back(db::schema_tables::make_scylla_table_configs_mutation(keyspace_name, table_name,
+                {{sstring(db::cluster_config_registry::option_name::continuous_backup_enabled), "false"}}, mc.write_timestamp()));
+    } else {
+        // If the keyspace or the cluster has continuous backup, the new table
+        // has it too. But the restored writes are not a part of its own backup.
+        co_await record_create_table(qp, *ks, *s, std::nullopt, false, muts, mc.write_timestamp());
+    }
     mc.add_mutations(std::move(muts));
     co_await add_restore_mutation(qp, r, mc);
     co_return r;
@@ -660,9 +717,10 @@ future<> restorer::run(restore r, abort_source& as) {
             const auto table = _qp.db().try_find_table(r.table);
             if (!table) {
                 result = restore_result::dropped;
-            } else if (!replayed && is_being_restored(*table->schema())) {
-                // Otherwise, another leader already made the table ready, and
-                // users may have written to it.
+            } else if (!replayed && table->views().empty() && is_being_restored(*table->schema())) {
+                // Otherwise, another leader already restored the data. It may
+                // also have made the table ready, and then users may have
+                // written to it.
                 const auto left = progress.left.size();
                 const auto writes = progress.writes;
                 try {
@@ -679,6 +737,7 @@ future<> restorer::run(restore r, abort_source& as) {
                 }
             }
             if (result == restore_result::success) {
+                co_await build_indexes(r, as);
                 co_await make_table_ready(r, as);
             }
             if (co_await end(r, result, std::move(error), as)) {
@@ -770,6 +829,60 @@ future<std::optional<restore>> restorer::find_unended(const restore& r) {
 future<> restorer::commit(service::group0_batch mc, const restore& r, std::string_view what, abort_source& as) {
     auto [muts, guard] = co_await std::move(mc).extract();
     co_await _mm.announce(std::move(muts), std::move(guard), fmt::format("{} {}.{}", what, r.keyspace_name, r.table_name), std::nullopt, &as);
+}
+
+future<> restorer::build_indexes(const restore& r, abort_source& as) {
+    std::vector<view_ptr> views;
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            const auto table = _qp.db().try_find_table(r.table);
+            if (!table || !is_being_restored(*table->schema()) || !co_await find_unended(r)) {
+                co_return;
+            }
+            views = table->views();
+            if (!views.empty()) {
+                // Created by another leader.
+                rlogger.info("Continuing to build the indexes of the restored table {}.{} (table id {})", r.keyspace_name, r.table_name, r.table);
+                break;
+            }
+            views = alternator::make_index_views(table->schema(), indexes_after_restore(*table->schema()), _qp.db().features());
+            if (views.empty()) {
+                co_return;
+            }
+            for (const auto& view : views) {
+                mc.add_mutations(co_await service::prepare_new_view_announcement(_mm.get_storage_proxy(), view, mc.write_timestamp()));
+            }
+            co_await commit(std::move(mc), r, "Create the indexes of the restored table", as);
+            rlogger.info("Building {} indexes of the restored table {}.{} (table id {})", views.size(), r.keyspace_name, r.table_name, r.table);
+            break;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while creating the indexes of {}.{}, trying again", r.keyspace_name, r.table_name);
+        }
+    }
+    // Checking is cheap, because this node has the status of all the nodes.
+    for (auto delay = std::chrono::milliseconds(10); ; delay = std::min(delay * 3 / 2, std::chrono::milliseconds(1000))) {
+        // The restore is aborted if the table is dropped.
+        as.check();
+        // Forget the views that all the nodes finished building.
+        while (!views.empty()) {
+            const auto& view = views.back();
+            const auto statuses = co_await _qp.proxy().system_keyspace().get_view_build_status({view->ks_name(), view->cf_name()});
+            const auto hosts = _qp.proxy().get_token_metadata_ptr()->get_topology().get_all_host_ids();
+            const bool built = std::ranges::all_of(hosts, [&] (locator::host_id host) {
+                const auto status = statuses.find(host);
+                return status != statuses.end() && status->second == db::view::build_status::SUCCESS;
+            });
+            if (!built) {
+                break;
+            }
+            views.pop_back();
+        }
+        if (views.empty()) {
+            co_return;
+        }
+        co_await sleep_abortable(delay, as);
+    }
 }
 
 future<> restorer::update_schema(const restore& r, std::string_view what, noncopyable_function<schema_ptr(const schema_ptr&)> make_schema,
@@ -865,9 +978,13 @@ future<bool> restorer::end(const restore& r, restore_result result, sstring erro
             current->error = error;
             current->end_time = db_clock::now();
             if (table && !success) {
-                mc.add_mutations(co_await service::prepare_column_family_drop_announcement(_mm.get_storage_proxy(),
-                        r.keyspace_name, r.table_name, mc.write_timestamp()));
-                co_await auth::revoke_all(_auth, auth::make_data_resource(r.keyspace_name, r.table_name), mc);
+                if (alternator::is_alternator_keyspace(r.keyspace_name)) {
+                    co_await alternator::drop_table(_mm.get_storage_proxy(), _auth, *table, mc);
+                } else {
+                    mc.add_mutations(co_await service::prepare_column_family_drop_announcement(_mm.get_storage_proxy(),
+                            r.keyspace_name, r.table_name, mc.write_timestamp()));
+                    co_await auth::revoke_all(_auth, auth::make_data_resource(r.keyspace_name, r.table_name), mc);
+                }
             }
             co_await add_restore_mutation(_qp, *current, mc);
             co_await commit(std::move(mc), r, "End the restore of", as);

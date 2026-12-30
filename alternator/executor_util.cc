@@ -116,6 +116,10 @@ schema_ptr find_table(service::storage_proxy& proxy, const rjson::value& request
     return find_table(proxy, *table_name, allow);
 }
 
+double seconds_since_epoch(api::timestamp_type timestamp) {
+    return (timestamp / 1000) / 1000.0;
+}
+
 void check_not_being_restored(const replica::table& table) {
     if (table.is_being_restored()) {
         throw api_error::resource_not_found(fmt::format(

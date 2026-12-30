@@ -35,6 +35,10 @@
 #include "cdc/cdc_options.hh"
 
 
+namespace db::pitr {
+    struct restore;
+}
+
 namespace db {
     class system_distributed_keyspace;
     class system_keyspace;
@@ -188,6 +192,7 @@ public:
     future<request_return_type> get_records(client_state& client_state, tracing::trace_state_ptr, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> describe_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> update_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> restore_table_to_point_in_time(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> export_table_to_point_in_time(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> describe_export(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> list_exports(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
@@ -213,12 +218,11 @@ private:
                      std::optional<db::consistency_level> cl = std::nullopt,
                      std::optional<audit::audit_table_set> alternator_batch_tables = std::nullopt);
 
+    // The restore that is filling this table, if there is one.
+    future<std::optional<db::pitr::restore>> find_running_restore(const schema& schema);
+    // As fill_table_description(), for the table as it is now.
+    future<std::variant<rjson::value, api_error>> describe_existing_table(schema_ptr schema, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit);
     future<std::variant<rjson::value, api_error>> fill_table_description(schema_ptr schema, table_status tbl_status, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit);
-    // The keyspace for a new table: each Alternator table has its own keyspace.
-    // Throws an api_error if the configuration of the cluster doesn't allow
-    // such a table.
-    lw_shared_ptr<data_dictionary::keyspace_metadata> make_keyspace_for_new_table(const std::string& keyspace_name, const std::string& table_name,
-            const std::map<sstring, sstring>& tags_map, const db::tablets_mode_t::mode tablets_mode, bool has_views, bool has_vector_indexes, api::timestamp_type ts);
     // Creates the table which `validated` describes. Must run on shard 0, because it takes
     // the group0 guard and announces the new table.
     future<executor::request_return_type> commit_table_creation(rjson::value&& request, create_table_params&& validated, service::client_state&& client_state, const db::tablets_mode_t::mode tablets_mode);
@@ -242,6 +246,13 @@ public:
     static void supplement_table_stream_info(rjson::value& descr, const schema& schema, const service::storage_proxy& sp);
 };
 
+// The keyspace for a new table: each Alternator table has its own keyspace.
+// Throws an api_error if the configuration of the cluster doesn't allow such a
+// table. Without `same_replication_as`, it has the default replication.
+lw_shared_ptr<data_dictionary::keyspace_metadata> make_keyspace_for_new_table(service::storage_proxy& proxy, gms::gossiper& gossiper,
+        const std::string& keyspace_name, const std::string& table_name, const std::map<sstring, sstring>& tags_map, db::tablets_mode_t::mode tablets_mode,
+        bool has_views, bool has_vector_indexes, api::timestamp_type ts, const data_dictionary::keyspace_metadata* same_replication_as = nullptr);
+
 create_table_params validate_create_table_request(const rjson::value& request, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode, const char* caller);
 
 // The ARN of a table, also for one which is not created yet.
@@ -249,6 +260,7 @@ rjson::value generate_arn_for_table(std::string_view keyspace_name, std::string_
 
 // returns table creation time in seconds since epoch for `db_clock`
 double get_table_creation_time(const schema &schema);
+void set_table_creation_time(std::map<sstring, sstring>& tags_map, db_clock::time_point creation_time);
 
 // result of parsing ARN (Amazon Resource Name)
 // ARN format is `arn:<partition>:<service>:<region>:<account-id>:<resource-type>/<resource-id>/<postfix>`
