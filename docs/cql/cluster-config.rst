@@ -502,7 +502,9 @@ node's own value on every node it applies to:
      - boolean
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
      - Back up the table continuously, so that it can be restored to any point in time within
-       ``continuous_backup_retention_seconds`` (point-in-time recovery). Only a table of a keyspace
+       ``continuous_backup_retention_seconds`` (point-in-time recovery), with
+       :ref:`RESTORE TABLE <restore-table-statement>`. In this version, only a table that had this option
+       since it was created can be restored. Only a table of a keyspace
        that uses tablets, has ``durable_writes = true``, is not strongly consistent and does not keep its
        SSTables in object storage can have it, and
        not a counter table, a table with the ``logstor`` storage engine, a materialized view, an index, a

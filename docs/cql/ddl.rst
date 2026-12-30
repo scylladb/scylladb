@@ -48,6 +48,10 @@ This section describes the statements used to create, modify, and remove keyspac
 
 .. _TRUNCATE:
 
+:ref:`RESTORE TABLE <restore-table-statement>`
+
+.. _RESTORE TABLE:
+
 .. _data-definition:
 
 Common Definitions
@@ -1492,6 +1496,105 @@ In a prepared statement, the timeout can be given as a bind marker::
   TRUNCATE TABLE users USING TIMEOUT ?;
 
 .. caution:: Do not run any operation on a table that is being truncated. Truncate operation is an administrative operation, and running any other operation on the same table in parallel may cause the truncating table's data to end up in an undefined state.
+
+.. _restore-table-statement:
+
+RESTORE TABLE
+^^^^^^^^^^^^^
+
+A table that is backed up continuously can be restored to its state at an earlier time, as a new table:
+
+.. code-block::
+
+   restore_table_statement: RESTORE TABLE `table_name` FROM TABLE `table_name`
+                          : [ WITH restore_timestamp = `string` | USING TIMESTAMP `integer` ]
+
+For example::
+
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH restore_timestamp = '2026-12-27T10:00:00Z';
+  RESTORE TABLE ks.new FROM TABLE ks.old USING TIMESTAMP 1798365600000000;
+  RESTORE TABLE ks.new FROM TABLE ks.old;
+
+This creates the table ``ks.new``, with what ``ks.old`` had at the given time. ``ks.old`` doesn't change. The time is given
+in one of two ways:
+
+* ``restore_timestamp`` is a date and a time, with up to 3 digits after the second. Always write the time zone, such as ``Z``
+  (UTC) or ``+0200``: without it, the time zone of the node that receives the statement is used.
+* ``USING TIMESTAMP`` is a write timestamp, in **microseconds** since 1970, like the one that ``writetime()`` returns.
+
+.. caution:: ``restore_timestamp`` doesn't accept a number. A number of microseconds can be used only in ``USING TIMESTAMP``.
+
+Without a time, the new table has everything that was written before the statement.
+
+``RESTORE TABLE`` is based on the `statement of Amazon Keyspaces
+<https://docs.aws.amazon.com/keyspaces/latest/devguide/cql.ddl.table.html>`_, and isn't available in Apache Cassandra.
+``USING TIMESTAMP`` is an extension of ScyllaDB. Of the options of Keyspaces, only ``restore_timestamp`` is supported.
+
+**Waiting for the restore.** The statement returns after it created the table, and the data is restored in the background.
+Until it is complete, the table can't be read, written or changed. To know when it is ready, read its row in
+``system.table_restores``::
+
+  SELECT status, error FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
+
+The ``status`` is one of these:
+
+* ``RESTORING``: the restore is still running. It may be waiting for a node that is down, if this node should have a replica of the
+  new table, or may have writes from before the given time that it did not back up yet. If the node will not come back,
+  :doc:`remove it </operating-scylla/nodetool-commands/removenode>` from the cluster.
+* ``DONE``: the table is ready.
+* ``FAILED``: the restore failed, for the reason in ``error``, and the new table was dropped. The statement can be tried again.
+* ``ABORTED``: the restore was aborted.
+
+The column ``restore_writetime`` is the time that the table is restored to, as a write timestamp in microseconds. The row is
+deleted 7 days after the restore ended. To abort a restore, drop the new table with ``DROP TABLE``.
+
+If ``ks.new`` already exists, also if it is still being restored, the statement returns an error and changes nothing. So it is
+safe to send it again if you don't know whether it succeeded.
+
+**Which times can be used.** The table must exist and have the option ``continuous_backup_enabled`` (see :doc:`configuring a
+cluster with CQL </cql/cluster-config>`), and must have had it without a break since it was created. Then it can be restored to
+any time since it was created. In this version, there are these exceptions:
+
+* A backup can be restored only in the cluster that made it. If the whole cluster is destroyed, the backup can't be restored.
+* If ``continuous_backup_enabled`` was set after the table was created, or was disabled for some time, the table can't be
+  restored.
+* If the table was created with an explicit ID (``WITH id = ...``), it can't be restored.
+* If the table was truncated, it can be restored only to a time before that.
+* If a column was dropped, the table can be restored only to a time after that.
+
+The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the
+clients must be synchronized, and if you write with ``USING TIMESTAMP``, the timestamps must be the real times of the writes. Don't
+use continuous backup for a table whose timestamps have another meaning, such as version numbers. A single write is always
+restored entirely or not at all, but writes to different partitions within less than the difference between the clocks can be
+restored as if they were made in another order.
+
+**The last writes.** A table can be restored to the present, although the nodes back up their new writes only every
+``continuous_backup_sealing_seconds``, because the restore first asks all the nodes to back up their last writes. If a node is
+down, and it went down before it backed up all its writes until the given time, the restore waits until it is up again. If the
+node is lost and was removed from the cluster, its last writes are missing from the restored table, unless another replica
+received them. So the last writes are usually lost only if all the replicas of the same data are lost.
+These are usually the writes of the last ``continuous_backup_sealing_seconds``, and more if the object storage was unreachable.
+
+**What isn't restored:**
+
+* Materialized views, indexes, and CDC, which is disabled in the new table. Create or enable them after the restore.
+* Table-scope settings that are described in :doc:`configuring a cluster with CQL </cql/cluster-config>`, including
+  ``continuous_backup_enabled``. Set them again if you need them. Unlike in Amazon Keyspaces, the new table isn't backed up
+  unless you enable this, or it is enabled for the keyspace or the cluster.
+* Data that expired since the given time. Expiration times don't change in the restore, so a value that was written with a TTL
+  can't be read after its original expiration time, and in a table with :ref:`per-row TTL <cql-per-row-ttl>` the
+  expired rows are deleted after the restore ends.
+* Data that wasn't written with CQL, for example data that was loaded with ``nodetool refresh``.
+
+The new table has the current columns and options of the source table, also if they were changed after the given time. It can be in
+another keyspace if the table doesn't use user-defined types.
+
+**Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
+STORAGE``. The user gets all the permissions on the new table.
+
+.. warning:: Any user with these two permissions can read every table that is backed up, by restoring it, even without a
+   permission on the original table. ``ALL OBJECT STORAGE`` can't be limited to some of the tables. Before you grant ``SELECT`` on it
+   for any purpose, consider that it allows this too.
 
 * :doc:`Apache Cassandra Query Language (CQL) Reference </cql/index>`
 

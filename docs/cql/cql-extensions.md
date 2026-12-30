@@ -764,6 +764,25 @@ both features in the same table, or even the same row.
 Per-row TTL cannot be enabled in keyspaces with
 {ref}`strong consistency <consistency-option>`.
 
+## RESTORE TABLE
+
+`RESTORE TABLE` restores a table that is backed up continuously to its state at
+an earlier time, as a new table. For example:
+```cql
+RESTORE TABLE ks.new FROM TABLE ks.old WITH restore_timestamp = '2026-12-27T10:00:00Z';
+```
+Cassandra has no such statement. It is based on the one in Amazon Keyspaces, but
+ScyllaDB also accepts a write timestamp, in microseconds, instead of the date:
+```cql
+RESTORE TABLE ks.new FROM TABLE ks.old USING TIMESTAMP 1798365600000000;
+```
+The restore runs in the background, and the table `system.table_restores` shows
+when it is done. The full description is in {ref}`RESTORE TABLE
+<restore-table-statement>`. Continuous backup is enabled with the options
+`continuous_backup_enabled` and `continuous_backup_location`, which are also
+extensions of ScyllaDB: see {doc}`Configuring a cluster with CQL
+</cql/cluster-config>`.
+
 ## JSON tuples with missing components
 
 In `INSERT JSON` and `fromJson()`, a tuple is given as a JSON list. ScyllaDB
