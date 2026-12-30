@@ -192,7 +192,7 @@ async def test_maintenance_mode(manager: ScyllaClusterManager):
     safe_driver_shutdown(maintenance_cluster)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_maintenance_mode_without_tablet_metadata_keeps_the_commitlog(manager: ScyllaClusterManager):
     """
     A node in maintenance mode starts even if its tablet metadata fails to load, so that a broken

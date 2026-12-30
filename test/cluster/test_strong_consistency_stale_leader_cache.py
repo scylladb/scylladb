@@ -32,7 +32,7 @@ WAIT_TIMEOUT_S = 60
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", [
     "new_leader_known",
-    pytest.param("election_in_flight", marks=pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')),
+    pytest.param("election_in_flight", marks=pytest.mark.requires_error_injection),
 ])
 async def test_stale_leader_cache_costs_one_hop_after_stepdown(manager: ScyllaClusterManager, scenario: str):
     """Verify that in the scenarios below a stale leader cache costs a strongly consistent write

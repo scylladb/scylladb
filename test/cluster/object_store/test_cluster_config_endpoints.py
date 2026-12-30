@@ -138,7 +138,7 @@ async def test_cluster_endpoints_replace_the_node_list(manager: ScyllaClusterMan
     await wait_for_endpoints(manager, {with_list: {'local': 'http://127.0.0.1:1'}, without: {}})
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_endpoint_change_checked_against_committed_list(manager: ScyllaClusterManager):
     '''ALTER CLUSTER checks a change of an endpoint against the last committed list, not against
     a node config that has not applied it yet.'''

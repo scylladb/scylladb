@@ -17,7 +17,7 @@ SC_KS_OPTS = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replicat
               "AND tablets = {'initial': 1} AND consistency = 'global'")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_counter_table_creation_during_upgrade(manager: ScyllaClusterManager):
     """
     The strongly consistent check runs before the counters-with-tablets
@@ -50,7 +50,7 @@ async def test_logstor_table_in_sc_keyspace(manager: ScyllaClusterManager):
             await cql.run_async(f"CREATE TABLE {ks}.logstor (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
 
 
-@pytest.mark.skip_mode(mode='release', reason='test_clocks_offset_seconds exists only with error injections')
+@pytest.mark.requires_error_injection
 async def test_raft_group_row_is_written_after_restart_with_clock_set_back(manager: ScyllaClusterManager):
     """
     A group's row in system.raft_groups is written at timestamps of the

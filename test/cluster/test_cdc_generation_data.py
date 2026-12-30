@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 The injection forces the topology coordinator to send CDC generation data in multiple parts,
 if it didn't the command size would go over commitlog segment size limit making it impossible to commit and apply the command.
 """
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_send_data_in_parts(manager: ScyllaClusterManager):
     config = {
         'schema_commitlog_segment_size_in_mb': 2
@@ -37,7 +37,7 @@ async def test_send_data_in_parts(manager: ScyllaClusterManager):
         pytest.fail("No CDC generation data sent in parts was found")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_group0_apply_while_node_is_being_shutdown(manager: ScyllaClusterManager):
     # This a regression test for #24401.
 

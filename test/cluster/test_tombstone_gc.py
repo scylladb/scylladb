@@ -294,7 +294,7 @@ async def test_group0_state_id_failure(manager: ScyllaClusterManager):
     assert not matches, "The 'endpoint_state_map does not contain endpoint' warning appeared in the log"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("tablets", (True, False))
 async def test_tombstone_gc_rf_one(manager: ScyllaClusterManager, tablets: bool):
     """ Check Tombstone GC with RF=1

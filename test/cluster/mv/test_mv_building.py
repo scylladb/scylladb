@@ -111,7 +111,7 @@ async def test_start_scylla_with_view_building_disabled(manager: ScyllaClusterMa
 # While view building is in progress, drop the index (which changes the schema
 # of the base table). The state of the view table corresponding to the index
 # may become inconsistent with the base table because they got detached.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_view_building_during_drop_index(manager: ScyllaClusterManager):
     server = await manager.server_add()
     cql = manager.get_cql()
@@ -141,7 +141,7 @@ async def test_view_building_during_drop_index(manager: ScyllaClusterManager):
 # We restart the node in this state and verify that when it comes up the view building
 # is completed eventually and is correct.
 # Reproduces #22989
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_interrupt_view_build_shard_registration(manager: ScyllaClusterManager):
     cmdline = ['--smp=4']
     servers = await manager.servers_add(1, cmdline=cmdline)
@@ -185,7 +185,7 @@ async def test_interrupt_view_build_shard_registration(manager: ScyllaClusterMan
 # which have different progress, we won't mistakenly decide that a view is built
 # even if a build step is empty due to resharding.
 # Reproduces https://github.com/scylladb/scylladb/issues/26523
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_empty_build_step_after_reshard(manager: ScyllaClusterManager):
     server = await manager.server_add(cmdline=['--smp', '1', '--logger-log-level', 'view=debug'])
     partitions = random.sample(range(1000), 129) # need more than 128 to allow the first build step to finish and save the progress
@@ -227,7 +227,7 @@ async def test_empty_build_step_after_reshard(manager: ScyllaClusterManager):
 # an empty build step after reshard doesn't crash. This test verifies that a build paused
 # mid-progress (with saved progress token) resumes correctly on a differently-sharded node.
 # Migrated from dtest materialized_views_test.py::TestInterruptBuildProcess::test_interrupt_build_process_with_resharding_*_test
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("smp_before,smp_after", [
     (1, 2),   # increase shards
     (2, 1),   # decrease shards
@@ -312,7 +312,7 @@ async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_befor
 # they're most likely going to fail as well. Verify that that's the case.
 #
 # Reproduces scylladb/scylladb#26686.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_backoff_when_node_fails_task_rpc(manager: ScyllaClusterManager, scale_timeout):
     """
     Scenario:
@@ -427,7 +427,7 @@ async def test_backoff_when_node_fails_task_rpc(manager: ScyllaClusterManager, s
 # Test that the view builder does not finish when some replica nodes are down,
 # and resumes correctly once they come back.
 # Migrated from dtest materialized_views_test.py::TestMaterializedViews::test_do_not_finish_view_building_with_hints
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_do_not_finish_view_builder_with_nodes_down(manager: ScyllaClusterManager):
     """Test that the view builder does not complete while replica nodes are down,
     and finishes successfully after they are restarted."""
@@ -511,7 +511,7 @@ async def test_do_not_finish_view_builder_with_nodes_down(manager: ScyllaCluster
 # Migrated from dtest secondary_indexes_test.py node action tests.
 # Verifies that node operations during view building complete correctly (vnodes).
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("operation", ["stop", "remove", "decommission", "add"])
 async def test_node_operation_during_view_building(manager: ManagerClient, operation: str):
     """Test that node operations during view building don't break the build (vnodes)."""

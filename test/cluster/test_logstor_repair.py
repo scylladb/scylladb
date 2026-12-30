@@ -495,7 +495,7 @@ def metric_delta(before: Any, after: Any, name: str) -> int:
     return int((after.get(name) or 0) - (before.get(name) or 0))
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_missing_partition(manager: ScyllaClusterManager):
     """Test that repair syncs a partition that exists on one node but is missing from another node.
 
@@ -520,7 +520,7 @@ async def test_repair_missing_partition(manager: ScyllaClusterManager):
         assert records[1].partition_tombstone is None
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_same_timestamp_conflict(manager: ScyllaClusterManager):
     """Test that repair reconciles two rows with the same primary key, same timestamp, but different values.
 
@@ -554,7 +554,7 @@ async def test_repair_same_timestamp_conflict(manager: ScyllaClusterManager):
         assert records[1].marker_timestamp == 1000
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_same_timestamp_tombstone_wins(manager: ScyllaClusterManager):
     """Test that a tombstone beats a live cell when both have the same timestamp.
 
@@ -582,7 +582,7 @@ async def test_repair_same_timestamp_tombstone_wins(manager: ScyllaClusterManage
         await check_converged(cql, hosts, f"{ks}.test", {1: Deleted(1000)})
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_same_timestamp_write_replayed_after_repair(manager: ScyllaClusterManager):
     """A same-timestamp write that reaches a replica after repair must not undo the repair.
 
@@ -625,7 +625,7 @@ async def test_repair_same_timestamp_write_replayed_after_repair(manager: Scylla
                 f"the replay rewrote the repaired record on {host}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_multishard_routing(manager: ScyllaClusterManager):
     """Test that repair works correctly with multiple shards and tablets.
 
@@ -651,7 +651,7 @@ async def test_repair_multishard_routing(manager: ScyllaClusterManager):
         await check_converged(cql, hosts, f"{ks}.test", {pk: {'v': str(pk + 100)} for pk in range(32)})
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_mixed_outcomes(manager: ScyllaClusterManager):
     """Test repair with a mix of conflict types in a single repair run.
 
@@ -694,7 +694,7 @@ async def test_repair_mixed_outcomes(manager: ScyllaClusterManager):
         })
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_mutation_merge_conflicting_rows_with_same_timestamp_multicell(manager: ScyllaClusterManager):
     """Test that repair correctly merges multi-column rows with same-timestamp column-level conflicts.
 
@@ -723,7 +723,7 @@ async def test_repair_mutation_merge_conflicting_rows_with_same_timestamp_multic
         assert records[1].cell_timestamps() == {'a': 1000, 'b': 1000}
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_three_replica_multicell_merge(manager: ScyllaClusterManager):
     """Test that repair converges a partition whose columns are split across three replicas.
 
@@ -754,7 +754,7 @@ async def test_repair_three_replica_multicell_merge(manager: ScyllaClusterManage
         assert records[1].marker_timestamp == 1000
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_three_replica_conflicting_versions(manager: ScyllaClusterManager):
     """Test that repair converges three replicas that hold conflicting versions.
 
@@ -809,7 +809,7 @@ async def test_repair_three_replica_conflicting_versions(manager: ScyllaClusterM
         assert records[2].tombstone_timestamp() == 2000
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_delete_newer_than_live_no_resurrection(manager: ScyllaClusterManager):
     """Test that a delete newer than a live row converges to deleted and cannot be resurrected.
 
@@ -846,7 +846,7 @@ async def test_repair_delete_newer_than_live_no_resurrection(manager: ScyllaClus
         await check_converged(cql, hosts, f"{ks}.test", {1: Deleted(2000)})
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_window_never_splits_partition(manager: ScyllaClusterManager):
     """Test that a repair sync window never splits a logstor partition.
 
@@ -927,7 +927,7 @@ async def test_repair_window_never_splits_partition(manager: ScyllaClusterManage
             assert record.tombstone_timestamp() == 2000, f"pk {pk}: tombstone lost from the converged record: {record}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_same_token_missing_keys(manager: ScyllaClusterManager):
     """Test that repair syncs two partitions whose keys share one token.
 
@@ -996,7 +996,7 @@ async def test_repair_same_token_missing_keys(manager: ScyllaClusterManager):
             assert log_segments(new) == log_segments(old), f"host {host} rewrote records that were already in sync"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_same_token_window_boundary(manager: ScyllaClusterManager):
     """Test repair sync windows that cut between two keys sharing one token.
 
@@ -1163,7 +1163,7 @@ async def test_repair_consistent_nodes_transfers_nothing(manager: ScyllaClusterM
         assert check_records_converged(hosts, after) == reference
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_does_not_rewrite_clean_partitions(manager: ScyllaClusterManager):
     """Test that repair rewrites only the logstor records of partitions that differ.
 
@@ -1251,7 +1251,7 @@ async def test_repair_does_not_rewrite_clean_partitions(manager: ScyllaClusterMa
             assert log_segments(new) == log_segments(old), f"host {host} rewrote records in a repair with nothing to do"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_overwrites_stale_cached_partition(manager: ScyllaClusterManager):
     """Test that repair does not leave a node serving a stale cached partition.
 
@@ -1320,7 +1320,7 @@ async def set_config_on_all(cql: Any, hosts: list[Any], name: str, value: str) -
         await cql.run_async(f"UPDATE system.config SET value = '{value}' WHERE name = '{name}'", host=host)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_does_not_purge_logstor_tombstones(manager: ScyllaClusterManager):
     """Test that repair of a logstor table purges no tombstone from the stream.
 
@@ -1375,7 +1375,7 @@ async def test_repair_does_not_purge_logstor_tombstones(manager: ScyllaClusterMa
         assert [(row.v1, row.v2) for row in rows] == [(None, 'b')]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_compacts_converged_partition(manager: ScyllaClusterManager):
     """Test that repair compacts a converged partition before it writes or hashes it.
 
@@ -1462,7 +1462,7 @@ async def test_repair_compacts_converged_partition(manager: ScyllaClusterManager
 FOREGROUND_READ_REPAIRS = 'scylla_storage_proxy_coordinator_foreground_read_repairs'
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_repair_converges_divergent_replicas(manager: ScyllaClusterManager):
     """Test that a reconciling read converges divergent logstor replicas.
 
@@ -1527,7 +1527,7 @@ async def test_read_repair_converges_divergent_replicas(manager: ScyllaClusterMa
                 f"read repair rewrote node1's already-reconciled record for pk {pk}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_repair_same_timestamp_conflict(manager: ScyllaClusterManager):
     """Test read repair of two values with the same timestamp on a logstor table.
 
@@ -1570,7 +1570,7 @@ async def test_read_repair_same_timestamp_conflict(manager: ScyllaClusterManager
             "read repair rewrote node2's record although it already held the reconciled value"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_repair_scan_leaves_partitions_beyond_the_page(manager: ScyllaClusterManager):
     """Test that a scan does not read-repair a partition its page did not reach.
 
@@ -1655,7 +1655,7 @@ async def test_read_repair_scan_leaves_partitions_beyond_the_page(manager: Scyll
         assert records[high].marker_timestamp == 2000
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_repair_partial_column_selection(manager: ScyllaClusterManager):
     """Test that a read of a subset of the columns read-repairs whole records.
 

@@ -25,7 +25,7 @@ DROP_APPEND_ENTRIES = "raft_drop_incoming_append_entries_for_specified_group"
 TIMED_OUT = r"mutate\(\): request timed out with error .*Abort requested (?:before|while) waiting for entry with idx: (\d+), term: (\d+)"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 # `via` matters only up to the timeout: the forwarding follower returns the error and keeps nothing about
 # the request, so one settle mode is enough for it. kill_then_heal is the one where a re-execution of the
 # write through the new leader would bring a lost write back.

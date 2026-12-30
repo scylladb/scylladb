@@ -44,7 +44,7 @@ async def repair_and_sample_concurrency(manager, cql, servers, ks, table_id):
     return await sampler
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_max_shards_percent(manager: ScyllaClusterManager):
     """Check that tablet_repair_max_shards_percent bounds the number of tablet repairs a node takes part in.
 

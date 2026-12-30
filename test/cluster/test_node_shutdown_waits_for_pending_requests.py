@@ -15,7 +15,7 @@ from test.cluster.util import new_test_keyspace, reconnect_driver
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_node_shutdown_waits_for_pending_requests(manager: ScyllaClusterManager) -> None:
     """Reproducer for #16382"""
 

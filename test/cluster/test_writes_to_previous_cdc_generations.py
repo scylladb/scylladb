@@ -43,7 +43,7 @@ async def wait_for_publishing_generations(cql: Session, servers: list[ServerInfo
     return gen_timestamps
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_writes_to_recent_previous_cdc_generations(request, manager: ScyllaClusterManager):
     """
     Test that writes to previous CDC generations succeed if the timestamp of the generation being written to

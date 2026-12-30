@@ -164,7 +164,7 @@ async def test_raft_limited_voters_retain_coordinator(manager: ScyllaClusterMana
         f"The coordinator {coordinator_id} should be a voter (but is not)"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_raft_voters_stop_leader_keeps_quorum(manager: ScyllaClusterManager, build_mode: str):
     """
     Gracefully stopping the group0 leader must not leave the cluster without

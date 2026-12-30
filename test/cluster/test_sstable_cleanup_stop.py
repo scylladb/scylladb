@@ -13,7 +13,7 @@ import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cleanup_stop(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -91,7 +91,7 @@ async def park_major(manager: ScyllaClusterManager, server, ks: str):
     return major
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_topology_cleanup_not_blocked_by_user_major(manager: ScyllaClusterManager):
     """A cleanup started by the vnodes cleanup fiber must complete even while a user major
        compaction holds the shard's maintenance operation semaphore for the whole duration.

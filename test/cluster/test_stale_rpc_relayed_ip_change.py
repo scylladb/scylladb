@@ -29,7 +29,7 @@ async def wait_until(pred, timeout: float, what: str):
     raise TimeoutError(f"timed out waiting for {what}")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.asyncio
 async def test_direct_fd_recovers_after_relayed_ip_change(manager: ScyllaClusterManager):
     servers = await manager.servers_add(1)

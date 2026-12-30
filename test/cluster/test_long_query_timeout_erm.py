@@ -19,7 +19,7 @@ import logging
 import time
 
 logger = logging.getLogger(__name__)
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("query_type,should_wait_for_timeout,shutdown_nodes", [
     ("SELECT", True, True),
     ("SELECT_COUNT", False, False),
@@ -137,7 +137,7 @@ async def test_long_query_timeout_erm(request, manager: ScyllaClusterManager, qu
             with pytest.raises(Exception, match="Operation failed for"):
                 await query_future
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("enable_tablets", [True, False])
 async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaClusterManager, enable_tablets):
     """
@@ -190,7 +190,7 @@ async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaCl
     res = await query_future
     assert res[0][0] == num_rows
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_long_mapreduce_scan_does_not_block_erm(request, manager: ScyllaClusterManager):
     """
     Test verifies that a mapreduce query doesn't block ERM while a replica is
@@ -236,7 +236,7 @@ async def test_long_mapreduce_scan_does_not_block_erm(request, manager: ScyllaCl
     res = await query_future
     assert res[0][0] == num_rows
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mapreduce_scan_survives_decommission_of_scanned_node(manager: ScyllaClusterManager):
     """
     Test verifies that a mapreduce query succeeds when the node scanning a
@@ -295,7 +295,7 @@ async def test_mapreduce_scan_survives_decommission_of_scanned_node(manager: Scy
     res = await query_future
     assert res[0][0] == num_rows
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mapreduce_scan_of_dropped_table(manager: ScyllaClusterManager):
     """
     Test verifies that a mapreduce query fails cleanly when its table is
@@ -320,7 +320,7 @@ async def test_mapreduce_scan_of_dropped_table(manager: ScyllaClusterManager):
     with pytest.raises(ServerError, match="Can't find a column family"):
         await query_future
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mapreduce_of_table_dropped_before_dispatch(manager: ScyllaClusterManager):
     """
     Test verifies that a mapreduce query fails cleanly when its table is
@@ -345,7 +345,7 @@ async def test_mapreduce_of_table_dropped_before_dispatch(manager: ScyllaCluster
     with pytest.raises(ServerError, match="Can't find a column family"):
         await query_future
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_with_failed_extra_target_releases_erm(manager: ScyllaClusterManager):
     """
     Test verifies that a read which reached its consistency level although one
@@ -410,7 +410,7 @@ async def get_read_failures(manager: ScyllaClusterManager, server):
     return read_errors, cancelled_reads, dropped_reads
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.skip_mode(mode='debug', reason='adding a node must finish before the paused replica read times out')
 async def test_read_with_stuck_extra_target_releases_erm(manager: ScyllaClusterManager):
     """

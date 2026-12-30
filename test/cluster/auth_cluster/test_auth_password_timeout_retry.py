@@ -14,7 +14,7 @@ from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')
+@pytest.mark.requires_error_injection
 async def test_auth_password_timeout_retry(manager: ScyllaClusterManager) -> None:
     """Regression test for SCYLLADB-1371: raft timeout during default password
     creation should be retried by do_after_system_ready, not silently swallowed.
