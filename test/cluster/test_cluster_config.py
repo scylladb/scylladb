@@ -806,3 +806,85 @@ async def test_invalid_initial_cluster_config_is_ignored_by_a_joining_node(manag
     assert await log.grep(r"Ignoring the initial cluster config, which is invalid \(.*Unknown cluster config option 'no_such_option'.*\):"
                           r" this node joins an existing cluster")
 
+
+async def effective_config(cql, host, name: str) -> dict:
+    """system.cluster_config rows of option `name` on `host`: (scope, parent_scope_name, scope_name) -> (value, source)."""
+    rows = await cql.run_async("SELECT scope, parent_scope_name, scope_name, value, source FROM system.cluster_config WHERE name = %s", [name], host=host)
+    return {(r.scope, r.parent_scope_name, r.scope_name): (r.value, r.source) for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_cluster_config_table_shows_effective_values(manager: ScyllaClusterManager) -> None:
+    """system.cluster_config shows the effective value of an option at every object.
+
+    Three nodes in two datacenters. Sets a node-oriented option at the cluster, datacenter,
+    rack and node scopes and checks the rows on the node that ran the ALTER right after it
+    returns, then on the other nodes. Also checks that an option backed by scylla.yaml
+    shows each node's own value while no override is stored.
+    """
+    servers = [
+        await manager.server_add(config={"tablets_per_shard_goal": 50}, property_file={"dc": "dc1", "rack": "rack1"}),
+        await manager.server_add(config={"tablets_per_shard_goal": 60}, property_file={"dc": "dc1", "rack": "rack2"}),
+        await manager.server_add(property_file={"dc": "dc2", "rack": "rack1"}),
+    ]
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql(servers)
+    hosts = [next(h for h in cql.cluster.metadata.all_hosts() if h.address == srv.rpc_address) for srv in servers]
+    host_ids = [str(await manager.get_host_id(srv.server_id)) for srv in servers]
+    name = "tablet_repair_max_shards_percent"
+
+    def expected_rows(cluster, dc1, dc2, dc1_rack1, dc1_rack2, dc2_rack1, node0, node1, node2) -> dict:
+        return {
+            ("cluster", "", ""): cluster,
+            ("datacenter", "", "dc1"): dc1,
+            ("datacenter", "", "dc2"): dc2,
+            ("rack", "dc1", "rack1"): dc1_rack1,
+            ("rack", "dc1", "rack2"): dc1_rack2,
+            ("rack", "dc2", "rack1"): dc2_rack1,
+            ("node", "", host_ids[0]): node0,
+            ("node", "", host_ids[1]): node1,
+            ("node", "", host_ids[2]): node2,
+        }
+
+    async def alter_and_check(statement: str, expected: dict) -> None:
+        await cql.run_async(statement, host=hosts[0])
+        assert await effective_config(cql, hosts[0], name) == expected
+
+        async def other_hosts_match():
+            for host in hosts[1:]:
+                if await effective_config(cql, host, name) != expected:
+                    return None
+            return True
+        await wait_for(other_hosts_match, deadline=time.time() + 60)
+
+    default = ("100", "default")
+    assert await effective_config(cql, hosts[0], name) == expected_rows(*([default] * 9))
+
+    cluster = ("90", "cluster")
+    await alter_and_check(f"ALTER CLUSTER WITH {name} = 90", expected_rows(*([cluster] * 9)))
+
+    dc1 = ("80", "datacenter")
+    await alter_and_check(f"ALTER DATACENTER dc1 WITH {name} = 80",
+            expected_rows(cluster, dc1, cluster, dc1, dc1, cluster, dc1, dc1, cluster))
+
+    rack = ("70", "rack")
+    await alter_and_check(f"ALTER RACK dc1 rack2 WITH {name} = 70",
+            expected_rows(cluster, dc1, cluster, dc1, rack, cluster, dc1, rack, cluster))
+
+    node = ("60", "node")
+    await alter_and_check(f"ALTER NODE {host_ids[2]} WITH {name} = 60",
+            expected_rows(cluster, dc1, cluster, dc1, rack, cluster, dc1, rack, node))
+
+    await alter_and_check(f"ALTER CLUSTER WITH {name} = null",
+            expected_rows(default, dc1, default, dc1, rack, default, dc1, rack, node))
+
+    # A scylla.yaml-backed option: each node reports its own value until an override is stored.
+    goal = "tablets_per_shard_goal"
+    key = ("cluster", "", "")
+    assert (await effective_config(cql, hosts[0], goal))[key] == ("50", "local_config")
+    assert (await effective_config(cql, hosts[1], goal))[key] == ("60", "local_config")
+    assert (await effective_config(cql, hosts[2], goal))[key] == ("100", "default")
+    await cql.run_async(f"ALTER CLUSTER WITH {goal} = 200", host=hosts[0])
+    assert (await effective_config(cql, hosts[0], goal))[key] == ("200", "cluster")
+    await cql.run_async(f"ALTER CLUSTER WITH {goal} = null", host=hosts[0])
+    assert (await effective_config(cql, hosts[0], goal))[key] == ("50", "local_config")
