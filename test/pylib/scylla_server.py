@@ -45,7 +45,7 @@ from cassandra.connection import UnixSocketEndPoint
 from cassandra.policies import ExponentialReconnectionPolicy  # type: ignore
 from cassandra.policies import WhiteListRoundRobinPolicy  # type: ignore
 
-from test import TOP_SRC_DIR, TEST_DIR, asan_options, ubsan_options
+from test import ALL_MODES, TOP_SRC_DIR, TEST_DIR, asan_options, path_to, ubsan_options
 from test.pylib.driver_utils import control_connection_query_fallback_options, safe_driver_shutdown, safe_shutting_down
 from test.pylib.internal_types import ServerNum, IPAddress, HostID, ServerInfo, ServerUpState
 from test.pylib.rest_client import ScyllaRESTAPIClient, HTTPError
@@ -200,7 +200,7 @@ EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS = ('udf', 'views-with-tablets')
 # or None for a built one and for an executable which doesn't tell.
 @functools.cache
 def _prebuilt_scylla_version(path: str) -> tuple[int, int] | None:
-    if pathlib.Path(path).resolve().is_relative_to(pathlib.Path(TOP_SRC_DIR).resolve()):
+    if pathlib.Path(path).resolve() in [pathlib.Path(path_to(mode, 'scylla')).resolve() for mode in ALL_MODES]:
         return None
     try:
         out = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=60, check=True).stdout
@@ -208,6 +208,13 @@ def _prebuilt_scylla_version(path: str) -> tuple[int, int] | None:
         return None
     m = re.match(r'\s*(\d+)\.(\d+)', out)
     return (int(m[1]), int(m[2])) if m else None
+
+
+def supports_initial_cluster_config(path: str) -> bool:
+    """Whether the executable knows initial_cluster_config_file. A prebuilt release before
+    2027.1 (--exe-url, --exe-path) only logs it as an unknown option."""
+    version = _prebuilt_scylla_version(path)
+    return version is None or version >= (2027, 1)
 
 
 # Returns the description of the current version.
@@ -407,7 +414,8 @@ class ScyllaServer:
                  config_options: Dict[str, Any],
                  property_file: Dict[str, Any],
                  append_env: Dict[str, str],
-                 launcher: Optional[List[str]] = None) -> None:
+                 launcher: Optional[List[str]] = None,
+                 initial_cluster_config: str = "") -> None:
         self.server_id = ServerNum(ScyllaServer.newid())
         xdist_worker_id = get_xdist_worker_id()
         # this variable needed to make a cleanup after server is not needed anymore
@@ -478,6 +486,13 @@ class ScyllaServer:
             'maintenance_socket': self.maintenance_socket_path,
             'api_doc_dir': f"{TOP_SRC_DIR / 'api/api-doc'}/",
         } | config_options
+        # Statements for the initial cluster config file, which Scylla applies when this server
+        # creates the cluster. An initial_cluster_config_file in config_options wins.
+        self.initial_cluster_config = ""
+        self.initial_cluster_config_filename = self.workdir / "conf/initial-cluster-config.cql"
+        if initial_cluster_config and "initial_cluster_config_file" not in self.config:
+            self.initial_cluster_config = initial_cluster_config
+            self.config["initial_cluster_config_file"] = str(self.initial_cluster_config_filename.resolve())
         self.property_file = property_file
         self.append_env = append_env
 
@@ -601,6 +616,8 @@ class ScyllaServer:
             self.workdir.mkdir(parents=True, exist_ok=True)
             self.config_filename.parent.mkdir(parents=True, exist_ok=True)
             self._write_config_file()
+            if self.initial_cluster_config:
+                self.initial_cluster_config_filename.write_text(self.initial_cluster_config)
 
             self.log_file = self.log_filename.open("wb")
         except:

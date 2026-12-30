@@ -9,6 +9,8 @@
 #pragma once
 
 #include <functional>
+#include <map>
+#include <optional>
 #include <vector>
 
 #include <seastar/core/sharded.hh>
@@ -155,11 +157,20 @@ public:
 
     std::optional<timeout_config> query_timeout;
 
+    // Overrides of conf/initial-cluster-config.cql, which the node creates its cluster with:
+    // option name to value, std::nullopt drops the option. Not used when db_config names its
+    // own initial_cluster_config_file.
+    std::map<sstring, std::optional<sstring>> initial_cluster_config;
+
     cql_test_config();
     cql_test_config(const cql_test_config&);
     cql_test_config(shared_ptr<db::config>);
     ~cql_test_config();
 };
+
+// `cfg` with every option of conf/initial-cluster-config.cql dropped, for a test that needs a
+// cluster created with an empty cluster config. With no option left, no file is passed.
+cql_test_config without_conf_initial_cluster_config(cql_test_config cfg = {});
 
 struct cql_test_init_configurables {
     db::extensions& extensions;

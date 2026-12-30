@@ -56,7 +56,8 @@ async def test_table_desc_read_barrier(manager: ScyllaClusterManager) -> None:
 
             # verify that there is no schema difference after the read barrier
             # Sort results by (keyspace_name, type, name) to ensure consistent ordering
-            # since DESC SCHEMA may return results in different order on different nodes
+            # since DESC SCHEMA may return results in different order on different nodes.
+            # The cluster config row has no keyspace.
             desc_schema = [sorted(await cql.run_async("DESC SCHEMA", host=h),
-                                  key=lambda r: (r.keyspace_name, r.type, r.name)) for h in hosts]
+                                  key=lambda r: (r.keyspace_name or "", r.type, r.name)) for h in hosts]
             assert desc_schema[0] == desc_schema[1]

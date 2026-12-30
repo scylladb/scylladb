@@ -11,7 +11,9 @@ import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException  # type: ignore # pylint: disable=no-name-in-module
 
 from test.cluster.util import reconnect_driver, wait_for_config_map_value, wait_for_config_map_value_on_hosts, \
-    CLUSTER_CONFIGS_QUERY, KEYSPACE_CONFIGS_QUERY, TABLE_CONFIGS_QUERY
+    without_conf_initial_cluster_config, CLUSTER_CONFIGS_QUERY, KEYSPACE_CONFIGS_QUERY, TABLE_CONFIGS_QUERY
+from test import TOP_SRC_DIR
+from test.pylib.driver_utils import parse_initial_cluster_config
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_server import EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS, ScyllaVersionDescription, \
@@ -520,6 +522,7 @@ async def stored_config_state(cql) -> dict:
 # cluster still propagates to the purely-inheriting table.
 @pytest.mark.asyncio
 async def test_describe_schema_internals_round_trips_stored_config(manager: ScyllaClusterManager) -> None:
+    manager.initial_cluster_config = without_conf_initial_cluster_config()
     server = await manager.server_add()
     await manager.driver_connect()
     cql, hosts = await manager.get_ready_cql([server])
@@ -806,3 +809,16 @@ async def test_invalid_initial_cluster_config_is_ignored_by_a_joining_node(manag
     assert await log.grep(r"Ignoring the initial cluster config, which is invalid \(.*Unknown cluster config option 'no_such_option'.*\):"
                           r" this node joins an existing cluster")
 
+
+@pytest.mark.asyncio
+async def test_framework_writes_initial_cluster_config(manager: ScyllaClusterManager) -> None:
+    """The cluster is created with conf/initial-cluster-config.cql and manager.initial_cluster_config,
+    which the framework merges into the server's initial cluster config file."""
+    name = "repair_hints_batchlog_flush_discard_unreplayed_hints"
+    manager.initial_cluster_config = {name: False}
+    server = await manager.server_add()
+    cql, _ = await manager.get_ready_cql([server])
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    conf = parse_initial_cluster_config((TOP_SRC_DIR / "conf/initial-cluster-config.cql").read_text())
+    expected = {k: v[1:-1].replace("''", "'") if v.startswith("'") else v for k, v in conf.items()}
+    assert dict(rows[0].configs) == expected | {name: "false"}

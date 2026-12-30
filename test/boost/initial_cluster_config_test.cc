@@ -8,6 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <filesystem>
 #include <stdexcept>
 
 #undef SEASTAR_TESTING_MAIN
@@ -17,9 +18,11 @@
 #include "cql3/query_processor.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/config.hh"
 #include "db/initial_cluster_config.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/cql_test_env.hh"
+#include "test/lib/tmpdir.hh"
 #include "utils/UUID_gen.hh"
 
 BOOST_AUTO_TEST_SUITE(initial_cluster_config_test)
@@ -141,6 +144,45 @@ SEASTAR_TEST_CASE(test_initial_cluster_config_rejects_invalid_statements) {
         BOOST_REQUIRE_EQUAL(db::initial_cluster_config::parse(
                 "ALTER DATACENTER dc1 WITH test_node_only_option = 1; ALTER DATACENTER dc2 WITH test_node_only_option = 2").size(), 2u);
     });
+}
+
+// cql_test_env creates its cluster with conf/initial-cluster-config.cql and the test's overrides,
+// also when several envs use the same db::config.
+SEASTAR_TEST_CASE(test_cql_test_env_initial_cluster_config) {
+    using context = db::cluster_config_manager::lookup_context;
+    cql_test_config cfg;
+    co_await do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager().local();
+        // Set by conf/initial-cluster-config.cql.
+        BOOST_REQUIRE(mgr.resolve_config("compaction_controller", context{}) == std::optional<sstring>("rate_matching"));
+        BOOST_REQUIRE(mgr.resolve_config("auto_repair_enabled", context{}) == std::nullopt);
+    }, cfg);
+    cfg.initial_cluster_config = {{"auto_repair_enabled", "true"}, {"compaction_controller", std::nullopt}};
+    co_await do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager().local();
+        BOOST_REQUIRE(mgr.resolve_config("compaction_controller", context{}) == std::nullopt);
+        BOOST_REQUIRE(mgr.resolve_config("auto_repair_enabled", context{}) == std::optional<sstring>("true"));
+    }, cfg);
+    // No statement is left, so the env gets no file.
+    cfg.initial_cluster_config.clear();
+    co_await do_with_cql_env_thread([] (cql_test_env& e) {
+        BOOST_REQUIRE(e.db_config().initial_cluster_config_file().empty());
+        auto& mgr = e.cluster_config_manager().local();
+        BOOST_REQUIRE(mgr.resolve_config("compaction_controller", context{}) == std::nullopt);
+        BOOST_REQUIRE(mgr.resolve_config("auto_repair_enabled", context{}) == std::nullopt);
+    }, without_conf_initial_cluster_config(cfg));
+}
+
+// The env creates the data directory a test names, and applies the config from there.
+SEASTAR_TEST_CASE(test_cql_test_env_initial_cluster_config_in_new_data_directory) {
+    tmpdir dir;
+    cql_test_config cfg;
+    cfg.db_config->data_file_directories({(dir.path() / "new").string()}, db::config::config_source::CommandLine);
+    co_await do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager().local();
+        BOOST_REQUIRE_EQUAL(std::filesystem::path(e.db_config().data_file_directories()[0]).filename().string(), "new");
+        BOOST_REQUIRE(mgr.resolve_config("compaction_controller", {}) == std::optional<sstring>("rate_matching"));
+    }, cfg);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -23,6 +23,8 @@ from enum import Enum
 import pytest
 from cassandra.cluster import ConnectionException, ConsistencyLevel, NoHostAvailable, Session, SimpleStatement  # type: ignore # pylint: disable=no-name-in-module
 from cassandra.pool import Host                          # type: ignore # pylint: disable=no-name-in-module
+from test import TOP_SRC_DIR
+from test.pylib.driver_utils import parse_initial_cluster_config
 from test.pylib.internal_types import ServerInfo, HostID
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError, get_host_api_address, read_barrier, wait_for_apply_committed
@@ -928,3 +930,10 @@ async def set_cluster_config(manager: ScyllaClusterManager, cql, servers: list[S
     await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], name, value)
     for log, mark in zip(logs, marks):
         await log.wait_for(rf"Refreshed cluster config cache.*\b{name}={value}\b", from_mark=mark, timeout=60)
+
+
+def without_conf_initial_cluster_config() -> dict[str, None]:
+    """An initial_cluster_config that drops every option of conf/initial-cluster-config.cql,
+    for a test that needs a cluster created with an empty cluster config. With no option
+    left, the server gets no initial cluster config file."""
+    return dict.fromkeys(parse_initial_cluster_config((TOP_SRC_DIR / "conf/initial-cluster-config.cql").read_text()))
