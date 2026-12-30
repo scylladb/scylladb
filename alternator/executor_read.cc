@@ -821,6 +821,8 @@ static future<executor::request_return_type> do_query(service::storage_proxy& pr
     const bool single_row_read = table_schema->clustering_key_size() == 0
             && partition_ranges.size() == 1 && partition_ranges.front().is_singular();
     auto p = service::pager::query_pagers::pager(proxy, query_schema, selection, *query_state_ptr, *query_options, command, std::move(partition_ranges), nullptr);
+    // LastEvaluatedKey does not carry the paging state's replicas, and do_query() drops the pager after one page.
+    p->set_want_last_replicas(service::want_last_replicas::no);
 
     std::unique_ptr<cql3::result_set> rs = co_await p->fetch_page(limit, gc_clock::now(), executor::default_timeout());
     if (!p->is_exhausted() && !single_row_read) {

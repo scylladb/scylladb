@@ -22,6 +22,8 @@
 #include "replica/database.hh"
 #include "service/pager/paging_state.hh"
 #include "cql3/query_options.hh"
+#include "service/pager/query_pagers.hh"
+#include "cql3/selection/selection.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_builder.hh"
 #include "utils/error_injection.hh"
@@ -285,6 +287,33 @@ SEASTAR_TEST_CASE(test_range_scan_fills_last_replicas_only_when_wanted) {
         require_nonempty_and_local(e, query_last_replicas(e, schema, full_range, service::want_last_replicas::yes));
 
         require_nonempty_and_local(e, paged_select_last_replicas(e, "SELECT * FROM ks.tbl"));
+    });
+}
+
+// A pager asks the coordinator for last_replicas unless its caller calls
+// set_want_last_replicas(no), as alternator does for a Query or Scan page.
+SEASTAR_TEST_CASE(test_pager_requests_last_replicas_unless_turned_off) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto schema = create_table_with_ten_rows_in_one_partition(e);
+        auto first_page_replicas = [&] (std::optional<service::want_last_replicas> want_setting) {
+            service::query_state query_state(service::client_state::for_internal_calls(), empty_service_permit());
+            const cql3::query_options options(db::consistency_level::ONE, std::vector<cql3::raw_value>{},
+                    paged_options());
+            auto pager = service::pager::query_pagers::pager(e.get_storage_proxy().local(), schema,
+                    cql3::selection::selection::wildcard(schema), query_state, options, make_full_read_command(*schema),
+                    {single_partition(*schema, 0)});
+            if (want_setting) {
+                pager->set_want_last_replicas(*want_setting);
+            }
+            pager->fetch_page(test_page_size, gc_clock::now(), test_timeout()).get();
+            BOOST_REQUIRE(!pager->is_exhausted());
+            return pager->state(std::nullopt)->get_last_replicas();
+        };
+
+        BOOST_REQUIRE(first_page_replicas(service::want_last_replicas::no).empty());
+        const auto replicas = first_page_replicas(std::nullopt); // pager default
+        BOOST_REQUIRE_EQUAL(replicas.size(), 1);
+        require_nonempty_and_local(e, replicas);
     });
 }
 
