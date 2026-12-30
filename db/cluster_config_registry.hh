@@ -79,6 +79,9 @@ inline constexpr std::string_view compaction_rate_matching_controller_responsive
 inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 inline constexpr std::string_view auto_repair_threshold_size_fraction = "auto_repair_threshold_size_fraction";
 inline constexpr std::string_view auto_repair_threshold_min_size_in_bytes = "auto_repair_threshold_min_size_in_bytes";
+inline constexpr std::string_view tablet_streaming_min_batch_size_in_bytes = "tablet_streaming_min_batch_size_in_bytes";
+inline constexpr std::string_view tablet_streaming_max_token_space_percentage = "tablet_streaming_max_token_space_percentage";
+inline constexpr std::string_view tablet_streaming_max_transitions_per_shard = "tablet_streaming_max_transitions_per_shard";
 
 }
 
