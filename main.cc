@@ -3050,7 +3050,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             });
 
             static sharded<db::pitr::restorer> pitr_restorer;
-            pitr_restorer.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(auth_service), std::ref(pitr_replayer), std::ref(task_manager)).get();
+            pitr_restorer.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(auth_service), std::ref(pitr_replayer), std::ref(ss), std::ref(task_manager)).get();
             auto stop_pitr_restorer = defer_verbose_shutdown("point-in-time restores", [] {
                 pitr_restorer.stop().get();
             });

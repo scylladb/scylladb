@@ -934,28 +934,106 @@ use the source table, only its `table_id`.
    of each node are divided by their number to up to 32 parts, so that all the
    shards have something to do. A piece of work, one RPC request, is to replay
    one part, from a given object. After about 10 seconds the request returns the
-   object that it reached, and any shard can continue from there. So when a
-   node crashes, only its last requests are repeated. Repeating a write has no
-   effect.
+   object that it reached, and any shard can continue from there. A shard
+   prefers the archives that its own node wrote, and then those of nodes in its
+   rack.
 4. For each object that may have older writes than the given time, a shard takes
    only the source table's part,
    [trims](#reading-the-writes-until-a-point-in-time) the writes, and sends them
-   in batches of about 1 MB as ordinary writes to all the replicas (`CL=ALL`).
-   It runs in the streaming scheduling group, but the other replicas handle
-   these writes in the main group. A shard reads up to 8 small objects at a time
-   and has one batch of each in progress, which limits the memory it needs. A
-   write larger than 256 KB is split between rows, to avoid reactor stalls. Its
-   atomicity isn't needed, because nobody can read the table yet.
+   in batches of about 1 MB, [each write to only one
+   replica](#one-replica-for-each-write). It runs in the streaming scheduling
+   group, but if the replica is another node, that node handles the writes in
+   the main group. A shard reads up to 8 small objects at a time and has one
+   batch of each in progress, which limits the memory it needs. A write larger
+   than 256 KB is split between rows, to avoid reactor stalls. Its atomicity
+   isn't needed, because nobody can read the table yet.
+5. All the live nodes flush the new table.
+6. The leader [repairs the new table](#the-repair-at-the-end), so that all the
+   replicas have all the data.
 
 The work is sent and answered by RPC, and not through group0, which would be
 slow with many shards: every command would be written by a majority of the
-voters and applied by all the nodes. A restore writes to group0 only when it
-begins and when it ends, regardless of the number of shards or the amount of
-data.
+voters and applied by all the nodes. The replay doesn't write to group0 at all,
+regardless of the number of shards or the amount of data. The repair does, for
+each tablet, like any repair of a table with tablets.
 
-The archives have each write once for every replica that received it, and the
-restore writes all of them to all the replicas. So it needs no repair
-afterwards, but it does more work than necessary.
+#### One replica for each write
+
+The archives already have each write once for every replica that received it.
+Writing each of these copies to all the replicas again would write everything
+nine times if there are three replicas. So everything in the archive of one node
+is written to only one replica, preferably the one in the rack where this node
+is, or was. This replica gets what a replica of the source table in this rack
+had. If all the writes had reached all the replicas of the source, the new
+replicas are already the same, and the repair only needs to verify this. The
+writes usually don't leave the rack.
+
+This is only an optimization, and the restore doesn't assume that the racks are
+still the same. If the tablet has no live replica in this rack, for example
+because the new table's keyspace has other racks, or if there are several, the
+replica is chosen by the ID of the node that wrote the archive. The restored
+data is the same whichever replica is chosen, because of the repair. But then
+several copies of a write may go to the same replica, so the repair has more
+data to copy.
+
+Until the repair, there may be only one copy of a write that reached only one
+replica of the source. So the leader must notice if a node lost writes. It
+remembers the gossip generation of each live node, which changes when the node
+restarts. After the replay it asks all of them to flush the new table, and each
+answers with its current generation. If a node restarted before it flushed the
+table, or was up during the replay and is now down, everything is replayed
+again. Writing the same write again has no effect.
+
+It isn't enough to replay only what was sent to that node. Tablets may have
+moved during the restore, and taken with them writes that were sent to other
+nodes. So in the worst case a node that crashes doubles the time of the restore.
+A node that restarts after the flush loses nothing, for example if the restore
+waits for another node.
+
+Nodes don't always agree on which nodes are alive. So the leader sends with each
+request the nodes that may be written to: those whose generation it already
+knows. Otherwise a node that only the leader sees as down could get writes, and
+the leader would later ignore it, thinking that it has none.
+
+A change of the replication of the keyspace (`ALTER KEYSPACE`) may remove a
+replica without copying its data to the others. So it is refused while a table
+of the keyspace is being restored, and `RESTORE TABLE` is refused during such a
+change.
+
+#### The repair at the end
+
+The leader asks for a repair of all the tablets of the new table, like
+`nodetool cluster repair` does. The request is one group0 command. The topology
+coordinator then repairs the tablets, with a limited number at a time on each
+shard, and tries again if one fails.
+
+If a node is down, waiting for it isn't always necessary. Then only the live
+replicas are repaired, and the restore ends. As after any write while a node is
+down, the replica that is down gets the data when the user repairs the table
+later. The conditions are:
+
+* The live replicas of each tablet are a quorum in every datacenter. So reads
+  with `CL=QUORUM` or `LOCAL_QUORUM` see all the data.
+* The replica that is down doesn't have the only copy of any write: its node was
+  down since the replay began. If the node was up in the meantime, even for a
+  short time, a tablet may have moved to it. Then everything is replayed again,
+  without this node, as explained above.
+* A deleted value can't come back to life. The replica that is down may have an
+  old value but not its tombstone, so no other replica may purge this tombstone
+  before the repair. With `tombstone_gc` in mode `repair`, the default, nothing
+  is purged before a repair of all the replicas. In mode `timeout`, a restored
+  tombstone may be purged immediately, because it has its original, old, time.
+  So if the source has the mode `timeout` or `immediate`, the restore waits for
+  all the replicas. It also waits if somebody already repaired the new table
+  before all its data was written, because this allows purging the tombstones.
+
+The repair waits if a node went down while any tablet, also of another table,
+was moving. In this case Scylla can't do anything with tablets until the node is
+up, or is removed.
+
+Automatic repair doesn't repair a table while it is being restored.
+
+#### Which objects to read
 
 Each node uploads at least one object every two minutes, so there may be very
 many of them: a cluster with 100 nodes has 2.5 million objects from 35 days, or
@@ -980,26 +1058,24 @@ more if it is busy. A restore shouldn't open or even list all of them:
   table's sections are larger than 1 MB, a shard reads only one such object at a
   time.
 
-Writing with a lower consistency level, and leaving hints for a replica that is
-down, isn't enough. Hints are saved only during the first hours that a node is
-down (`max_hint_window_in_ms`), and only until they fill a limited part of the
-disk, but a restore writes a whole table. After that they are dropped, without
-an error. The table would become ready although one of its replicas doesn't have
-all the data, until somebody repairs it.
+#### Errors and leader changes
 
 If something fails, the leader tries again, after a delay that grows up to 30
 seconds, and continues from where it was. Only a malformed archive object fails
 the restore. The positions that were reached are only in the memory of the
-leader, so a new leader begins from the start.
+leader. So for now, if the leader changes, the new one begins from the start,
+also if the previous one had already finished to write the data and was
+repairing the table.
 
 Nothing must be written to the new table by the restore after users can write to
 it. For example, `tombstone_gc` is not `disabled` any more, so an old tombstone
 may already have been purged. So before the leader makes the table ready, it
-waits until every live node stopped all the requests of this restore, including
-those of a previous leader. A node also doesn't write to a table that isn't
-marked as being restored. There is still a small hole: a node that the leader
-can't reach, but that can reach the replicas, may continue its last request for
-about 10 seconds.
+asks every live node to stop all the requests of this restore, including those
+of a previous leader, and waits until they stopped. A node also doesn't write to
+a table that isn't marked as being restored. There is still a small hole: a node
+that the leader can't reach, but that can reach the replicas, may continue its
+last request for about 10 seconds. The same is true for a request of the
+previous leader that arrives only after its node was asked to stop.
 
 `continuous_backup_location` can't be changed or removed during a restore.
 
@@ -1007,7 +1083,9 @@ about 10 seconds.
 
 A restore doesn't end while one of these nodes is down:
 
-* A node that is a replica of the new table, because of `CL=ALL`.
+* A node that is a replica of the new table, if [the table can't be ready without
+  it](#the-repair-at-the-end). If the node was marked as permanently down, the
+  restore waits until its replicas are rebuilt on other nodes.
 * A node that may have writes from before the requested time that it didn't
   upload. The leader reads the node's `archived_until` from its
   [`nodes/` object](#objects), and waits if this isn't at least 5 seconds

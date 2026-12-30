@@ -1538,10 +1538,12 @@ Until it is complete, the table can't be read, written or changed. To know when 
 
 The ``status`` is one of these:
 
-* ``RESTORING``: the restore is still running. It may be waiting for a node that is down, if this node should have a replica of the
-  new table, or may have writes from before the given time that it did not back up yet. If the node will not come back,
+* ``RESTORING``: the restore is still running. It may be waiting for a node that is down, if without this node the new table does not
+  have a quorum of its replicas, or if this node may have writes from before the given time that it did not back up yet. It also waits
+  for all the replicas if ``tombstone_gc`` of the table is ``timeout`` or ``immediate``. If the node will not come back,
   :doc:`remove it </operating-scylla/nodetool-commands/removenode>` from the cluster.
-* ``DONE``: the table is ready.
+* ``DONE``: the table is ready. If a node was down when the restore ended, its replica of the table may lack data, as after any write
+  while a node is down. :doc:`Repair </operating-scylla/procedures/maintenance/repair>` the table when the node is back.
 * ``FAILED``: the restore failed, for the reason in ``error``, and the new table was dropped. The statement can be tried again.
 * ``ABORTED``: the restore was aborted.
 

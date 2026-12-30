@@ -34,6 +34,8 @@ from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_featu
 PAUSE = 'pitr_restore_pause'
 # After each batch of writes, on the node that sends them.
 PAUSE_REPLAY = 'pitr_replay_pause'
+# In the repair of a tablet, on one of its replicas.
+PAUSE_REPAIR = 'repair_tablet_repair_task_impl_run'
 # After the new table can be used, before the status is DONE.
 PAUSE_WHEN_READY = 'pitr_restore_pause_when_ready'
 
@@ -318,6 +320,103 @@ async def test_restore_survives_crashes_during_replay(manager: ScyllaClusterMana
             assert await contents(cql, f'{ks}.dst', host=host, consistency_level=ConsistencyLevel.ONE) == ROWS
 
 
+# Check that tablets can move while data is being restored. Each step of a move
+# waits until nothing on any node uses the older topology, so the restore must not
+# keep using it for long.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_tablet_moves_during_replay(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 2, [PAUSE_REPLAY])
+    leader = servers[0]
+    await ensure_group0_leader_on(manager, leader)
+    cql = manager.get_cql()
+    async with keyspace(manager, 1) as ks:
+        await start_restore(cql, ks)
+        # All the writes are on one node, so there may be only one request.
+        await wait_for_any_log(manager, servers, f'{PAUSE_REPLAY}: waiting for message')
+        await manager.disable_tablet_balancing()
+        host, shard = await get_tablet_replica(manager, leader, ks, 'src', 0)
+        await manager.api.move_tablet(leader.ip_addr, ks, 'src', host, shard, host, 1 - shard, 0, timeout=30)
+        await wait_for_status(cql, ks, None, 'RESTORING')
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
+        await wait_for_status(cql, ks, None, 'DONE')
+        assert await contents(cql, f'{ks}.dst') == ROWS
+
+
+# Check that nothing is missing from the new table if a node that isn't the leader
+# crashes in the middle of the restore, and loses restored writes that only it
+# had, and is up again before the end.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_replica_restarts(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    # With one replica, the nodes must be in one rack for each of them to have
+    # some of the tablets.
+    servers = await add_servers(manager, s3_storage, 3, [PAUSE_REPLAY], property_file={'dc': 'dc1', 'rack': 'rack1'})
+    # The test depends on where the tablets are.
+    await manager.disable_tablet_balancing()
+    leader, replica, _ = servers
+    await ensure_group0_leader_on(manager, leader)
+    cql = manager.get_cql()
+    log = await manager.server_open_log(leader.server_id)
+    async with keyspace(manager, 1) as ks:
+        await start_restore(cql, ks)
+        # All the nodes sent all their writes: there are few of them.
+        for server in servers:
+            await wait_until_paused(manager, server, PAUSE_REPLAY)
+        tablets = await get_all_tablet_replicas(manager, leader, ks, 'dst')
+        assert await manager.get_host_id(replica.server_id) in {tablet.replicas[0][0] for tablet in tablets}
+        await manager.server_stop(replica.server_id, convict=True)
+        await manager.server_start(replica.server_id)
+        cql, hosts = await manager.get_ready_cql(servers)
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
+        await wait_for_status(cql, ks, hosts[0], 'DONE')
+        assert await log.grep('while table .* was being restored, restoring it again from the beginning')
+        assert await contents(cql, f'{ks}.dst') == ROWS
+
+
+# A restore can end without a node that was down the whole time, because it has
+# none of the restored data. Check that the leader notices if the node was up for
+# a short time in the middle, although it is down again when the leader checks:
+# tablets may have moved to it, so everything must be restored again.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_replica_briefly_up(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 3, [PAUSE_REPLAY])
+    # If a node goes down while a tablet moves, nothing can be done with tablets,
+    # including the repair of the restored table, until this node is up again.
+    # See SCYLLADB-4773.
+    await manager.disable_tablet_balancing()
+    leader, other, down = servers
+    await ensure_group0_leader_on(manager, leader)
+    cql = manager.get_cql()
+    log = await manager.server_open_log(leader.server_id)
+    async with keyspace(manager, 3) as ks:
+        await create_source(cql, ks)
+        await write(cql, f'{ks}.src', ROWS)
+        until = time.time_ns() // 1000
+        # A write may reach the node up to 5 seconds late, so the restore needs
+        # what the node uploaded at least 5 seconds after this time.
+        await asyncio.sleep(5.1)
+        await manager.api.client.post('/storage_service/continuous_backup/sync', host=down.ip_addr)
+        await manager.server_stop(down.server_id, convict=True)
+        cql, _ = await manager.get_ready_cql([leader, other])
+        with disable_schema_agreement_wait(cql):
+            await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src USING TIMESTAMP {until}')
+        # The leader doesn't check the nodes while all the requests are paused.
+        for server in [leader, other]:
+            await wait_until_paused(manager, server, PAUSE_REPLAY)
+        await manager.server_start(down.server_id)
+        await manager.server_sees_other_server(leader.ip_addr, down.ip_addr)
+        await manager.server_stop(down.server_id, convict=True)
+        cql, hosts = await manager.get_ready_cql([leader, other])
+        for server in [leader, other]:
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
+        await wait_for_status(cql, ks, hosts[0], 'DONE')
+        assert await log.grep('while table .* was being restored, restoring it again from the beginning')
+        assert await log.grep('Repairing the restored table .* without the nodes that are down')
+        for host in hosts:
+            assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
+
+
 # Check that dropping the new table while its data is being written aborts the
 # restore immediately on all the nodes, without errors in their logs, and that
 # the same name can be restored again.
@@ -343,7 +442,9 @@ async def test_drop_table_during_replay(manager: ScyllaClusterManager, s3_storag
 
 
 # Check that a write that only some of the replicas got is restored, and to all
-# the replicas, although nothing repaired the source table.
+# the replicas, although nothing repaired the source table. Check also that each
+# node's writes are written only to the replica in its rack, and the others get
+# what they lack only from the repair at the end.
 async def test_restore_write_to_one_replica(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
     servers = await add_servers(manager, s3_storage, 3, config={'hinted_handoff_enabled': False})
     # The test depends on where the tablets are.
@@ -361,6 +462,145 @@ async def test_restore_write_to_one_replica(manager: ScyllaClusterManager, s3_st
         for host in hosts:
             await wait_for_status(cql, ks, host, 'DONE')
             assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
+        writes = [await manager.api.client.get_json(f'/column_family/metrics/write/{ks}:dst', host=server.ip_addr) for server in servers]
+        assert writes == [200, 200, 100]
+
+
+async def pause_replays(manager: ScyllaClusterManager, cql, servers, keyspaces: list[str], host) -> None:
+    """Starts to restore a table in each of the keyspaces, and waits until all
+    the nodes wrote something to each of the new tables"""
+    marks = [await (await manager.server_open_log(server.server_id)).mark() for server in servers]
+    for ks in keyspaces:
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src', host=host)
+    for server, mark in zip(servers, marks):
+        log = await manager.server_open_log(server.server_id)
+
+        async def all_paused():
+            return len(await log.grep(f'{PAUSE_REPLAY}: waiting for message', from_mark=mark)) >= len(keyspaces) or None
+        await wait_for(all_paused, time.time() + 60)
+
+
+# Check that if a node goes down in the middle of a restore, and doesn't come
+# back, the restore ends without it, and has all the data in the other replicas,
+# also what was already written only to the node that went down. When this node
+# is back, a repair gives it the data. But the restore must wait for the node if
+# without it there is no quorum, or if the table's tombstone_gc doesn't wait for
+# a repair.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_without_replica(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 3, [PAUSE_REPLAY], property_file={'dc': 'dc1', 'rack': 'r1'}, config={
+        'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False})
+    # If a node goes down while a tablet moves, nothing can be done with tablets,
+    # including the repair of the restored table, until this node is up again.
+    # See SCYLLADB-4773.
+    await manager.disable_tablet_balancing()
+    leader, other, down = servers
+    await ensure_group0_leader_on(manager, leader)
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    async with keyspace(manager, 3) as ks, keyspace(manager, 3) as timeout_ks, keyspace(manager, 2) as rf2_ks:
+        for k in [ks, timeout_ks, rf2_ks]:
+            await create_source(cql, k)
+            await write(cql, f'{k}.src', ROWS)
+        await cql.run_async(f"ALTER TABLE {timeout_ks}.src WITH tombstone_gc = {{'mode': 'timeout'}}")
+        await pause_replays(manager, cql, servers, [ks, timeout_ks, rf2_ks], hosts[0])
+        log = await manager.server_open_log(leader.server_id)
+        await manager.server_stop(down.server_id, convict=True)
+        cql, hosts = await manager.get_ready_cql([leader, other])
+        for server in [leader, other]:
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
+        await wait_for_status(cql, ks, hosts[0], 'DONE')
+        for host in hosts:
+            assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
+        await log.wait_for(f'Failed to restore {timeout_ks}.dst .*will try again: .*are down, and tombstone_gc', timeout=60)
+        await log.wait_for(f'Failed to restore {rf2_ks}.dst .*will try again: .*only 1 of the 2 replicas', timeout=60)
+        for k in [timeout_ks, rf2_ks]:
+            await wait_for_status(cql, k, hosts[0], 'RESTORING')
+
+        await manager.server_start(down.server_id)
+        cql, hosts = await manager.get_ready_cql(servers)
+        await manager.api.disable_injection(down.ip_addr, PAUSE_REPLAY)
+        await wait_for_status(cql, timeout_ks, hosts[2], 'DONE')
+        assert await contents(cql, f'{timeout_ks}.dst', hosts[2], ConsistencyLevel.ONE) == ROWS
+        await wait_for_status(cql, rf2_ks, hosts[2], 'DONE')
+        assert await contents(cql, f'{rf2_ks}.dst') == ROWS
+        await manager.api.tablet_repair(leader.ip_addr, ks, 'dst', 'all')
+        assert await contents(cql, f'{ks}.dst', hosts[2], ConsistencyLevel.ONE) == ROWS
+
+
+# Check that a new leader can continue a restore whose previous leader already
+# began to repair the new table, and that aborting this repair doesn't end the
+# restore without it.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_interrupted_repair(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    # With two nodes only one is a voter, so the leader can't change.
+    servers = await add_servers(manager, s3_storage, 3, [PAUSE_REPAIR])
+    await ensure_group0_leader_on(manager, servers[0])
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    logs = [await manager.server_open_log(server.server_id) for server in servers]
+
+    async def wait_for_repair(leader: int, from_mark: int) -> str:
+        _, matches = await logs[leader].wait_for(r'Issued tablet repair by API request .*tablet_task_id=(\S+)', from_mark=from_mark, timeout=60)
+        return matches[0][1].group(1)
+
+    async with keyspace(manager, 3) as ks:
+        await create_source(cql, ks)
+        await write(cql, f'{ks}.src', ROWS)
+        mark = await logs[0].mark()
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+        task_id = await wait_for_repair(0, mark)
+        # Abort it when it already runs. What runs is not interrupted, only the
+        # request is deleted, so the next request waits until we let it finish.
+        await logs[0].wait_for('Initiating tablet repair', from_mark=mark, timeout=60)
+        mark = await logs[0].mark()
+        await TaskManagerClient(manager.api).abort_task(servers[0].ip_addr, task_id)
+        await logs[0].wait_for('will try again: .*the repair of the restored table was aborted', from_mark=mark, timeout=60)
+        await wait_for_repair(0, mark)
+        mark = await logs[1].mark()
+        await ensure_group0_leader_on(manager, servers[1])
+        await wait_for_repair(1, mark)
+        await wait_for_status(cql, ks, hosts[0], 'RESTORING')
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPAIR)
+        for host in hosts:
+            await wait_for_status(cql, ks, host, 'DONE')
+            assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
+
+
+# Check that automatic repair doesn't repair a table while it is being restored,
+# but does it later.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_no_auto_repair_during_restore(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    # An idle cluster looks for tablets to repair only when it refreshes the load
+    # statistics. A repair time from the cache would be too old for the threshold
+    # below, so the same tablets would be repaired again and again.
+    servers = await add_servers(manager, s3_storage, 2, [PAUSE_REPLAY], config={
+        'tablet_load_stats_refresh_interval_in_seconds': 1,
+        'repair_hints_batchlog_flush_cache_time_in_ms': 0})
+    await ensure_group0_leader_on(manager, servers[0])
+    cql = manager.get_cql()
+    log = await manager.server_open_log(servers[0].server_id)
+    async with keyspace(manager, 2) as ks:
+        await start_restore(cql, ks)
+        table_id = await restore_task_id(cql, ks, None)
+        source_id = (await cql.run_async(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'src'"))[0].id
+        for server in servers:
+            await wait_until_paused(manager, server, PAUSE_REPLAY)
+        await cql.run_async(f'ALTER KEYSPACE {ks} WITH auto_repair_enabled = true AND auto_repair_threshold_in_seconds = 1')
+
+        def scheduled(id: str) -> str:
+            return f'Scheduling tablet repair tablet={id}.* request_type=auto_repair'
+        # The scheduler considers all the tables together. When it repairs the
+        # source for the second time, it already had a chance to repair the
+        # other table.
+        mark, _ = await log.wait_for(scheduled(source_id), timeout=60)
+        await log.wait_for(scheduled(source_id), from_mark=mark, timeout=60)
+        assert not await log.grep(scheduled(table_id))
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
+        await wait_for_status(cql, ks, None, 'DONE')
+        await log.wait_for(scheduled(table_id), timeout=60)
 
 
 # Check that a write that reached its replica late, as a hint, is restored
@@ -491,8 +731,8 @@ async def test_restore_waits_for_last_writes(manager: ScyllaClusterManager, s3_s
         assert await contents(cql, f'{ks}.dst') == ROWS + more_rows + last_rows
 
 
-# Check that a restore waits for a node that is down if it should have replicas
-# of the new table, and ends after this node is removed, because then other nodes
+# Check that a restore waits for a node that is down if without it there is no
+# quorum of replicas of the new table, and ends after this node is removed, because then other nodes
 # get these replicas. The last writes of the removed node were not uploaded, but
 # they are also restored, because the other replicas have them.
 async def test_restore_after_node_is_removed(manager: ScyllaClusterManager, s3_storage: Storage) -> None:

@@ -9,8 +9,8 @@
 #pragma once
 
 #include <map>
-#include <set>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,6 +20,7 @@
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/lowres_clock.hh>
 #include <seastar/core/metrics_registration.hh>
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/semaphore.hh>
@@ -29,6 +30,7 @@
 
 #include "db/pitr/archive_storage.hh"
 #include "db/pitr/replay_request.hh"
+#include "dht/token.hh"
 #include "mutation/mutation.hh"
 #include "seastarx.hh"
 #include "utils/chunked_vector.hh"
@@ -38,7 +40,9 @@ class gossiper;
 }
 
 namespace locator {
+class effective_replication_map;
 class shared_token_metadata;
+class topology;
 }
 
 namespace netw {
@@ -80,7 +84,19 @@ public:
     /// A node that wrote a commitlog, and a part of its archive:
     /// replay_request::part, or for the late objects, `part` + `parts`.
     using writer = std::pair<locator::host_id, uint32_t>;
-    /// What is left to do, so that after a failure only this is tried again.
+    /// Which writers are left to replay, by where their nodes are.
+    class writer_queue {
+        std::map<std::pair<sstring, sstring>, std::map<locator::host_id, std::set<uint32_t>>> _racks;
+        size_t _size = 0;
+    public:
+        size_t size() const { return _size; }
+        bool empty() const { return !_size; }
+        void add(const replay_request&);
+        // Takes out the best one for this node: its own, or of its rack, so that
+        // the writes don't need to leave the rack, or of its datacenter.
+        writer take(const sstring& dc, const sstring& rack, locator::host_id host);
+    };
+    /// What was done, so that after a failure only the rest is tried again.
     struct progress {
         // The nodes that archived all their writes until the time to restore to.
         // A node that isn't here is down, or was when we last checked.
@@ -88,10 +104,22 @@ public:
         // See replay_request::parts, or 0 if this wasn't decided yet. Must not
         // change during the restore.
         uint32_t parts = 0;
-        std::vector<replay_request> left;
-        // The other writers. They were replayed until the end.
-        std::set<writer> replayed;
+        // For each writer, what is left of its archive to replay.
+        std::map<writer, replay_request> archives;
+        // Those that weren't replayed until their end.
+        writer_queue left;
         uint64_t writes = 0;
+        // Each node that was alive since the replay began, and its gossip
+        // generation then, which changes when a node restarts.
+        std::unordered_map<locator::host_id, int32_t> up;
+        // The nodes that were down when the replay began, at `began`, and that
+        // we didn't see alive since then.
+        std::unordered_set<locator::host_id> down;
+        lowres_system_clock::time_point began;
+        // Everything that was written is in sstables.
+        bool flushed = true;
+        // A node restarted, and may have lost what wasn't flushed yet.
+        bool lost = false;
     };
 
     replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
@@ -102,7 +130,16 @@ public:
     /// nodes. Fails if a part of it failed, and then can be called again with
     /// the same `progress`, unless the error is a restore_error. Doesn't use the
     /// source table itself, which may no longer exist.
+    ///
+    /// Each write is sent to only one replica. When this returns, all the writes
+    /// are in sstables, and a node for which has_no_data() is true has none of
+    /// them. So the table is complete after a repair that leaves out only such
+    /// nodes.
     future<> replay_in_cluster(table_id table, table_id source_table, api::timestamp_type until, progress& progress, abort_source& as);
+
+    /// Whether this node was down since the replay began, so it can't have any of
+    /// the restored data. This may change from true to false at any time.
+    bool has_no_data(const progress& progress, locator::host_id host) const;
 
     /// Waits until no live node writes to the table. There may be such nodes
     /// after replay_in_cluster() was aborted or failed, also in another node
@@ -124,6 +161,8 @@ private:
     };
 
     std::vector<locator::host_id> live_nodes() const;
+    // Updates progress.up, down and lost.
+    void check_nodes(progress& progress) const;
     // Has every live node that isn't in progress.archived archive what it wrote
     // until now. Returns the nodes to add there: these nodes, and those that are
     // down but had already archived everything until the time to restore to.
@@ -138,6 +177,10 @@ private:
 
     // Replays what is in progress.left.
     future<> replay_left(progress& progress, abort_source& as);
+    // Has all the live nodes flush the table. If a node went down or restarted
+    // since the replay began, some of the writes may be lost. Then it puts all
+    // the archives back into progress.left, and returns false.
+    future<bool> flush_in_cluster(table_id table, progress& progress, abort_source& as);
 
     // The handlers of the RPC verbs.
     future<replay_result> replay(replay_request request);
@@ -148,7 +191,10 @@ private:
     // lot in the object.
     future<uint64_t> replay_object(const archive_storage& storage, sstring key, const archive_object_name& name, const replay_request& request, semaphore& large,
             abort_source& as);
+    // Writes each of them to one replica.
     future<> write(const replay_request& request, utils::chunked_vector<mutation> mutations);
+    // The live replica that should get this writer's writes.
+    locator::host_id choose_target(const replay_request& request, const locator::effective_replication_map& erm, dht::token token) const;
 
     config _cfg;
     replica::database& _db;

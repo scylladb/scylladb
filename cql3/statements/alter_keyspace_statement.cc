@@ -37,6 +37,7 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/pitr/pitr.hh"
 #include "cql3/untyped_result_set.hh"
 
@@ -278,6 +279,14 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
             if (rf_change_ongoing) {
                 co_await coroutine::return_exception(
                         exceptions::invalid_request_exception(format("Another RF change for this keyspace {} ongoing, please retry.", _name)));
+            }
+            // Until a restore ends, a write may exist in only one replica, which
+            // this may remove.
+            for (const auto& [name, s] : ks_md->cf_meta_data()) {
+                if (db::pitr::is_being_restored(*s)) {
+                    co_await coroutine::return_exception(exceptions::invalid_request_exception(
+                            format("Cannot change the replication of the keyspace {} while its table {} is being restored, retry when the restore ends.", _name, name)));
+                }
             }
             qp.db().real_database().validate_keyspace_update(*ks_md_update);
 

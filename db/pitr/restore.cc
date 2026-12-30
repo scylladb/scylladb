@@ -30,6 +30,7 @@
 #include "data_dictionary/user_types_metadata.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/pitr.hh"
+#include "db/pitr/repair.hh"
 #include "db/pitr/restore_mark.hh"
 #include "db/system_keyspace.hh"
 #include "db/tags/extension.hh"
@@ -263,6 +264,10 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     if (db.has_schema(keyspace_name, table_name)) {
         throw exceptions::already_exists_exception(keyspace_name, table_name);
     }
+    // The other direction is refused by ALTER KEYSPACE.
+    if (co_await qp.ongoing_rf_change(mc.guard(), keyspace_name)) {
+        throw cannot_restore(fmt::format("the replication of the keyspace {} is being changed, try again when this ends", keyspace_name));
+    }
     if (source_keyspace_name != keyspace_name) {
         for (const auto& [name, type] : source_ks->metadata()->user_types().get_all_types()) {
             if (std::ranges::any_of(source->all_columns(), [&] (const column_definition& c) {
@@ -387,12 +392,13 @@ private:
 };
 
 restorer::restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth,
-        sharded<replayer>& replayer, tasks::task_manager& tm)
+        sharded<replayer>& replayer, service::storage_service& ss, tasks::task_manager& tm)
     : _qp(qp)
     , _mm(mm)
     , _group0(group0)
     , _auth(auth)
     , _replayer(replayer.local())
+    , _ss(ss)
     , _task_module(tm.make_module("table_restore"))
 {
     if (this_shard_id() == 0) {
@@ -584,6 +590,11 @@ future<> restorer::replay(const restore& r, replayer::progress& progress, abort_
     // If this node became the leader during the restore, the requests of the
     // previous leader may still be running.
     co_await _replayer.stop_in_cluster(r.table, as);
+    // The previous leader may also have made the table ready just now.
+    if (const auto table = _qp.db().try_find_table(r.table); table && is_being_restored(*table->schema())) {
+        co_await repair_restored_table(_ss, r.table, make_ready_schema(table->schema())->tombstone_gc_options().mode(),
+                [&] (locator::host_id host) { return _replayer.has_no_data(progress, host); }, as);
+    }
 }
 
 future<std::optional<restore>> restorer::find_unended(const restore& r) {

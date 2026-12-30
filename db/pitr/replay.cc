@@ -17,10 +17,10 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/metrics.hh>
-#include <seastar/core/sleep.hh>
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
@@ -44,6 +44,7 @@
 #include "utils/exceptions.hh"
 #include "utils/lister.hh"
 #include "utils/log.hh"
+#include "utils/small_vector.hh"
 
 namespace db::pitr {
 
@@ -62,6 +63,9 @@ static constexpr size_t max_write_bytes = 256 << 10;
 static constexpr std::chrono::seconds request_duration{10};
 
 static constexpr std::chrono::seconds write_timeout{30};
+
+// How often to check if any node restarted.
+static constexpr std::chrono::seconds check_nodes_interval{1};
 
 // A write may reach a replica this long after its write timestamp, because it
 // was slow or because of a difference between clocks.
@@ -101,6 +105,11 @@ replayer::replayer(config cfg, replica::database& db, service::storage_proxy& pr
     ser::pitr_replay_rpc_verbs::register_pitr_replay(&_ms, [this] (replay_request request) {
         return container().invoke_on(request.shard % this_smp_shard_count(), &replayer::replay, request);
     });
+    ser::pitr_replay_rpc_verbs::register_pitr_flush(&_ms, [this] (table_id table) -> future<int32_t> {
+        const auto holder = _gate.hold();
+        co_await replica::database::flush_table_on_all_shards(_db.container(), table);
+        co_return (co_await _gossiper.get_current_generation_number(_stm.get()->get_topology().my_host_id())).value();
+    });
     ser::pitr_replay_rpc_verbs::register_pitr_stop_replay(&_ms, [this] (table_id table) {
         return container().invoke_on_all(&replayer::stop_replay, table);
     });
@@ -124,6 +133,52 @@ std::vector<locator::host_id> replayer::live_nodes() const {
         }
     });
     return ret;
+}
+
+bool replayer::has_no_data(const progress& progress, locator::host_id host) const {
+    if (!progress.down.contains(host) || _gossiper.is_alive(host)) {
+        return false;
+    }
+    // It may have been alive for a short time between two checks, and a tablet
+    // may have moved to it then.
+    const auto downtime = std::chrono::microseconds(_gossiper.get_endpoint_downtime(host));
+    // This is zero for a node that was never alive since this node started.
+    return downtime.count() == 0 || lowres_system_clock::now() - downtime <= progress.began;
+}
+
+void replayer::check_nodes(progress& progress) const {
+    const bool first = progress.up.empty();
+    if (first) {
+        progress.began = lowres_system_clock::now();
+    }
+    _stm.get()->get_topology().for_each_node([&] (const locator::node& node) {
+        const auto host = node.host_id();
+        if (!node.is_member()) {
+            return;
+        }
+        if (!_gossiper.is_alive(host)) {
+            if (first) {
+                progress.down.insert(host);
+            }
+            // The nodes that are already in `up` are checked when it matters,
+            // in flush_in_cluster(): the node may just be slow to respond. A
+            // node that was alive since the last check should be there too.
+            if (!progress.down.contains(host) || has_no_data(progress, host)) {
+                return;
+            }
+        }
+        const auto state = _gossiper.get_endpoint_state_ptr(host);
+        if (!state) {
+            return;
+        }
+        const auto generation = state->get_heart_beat_state().get_generation().value();
+        progress.down.erase(host);
+        auto [it, added] = progress.up.try_emplace(host, generation);
+        if (it->second != generation) {
+            progress.lost |= !progress.flushed;
+            it->second = generation;
+        }
+    });
 }
 
 future<std::vector<locator::host_id>> replayer::archive_in_cluster(const progress& progress, api::timestamp_type until, abort_source& as) {
@@ -218,6 +273,13 @@ future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id ta
     }
     utils::chunked_vector<replay_request> requests;
     for (const auto& host : hosts) {
+        locator::endpoint_dc_rack location;
+        if (const auto tm = _stm.get(); const auto* node = tm->get_topology().find_node(host)) {
+            location = node->dc_rack();
+        } else {
+            const auto object = co_await read_node_object(storage, host, as);
+            location = {object.dc, object.rack};
+        }
         for (uint32_t part = 0; part < 2 * progress.parts; ++part) {
             requests.push_back({
                 .table = table,
@@ -227,6 +289,8 @@ future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id ta
                 .part = part % progress.parts,
                 .parts = progress.parts,
                 .late = part >= progress.parts,
+                .writer_dc = location.dc,
+                .writer_rack = location.rack,
                 .from = 0,
             });
         }
@@ -234,9 +298,42 @@ future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id ta
     co_return requests;
 }
 
+void replayer::writer_queue::add(const replay_request& r) {
+    if (_racks[{r.writer_dc, r.writer_rack}][r.writer_host].insert(part_index(r)).second) {
+        ++_size;
+    }
+}
+
+replayer::writer replayer::writer_queue::take(const sstring& dc, const sstring& rack, locator::host_id host) {
+    auto r = _racks.lower_bound({dc, rack});
+    if (r == _racks.end() || r->first != std::pair(dc, rack)) {
+        r = _racks.lower_bound({dc, sstring()});
+        if (r == _racks.end() || r->first.first != dc) {
+            r = _racks.begin();
+        }
+    }
+    auto& hosts = r->second;
+    auto h = hosts.find(host);
+    if (h == hosts.end()) {
+        h = hosts.begin();
+    }
+    auto& parts = h->second;
+    const writer ret(h->first, *parts.begin());
+    parts.erase(parts.begin());
+    if (parts.empty()) {
+        hosts.erase(h);
+        if (hosts.empty()) {
+            _racks.erase(r);
+        }
+    }
+    --_size;
+    return ret;
+}
+
 future<> replayer::replay_in_cluster(table_id table, table_id source_table, api::timestamp_type until, progress& progress, abort_source& as) {
     const auto holder = _gate.hold();
     while (true) {
+        check_nodes(progress);
         // A node that was down may have come back, also while the others were
         // replaying, and may have writes that no other node has.
         const auto hosts = co_await archive_in_cluster(progress, until, as);
@@ -244,27 +341,29 @@ future<> replayer::replay_in_cluster(table_id table, table_id source_table, api:
             const bool first = progress.archived.empty();
             for (auto& request : co_await find_writers(table, source_table, until, progress, as)) {
                 const writer w(request.writer_host, part_index(request));
-                if (std::ranges::contains(hosts, w.first)) {
-                    // If it was already replayed, there may be more in it now.
-                    // Also before what was replayed: the node may have been
-                    // uploading several objects at the same time.
-                    progress.replayed.erase(w);
-                    std::erase_if(progress.left, [&] (const replay_request& r) { return writer(r.writer_host, part_index(r)) == w; });
-                } else if (progress.replayed.contains(w)
-                        || std::ranges::any_of(progress.left, [&] (const replay_request& r) { return writer(r.writer_host, part_index(r)) == w; })) {
-                    continue;
+                const auto begin = request.from;
+                const auto [it, added] = progress.archives.try_emplace(w, std::move(request));
+                // If it was already replayed, there may be more in it now. Also
+                // before what was replayed: the node may have been uploading
+                // several objects at the same time.
+                if (added || std::ranges::contains(hosts, w.first)) {
+                    it->second.from = begin;
+                    progress.left.add(it->second);
                 }
-                progress.left.push_back(request);
             }
             progress.archived.insert(hosts.begin(), hosts.end());
             rlogger.info("Restoring table {} from {} {}parts of the archived commitlog", table, progress.left.size(), first ? "" : "more ");
         }
-        if (progress.left.empty()) {
+        if (!progress.left.empty()) {
+            co_await replay_left(progress, as);
+        }
+        // Also if we need to wait now for a node that is down, so that a node
+        // that restarts while we wait doesn't lose anything.
+        if (co_await flush_in_cluster(table, progress, as)) {
+            check_all_archived(progress);
             break;
         }
-        co_await replay_left(progress, as);
     }
-    check_all_archived(progress);
     rlogger.info("Restored {} writes to table {}", progress.writes, table);
 }
 
@@ -281,36 +380,55 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
     for (shard_id shard = 0; more; ++shard) {
         more = false;
         for (auto host : live) {
-            if (shard < _stm.get()->get_topology().get_node(host).get_shard_count()) {
+            if (const auto* node = _stm.get()->get_topology().find_node(host); node && shard < node->get_shard_count()) {
                 workers.push_back({host, shard});
                 more = true;
             }
         }
     }
+    progress.flushed = false;
+    auto last_check = lowres_clock::now();
 
     sstring permanent_error;
     std::exception_ptr error;
     co_await coroutine::parallel_for_each(workers, [&] (worker w) -> future<> {
-        while (!progress.left.empty() && permanent_error.empty() && !as.abort_requested()) {
-            auto request = progress.left.back();
-            progress.left.pop_back();
-            request.shard = w.shard;
+        co_await coroutine::maybe_yield();
+        while (!progress.left.empty() && !progress.lost && permanent_error.empty() && !as.abort_requested()) {
+            if (const auto now = lowres_clock::now(); now - last_check >= check_nodes_interval) {
+                last_check = now;
+                check_nodes(progress);
+            }
+            // Don't keep the token metadata during the request. A change of the
+            // topology, such as a tablet migration, waits until nobody uses the
+            // old version.
+            const auto* node = _stm.get()->get_topology().find_node(w.host);
+            if (!node) {
+                co_return;
+            }
+            const auto writer = progress.left.take(node->dc_rack().dc, node->dc_rack().rack, w.host);
+            auto& archive = progress.archives.at(writer);
+            // There may be a request for each shard of the cluster at the same
+            // time. So don't keep here what is the same in many of them.
+            const auto send = [&] {
+                auto request = archive;
+                request.shard = w.shard;
+                request.targets = progress.up | std::views::keys | std::ranges::to<std::unordered_set>();
+                return ser::pitr_replay_rpc_verbs::send_pitr_replay(&_ms, w.host, as, request);
+            };
             try {
-                const auto result = co_await ser::pitr_replay_rpc_verbs::send_pitr_replay(&_ms, w.host, as, request);
+                const auto result = co_await send();
                 progress.writes += result.writes;
                 if (!result.error.empty()) {
                     permanent_error = result.error;
                 }
-                request.from = result.done_until;
-                if (result.done) {
-                    progress.replayed.emplace(request.writer_host, part_index(request));
-                } else {
-                    progress.left.push_back(request);
+                archive.from = result.done_until;
+                if (!result.done) {
+                    progress.left.add(archive);
                 }
             } catch (...) {
                 error = std::current_exception();
-                progress.left.push_back(request);
-                rlogger.debug("Node {} failed to replay part {} of the commitlog of {}: {}", w.host, part_index(request), request.writer_host, error);
+                progress.left.add(archive);
+                rlogger.debug("Node {} failed to replay part {} of the commitlog of {}: {}", w.host, writer.second, writer.first, error);
                 // Another worker may succeed, for example if this node is down.
                 co_return;
             }
@@ -320,9 +438,47 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
     if (!permanent_error.empty()) {
         throw restore_error(permanent_error);
     }
-    if (!progress.left.empty()) {
+    if (!progress.left.empty() && !progress.lost) {
         std::rethrow_exception(error ? error : std::make_exception_ptr(std::runtime_error("no live nodes")));
     }
+}
+
+future<bool> replayer::flush_in_cluster(table_id table, progress& progress, abort_source& as) {
+    // Not only the nodes that writes were sent to. A tablet may have moved since
+    // then, and while it was moving, its writes were sent to both nodes.
+    check_nodes(progress);
+    co_await coroutine::parallel_for_each(live_nodes(), [&] (locator::host_id host) -> future<> {
+        const auto generation = co_await ser::pitr_replay_rpc_verbs::send_pitr_flush(&_ms, host, as, table);
+        const auto it = progress.up.find(host);
+        // The gossiper may not know yet that the node restarted.
+        if (it != progress.up.end() && it->second != generation) {
+            progress.lost |= !progress.flushed;
+        }
+    });
+    // If a node is down, what it had is lost even if it was flushed. This is also
+    // so for a node that was removed: we don't know if it was down before that.
+    check_nodes(progress);
+    const auto tm = _stm.get();
+    for (const auto& [host, generation] : progress.up) {
+        progress.lost |= !tm->get_topology().find_node(host) || !_gossiper.is_alive(host);
+    }
+    tm->get_topology().for_each_node([&] (const locator::node& node) {
+        progress.lost |= node.is_member() && !progress.up.contains(node.host_id()) && !progress.down.contains(node.host_id());
+    });
+    if (!progress.lost) {
+        progress.flushed = true;
+        co_return true;
+    }
+    rlogger.info("A node went down or restarted while table {} was being restored, restoring it again from the beginning", table);
+    for (auto& [w, archive] : progress.archives) {
+        archive.from = {};
+        progress.left.add(archive);
+    }
+    progress.up.clear();
+    progress.down.clear();
+    progress.lost = false;
+    check_nodes(progress);
+    co_return false;
 }
 
 future<> replayer::stop_in_cluster(table_id table, abort_source& as) {
@@ -530,19 +686,62 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
     co_return writes;
 }
 
+locator::host_id replayer::choose_target(const replay_request& request, const locator::effective_replication_map& erm, dht::token token) const {
+    // The replica in the writer's rack, if there is one. This replica should
+    // have what the writer had, as in the source table. Then the traffic stays
+    // inside the rack, and if the writes reached all the replicas of the source
+    // the new replicas are the same, and repairing them is fast.
+    const auto& topology = erm.get_topology();
+    int best_score = -1;
+    utils::small_vector<locator::host_id, 3> best;
+    for (auto host : erm.get_natural_replicas(token)) {
+        if (!_gossiper.is_alive(host) || !request.targets.contains(host)) {
+            continue;
+        }
+        const auto& location = topology.get_location(host);
+        const int score = location.dc != request.writer_dc ? 0 : location.rack != request.writer_rack ? 1 : 2;
+        if (score > best_score) {
+            best_score = score;
+            best.clear();
+        }
+        if (score == best_score) {
+            best.push_back(host);
+        }
+    }
+    if (best.empty()) {
+        throw std::runtime_error(fmt::format("all the replicas of token {} are down, or were when the request was sent", token));
+    }
+    // If there are several, writers of different nodes should prefer different
+    // ones, to have more than one copy of a write before the repair.
+    return best[std::hash<locator::host_id>()(request.writer_host) % best.size()];
+}
+
 future<> replayer::write(const replay_request& request, utils::chunked_vector<mutation> mutations) {
+    const auto& table = _db.find_column_family(request.table);
     // Users may already write to the table. Then these writes must not be mixed
     // with theirs, also because its old tombstones may be purged from now on.
-    if (!is_being_restored(*_db.find_column_family(request.table).schema())) {
+    if (!is_being_restored(*table.schema())) {
         throw std::runtime_error(fmt::format("the table {} is not being restored any more", request.table));
     }
-    // To all the replicas, because nothing repairs the table after the restore.
-    // Not in one call, which handles all the mutations it gets without yielding.
-    co_await max_concurrent_for_each(mutations, max_batch_writes, [this] (mutation& m) {
-        utils::chunked_vector<mutation> one;
-        one.push_back(std::move(m));
-        return _proxy.mutate(std::move(one), db::consistency_level::ALL, service::storage_proxy::clock_type::now() + write_timeout,
-                nullptr, empty_service_permit(), db::allow_per_partition_rate_limit::no);
+    const auto erm = table.get_effective_replication_map();
+    std::vector<locator::host_id> chosen;
+    chosen.reserve(mutations.size());
+    for (const auto& m : mutations) {
+        chosen.push_back(choose_target(request, *erm, m.token()));
+        for (auto host : erm->get_pending_replicas(m.token())) {
+            if (!request.targets.contains(host)) {
+                throw std::runtime_error(fmt::format("node {}, which a tablet is moving to, was down when the request was sent", host));
+            }
+        }
+        co_await coroutine::maybe_yield();
+    }
+    co_await max_concurrent_for_each(std::views::iota(size_t(0), mutations.size()), max_batch_writes, [&] (size_t i) {
+        auto& m = mutations[i];
+        auto s = m.schema();
+        // A replica that a tablet is moving to also needs the write.
+        return _proxy.send_to_endpoint(frozen_mutation_and_schema{freeze(m), std::move(s)}, erm, chosen[i], erm->get_pending_replicas(m.token()),
+                db::write_type::SIMPLE, nullptr, service::allow_hints::no, service::is_cancellable::yes,
+                service::storage_proxy::clock_type::now() + write_timeout);
     });
 }
 

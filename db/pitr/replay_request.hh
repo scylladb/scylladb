@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_set>
 
 #include <seastar/core/sstring.hh>
 
@@ -37,11 +38,17 @@ struct replay_request {
     // requested time is long ago, there are many objects that were written after
     // it, and of these only the names of the late ones have to be read.
     bool late;
+    // Where this node is or was. Empty if this isn't known.
+    sstring writer_dc;
+    sstring writer_rack;
     // The archive objects with lower numbers are not read: they were already
     // replayed.
     uint64_t from;
     // The shard that should do this in the node that receives the request.
     uint32_t shard;
+    // The nodes that may be written to. The leader notices if one of these loses
+    // what was written to it.
+    std::unordered_set<locator::host_id> targets;
 };
 
 struct replay_result {

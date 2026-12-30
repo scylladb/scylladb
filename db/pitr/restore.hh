@@ -53,6 +53,7 @@ namespace service {
 class group0_batch;
 class migration_manager;
 class raft_group0;
+class storage_service;
 }
 
 namespace db::pitr {
@@ -116,7 +117,7 @@ future<std::vector<table_id>> restore_sources(cql3::query_processor& qp);
 class restorer final : private service::migration_listener::empty_listener {
 public:
     restorer(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, const auth::service& auth,
-            sharded<replayer>& replayer, tasks::task_manager& tm);
+            sharded<replayer>& replayer, service::storage_service& ss, tasks::task_manager& tm);
     ~restorer();
 
     future<> start_coordinator();
@@ -175,6 +176,7 @@ private:
     service::raft_group0& _group0;
     const auth::service& _auth;
     replayer& _replayer;
+    service::storage_service& _ss;
     tasks::task_manager::module_ptr _task_module;
 
     bool _is_leader = false;

@@ -698,6 +698,22 @@ def test_change_location_during_restore(cql, keyspace, location):
         cql.execute('ALTER CLUSTER WITH continuous_backup_location = null')
 
 
+# Check that the replication of a keyspace can't be changed while a table in it is
+# being restored: this may remove the only replica that has some of the data.
+def test_change_replication_during_restore(cql, s3_location):
+    with new_tablets_keyspace(cql) as ks, new_test_table(cql, ks, 'p int PRIMARY KEY', PITR) as source, new_name(cql, ks) as target:
+        dc = cql.execute('SELECT data_center FROM system.local').one().data_center
+        alter = f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', '{dc}': 1}}"
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            with pytest.raises(InvalidRequest, match='being restored'):
+                cql.execute(alter)
+            # Check that other options of the keyspace can be changed.
+            cql.execute(f'ALTER KEYSPACE {ks} WITH auto_repair_enabled = false')
+        assert wait_until_ended(cql, target).status == 'DONE'
+        cql.execute(alter)
+
+
 # Check that after the restore the table is an ordinary table, and which of the
 # properties of the source it has.
 def test_restored_table_schema(cql, keyspace, s3_location):

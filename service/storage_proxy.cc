@@ -4755,13 +4755,13 @@ future<> storage_proxy::send_to_endpoint(
         tracing::trace_state_ptr tr_state,
         write_stats& stats,
         allow_hints allow_hints,
-        is_cancellable cancellable) {
+        is_cancellable cancellable,
+        std::optional<clock_type::time_point> timeout) {
     utils::latency_counter lc;
     lc.start();
 
-    std::optional<clock_type::time_point> timeout;
     db::consistency_level cl = allow_hints ? db::consistency_level::ANY : db::consistency_level::ONE;
-    if (type == db::write_type::VIEW) {
+    if (!timeout && type == db::write_type::VIEW) {
         // View updates have a near-infinite timeout to avoid incurring the extra work of writing hints
         // and to apply backpressure.
         timeout = clock_type::now() + 5min;
@@ -4807,7 +4807,8 @@ future<> storage_proxy::send_to_endpoint(
         db::write_type type,
         tracing::trace_state_ptr tr_state,
         allow_hints allow_hints,
-        is_cancellable cancellable) {
+        is_cancellable cancellable,
+        std::optional<clock_type::time_point> timeout) {
     return send_to_endpoint(
             std::make_unique<shared_mutation>(std::move(fm_a_s)),
             std::move(ermp),
@@ -4817,7 +4818,8 @@ future<> storage_proxy::send_to_endpoint(
             std::move(tr_state),
             get_stats(),
             allow_hints,
-            cancellable);
+            cancellable,
+            timeout);
 }
 
 future<> storage_proxy::send_hint_to_endpoint(frozen_mutation_and_schema fm_a_s, locator::effective_replication_map_ptr ermp, locator::host_id target, host_id_vector_topology_change pending_endpoints) {

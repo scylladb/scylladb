@@ -21,8 +21,11 @@ struct replay_request {
     uint32_t part;
     uint32_t parts;
     bool late;
+    sstring writer_dc;
+    sstring writer_rack;
     uint64_t from;
     uint32_t shard;
+    std::unordered_set<locator::host_id> targets;
 };
 
 struct replay_result {
@@ -43,5 +46,7 @@ struct replay_result {
 verb [[cancellable]] pitr_archive_commitlog ();
 // Write again a part of what one node wrote to its commitlog.
 verb [[cancellable]] pitr_replay (db::pitr::replay_request request) -> db::pitr::replay_result;
+// Flush the table on all the shards. Returns the node's gossip generation.
+verb [[cancellable]] pitr_flush (table_id table) -> int32_t;
 // Stop the replay into this table, and wait until it stops.
 verb [[cancellable]] pitr_stop_replay (table_id table);
