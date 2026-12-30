@@ -59,9 +59,15 @@ update_parameters::get_prefetched_list(const partition_key& pkey, const clusteri
 }
 
 update_parameters::prefetch_data::prefetch_data(schema_ptr schema)
-    : rows(0, key_hash{*schema}, key_equal{*schema})
-    , schema(schema)
+    : schema(schema)
 { }
+
+void update_parameters::prefetch_data::add_row(key row_key, row prefetched_row) {
+    if (!rows) {
+        rows.emplace(0, key_hash{*schema}, key_equal{*schema});
+    }
+    rows->emplace(std::move(row_key), std::move(prefetched_row));
+}
 
 cql3::raw_value
 update_parameters::evaluate_on_prefetched_row(
@@ -98,8 +104,11 @@ update_parameters::evaluate_on_prefetched_row(
 const update_parameters::prefetch_data::row*
 update_parameters::prefetch_data::find_row(const partition_key& pkey, const clustering_key& ckey) const {
 
-    const auto it = rows.find({pkey, ckey});
-    return it == rows.end() ? nullptr : &it->second;
+    if (!rows) {
+        return nullptr;
+    }
+    const auto it = rows->find({pkey, ckey});
+    return it == rows->end() ? nullptr : &it->second;
 }
 
 // Implements ResultVisitor concept from query.hh
@@ -146,7 +155,7 @@ public:
         cells.cells = expr::get_non_pk_values(*_data.selection, static_row, &row);
         update_has_static(cells);
 
-        _data.rows.emplace(std::make_pair(*_pkey, key), std::move(cells));
+        _data.add_row(std::make_pair(*_pkey, key), std::move(cells));
     }
 
     void accept_new_row(const query::result_row_view& static_row, const query::result_row_view& row) {
@@ -174,7 +183,7 @@ public:
         // We end up here only if the table has a clustering key,
         // so no other row added for this partition thus has an
         // empty ckey.
-        _data.rows.emplace(std::make_pair(*_pkey, clustering_key_prefix::make_empty()), std::move(cells));
+        _data.add_row(std::make_pair(*_pkey, clustering_key_prefix::make_empty()), std::move(cells));
     }
 };
 
