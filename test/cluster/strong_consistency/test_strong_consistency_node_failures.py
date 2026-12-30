@@ -87,10 +87,13 @@ async def test_uncommitted_tail_truncated_under_load(manager: ScyllaClusterManag
     off with the tail are indeterminate, so it would accept one that a replay applied; the
     doomed writes are the ones that must never be read back, on any replica.
 
-    Run over each COMMITLOG_SETUPS: with small segments and flushes the groups release
-    segments around the truncation.
+    Run over each COMMITLOG_SETUPS.  With small segments and flushes the old leader's
+    descriptor is moved past the truncated entries before the second crash, so that the
+    replay meets them at or below the descriptor's index.  With the default segments
+    nothing is released, and it meets them above it.
     """
-    async with sc_rig(manager, slow, commitlog=COMMITLOG_SETUPS[commitlog]) as rig:
+    setup = COMMITLOG_SETUPS[commitlog]
+    async with sc_rig(manager, slow, commitlog=setup) as rig:
         [group_id] = rig.group_ids
         rounds_done = 0
 
@@ -99,7 +102,7 @@ async def test_uncommitted_tail_truncated_under_load(manager: ScyllaClusterManag
             while rounds_done < ROUNDS and not rig.workload.stop_event.is_set():
                 if rounds_done:
                     await rig.sleep(GAP_S)
-                await rig.truncate_uncommitted_tail(group_id)
+                await rig.truncate_uncommitted_tail(group_id, move_descriptor=bool(setup.flush_every_s))
                 rounds_done += 1
 
         await rig.run(ROUNDS * (ELECT_S + 2 * RESTART_S) + (ROUNDS - 1) * GAP_S, disrupt)

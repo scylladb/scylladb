@@ -161,6 +161,8 @@ class Rig:
     flush_every_s: Optional[tuple[float, float]] = None
     # The server ids of the nodes killed and not yet caught up again; the flusher leaves them alone.
     down: set[int] = dataclasses.field(default_factory=set)
+    # The server ids a test keeps the flusher away from for a while.
+    no_flush: set[int] = dataclasses.field(default_factory=set)
     # Every key a doomed write was sent to (truncate_uncommitted_tail).
     doomed_pks: list[int] = dataclasses.field(default_factory=list)
     # How many times each server was killed, by server id.
@@ -218,7 +220,7 @@ class Rig:
         rng = self.workload.rng_for("flusher")
         while not self.workload.stop_event.is_set():
             await self.sleep(rng.uniform(*self.flush_every_s))
-            live = [s for s in self.servers if s.server_id not in self.down]
+            live = [s for s in self.servers if s.server_id not in self.down | self.no_flush]
             if not live:
                 continue
             server = rng.choice(live)
@@ -352,11 +354,16 @@ class Rig:
         raise AssertionError(f"the leader of group {group_id} moved before each of {CUT_ATTEMPTS} cuts "
                              f"(seed={self.workload.seed})")
 
+    async def replay_summary(self, server: ServerInfo, group_id: str, from_mark: int) -> dict[str, int]:
+        """What the one replay that `server` ran since `from_mark` logged for `group_id` (REPLAY_SUMMARY)."""
+        [(_, match)] = await self.logs[server.server_id].grep(REPLAY_SUMMARY.format(group_id), from_mark=from_mark)
+        return {name: int(value) for name, value in match.groupdict().items()}
+
     async def uncut(self, followers: list[ServerInfo]) -> None:
         for f in followers:
             await self.manager.api.disable_injection(f.ip_addr, DROP_APPENDS)
 
-    async def truncate_uncommitted_tail(self, group_id: str) -> None:
+    async def truncate_uncommitted_tail(self, group_id: str, move_descriptor: bool) -> None:
         """Kill the leader of `group_id` holding entries nobody else has, let the next leader
         overwrite them, and crash the old leader again, so that a replay meets both copies.
 
@@ -367,6 +374,9 @@ class Rig:
         before the kill: a follower does not campaign while the failure detector sees its
         leader alive.  The successor then commits over the tail, the old leader comes back and
         truncates it, and is crashed again.
+
+        With `move_descriptor` the old leader's descriptor is moved past the tail and flushed
+        before that crash: a truncated entry at or below it must not count as committed.
         """
         pks = self.doomed_keys(group_id)
         value = -1 - len(self.doomed_pks) // DOOMED_WRITES  # negative: no workload write uses it
@@ -374,6 +384,8 @@ class Rig:
         hosts = await wait_for_cql_and_get_hosts(self.cql, self.servers, time.time() + 60)
         async with self.disruption():
             leader_id, leader, followers = await self.cut_off(group_id)
+            # A flush of the whole node would clean the segment that holds the tail.
+            self.no_flush.add(leader.server_id)
             leader_log = self.logs[leader.server_id]
             logger.info("Cut off the leader %s of group %s", leader.ip_addr, group_id)
             sent_at = time.time()
@@ -393,21 +405,51 @@ class Rig:
             await wait_for(committed_on_successor, time.time() + 60 * self.slow,
                            label=f"{MIN_WRITES_ON_NEW_LEADER} writes committed by the successor {successor}")
 
+            restart_mark = await leader_log.mark()
             # Returns once the old leader applied everything the successor committed, so
             # its log no longer holds the tail.
             await self.restart(leader)
+            recovered = await self.replay_summary(leader, group_id, restart_mark)
+            # Nothing past the floor was known to be committed: the tail, up to its last index.
+            tail_end = recovered['floor'] + recovered['in_log']
+            assert recovered['in_log'] >= DOOMED_WRITES, (
+                f"group {group_id}: {leader.ip_addr} was killed with a tail and its replay recovered {recovered} "
+                f"(seed={self.workload.seed})")
             results = await asyncio.gather(*doomed, return_exceptions=True)
             logger.info("The doomed writes ended with %s",
                         [type(r).__name__ if isinstance(r, BaseException) else "success" for r in results])
 
+            if move_descriptor:
+                # A flush of one table closes the active segment on every shard, and the
+                # group releases its record of the segment once everything in it is
+                # applied, which writes the descriptor.  The descriptor goes to the
+                # system.raft_groups memtable only, and a crash before that memtable is
+                # flushed loses it, so system.raft_groups is flushed once more.  The
+                # register table is not flushed, so its memtable keeps the segment, and
+                # the truncated entries in it, on disk until the crash.
+                await self.manager.api.keyspace_flush(leader.ip_addr, "system", "raft_groups")
+
+                async def descriptor_past_tail() -> Optional[bool]:
+                    released = await leader_log.grep(RELEASED_RECORD.format(group_id), from_mark=restart_mark)
+                    return True if any(int(match['idx']) >= tail_end for _, match in released) else None
+                await wait_for(descriptor_past_tail, time.time() + 60 * self.slow,
+                               label=f"group {group_id} on {leader.ip_addr} to release a record past index {tail_end}")
+                await self.manager.api.keyspace_flush(leader.ip_addr, "system", "raft_groups")
+
             replay_mark = await leader_log.mark()
             await self.kill(leader)
             await self.restart(leader)
+            self.no_flush.discard(leader.server_id)
 
-        replaced = sum(int(match['replaced']) for _, match in
-                       await leader_log.grep(REPLAY_SUMMARY.format(group_id), from_mark=replay_mark))
-        logger.info("%s truncated the tail of group %s and replayed it: replaced=%d; the successor was %s",
-                    leader.ip_addr, group_id, replaced, successor)
+        replay = await self.replay_summary(leader, group_id, replay_mark)
+        assert replay['replaced'] > 0, (
+            f"group {group_id}: the replay after the truncation on {leader.ip_addr} met no truncated entry: {replay} "
+            f"(seed={self.workload.seed})")
+        assert not move_descriptor or replay['row'] >= tail_end, (
+            f"group {group_id}: the replay on {leader.ip_addr} read a descriptor below the tail's end {tail_end}: "
+            f"{replay} (seed={self.workload.seed})")
+        logger.info("%s truncated the tail of group %s, which ended at %d, and replayed it: %s; the successor was %s",
+                    leader.ip_addr, group_id, tail_end, replay, successor)
 
     # --- a group's stores held before a crash -----------------------------------------
 
