@@ -60,9 +60,9 @@ Cluster Management Procedures
 
   Procedures for Node Management
 
-  * :doc:`Adding a New Node Into an Existing ScyllaDB Cluster - Out Scale </operating-scylla/procedures/cluster-management/add-node-to-cluster/>`
+  * :doc:`Adding a New Node Into an Existing ScyllaDB Cluster - Scale Out </operating-scylla/procedures/cluster-management/add-node-to-cluster/>`
 
-  * :doc:`Adding a New Data-Center Into an Existing ScyllaDB Cluster - Out Scale </operating-scylla/procedures/cluster-management/add-dc-to-existing-dc/>`
+  * :doc:`Adding a New Data-Center Into an Existing ScyllaDB Cluster - Scale Out </operating-scylla/procedures/cluster-management/add-dc-to-existing-dc/>`
 
   * :doc:`Remove a Node from a ScyllaDB Cluster - Down Scale </operating-scylla/procedures/cluster-management/remove-node/>`
 
