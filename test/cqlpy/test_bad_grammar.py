@@ -28,3 +28,19 @@ def test_limit_empty(cql, table1):
 def test_json_empty(cql, table1):
     with pytest.raises(SyntaxException):
         cql.execute(f'INSERT INTO {table1} JSON')
+
+# A column update is "X = X + <value>" or "X = <value> + X"; the column being
+# assigned has to be one of the two operands.
+def test_column_update_names_neither_operand(cql, table1):
+    with pytest.raises(SyntaxException, match='Only expressions of the form X = <value>'):
+        cql.execute(f'UPDATE {table1} SET v = 1 + c WHERE p=1 AND c=1')
+    with pytest.raises(SyntaxException, match='Only expressions of the form X = X'):
+        cql.execute(f'UPDATE {table1} SET v = c + 1 WHERE p=1 AND c=1')
+
+# When both operands are columns the order they are in is not the problem, so
+# the error should not suggest another order - even if one of them is the
+# column being assigned. Cassandra gives a generic syntax error.
+@pytest.mark.parametrize('update', ['v = v + c', 'v = c + v', 'v = v + v', 'v = v - c'])
+def test_column_update_with_another_column(cql, table1, update):
+    with pytest.raises(SyntaxException, match='not with another column|no viable alternative'):
+        cql.execute(f'UPDATE {table1} SET {update} WHERE p=1 AND c=1')

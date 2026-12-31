@@ -7,8 +7,9 @@ generate_cql_grammar(
   SOURCES cql_grammar_srcs)
 set_source_files_properties(${cql_grammar_srcs}
   PROPERTIES
-    # The generated code has unused variables and functions
-    COMPILE_OPTIONS "-Wno-uninitialized;-Wno-parentheses-equality;-Wno-unused-variable;-Wno-unused-function")
+    # The generated code has unused variables and functions, and compares
+    # an int lookahead variable with the unsigned token type enum
+    COMPILE_OPTIONS "-Wno-uninitialized;-Wno-parentheses-equality;-Wno-unused-variable;-Wno-unused-function;-Wno-sign-compare")
 
 set(cql_parser_srcs ${cql_grammar_srcs})
 list(FILTER cql_parser_srcs INCLUDE REGEX "Parser.cpp$")

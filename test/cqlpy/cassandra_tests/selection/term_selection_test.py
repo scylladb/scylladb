@@ -635,9 +635,6 @@ def testConstantFunctionArgs(cql, test_keyspace):
 # timeuuid, so the driver can't decode it and returns the raw bytes. The Java
 # test reads the result inside Cassandra, without this metadata, so it doesn't
 # notice. This is CASSANDRA-21735.
-# Reproduces #5411 (terms, such as type hints and collection literals, in the
-# selection clause)
-@pytest.mark.xfail(reason="#5411")
 def testConstantFunctionArgsTimeuuid(cql, test_keyspace, cassandra_bug):
     with create_keyspace(cql, REPLICATION) as KEYSPACE:
         fTimeuuid = createFunction(cql, KEYSPACE,

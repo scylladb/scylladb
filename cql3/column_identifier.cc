@@ -57,6 +57,7 @@ sstring column_identifier_raw::to_cql_string() const {
 column_identifier_raw::column_identifier_raw(sstring raw_text, bool keep_case)
     : _raw_text{raw_text}
     , _text{raw_text}
+    , _keep_case{keep_case}
 {
     if (!keep_case) {
         std::transform(_text.begin(), _text.end(), _text.begin(), ::tolower);

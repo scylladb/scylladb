@@ -35,6 +35,16 @@ def test_type_nesting_over_limit(cql, test_keyspace, scylla_only):
         with new_test_table(cql, test_keyspace, f'k int PRIMARY KEY, v {lists_33}'):
             pass
 
+# The limit covers the type named by a C-style cast too.
+def test_cast_type_nesting_over_limit(cql, test_keyspace, scylla_only):
+    # The single frozen<> keeps these within the parser's own limit.
+    lists_32 = 'frozen<' + 'list<' * 32 + 'int' + '>' * 32 + '>'
+    error = 'nested too deeply: 33 levels, the max_type_nesting limit is 32'
+    with new_test_table(cql, test_keyspace, 'k int PRIMARY KEY, v int') as table:
+        for type in [f'list<{lists_32}>', f'tuple<{lists_32}>', f'frozen<list<{lists_32}>>']:
+            with pytest.raises(InvalidRequest, match=error):
+                cql.execute(f'INSERT INTO {table} (k, v) VALUES (0, ({type})null)')
+
 # A type nested this deep overflows the parser's stack unless the parser stops
 # early.
 def test_type_nesting_huge(cql, test_keyspace, scylla_only):

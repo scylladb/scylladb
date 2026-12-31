@@ -289,3 +289,35 @@ def test_select_column_named_json(cql, test_keyspace, scylla_only):
         row = cql.execute(f"SELECT json, p FROM {table} WHERE p = 1").one()
         assert row.json == 7
         assert row.p == 1
+
+# Terms and selectors are one grammar, and the parenthesized forms of a term -
+# a tuple literal and a C-style cast - are told apart by what follows the ')'.
+# These are the three tokens that could be either the start of a cast's operand
+# or the continuation of the enclosing statement.
+#
+# Cassandra doesn't infer the type of an untyped literal in a select clause, so
+# the tests that select one successfully are scylla_only.
+
+# AS is the alias, not a cast of a column named "AS" to the type "(1, 2)".
+def test_tuple_literal_selector_with_alias(cql, scylla_only):
+    assert list(cql.execute("SELECT (1, 2) AS t")) == [((1, 2),)]
+
+# '[' subscripts the tuple rather than starting a list literal to be cast, so
+# this fails the way any untyped subscript does, not as a bad cast. Knowing the
+# types doesn't help, because a tuple can't be subscripted.
+def test_tuple_literal_selector_subscript(cql):
+    with pytest.raises(InvalidRequest, match='Could not infer type|Cannot infer type'):
+        cql.execute("SELECT (1, 2)[0] FROM system.local")
+    with pytest.raises(InvalidRequest, match='cannot be subscripted|is not a collection'):
+        cql.execute("SELECT ((int)1, (int)2)[0] FROM system.local")
+
+# ':' separates a map literal's key from its value when what precedes it could
+# not have been a type name - a two-element tuple, here.
+def test_map_literal_with_tuple_key(cql, scylla_only):
+    assert list(cql.execute("SELECT {(1, 2): 3}")) == [({(1, 2): 3},)]
+
+# A bind marker on its own has no type to infer, in a select clause as anywhere
+# else that nothing says what is expected.
+def test_bind_marker_selector_has_no_type(cql):
+    with pytest.raises(InvalidRequest, match='Could not infer type|Cannot infer type'):
+        cql.execute("SELECT ? FROM system.local")

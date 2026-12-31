@@ -335,6 +335,12 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``cql_parentheses_around_a_single_term_make_a_tuple``
+     - boolean
+     - ``CLUSTER``
+     - Read ``(x)`` in a CQL statement as a one-element :ref:`tuple <tuples>`, the reading CQL
+       has always had; when ``false``, as a parenthesized ``x``. ``tuple(x)`` is the one-element
+       tuple either way. ``true`` is compatible with Cassandra. Default: ``true``.
    * - ``lsa_background_reclaim_goal_in_mb``
      - integer
      - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
