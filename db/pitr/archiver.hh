@@ -164,11 +164,11 @@ private:
     // positions.
     void skip_archived(const std::map<uint32_t, replay_position>& archived_until);
     void update_segments();
-    // The tables whose continuous backup ended, because they were dropped, and the
-    // group0 timestamp of this, if their last writes weren't archived yet on all
-    // the shards. Usually there are none. After a restart these are all those
-    // that are known, and the first round archives whatever is still left of
-    // them.
+    // The tables whose continuous backup ended, because they were dropped or it
+    // was disabled, and the group0 timestamp of this, if their last writes weren't
+    // archived yet on all the shards. Usually there are none. After a restart
+    // these are all those that are known, and the first round archives whatever
+    // is still left of them.
     using ended_backups_map = std::unordered_map<table_id, api::timestamp_type>;
     // Updates _ended_backups.
     future<> find_ended_backups();
@@ -211,10 +211,12 @@ private:
     condition_variable _segment_moved;
     // The segments from before start that the commitlog still had.
     std::unordered_set<segment_id_type> _old_segments;
-    // The tables to archive: those with continuous backup, those that were
-    // dropped while they had it, until a round archives their last writes, and
-    // those that another table is being restored from.
-    std::unordered_set<table_id> _tables;
+    // The tables to archive: those with continuous backup, those that had it
+    // until it was disabled or they were dropped, until a round archives their
+    // last writes, and those that another table is being restored from. Only
+    // the writes with a timestamp before this one are archived: a table whose
+    // continuous backup was disabled still gets writes, which must not be.
+    std::unordered_map<table_id, api::timestamp_type> _tables;
     // Used only by shard 0, for ended_backups().
     ended_backups_map _ended_backups;
     // All those that ended until the first of these are there, except those that

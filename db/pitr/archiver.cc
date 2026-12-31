@@ -234,7 +234,7 @@ future<> archiver::find_ended_backups() {
     std::exception_ptr ex;
     try {
         co_await for_each_changed_history(_sys_ks.query_processor(), changes, [&] (backup_history h) {
-            if (h.dropped()) {
+            if (h.dropped() || (h.disabled() && !disabling_gives_up_backup(h.keyspace_name))) {
                 const auto ended = *h.periods.back().end;
                 // Other changes in the same keyspace, such as new snapshots,
                 // bring also the old ones here.
@@ -279,7 +279,7 @@ static api::timestamp_type last_writes_delay() {
 future<> archiver::update_tables() {
     static const auto& opt = *reg::find(reg::option_name::continuous_backup_enabled);
     static const auto& location_opt = *reg::find(reg::option_name::continuous_backup_location);
-    std::unordered_set<table_id> tables;
+    std::unordered_map<table_id, api::timestamp_type> tables;
     // The option is also true for tables that can't have continuous backup, for
     // example because of durable_writes = false. This may change without a
     // change of the option, so the archiver remains active.
@@ -293,15 +293,17 @@ future<> archiver::update_tables() {
         }
         enabled = true;
         if (!unsupported_reason(*_db.find_keyspace(s->ks_name()).metadata(), *s)) {
-            tables.insert(id);
+            tables.emplace(id, api::max_timestamp);
         }
         return make_ready_future<>();
     });
     // When no table has continuous backup, the location can be removed. Then
-    // there is nowhere to archive the last writes of the dropped tables.
+    // there is nowhere to archive the last writes of the tables that had it.
+    ended_backups_map ended;
     if (!_ccm.resolve_text_config(location_opt, {}).empty()) {
-        for (const auto& [id, end] : co_await ended_backups()) {
-            tables.insert(id);
+        ended = co_await ended_backups();
+        for (const auto& [id, end] : ended) {
+            tables.emplace(id, end);
         }
     }
     // A restore needs all the writes that were made before it started. When it
@@ -309,7 +311,8 @@ future<> archiver::update_tables() {
     // dropped, or its continuous backup disabled, before these writes are
     // archived, and maybe before any round saw it.
     for (auto id : co_await restore_sources(_sys_ks.query_processor())) {
-        tables.insert(id);
+        const auto it = ended.find(id);
+        tables.emplace(id, it == ended.end() ? api::max_timestamp : it->second);
     }
     _tables = std::move(tables);
     _active = enabled || !_tables.empty() || _enabled_now;
@@ -596,7 +599,10 @@ future<archiver::shard_writes> archiver::read_new_writes() {
         }
 
         archive_builder_config cfg;
-        cfg.is_archived = [&] (table_id id) { return archived_tables.contains(id); };
+        cfg.archive_before = [&] (table_id id) {
+            const auto it = archived_tables.find(id);
+            return it == archived_tables.end() ? std::nullopt : std::make_optional(it->second);
+        };
         cfg.segment_path = [this] (segment_id_type id) { return segment_path(id); };
         cfg.extensions = &_db.extensions();
         cfg.store = [&] (archive_part part) { return store_one(std::move(part)); };

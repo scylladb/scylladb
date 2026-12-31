@@ -4319,9 +4319,23 @@
             }
          }
       },
+      "restorable_times":{
+         "id":"restorable_times",
+         "description":"A range of times that a table can be restored to, including both of these times",
+         "properties":{
+            "earliest":{
+               "type":"string",
+               "description":"The earliest time, as an ISO 8601 date and time with microseconds"
+            },
+            "latest":{
+               "type":"string",
+               "description":"The latest time, in the same format"
+            }
+         }
+      },
       "restorable_range":{
          "id":"restorable_range",
-         "description":"The times that a table can be restored to, from its continuous backup. If the table can't be restored to any time, it has no earliest and latest",
+         "description":"The times that a table can be restored to, from its continuous backup. There may be gaps between earliest and latest, which only ranges shows. If the table can't be restored to any time, it has no earliest and latest",
          "properties":{
             "keyspace":{
                "type":"string",
@@ -4338,6 +4352,13 @@
             "latest":{
                "type":"string",
                "description":"The latest time, in the same format"
+            },
+            "ranges":{
+               "type":"array",
+               "items":{
+                  "type":"restorable_times"
+               },
+               "description":"All the times that the table can be restored to, from the oldest. There is more than one range if there are times between earliest and latest that it can't be restored to, for example because its continuous backup was disabled for some time"
             },
             "table_id":{
                "type":"string",

@@ -1086,6 +1086,17 @@ def test_restore_without_pitr(test_table_s):
     with pytest.raises(ClientError, match='PointInTimeRecoveryUnavailableException'):
         restore(test_table_s, unique_table_name(), UseLatestRestorableTime=True)
 
+# Test that after PITR is disabled, the table can't be restored, also to a time
+# before that. A CQL table can be.
+def test_restore_after_disabling_pitr(dynamodb, restorable_location):
+    with new_pitr_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        before = time_between_writes(dynamodb)
+        wait_until_restorable(table, before)
+        update_pitr(table, PointInTimeRecoveryEnabled=False)
+        for time_to_restore in [{'UseLatestRestorableTime': True}, {'RestoreDateTime': before}]:
+            with pytest.raises(ClientError, match='PointInTimeRecoveryUnavailableException'):
+                restore(table, unique_table_name(), **time_to_restore)
+
 # Test that the source can also be given by its ARN.
 def test_restore_source_arn(dynamodb, restorable_location):
     with new_pitr_table(dynamodb, **HASH_ONLY_SCHEMA) as table, new_table_name(dynamodb) as target:

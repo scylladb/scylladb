@@ -64,7 +64,7 @@ struct test_env {
         cfg.commitlog_segment_size_in_mb = 1;
         cfg.use_o_dsync = false;
         log.emplace(commitlog::create_commitlog(cfg).get());
-        config.is_archived = [this] (table_id id) { return archived.contains(id); };
+        config.archive_before = [this] (table_id id) { return archived.contains(id) ? std::make_optional(api::max_timestamp) : std::nullopt; };
         config.segment_path = [this] (segment_id_type id) { return make_ready_future<sstring>(path(id)); };
         config.store = [this] (archive_part part) {
             add_part(std::move(part));
@@ -180,6 +180,26 @@ private:
     }
 };
 
+}
+
+// Check that if only the writes to a table from before some time are archived,
+// the later ones aren't, whatever their order in the commitlog. The first write
+// is the only one that the commitlog keeps with the schema, and isn't archived.
+SEASTAR_THREAD_TEST_CASE(test_writes_before_a_time) {
+    test_env env;
+    const auto t = make_schema("t");
+    env.config.archive_before = [] (table_id) { return std::make_optional<api::timestamp_type>(11); };
+    for (int i : {20, 3, 10, 9, 11}) {
+        // The timestamp is i + 1.
+        auto fm = make_write(t, i, 100);
+        if (i + 1 < 11) {
+            env.expected.emplace_back(t->id(), fm);
+        }
+        env.write(t, std::move(fm));
+    }
+    env.archive();
+    env.archived = {t->id()};
+    env.check();
 }
 
 // Check that only the writes of the archived tables are in the part, although

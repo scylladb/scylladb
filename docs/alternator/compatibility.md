@@ -263,6 +263,8 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   option `continuous_backup_retention_seconds`. Then a RecoveryPeriodInDays that
   is longer than that fails with a ValidationException, also if it is less than
   the 35 days that DynamoDB allows.
+* As in DynamoDB, disabling PITR gives up the backup: the table can't be
+  restored to a time before that, also if PITR is then enabled again.
 * As in DynamoDB, only the data is restored to the requested time. The indexes
   and the billing mode are those that the source has now, also if they were
   different at that time, or, if it was deleted, those that it had just before

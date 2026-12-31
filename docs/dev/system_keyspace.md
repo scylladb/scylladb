@@ -591,7 +591,7 @@ CREATE TABLE system.continuous_backup_periods (
     last_base_writetime bigint,
     loading boolean,
     older_writes_until bigint,
-    dropped boolean,
+    drop_writetime bigint,
     PRIMARY KEY (keyspace_name, table_name, start_writetime)
 );
 ```
@@ -611,7 +611,8 @@ CREATE TABLE system.continuous_backup_periods (
 - `older_writes_until`: If not null, the backup may have older writes that aren't
   a part of this period, although `starts_empty` is true: those with this write
   timestamp or an earlier one
-- `dropped`: Whether the period ended because the table was dropped
+- `drop_writetime`: In the last period of a table that was dropped, when that
+  happened. The period ended then, or earlier if continuous backup was disabled
 
 **Note:** This table is replicated through group0. The row of a period that
 ended expires after the table's `continuous_backup_retention_seconds`.
@@ -1312,7 +1313,9 @@ CREATE TABLE system.repair_tasks (
 Virtual table with the tables that have a continuous backup, including tables
 that were dropped, and the times that they can be restored to. See
 [Point-in-time recovery](point-in-time-recovery.md#dropped-tables). Several
-tables that had the same name can be here, each with its own `table_id`.
+tables that had the same name can be here, each with its own `table_id`. A table
+has a row for each range of times that it can be restored to, or one row if
+there are none.
 
 Schema:
 ```cql
@@ -1330,9 +1333,7 @@ CREATE TABLE system.restorable_tables (
 
 **Columns:**
 - `keyspace_name`, `table_name`, `table_id`: The table
-- `backup_start`: Since when the backup of the table is known. It is different
-  for two tables with the same name and the same ID, which is possible if the
-  second one was created `WITH id`
+- `backup_start`: When the backup that has these times began
 - `dropped`: When the table was dropped. Null if it exists
 - `earliest`, `latest`: The first and the last time that the table can be
   restored to. Null if it can't be restored yet

@@ -343,10 +343,18 @@ the change before the node begins to apply it. The last writes can be lost only
 if `continuous_backup_location` is removed or changed before they are archived,
 which is possible if no other table has PITR.
 
-A table whose PITR is disabled is removed from the list immediately: as in
-DynamoDB, disabling gives up the table's backup, so what wasn't uploaded yet is
-never uploaded, and after PITR is enabled again the backup is not continuous
-with what was there before.
+The same is done for a CQL table whose PITR is disabled, because it can still be
+restored to a time before that. Unlike a dropped table, such a table still gets
+writes, and some of them may be from before PITR was disabled, if they are slow
+to arrive. So its last writes are archived by a round that began at least 5
+seconds later. Writes whose timestamp is after PITR was disabled are never
+archived. If the object storage is not reachable, disabling PITR isn't
+enough to give up these writes and free the disk space:
+`continuous_backup_location` must be removed too.
+
+An Alternator table whose PITR is disabled is removed from the list immediately:
+as in DynamoDB, disabling gives up the table's backup, so what wasn't uploaded
+yet is never uploaded.
 
 The source tables of the running restores are also archived, even if they no
 longer have PITR or no longer exist. The archiver learns about tables only in
@@ -354,7 +362,7 @@ its rounds, and a restore that began before its source was dropped or disabled
 still needs the source's last writes.
 
 If an upload fails, it is retried until it succeeds or there are no more tables
-to archive: PITR was disabled for all of them, or they were dropped and
+to archive: PITR was disabled for all of them, or they were dropped, and
 `continuous_backup_location` was removed. Meanwhile, the segments that the
 commitlog doesn't need any more are moved to the `archive` directory. The limit
 of these files, `continuous_backup_max_pending_mb`, is for the whole node, and
@@ -924,9 +932,9 @@ It is an error if `ks.new` exists, also if it is being restored. So when a
 client doesn't know whether the statement succeeded, it can safely send it
 again: a table is never restored twice.
 
-The source must have PITR enabled when the restore starts, or, if it [was
-dropped](#dropped-tables), when it was dropped. After that it isn't needed: the
-restore continues even if the source is dropped.
+The source must have PITR at the requested time. It isn't needed later: it may
+have been [dropped](#dropped-tables) since then, or its PITR disabled, also in
+the middle of the restore.
 
 The new table can be in another keyspace, unless the table uses user-defined
 types. The keyspace must support PITR: for example, it must use tablets. It can
@@ -943,9 +951,12 @@ the present:
   then.
 * If PITR was enabled later, the table can be restored to any time since its
   first [base](#base-backups). This base is taken immediately, so this is
-  usually a few seconds later, or more if the table is large. The same is true
-  if PITR was disabled and then enabled again: the table can no longer be
-  restored to a time before the last time that it was enabled.
+  usually a few seconds later, or more if the table is large.
+* If PITR was disabled, the table can still be restored to any of these times
+  until then. If it was then enabled again, it can also be restored to any time
+  since the first base after that, but not to a time in between. Alternator
+  tables are different: as in DynamoDB, disabling PITR gives up the old backup,
+  so only the last time that it was enabled counts.
 * A table that was truncated can be restored to a time before the `TRUNCATE` or
   after it. The archived commitlog still has the writes that `TRUNCATE` deleted,
   and nothing in it says that they were deleted, so a restore to a later time
@@ -983,9 +994,9 @@ warning. `RESTORE TABLE` returns it, and it is also in the column `warnings` of
   there is no base from between the two.
 * The schema that the table had at the requested time is [not known any
   more](#which-schema-is-restored).
-* Sstables were loaded into the table, and there is no base yet from after that,
-  and the statement asked for the latest possible time. The result has nothing
-  that was written since then.
+* PITR was disabled, or sstables were loaded into the table, and there is no
+  base yet from after that, and the statement asked for the latest possible
+  time. The result has nothing that was written since then.
 * Sstables were being loaded into the table at the requested time. Some of
   their data may be missing. If the node that loaded them crashed, it isn't
   known when this ended, so there is such a warning for every later time until
@@ -1009,8 +1020,12 @@ is a period in which every write to the table is backed up:
   dropped table remains in the old location, and restoring it is refused, with
   an error that names this location, until the option is set to it again.
   Otherwise, the restore would find nothing, and seem to succeed. For the same
-  reason, the location can't change while a table is being restored.
-* `dropped`: whether the period ended because the table was dropped.
+  reason, the location can't change while a table is being restored. The list
+  of the tables that can be restored also has those that are in an old
+  location.
+* `drop_writetime`: in the last period of a table that was dropped, the
+  timestamp of the command that dropped it. This is also `end_writetime`, unless
+  PITR was disabled before that.
 * `starts_empty`: whether the table had no data when the period began.
 * `older_writes_until`: if it isn't null, then although the table had no data,
   the archived commitlog may have writes to a table with this ID from before the
@@ -1058,7 +1073,8 @@ RESTORE TABLE ks.t FROM TABLE ks.t;
 
 If its keyspace was dropped too, the keyspace must be created again, or the
 table restored into another one. If PITR was disabled before the table was
-dropped, the table can't be restored.
+dropped, the table can be restored to the times before it was disabled, until
+the retention period passes since then.
 
 Several tables may have had the same name, one after the other. The requested
 time decides which one is restored: the one that existed then. A time between
@@ -1066,17 +1082,24 @@ them, when no table had this name, is refused. Without a time, it is the table
 that exists now, or the last one if none exists.
 
 The virtual table `system.restorable_tables` lists the tables that can be
-restored, both existing and dropped, with the times that each one can be
-restored to:
+restored, both existing and dropped, and the times that each one can be restored
+to. It has a row for each range of times. A table has more than one range if
+there are times between them that it can't be restored to. In this example, PITR
+was disabled for five days for the table `t`, and the table `old` was dropped:
 
 ```cql
 SELECT * FROM system.restorable_tables WHERE keyspace_name = 'ks';
 
  keyspace_name | table_name | table_id | backup_start            | dropped                 | earliest                | latest
 ---------------+------------+----------+-------------------------+-------------------------+-------------------------+-------------------------
-            ks |          t | 0a1b...  | 2026-12-20 08:15:30.124 | 2026-12-27 10:00:00.123 | 2026-12-20 08:15:30.124 | 2026-12-27 10:00:00.122
-            ks |          t | 5e6f...  | 2026-12-27 10:05:12.001 |                    null | 2026-12-27 10:05:12.001 | 2026-12-27 11:30:00.456
+            ks |        old | 0a1b...  | 2026-12-20 08:15:30.124 | 2026-12-27 10:00:00.123 | 2026-12-20 08:15:30.124 | 2026-12-27 10:00:00.122
+            ks |          t | 5e6f...  | 2026-12-01 10:05:12.001 |                    null | 2026-12-01 10:05:12.001 | 2026-12-10 09:30:00.455
+            ks |          t | 5e6f...  | 2026-12-15 12:00:00.789 |                    null | 2026-12-15 12:00:04.321 | 2026-12-27 11:30:00.456
 ```
+
+`backup_start` is when the backup that has these times began. In the last row
+this is when PITR was enabled again, and `earliest` is the time of the first
+base after that.
 
 A table that has PITR but can't be restored yet has null times. Every user can
 read this table, so it shows the names of the tables to users that can't read
@@ -1096,7 +1119,9 @@ schema from before the command, together with the definitions of the table's
 views and the replication of its keyspace. The primary key of the row is the
 name of the table and the timestamp of the command. So the schema at some time
 is in the first row after this time, and if there is no such row, it is the
-current schema of the table. The row is also kept for the retention period.
+current schema of the table. The row is also kept for the retention period. If
+PITR is disabled, this continues for as long as the table can be restored to a
+time before that.
 
 A restore isn't limited to the retention period, if the backup still has older
 data. But then the schema of that time may be forgotten. In this case the new
@@ -1694,6 +1719,13 @@ have a fraction of a second, down to a microsecond. Without a fraction it means
 the beginning of the second. Some clients never send the fraction, so a time
 that is before PITR was enabled, but in the same second, is also accepted.
 
+**Disabling PITR.** As in DynamoDB, this gives up the backup. The table can't be
+restored while PITR is disabled, and after it is enabled again the table can be
+restored only to times since then. A CQL table [is
+different](#which-times-a-table-can-be-restored-to). The DynamoDB API couldn't
+even describe such a backup: `DescribeContinuousBackups` returns only one
+earliest and one latest time, and none if PITR is disabled.
+
 **Deleted tables.** `RestoreTableToPointInTime` can also restore [a table that
 was deleted](#dropped-tables), to any time before that. In DynamoDB it returns a
 `TableNotFoundException`, and a deleted table can be restored only by
@@ -1825,8 +1857,18 @@ continuous backup and the times that they can be restored to. The optional
 parameters `keyspace` and `table` limit the list:
 
 ```json
-[{"keyspace": "ks", "table": "old", "table_id": "5e6f...", "earliest": "2026-12-20T08:15:30.123456Z", "latest": "2026-12-27T10:00:00.654321Z"}]
+[{"keyspace": "ks", "table": "t", "table_id": "5e6f...",
+  "earliest": "2026-12-01T10:05:12.001234Z", "latest": "2026-12-27T11:30:00.456789Z",
+  "ranges": [{"earliest": "2026-12-01T10:05:12.001234Z", "latest": "2026-12-10T09:30:00.455678Z"},
+             {"earliest": "2026-12-15T12:00:04.321098Z", "latest": "2026-12-27T11:30:00.456789Z"}]}]
 ```
+
+`earliest` and `latest` alone don't tell if there are gaps between them: times
+that the table can't be restored to, for example because its PITR was disabled
+for a while. In this example, a restore to `2026-12-12` is refused. So a client
+should use `ranges`, which has all the times that the table can be restored to.
+`earliest` is the beginning of the first range, and `latest` is the end of the
+last one.
 
 It is the same list as in [`system.restorable_tables`](#dropped-tables). A table
 that was dropped also has the time `dropped`.

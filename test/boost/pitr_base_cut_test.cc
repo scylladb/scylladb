@@ -189,8 +189,8 @@ BOOST_AUTO_TEST_CASE(test_restorable_ranges) {
     // The first and the last time of each range. The last is 0 if there is
     // none.
     using ranges = std::vector<std::pair<int, int>>;
-    const auto find = [] (std::vector<backup_period> periods) {
-        return db::pitr::find_restorable_ranges(periods)
+    const auto find = [] (std::vector<backup_period> periods, bool until_disabled = false) {
+        return db::pitr::find_restorable_ranges(periods, until_disabled)
                 | std::views::transform([] (const auto& r) { return std::pair<int, int>(r.earliest, r.latest.value_or(0)); }) | std::ranges::to<ranges>();
     };
     BOOST_REQUIRE(find({}) == ranges{});
@@ -198,10 +198,16 @@ BOOST_AUTO_TEST_CASE(test_restorable_ranges) {
     BOOST_REQUIRE(find({{.start = 10, .starts_empty = true, .first_base = 20}}) == (ranges{{10, 0}}));
     BOOST_REQUIRE(find({{.start = 10, .starts_empty = false}}) == ranges{});
     BOOST_REQUIRE(find({{.start = 10, .starts_empty = false, .first_base = 20, .last_base = 30}}) == (ranges{{20, 0}}));
-    // Disabled now.
-    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}}) == ranges{});
+    // Disabled now, then dropped too.
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}}) == (ranges{{10, 19}}));
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}}, true) == ranges{});
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true, .dropped = 30}}) == (ranges{{10, 19}}));
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true, .dropped = 30}}, true) == ranges{});
+    // Dropped while it was enabled.
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true, .dropped = 20}}, true) == (ranges{{10, 19}}));
     // Disabled for some time.
-    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 21, .starts_empty = false, .first_base = 25}}) == (ranges{{25, 0}}));
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 21, .starts_empty = false, .first_base = 25}}) == (ranges{{10, 19}, {25, 0}}));
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 21, .starts_empty = false, .first_base = 25}}, true) == (ranges{{25, 0}}));
     // Truncated, before the next base and after it.
     BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = true, .older_writes_until = 15}}) == (ranges{{10, 19}, {20, 0}}));
     BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = true, .older_writes_until = 15, .first_base = 25}})

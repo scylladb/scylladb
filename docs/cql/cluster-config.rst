@@ -505,6 +505,7 @@ node's own value on every node it applies to:
        ``continuous_backup_retention_seconds`` (point-in-time recovery), with
        :ref:`RESTORE TABLE <restore-table-statement>`. If the table already existed, it can be restored
        only to a time after its first snapshot was backed up, usually a few seconds after this option is set.
+       After the option is disabled, or the table is dropped, the table can still be restored to a time before that.
        Only a table of a keyspace
        that uses tablets, has ``durable_writes = true``, is not strongly consistent and does not keep its
        SSTables in object storage can have it, and

@@ -1557,17 +1557,25 @@ deleted 7 days after the restore ended. To abort a restore, drop the new table w
 If ``ks.new`` already exists, also if it is still being restored, the statement returns an error and changes nothing. So it is
 safe to send it again if you don't know whether it succeeded.
 
-**Which times can be used.** The table must have the option ``continuous_backup_enabled`` (see :doc:`configuring a
-cluster with CQL </cql/cluster-config>`). If it had this option since it was created, it can be restored to any time since then.
-If the option was set later, or was disabled for some time, the table can be restored to any time since its first snapshot was
-backed up after that, usually a few seconds later. In this version, there are these exceptions:
+**Which times can be used.** The table must have had the option ``continuous_backup_enabled`` at the given time (see
+:doc:`configuring a cluster with CQL </cql/cluster-config>`). Backups are kept for at least
+``continuous_backup_retention_seconds``. If the table had this option since it was created, it can be restored to any time since
+then. If the option was set later, the table can be restored to any time since its first snapshot was backed up after that,
+usually a few seconds later.
+
+If the option was then disabled, the table can still be restored to a time before that. Without a time, it is restored to its
+state just before the option was disabled, and the statement returns a warning. The same rules apply if the option is enabled
+again. Enabling it again doesn't add the writes that were made in the meantime: the table can't be restored to a time when the
+option was disabled.
+
+In this version, there are these exceptions:
 
 * A backup can be restored only in the cluster that made it. If the whole cluster is destroyed, the backup can't be restored.
 * If SSTables were loaded into the table (for example with ``nodetool refresh``), it can't be restored to a time after that and
   before its next snapshot, which is usually backed up a few seconds later.
 
-**Dropped tables.** A table that was dropped while it had ``continuous_backup_enabled`` can be restored too, also under its old
-name, until ``continuous_backup_retention_seconds`` passed since it was dropped::
+**Dropped tables.** A table that had ``continuous_backup_enabled`` can be restored also after it was dropped, also under its old
+name, until ``continuous_backup_retention_seconds`` passed since it was dropped, or since this option was disabled::
 
   RESTORE TABLE ks.t FROM TABLE ks.t;
 
@@ -1576,6 +1584,9 @@ given time decides which of them is restored. If the keyspace was dropped too, c
 To see which tables can be restored, and to which times, use::
 
   SELECT * FROM system.restorable_tables WHERE keyspace_name = 'ks';
+
+It has a row for each range of times that a table can be restored to. A table has several ranges if, for example, its continuous
+backup was disabled for a while: it can be restored to times before that and after that, but not to the times between them.
 
 The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the
 clients must be synchronized, and if you write with ``USING TIMESTAMP``, the timestamps must be the real times of the writes. Don't

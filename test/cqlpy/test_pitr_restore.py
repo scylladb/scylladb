@@ -640,6 +640,10 @@ def test_restore_incomplete_backup(cql, keyspace, s3_server):
         def check_incomplete(source):
             with pytest.raises(InvalidRequest, match='no snapshot of the table was backed up yet'):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+        # The times before it was disabled can still be used.
+        def check_disabled(source):
+            with pytest.raises(InvalidRequest, match='continuous backup of the table was disabled at'):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {now_micros()}')
         def check_complete(source):
             cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
             cql.execute(f'DROP TABLE {target}')
@@ -650,7 +654,7 @@ def test_restore_incomplete_backup(cql, keyspace, s3_server):
             check_complete(source)
             cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
             cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = true')
-            check_incomplete(source)
+            check_disabled(source)
         for scope in ['TABLE', 'KEYSPACE', 'CLUSTER']:
             with new_test_table(cql, ks, 'p int PRIMARY KEY') as source:
                 name = {'TABLE': source, 'KEYSPACE': ks, 'CLUSTER': ''}[scope]
@@ -667,7 +671,7 @@ def test_restore_incomplete_backup(cql, keyspace, s3_server):
                     check_complete(created_later)
                     cql.execute(f'ALTER TABLE {created_later} WITH continuous_backup_enabled = null')
                     cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = true')
-                    check_incomplete(created_later)
+                    check_disabled(created_later)
                 cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = null')
 
 
@@ -794,17 +798,89 @@ def test_restore_dropped_table_from_old_location(cql, keyspace, s3_location):
         assert contents(cql, target) == [(1,)]
 
 
-# Check that a table that didn't have continuous backup when it was dropped
-# can't be restored, also if it had it before.
+# Check that a table that never had continuous backup can't be restored after it
+# is dropped.
 def test_restore_dropped_table_without_backup(cql, keyspace, location):
-    with new_source_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY') as source, new_name(cql, keyspace) as target:
         before = now_micros()
-        cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
         cql.execute(f'DROP TABLE {source}')
         for time in ['', f' USING TIMESTAMP {before}']:
             with pytest.raises(InvalidRequest, match="doesn't exist"):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}')
         assert not restorable_tables(cql, source)
+
+
+# Check that after continuous backup is disabled, the table can still be restored
+# to a time before that, with its schema from that time, but not to a later time.
+# This is so also after it is enabled again, and after the table is dropped.
+def test_restore_to_before_backup_was_disabled(cql, keyspace, s3_location):
+    disabled = 'continuous backup of the table was disabled at'
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        def check(time, expected, warning=None):
+            row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {time}' if time else '')
+            assert contents(cql, target) == expected
+            assert row.warnings is None if warning is None else warning in row.warnings
+            cql.execute(f'DROP TABLE {target}')
+        def check_refused(time):
+            with pytest.raises(InvalidRequest, match=disabled):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {time}')
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        first = now_micros()
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
+        # None of these writes was uploaded yet.
+        cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
+        cql.execute(f'ALTER TABLE {source} ADD v int')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (3, 3)')
+        def check_before(warning):
+            check(first, [(1,)])
+            check(None, [(1,), (2,)], warning)
+        check_before(disabled)
+        in_gap = now_micros()
+        check_refused(in_gap)
+        [row] = restorable_tables(cql, source)
+        assert row.dropped is None and row.latest < to_datetime(in_gap)
+
+        cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = true')
+        wait_for_snapshot(cql, source)
+        check(None, [(1, None), (2, None), (3, 3)])
+        check(first, [(1,)])
+        check_refused(in_gap)
+        # There are two ranges, and none of them has this time.
+        old, new = restorable_tables(cql, source)
+        assert old.earliest == row.earliest and old.latest == row.latest and old.backup_start == row.backup_start
+        assert old.latest < to_datetime(in_gap) < new.backup_start < new.earliest <= new.latest
+        ks, cf = source.split('.')
+        [r] = restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=cf)
+        assert len(r['ranges']) == 2
+        assert r['earliest'] == r['ranges'][0]['earliest'] and r['latest'] == r['ranges'][1]['latest']
+
+        cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
+        before_drop = now_micros()
+        cql.execute(f'DROP TABLE {source}')
+        after_drop = now_micros()
+        check(None, [(1, None), (2, None), (3, 3)], disabled)
+        check(first, [(1,)])
+        check_refused(before_drop)
+        rows = restorable_tables(cql, source)
+        assert len(rows) == 2
+        for row in rows:
+            # The times in this table are in milliseconds.
+            assert to_datetime(before_drop - 1000) <= row.dropped <= to_datetime(after_drop)
+            assert row.latest < row.dropped
+
+
+# Check that after continuous backup is disabled, and the table is changed in a
+# way that is not allowed with it, the table can still be restored to a time
+# before that, and is listed.
+def test_restore_table_that_cannot_have_backup_any_more(cql, keyspace, s3_location):
+    with new_tablets_keyspace(cql) as ks, new_source_table(cql, ks, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
+        cql.execute(f'ALTER KEYSPACE {ks} WITH durable_writes = false')
+        [row] = restorable_tables(cql, source)
+        assert row.earliest < row.latest and row.dropped is None
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target) == [(1,)]
 
 
 # Check system.restorable_tables: it has the tables with continuous backup and
@@ -1241,11 +1317,13 @@ def test_rest_restorable_range(cql, location):
             with pytest.raises(InvalidRequest, match='earliest time'):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {earliest - 1}')
             assert restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=other_cf) == []
-            # TRUNCATE doesn't change the earliest time.
+            # TRUNCATE doesn't change the earliest time, and doesn't divide the
+            # range in two.
             cql.execute(f'TRUNCATE {source}')
             truncated = now_micros()
             [r] = restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=cf)
             assert to_micros(datetime.fromisoformat(r['earliest'])) == earliest
+            assert r['ranges'] == [{'earliest': r['earliest'], 'latest': r['latest']}]
             assert truncated <= to_micros(datetime.fromisoformat(r['latest'])) <= now_micros()
             # A table that can't be restored is listed without the times.
             cql.execute(f'ALTER TABLE {other} WITH continuous_backup_enabled = true')

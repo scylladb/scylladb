@@ -77,8 +77,9 @@ struct backup_period {
     // load, and if there are two loads together, the end of the first one ends
     // it.
     bool loading = false;
-    // The period ended because the table was dropped.
-    bool dropped = false;
+    // When the table was dropped. It is set only in its last period. This is also
+    // the end of the period, unless continuous backup was disabled before.
+    std::optional<api::timestamp_type> dropped;
     // For a period that ended, how many seconds are left until it is forgotten:
     // the retention period, less the time that passed since then.
     std::optional<int32_t> ttl;
@@ -103,6 +104,8 @@ struct backup_history {
     std::vector<backup_period> periods;
 
     bool dropped() const { return !periods.empty() && periods.back().dropped; }
+    // Whether its last period ended because continuous backup was disabled.
+    bool disabled() const { return !periods.empty() && periods.back().end && periods.back().end != periods.back().dropped; }
 };
 
 /// A table with continuous backup, and the period of its backup.
@@ -128,14 +131,18 @@ struct restorable_range {
 /// last one can be of a table that exists.
 future<std::vector<backup_history>> read_backup_histories(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name);
 
-/// The histories of all the tables that were dropped while they had continuous
-/// backup, and may still be restored.
-future<utils::chunked_vector<backup_history>> read_dropped_tables(cql3::query_processor& qp);
+/// The histories of all the tables that have or had continuous backup, also
+/// those that were dropped, and may still be restored.
+future<utils::chunked_vector<backup_history>> read_all_backup_histories(cql3::query_processor& qp);
 
 /// Calls `f` with the history of each of these tables, but only of those in
 /// keyspaces that changed.
 future<> for_each_changed_history(cql3::query_processor& qp, const changed_keyspaces::changes& changes, std::function<void(backup_history)> f);
 
+/// Whether disabling the continuous backup of a table in this keyspace also gives
+/// up what was already backed up. This is so only for Alternator tables, as in
+/// DynamoDB. A CQL table can still be restored to a time before that.
+bool disabling_gives_up_backup(std::string_view keyspace_name);
 
 /// The periods of a table, from the oldest. Doesn't return those of an older
 /// table that had the same name.
@@ -151,9 +158,11 @@ future<bool> is_open(cql3::query_processor& qp, const open_period& p);
 
 /// The times that the table can be restored to, from the oldest. There are none
 /// if there was no base yet and the table had data. `periods` are all those of
-/// a table that has continuous backup, or had it when it was dropped. Only the
-/// last time that it was enabled counts.
-std::vector<restorable_range> find_restorable_ranges(std::span<const backup_period> periods);
+/// the table. If `until_disabled` is set, disabling continuous backup gives up
+/// what was backed up before, so only the last time that it was enabled counts.
+std::vector<restorable_range> find_restorable_ranges(std::span<const backup_period> periods, bool until_disabled = false);
+/// The same, for this table, by disabling_gives_up_backup().
+std::vector<restorable_range> find_restorable_ranges(const backup_history& history);
 
 /// The value of continuous_backup_enabled in one scope, or nullopt if it isn't
 /// set there.

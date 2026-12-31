@@ -12,6 +12,7 @@
 #include <seastar/core/coroutine.hh>
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
+#include "db/pitr/trim.hh"
 #include "utils/log.hh"
 
 namespace db::pitr {
@@ -36,7 +37,11 @@ public:
         // The mutation may be large, so it is moved and not copied.
         auto item = std::move(reader).entry().item;
         auto* mutation = std::get_if<mutation_entry>(&item);
-        if (!mutation || !_config.is_archived(mutation->mutation().column_family_id())) {
+        if (!mutation) {
+            co_return;
+        }
+        const auto before = _config.archive_before(mutation->mutation().column_family_id());
+        if (!before) {
             co_return;
         }
         const auto version = mutation->mutation().schema_version();
@@ -51,6 +56,9 @@ public:
         // Not before this: if a later write has the same schema, this may be the
         // only one in the segment that has the mapping.
         if (entry.position.pos < archived_until) {
+            co_return;
+        }
+        if (*before != api::max_timestamp && (co_await write_timestamps(mutation->mutation())).min >= *before) {
             co_return;
         }
         if (_writer->size() >= _config.max_part_size || _writer->footer_size() >= enough_footer_bytes) {

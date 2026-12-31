@@ -202,9 +202,15 @@ void set_restorable_range(routes& r, sharded<cql3::query_processor>& qp_) {
             range.keyspace = t.keyspace_name;
             range.table = t.table_name;
             range.table_id = fmt::to_string(t.table);
-            if (t.times) {
-                range.earliest = format_point_in_time(t.times->earliest);
-                range.latest = format_point_in_time(t.times->latest);
+            if (!t.ranges.empty()) {
+                range.earliest = format_point_in_time(t.ranges.front().earliest);
+                range.latest = format_point_in_time(t.ranges.back().latest);
+            }
+            for (const auto& times : t.ranges) {
+                ss::restorable_times r;
+                r.earliest = format_point_in_time(times.earliest);
+                r.latest = format_point_in_time(times.latest);
+                range.ranges.push(std::move(r));
             }
             if (t.dropped) {
                 range.dropped = format_point_in_time(*t.dropped);

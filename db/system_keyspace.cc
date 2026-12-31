@@ -1400,7 +1400,7 @@ schema_ptr system_keyspace::continuous_backup_periods() {
                 .with_column("last_base_writetime", long_type)
                 .with_column("loading", boolean_type)
                 .with_column("older_writes_until", long_type)
-                .with_column("dropped", boolean_type)
+                .with_column("drop_writetime", long_type)
                 .set_comment("When each table had continuous backup")
                 .with_hash_version()
                 .build();

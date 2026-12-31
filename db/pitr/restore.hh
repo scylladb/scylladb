@@ -203,25 +203,29 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         const alternator_target* alternator = nullptr);
 
 /// The times that a table can be restored to, both included. There may be times
-/// between them that it can't be restored to: from when the table was
-/// truncated, or sstables were loaded into it, until the next base.
+/// between them that it can't be restored to: from when continuous backup was
+/// disabled, or sstables were loaded into the table, until the next base.
 struct restorable_times {
+    // When the backup that has these times began. It is before `earliest` if the
+    // table had data then, or if this was before the retention period.
+    api::timestamp_type backup_start;
     api::timestamp_type earliest;
     api::timestamp_type latest;
 };
 
 /// The times that the table can be restored to now, for showing them to users.
-/// `settings` are the settings of the table, which must have continuous backup.
+/// `settings` are the settings of the table.
 /// Returns nullopt if it can't be restored to any time.
 future<std::optional<restorable_times>> find_restorable_times(cql3::query_processor& qp, const schema& s, const table_settings& settings);
 
-/// A table that has continuous backup, or had it when it was dropped.
+/// A table that has continuous backup, or can be restored because it had it.
 struct restorable_table {
     sstring keyspace_name;
     sstring table_name;
     table_id table;
-    // Unset if it can't be restored to any time.
-    std::optional<restorable_times> times;
+    // All the times that it can be restored to, from the oldest. Empty if there
+    // are none.
+    std::vector<restorable_times> ranges;
     // Since when its backup is kept. Two tables with the same name and ID have
     // different times.
     api::timestamp_type backup_start;
@@ -230,8 +234,9 @@ struct restorable_table {
 };
 
 /// Those of the tables that have a continuous backup whose names pass the
-/// filter. Dropped tables are listed only if they can be restored. Several
-/// tables may have the same name, and even the same ID.
+/// filter. Tables that were dropped, or whose continuous backup was disabled,
+/// are listed only if they can be restored. Several tables may have the same
+/// name, and even the same ID.
 future<std::vector<restorable_table>> list_restorable_tables(cql3::query_processor& qp,
         std::function<bool(const sstring& keyspace_name, const sstring& table_name)> filter);
 

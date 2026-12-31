@@ -81,7 +81,7 @@ static schema_ptr find_table_for_continuous_backups(service::storage_proxy& prox
 // `histories` are of all the tables that had the requested name.
 static api::timestamp_type adjust_restore_timestamp(const std::vector<db::pitr::backup_history>& histories, api::timestamp_type t) {
     for (const auto& h : histories) {
-        const auto ranges = db::pitr::find_restorable_ranges(h.periods);
+        const auto ranges = db::pitr::find_restorable_ranges(h);
         if (ranges.empty() || (h.periods.back().end && t >= *h.periods.back().end)) {
             continue;
         }
@@ -94,7 +94,7 @@ static api::timestamp_type adjust_restore_timestamp(const std::vector<db::pitr::
 // restored.
 static bool can_restore_dropped_table(const std::vector<db::pitr::backup_history>& histories) {
     return std::ranges::any_of(histories, [] (const db::pitr::backup_history& h) {
-        return h.dropped() && !db::pitr::find_restorable_ranges(h.periods).empty();
+        return h.dropped() && !db::pitr::find_restorable_ranges(h).empty();
     });
 }
 

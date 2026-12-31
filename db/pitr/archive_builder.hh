@@ -9,11 +9,13 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <span>
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
 #include "db/commitlog/replay_position.hh"
 #include "db/pitr/archive_format.hh"
+#include "mutation/timestamp.hh"
 #include "seastarx.hh"
 
 /// Makes what goes into the objects of the archived commitlog, from the
@@ -48,7 +50,9 @@ struct commitlog_range {
 };
 
 struct archive_builder_config {
-    std::function<bool(table_id)> is_archived;
+    // Which writes to a table are archived: those with a timestamp before the
+    // returned one. None if it is unset.
+    std::function<std::optional<api::timestamp_type>(table_id)> archive_before;
     // Where the segment's file is now. It may be moved until it is opened.
     std::function<future<sstring>(segment_id_type)> segment_path;
     // Called with the parts that reached max_part_size, one by one, in order.

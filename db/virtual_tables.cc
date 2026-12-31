@@ -491,8 +491,10 @@ public:
             .with_column("keyspace_name", utf8_type, column_kind::partition_key)
             .with_column("table_name", utf8_type, column_kind::clustering_key)
             .with_column("table_id", uuid_type, column_kind::clustering_key)
-            // Two tables can have the same name and ID, if the second one was
-            // created with the ID of the first one.
+            // A table has a row for each range of times that it can be restored
+            // to, and one row if there are none. Two tables can also have the
+            // same name and ID, if the second one was created with the ID of
+            // the first one, but they didn't have a backup at the same time.
             .with_column("backup_start", timestamp_type, column_kind::clustering_key)
             .with_column("earliest", timestamp_type)
             .with_column("latest", timestamp_type)
@@ -514,20 +516,28 @@ public:
         });
         for (const auto& t : tables) {
             mutation m(_s, make_key(t.keyspace_name));
-            auto& row = m.partition().clustered_row(*_s, clustering_key::from_exploded(*_s, {
-                data_value(t.table_name).serialize_nonnull(), data_value(t.table.uuid()).serialize_nonnull(),
-                data_value(rounded_down(t.backup_start)).serialize_nonnull()}));
-            // The row exists also if all its other columns are null.
-            row.apply(row_marker(api::new_timestamp()));
-            auto& cells = row.cells();
-            if (t.times) {
-                // CQL's timestamps have milliseconds. Round them so that the
-                // table can be restored to both.
-                set_cell(cells, "earliest", db_clock::time_point(std::chrono::ceil<std::chrono::milliseconds>(std::chrono::microseconds(t.times->earliest))));
-                set_cell(cells, "latest", rounded_down(t.times->latest));
+            const auto add_row = [&] (api::timestamp_type backup_start, const db::pitr::restorable_times* times) {
+                auto& row = m.partition().clustered_row(*_s, clustering_key::from_exploded(*_s, {
+                    data_value(t.table_name).serialize_nonnull(), data_value(t.table.uuid()).serialize_nonnull(),
+                    data_value(rounded_down(backup_start)).serialize_nonnull()}));
+                // The row exists also if all its other columns are null.
+                row.apply(row_marker(api::new_timestamp()));
+                auto& cells = row.cells();
+                if (times) {
+                    // CQL's timestamps have milliseconds. Round them so that the
+                    // table can be restored to both.
+                    set_cell(cells, "earliest", db_clock::time_point(std::chrono::ceil<std::chrono::milliseconds>(std::chrono::microseconds(times->earliest))));
+                    set_cell(cells, "latest", rounded_down(times->latest));
+                }
+                if (t.dropped) {
+                    set_cell(cells, "dropped", rounded_down(*t.dropped));
+                }
+            };
+            if (t.ranges.empty()) {
+                add_row(t.backup_start, nullptr);
             }
-            if (t.dropped) {
-                set_cell(cells, "dropped", rounded_down(*t.dropped));
+            for (const auto& times : t.ranges) {
+                add_row(times.backup_start, &times);
             }
             mutation_sink(std::move(m));
         }

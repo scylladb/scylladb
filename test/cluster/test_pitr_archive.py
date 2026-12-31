@@ -194,11 +194,28 @@ async def test_archive_objects(manager: ScyllaClusterManager, object_storage: St
         new_objects = list_objects(object_storage, 'commitlog/')
         assert set(new_objects) > set(objects)
 
-        # Check that nothing is uploaded after continuous backup is disabled.
+        # Check that after continuous backup is disabled, only the writes from
+        # before that are uploaded.
+        async def set_last_writes_delay(ms):
+            await manager.api.enable_injection(server.ip_addr, 'pitr_last_writes_delay_ms', one_shot=False, parameters={'value': str(ms)})
+        await set_last_writes_delay(3600 * 1000)
+        await write(cql, table, range(100))
         await cql.run_async(f'ALTER TABLE {table} WITH continuous_backup_enabled = false')
+        await sync(manager, server)
+        last_objects = list_objects(object_storage, 'commitlog/')
+        assert set(last_objects) > set(new_objects)
+        # The node still waits for more writes from before that.
         await write(cql, table, range(100))
         await sync(manager, server)
-        assert list_objects(object_storage, 'commitlog/') == new_objects
+        assert list_objects(object_storage, 'commitlog/') == last_objects
+        assert await is_active(manager, server)
+        # Now it doesn't wait any more.
+        await manager.api.disable_injection(server.ip_addr, 'pitr_last_writes_delay_ms')
+        await set_last_writes_delay(0)
+        await sync(manager, server)
+        await write(cql, table, range(100))
+        await sync(manager, server)
+        assert list_objects(object_storage, 'commitlog/') == last_objects
         assert not await is_active(manager, server)
 
 
