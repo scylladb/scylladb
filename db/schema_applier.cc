@@ -1136,7 +1136,7 @@ void schema_applier::commit_on_shard(replica::database& db, uint64_t commit_gen)
 future<> schema_applier::commit() {
     auto& sharded_db = _proxy.local().get_db();
     co_await utils::get_local_injector().inject("schema_applier_pause_before_commit",
-            utils::wait_for_message(std::chrono::minutes(1)));
+            utils::wait_for_message(std::chrono::minutes(1)), false);
     // Adding and dropping tables, or changing tablet metadata, uses this
     // locking mechanism to prevent changes to tables_metadata during preemptive
     // iteration over it (e.g., tables_metadata::for_each_table_gently).
