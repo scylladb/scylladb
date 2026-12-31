@@ -17,6 +17,7 @@
 #include <seastar/util/closeable.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/testing/test_fixture.hh>
+#include <seastar/core/metrics_api.hh>
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"
@@ -381,6 +382,79 @@ SEASTAR_TEST_CASE(object_storage_source_reads_through_file_s3, *boost::unit_test
 
 SEASTAR_FIXTURE_TEST_CASE(object_storage_source_reads_through_file_gs, gcs_fixture, *check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
     return test_object_storage_source_reads_through_file(test_env_config{ .storage = make_test_object_storage_options("GS") });
+}
+
+// The number of read requests which the S3 clients of this shard have sent.
+static uint64_t s3_read_requests() {
+    uint64_t total = 0;
+    const auto& value_map = seastar::metrics::impl::get_value_map();
+    if (auto it = value_map.find("s3_total_read_requests"); it != value_map.end()) {
+        for (const auto& [holder, reg] : it->second) {
+            if (reg && reg->is_enabled()) {
+                total += (*reg)().d();
+            }
+        }
+    }
+    return total;
+}
+
+// Writes two partitions of 10 MiB to an sstable on S3, and checks that a read
+// of one of them - the first in the sstable, or the second - sends a few
+// requests to S3: the streaming download of an S3 object reads it in parts of
+// up to 5 MiB. A request for each buffer of 128 KiB which the sstable reader
+// reads would be about 80 requests.
+static future<> test_s3_partition_read_requests(bool second_partition) {
+    return test_env::do_with_async([second_partition] (test_env& env) {
+        auto builder = schema_builder(this_smp_shard_count(), "ks", "test")
+                .with_column("p", int32_type, column_kind::partition_key)
+                .with_column("c", int32_type, column_kind::clustering_key)
+                .with_column("v", bytes_type);
+        builder.set_compressor_params(compression_parameters::no_compression());
+        auto s = builder.build();
+        const column_definition& v = *s->get_column_definition("v");
+        constexpr int rows = 10 * 1024;
+        auto ck = [&] (int c) { return clustering_key::from_single_value(*s, int32_type->decompose(c)); };
+        utils::chunked_vector<mutation> mutations;
+        for (int p : {0, 1}) {
+            mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(p)));
+            for (int c = 0; c < rows; ++c) {
+                m.set_clustered_cell(ck(c), v, atomic_cell::make_live(*bytes_type, 0, bytes(1024, 'v')));
+            }
+            mutations.push_back(std::move(m));
+        }
+        auto sst = make_sstable_containing(env.make_sstable(s), std::move(mutations), validate::no).get();
+
+        const auto& key = second_partition ? sst->get_last_decorated_key() : sst->get_first_decorated_key();
+        auto pr = dht::partition_range::make_singular(key);
+        auto count_rows = [&] (const query::partition_slice& slice) {
+            auto rd = sst->make_reader(s, env.make_reader_permit(), pr, slice);
+            auto close_rd = deferred_close(rd);
+            return read_mutation_from_mutation_reader(rd).get()->partition().row_count();
+        };
+        // Read the first row of the partition, which brings the sstable's index
+        // pages which a read of the partition needs into memory, so that the
+        // requests which are counted below read only the partition's data.
+        BOOST_REQUIRE_EQUAL(count_rows(partition_slice_builder(*s).with_range(query::clustering_range::make_singular(ck(0))).build()), 1);
+        const auto requests_before = s3_read_requests();
+        BOOST_REQUIRE_EQUAL(count_rows(s->full_slice()), rows);
+        const auto requests = s3_read_requests() - requests_before;
+        testlog.info("The read of the partition sent {} requests", requests);
+        // Check that the read sent a few requests.
+        BOOST_CHECK_LE(requests, 10);
+        sst->destroy().get();
+    }, test_env_config{ .storage = make_test_object_storage_options("S3") });
+}
+
+SEASTAR_TEST_CASE(s3_read_first_partition_requests, *boost::unit_test::precondition(tests::has_scylla_test_env)
+        *seastar::testing::async_fixture<s3_fixture>()) {
+    return test_s3_partition_read_requests(false);
+}
+
+// SCYLLADB-5858: a read from the middle of an S3 object sends a request for
+// each buffer.
+SEASTAR_TEST_CASE(s3_read_second_partition_requests, *boost::unit_test::precondition(tests::has_scylla_test_env)
+        *seastar::testing::async_fixture<s3_fixture>() *boost::unit_test::expected_failures(1)) {
+    return test_s3_partition_read_requests(true);
 }
 
 // mutation_reader for sstable keeping all the required objects alive.
