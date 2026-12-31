@@ -1694,23 +1694,37 @@ have a fraction of a second, down to a microsecond. Without a fraction it means
 the beginning of the second. Some clients never send the fraction, so a time
 that is before PITR was enabled, but in the same second, is also accepted.
 
+**Deleted tables.** `RestoreTableToPointInTime` can also restore [a table that
+was deleted](#dropped-tables), to any time before that. In DynamoDB it returns a
+`TableNotFoundException`, and a deleted table can be restored only by
+`RestoreTableFromBackup`, from the backup that DynamoDB makes when a table with
+PITR is deleted, and only to its state just before it was deleted. As in
+DynamoDB, `DescribeContinuousBackups` doesn't know a deleted table. The tables
+that can be restored are in `system.restorable_tables`, which an Alternator
+client can read with a `Scan` of `.scylla.alternator.system.restorable_tables`.
+
 **Indexes.** The new table gets the global and local secondary indexes that the
 source has when the restore starts, whatever it had at the requested time, as in
-DynamoDB. `GlobalSecondaryIndexOverride` and `LocalSecondaryIndexOverride` can
-choose only some of them, and rename them. The indexes are materialized views,
-and they aren't in the backup. They are created only after the data of the table
-was restored and repaired, and are then built like any new view. If they existed
-earlier, each restored write would also update them, which is slower: it needs
-to read the previous value of the item, and the writes aren't restored in order,
-so a view row could be written and deleted many times. Until then, their
-definitions are in the value of the tag `system:restoring`, as a JSON object
-with the parameters that `CreateTable` would get, and `DescribeTable` shows
-them. If the leader changes while they are being built, the new leader sees that
-the views exist, so it doesn't restore the data again. The restore ends when the
-indexes are built on all the nodes, so if the table has indexes, a node that is
-down delays the end until it is up or removed, and a node that is joining the
-cluster delays it until it has joined. Until then CQL can't read, alter or drop
-the views of these indexes either.
+DynamoDB. If the source was deleted, these are the indexes that it had just
+before that. `GlobalSecondaryIndexOverride` and `LocalSecondaryIndexOverride`
+can choose only some of them, and rename them. The indexes are materialized
+views, and they aren't in the backup. They are created only after the data of
+the table was restored and repaired, and are then built like any new view. If
+they existed earlier, each restored write would also update them, which is
+slower: it needs to read the previous value of the item, and the writes aren't
+restored in order, so a view row could be written and deleted many times. Until
+then, their definitions are in the value of the tag `system:restoring`, as a
+JSON object with the parameters that `CreateTable` would get, and
+`DescribeTable` shows them. If the leader changes while they are being built,
+the new leader sees that the views exist, so it doesn't restore the data again.
+The restore ends when the indexes are built on all the nodes, so if the table
+has indexes, a node that is down delays the end until it is up or removed, and a
+node that is joining the cluster delays it until it has joined. Until then CQL
+can't read, alter or drop the views of these indexes either.
+
+**The billing mode.** This is also the source's current one, or its last one if
+the source was deleted, and not the one from the requested time, as in DynamoDB.
+`BillingModeOverride` can change it.
 
 Vector indexes are restored too, but `VectorIndexOverride` can choose only some
 of them. As in DynamoDB, it can't rename them. They are a part of the schema of
@@ -1734,7 +1748,8 @@ have the throughput of the table and of each GSI. As in DynamoDB, this is so eve
 if the source is already `PROVISIONED`.
 
 **Replication.** The keyspace of the new table gets the replication that the
-source's keyspace has when the restore starts, and not the default for new
+source's keyspace has when the restore starts, or had when the source was
+deleted, and not the default for new
 tables, because it may have been changed with `ALTER KEYSPACE`, for example when
 a data center was added. DynamoDB has no such setting.
 

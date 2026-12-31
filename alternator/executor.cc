@@ -2805,10 +2805,10 @@ create_table_params validate_create_table_request(const rjson::value& request, c
 
 lw_shared_ptr<keyspace_metadata> make_keyspace_for_new_table(service::storage_proxy& proxy, gms::gossiper& gossiper, const std::string& keyspace_name, const std::string& table_name,
         const std::map<sstring, sstring>& tags_map, const db::tablets_mode_t::mode tablets_mode, bool has_views, bool has_vector_indexes, api::timestamp_type ts,
-        const keyspace_metadata* same_replication_as) {
+        const locator::replication_strategy_config_options* replication) {
     auto ksm = create_keyspace_metadata(keyspace_name, proxy, gossiper, ts, tags_map, proxy.features(), tablets_mode);
-    if (same_replication_as) {
-        ksm->set_strategy_options(same_replication_as->strategy_options());
+    if (replication) {
+        ksm->set_strategy_options(*replication);
     }
     locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
     const auto& topo = proxy.local_db().get_token_metadata().get_topology();

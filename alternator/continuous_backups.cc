@@ -77,12 +77,25 @@ static schema_ptr find_table_for_continuous_backups(service::storage_proxy& prox
 // Changes a time that is before the beginning of the table's backup, but in the
 // same second, to the beginning of the backup. EarliestRestorableDateTime is
 // this whole second, and some clients can send only whole seconds.
-static future<api::timestamp_type> adjust_restore_timestamp(cql3::query_processor& qp, const schema& source, api::timestamp_type t) {
-    const auto ranges = db::pitr::find_restorable_ranges(co_await db::pitr::read_backup_periods(qp, source));
-    if (!ranges.empty() && t < ranges.front().earliest && t / 1'000'000 == ranges.front().earliest / 1'000'000) {
-        co_return ranges.front().earliest;
+//
+// `histories` are of all the tables that had the requested name.
+static api::timestamp_type adjust_restore_timestamp(const std::vector<db::pitr::backup_history>& histories, api::timestamp_type t) {
+    for (const auto& h : histories) {
+        const auto ranges = db::pitr::find_restorable_ranges(h.periods);
+        if (ranges.empty() || (h.periods.back().end && t >= *h.periods.back().end)) {
+            continue;
+        }
+        return t < ranges.front().earliest && t / 1'000'000 == ranges.front().earliest / 1'000'000 ? ranges.front().earliest : t;
     }
-    co_return t;
+    return t;
+}
+
+// Whether there was a table with this history that was dropped, and can be
+// restored.
+static bool can_restore_dropped_table(const std::vector<db::pitr::backup_history>& histories) {
+    return std::ranges::any_of(histories, [] (const db::pitr::backup_history& h) {
+        return h.dropped() && !db::pitr::find_restorable_ranges(h.periods).empty();
+    });
 }
 
 // The ContinuousBackupsDescription that both operations return.
@@ -472,12 +485,17 @@ static void validate_index_names(std::string_view table_name, const rjson::value
 
 future<db::pitr::restore_plan> plan_restore(service::storage_proxy& proxy, cql3::query_processor& qp, const std::string& source_name,
         std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name) {
-    const auto source = find_table_for_continuous_backups(proxy, source_name);
+    const sstring source_ks_name = executor::KEYSPACE_NAME_PREFIX + source_name;
+    const auto histories = co_await db::pitr::read_backup_histories(qp, source_ks_name, source_name);
+    if (!can_restore_dropped_table(histories)) {
+        // Check that the table exists.
+        find_table_for_continuous_backups(proxy, source_name);
+    }
     if (restore_timestamp) {
-        restore_timestamp = co_await adjust_restore_timestamp(qp, *source, *restore_timestamp);
+        restore_timestamp = adjust_restore_timestamp(histories, *restore_timestamp);
     }
     try {
-        co_return co_await db::pitr::plan_restore(qp, source->ks_name(), source->cf_name(), restore_timestamp, as, base_name);
+        co_return co_await db::pitr::plan_restore(qp, source_ks_name, source_name, restore_timestamp, as, base_name);
     } catch (...) {
         throw_as_api_error();
     }
@@ -490,15 +508,35 @@ future<started_restore> start_restore(service::storage_proxy& proxy, gms::gossip
     }
     const auto db = proxy.data_dictionary();
     const std::string ks_name = executor::KEYSPACE_NAME_PREFIX + target_name;
-    const auto source = find_table_for_continuous_backups(proxy, source_name);
+    const sstring source_ks_name = executor::KEYSPACE_NAME_PREFIX + source_name;
+    const bool may_be_dropped = can_restore_dropped_table(co_await db::pitr::read_backup_histories(qp, source_ks_name, source_name));
+    const auto existing_source = may_be_dropped ? nullptr : find_table_for_continuous_backups(proxy, source_name);
     if (const auto target = db.try_find_table(ks_name, target_name)) {
         if (db::pitr::is_being_restored(*target->schema())) {
             throw api_error::table_in_use(fmt::format("Table is in the process of being restored: {}", target_name));
         }
         throw api_error::table_already_exists(fmt::format("Table already exists: {}", target_name));
     }
-    auto indexes = describe_indexes(*source, db.find_column_family(source).views());
-    auto tags = tags_for_restored_table(*source);
+    if (may_be_dropped && !plan) {
+        // Only the plan can tell which table is restored.
+        throw db::pitr::restore_plan_needed();
+    }
+    db::pitr::table_definition source;
+    if (plan) {
+        try {
+            source = co_await db::pitr::find_last_definition(qp, source_ks_name, source_name, *plan);
+        } catch (...) {
+            throw_as_api_error();
+        }
+    } else {
+        source = {
+            .schema = existing_source,
+            .views = db.find_column_family(existing_source).views(),
+            .replication = db.find_keyspace(source_ks_name).metadata()->strategy_options(),
+        };
+    }
+    auto indexes = describe_indexes(*source.schema, source.views);
+    auto tags = tags_for_restored_table(*source.schema);
     override_billing_mode(overrides, tags, indexes);
     override_indexes(overrides, "GlobalSecondaryIndexOverride", indexes, "GlobalSecondaryIndexes");
     override_indexes(overrides, "LocalSecondaryIndexOverride", indexes, "LocalSecondaryIndexes");
@@ -511,12 +549,12 @@ future<started_restore> start_restore(service::storage_proxy& proxy, gms::gossip
     // source's, which ALTER KEYSPACE may have changed.
     const db::pitr::alternator_target target{
         .keyspace = make_keyspace_for_new_table(proxy, gossiper, ks_name, target_name, tags, db::tablets_mode_t::mode::enabled,
-                !view_names.empty(), !indexes["VectorIndexes"].Empty(), mc.write_timestamp(), db.find_keyspace(source->ks_name()).metadata().get()),
+                !view_names.empty(), !indexes["VectorIndexes"].Empty(), mc.write_timestamp(), &source.replication),
         .tags = std::move(tags),
         .indexes = std::move(indexes),
     };
     try {
-        auto restore = co_await db::pitr::start_restore(qp, source->ks_name(), source->cf_name(), ks_name, target_name, plan, mc, &target);
+        auto restore = co_await db::pitr::start_restore(qp, source_ks_name, source_name, ks_name, target_name, plan, mc, &target);
         co_return started_restore{.restore = std::move(restore), .index_views = std::move(view_names)};
     } catch (...) {
         throw_as_api_error();
@@ -544,7 +582,10 @@ future<executor::request_return_type> executor::restore_table_to_point_in_time(c
     // Whoever may read the object storage may read all the backups in it, so
     // there is no check of the permissions on the source table.
     co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::SELECT, _stats);
-    get_stats_from_schema(_proxy, *find_table_for_continuous_backups(_proxy, source_name))->api_operations.restore_table_to_point_in_time++;
+    // A source that was deleted has no statistics.
+    if (const auto source = _proxy.data_dictionary().try_find_table(KEYSPACE_NAME_PREFIX + source_name, source_name)) {
+        get_stats_from_schema(_proxy, *source->schema())->api_operations.restore_table_to_point_in_time++;
+    }
 
     co_await container().invoke_on(0, [&request, &table_name, &ks_name, &source_name, restore_timestamp, cs = client_state.move_to_other_shard()] (executor& e) -> future<> {
         auto& mm = e._mm;

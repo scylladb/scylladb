@@ -27,6 +27,7 @@
 #include "alternator/attribute_path.hh"
 #include "alternator/stats.hh"
 #include "alternator/executor_util.hh"
+#include "locator/abstract_replication_strategy_fwd.hh"
 
 #include "utils/rjson.hh"
 #include "utils/updateable_value.hh"
@@ -248,10 +249,10 @@ public:
 
 // The keyspace for a new table: each Alternator table has its own keyspace.
 // Throws an api_error if the configuration of the cluster doesn't allow such a
-// table. Without `same_replication_as`, it has the default replication.
+// table. Without `replication`, it has the default replication.
 lw_shared_ptr<data_dictionary::keyspace_metadata> make_keyspace_for_new_table(service::storage_proxy& proxy, gms::gossiper& gossiper,
         const std::string& keyspace_name, const std::string& table_name, const std::map<sstring, sstring>& tags_map, db::tablets_mode_t::mode tablets_mode,
-        bool has_views, bool has_vector_indexes, api::timestamp_type ts, const data_dictionary::keyspace_metadata* same_replication_as = nullptr);
+        bool has_views, bool has_vector_indexes, api::timestamp_type ts, const locator::replication_strategy_config_options* replication = nullptr);
 
 create_table_params validate_create_table_request(const rjson::value& request, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode, const char* caller);
 

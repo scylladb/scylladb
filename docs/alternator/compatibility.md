@@ -263,6 +263,10 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   option `continuous_backup_retention_seconds`. Then a RecoveryPeriodInDays that
   is longer than that fails with a ValidationException, also if it is less than
   the 35 days that DynamoDB allows.
+* As in DynamoDB, only the data is restored to the requested time. The indexes
+  and the billing mode are those that the source has now, also if they were
+  different at that time, or, if it was deleted, those that it had just before
+  that. The request can change them with the "Override" parameters.
 * The new table has the same replication as the source table, also if it was
   changed with the CQL command `ALTER KEYSPACE`.
 * As in CreateTable, the billing mode and the provisioned throughput, which are
@@ -272,7 +276,12 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   SSESpecificationOverride can't enable encryption.
 * If a restore fails, for example because the backup was damaged, the new table
   disappears. The CQL table `system.table_restores` has the reason.
-* Backups of a deleted table can't be restored yet.
+* A deleted table can be restored with RestoreTableToPointInTime, to any time
+  before it was deleted, if it had PITR then. DynamoDB can restore it only to
+  its state just before it was deleted, with RestoreTableFromBackup, which
+  Alternator doesn't support yet. ListBackups isn't supported either. Instead,
+  to find which deleted tables can be restored, and to which times, use Scan on
+  the CQL table `.scylla.alternator.system.restorable_tables`.
 * Old backups aren't deleted yet, also when they are older than the recovery
   period.
 

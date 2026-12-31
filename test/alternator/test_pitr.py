@@ -812,6 +812,136 @@ def test_delete_source_during_restore(dynamodb, optional_rest_api, restorable_lo
         assert full_scan(target) == [item]
         assert full_scan(target, IndexName='gsi_x', ConsistentRead=False) == [item]
 
+def index_names(table):
+    description = describe(table)
+    return {i['IndexName'] for kind in ['GlobalSecondaryIndexes', 'LocalSecondaryIndexes'] for i in description.get(kind, [])}
+
+# Waits until the table and all its indexes are ACTIVE, and only these remain.
+def wait_for_indexes(table, names):
+    deadline = time.monotonic() + (1200 if is_aws(table) else 60)
+    while True:
+        description = describe(table)
+        indexes = {i['IndexName']: i.get('IndexStatus', 'ACTIVE') for kind in ['GlobalSecondaryIndexes', 'LocalSecondaryIndexes'] for i in description.get(kind, [])}
+        if description['TableStatus'] == 'ACTIVE' and indexes == dict.fromkeys(names, 'ACTIVE'):
+            return
+        assert time.monotonic() < deadline
+        time.sleep(5 if is_aws(table) else 0.02)
+
+# Test that a table is restored to an old time with the indexes and the billing
+# mode that it has now, and not with those that it had at that time.
+def test_restore_after_changing_settings(dynamodb, restorable_location):
+    throughput = {'ProvisionedThroughput': {'ReadCapacityUnits': 1, 'WriteCapacityUnits': 1}}
+    schema = INDEXED_SCHEMA | throughput | {'BillingMode': 'PROVISIONED',
+        'GlobalSecondaryIndexes': [gsi | throughput for gsi in INDEXED_SCHEMA['GlobalSecondaryIndexes']]}
+    with new_pitr_table(dynamodb, **schema) as table:
+        client = table.meta.client
+        item = {'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y', 'z': 'z'}
+        table.put_item(Item=item)
+        t = time_between_writes(dynamodb)
+        table.put_item(Item=item | {'c': 'later'})
+        client.update_table(TableName=table.name, GlobalSecondaryIndexUpdates=[{'Delete': {'IndexName': 'gsi_yx'}}])
+        wait_for_indexes(table, {'gsi_x', 'lsi_y'})
+        client.update_table(TableName=table.name, BillingMode='PAY_PER_REQUEST')
+        wait_for_indexes(table, {'gsi_x', 'lsi_y'})
+        client.update_table(TableName=table.name, AttributeDefinitions=[{'AttributeName': 'z', 'AttributeType': 'S'}],
+            GlobalSecondaryIndexUpdates=[{'Create': index('gsi_z', 'z')}])
+        wait_for_indexes(table, {'gsi_x', 'gsi_z', 'lsi_y'})
+        wait_until_restorable(table, t)
+        with restored_table(dynamodb, table, RestoreDateTime=t) as restored:
+            assert index_names(restored) == {'gsi_x', 'gsi_z', 'lsi_y'}
+            assert describe(restored)['BillingModeSummary']['BillingMode'] == 'PAY_PER_REQUEST'
+            assert full_scan(restored) == [item]
+            assert full_scan(restored, IndexName='gsi_z', ConsistentRead=False) == [item]
+
+# Test that a table that was deleted can be restored to any time before that,
+# also under its own name, and has the indexes that it had just before it was
+# deleted. In DynamoDB, RestoreTableToPointInTime fails if the source doesn't
+# exist, and a deleted table can only be restored by RestoreTableFromBackup, to
+# its state just before it was deleted.
+def test_restore_deleted_table(dynamodb, scylla_only, restorable_location):
+    with new_table_name(dynamodb) as source, new_table_name(dynamodb) as target:
+        client = source.meta.client
+        schema = INDEXED_SCHEMA | {'Tags': INDEXED_SCHEMA['Tags'] + [{'Key': 'system:write_isolation', 'Value': 'only_rmw_uses_lwt'}, {'Key': 'animal', 'Value': 'dog'}]}
+        dynamodb.create_table(TableName=source.name, BillingMode='PAY_PER_REQUEST', **schema)
+        update_pitr(source, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(source)
+        items = [{'p': 'p', 'c': str(i), 'x': 'x', 'y': 'y'} for i in range(3)]
+        source.put_item(Item=items[0])
+        t = time_between_writes(dynamodb)
+        source.put_item(Item=items[1])
+        client.update_table(TableName=source.name, GlobalSecondaryIndexUpdates=[{'Delete': {'IndexName': 'gsi_yx'}}])
+        wait_for_indexes(source, {'gsi_x', 'lsi_y'})
+        source.put_item(Item=items[2])
+        table_id = describe(source)['TableId']
+        source.delete()
+        after = time_between_writes(dynamodb)
+        with pytest.raises(ClientError, match='TableNotFoundException'):
+            describe_pitr(source)
+        with pytest.raises(ClientError, match='InvalidRestoreTimeException'):
+            restore(source, target.name, RestoreDateTime=after)
+        for table, when, expected in [(target, {'RestoreDateTime': t}, items[:1]), (source, {'UseLatestRestorableTime': True}, items)]:
+            restore(source, table.name, **when)
+            wait_for_restore(table)
+            assert index_names(table) == {'gsi_x', 'lsi_y'}
+            assert multiset(full_scan(table)) == multiset(expected)
+            assert multiset(full_scan(table, IndexName='gsi_x', ConsistentRead=False)) == multiset(expected)
+            description = describe(table)
+            assert description['TableId'] != table_id
+            tags = client.list_tags_of_resource(ResourceArn=description['TableArn'])['Tags']
+            assert {tag['Key']: tag['Value'] for tag in tags} == {'system:initial_tablets': '0', 'system:write_isolation': 'only_rmw_uses_lwt'}
+
+# Test that if a table is deleted and another one is created with the same name,
+# each of them can be restored, by the requested time.
+def test_restore_recreated_table(dynamodb, scylla_only, restorable_location):
+    with new_table_name(dynamodb) as source:
+        def create(schema, item):
+            dynamodb.create_table(TableName=source.name, BillingMode='PAY_PER_REQUEST', **schema)
+            update_pitr(source, PointInTimeRecoveryEnabled=True)
+            wait_until_restorable(source)
+            source.put_item(Item=item)
+            return {'RestoreDateTime': time_between_writes(dynamodb)}
+        old = {'p': 'p', 'old': 1}
+        new = {'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y'}
+        first = create(HASH_ONLY_SCHEMA, old)
+        source.delete()
+        between = {'RestoreDateTime': time_between_writes(dynamodb)}
+        # A time that is only a fraction of a second too early is accepted, for
+        # clients that don't send the fraction.
+        time.sleep(1 - time.time() % 1)
+        second = create(INDEXED_SCHEMA, new)
+        def check_both():
+            for when, expected, names in [(first, old, set()), (second, new, {'gsi_x', 'gsi_yx', 'lsi_y'}), ({'UseLatestRestorableTime': True}, new, {'gsi_x', 'gsi_yx', 'lsi_y'})]:
+                with restored_table(dynamodb, source, **when) as restored:
+                    assert full_scan(restored) == [expected]
+                    assert index_names(restored) == names
+            with new_table_name(dynamodb) as target, pytest.raises(ClientError, match='InvalidRestoreTimeException'):
+                restore(source, target.name, **between)
+        check_both()
+        source.delete()
+        check_both()
+
+# Test that the tables that can be restored, also those that were deleted, can
+# be found in the system table restorable_tables.
+def test_restorable_tables(dynamodb, scylla_only, restorable_location):
+    def restorable_tables(name):
+        return [row for row in full_scan(dynamodb.Table('.scylla.alternator.system.restorable_tables'), ConsistentRead=False) if row['table_name'] == name]
+    with new_table_name(dynamodb) as table, new_table_name(dynamodb) as target:
+        dynamodb.create_table(TableName=table.name, BillingMode='PAY_PER_REQUEST', **HASH_ONLY_SCHEMA)
+        assert restorable_tables(table.name) == []
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(table)
+        table.put_item(Item={'p': 'p'})
+        table_id = describe(table)['TableId']
+        [row] = restorable_tables(table.name)
+        assert (row['keyspace_name'], row['table_id'], row.get('dropped')) == (f'alternator_{table.name}', table_id, None)
+        table.delete()
+        [row] = restorable_tables(table.name)
+        assert row['table_id'] == table_id
+        assert row['earliest'] < row['latest'] <= row['dropped']
+        restore(table, target.name, RestoreDateTime=datetime.fromisoformat(row['latest']).astimezone(timezone.utc))
+        wait_for_restore(target)
+        assert full_scan(target) == [{'p': 'p'}]
+
 # Test that a table can be restored to the times that DescribeContinuousBackups
 # reports, given as they are or without the fraction of the second, and not to
 # times outside this range.
