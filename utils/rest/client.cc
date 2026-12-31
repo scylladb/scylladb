@@ -11,6 +11,7 @@
 
 #include <seastar/net/tls.hh>
 #include <seastar/net/dns.hh>
+#include <seastar/util/iostream.hh>
 #include <seastar/util/short_streams.hh>
 
 #include "client.hh"
@@ -42,8 +43,13 @@ void rest::request_wrapper::method(method_type type) {
 void rest::request_wrapper::content(std::string_view content_type, std::string_view content) {
     _content = make_lw_shared<sstring>(sstring(content));
     auto body = _content;
-    _req.write_body(sstring(content_type), body->size(), [body] (output_stream<char>& out) -> future<> {
-        return out.write(*body);
+    // Takes output_stream&& so that write_body() stores it as is: a retry of the
+    // request runs it again. A writer taking output_stream& is wrapped in one
+    // that moves it out on its first run, which leaves `body` null for a retry.
+    _req.write_body(sstring(content_type), body->size(), [body] (output_stream<char>&& out) -> future<> {
+        return util::write_to_stream_and_close(std::move(out), [body] (output_stream<char>& out) {
+            return out.write(*body);
+        });
     });
 }
 
