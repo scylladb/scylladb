@@ -465,6 +465,16 @@ future<archiver::shard_writes> archiver::read_new_writes() {
         _as.check();
         co_await update_tables();
         const auto archived_tables = _tables;
+        if (_active) {
+            // The archive knows the writes by their positions, also after the
+            // segments are deleted from the disk.
+            try {
+                co_await _log->never_reuse_ids();
+            } catch (...) {
+                // Uploading what the disk still has is more important.
+                archiver_log.error("Failed to reserve ids of commitlog segments, will retry: {:t}", std::current_exception());
+            }
+        }
 
         archive_builder_config cfg;
         cfg.is_archived = [&] (table_id id) { return archived_tables.contains(id); };

@@ -435,6 +435,12 @@ public:
     replay_position last_written_position() const {
         return _last_written_position;
     }
+    // Before anything is added, the cut is the end of the last segment that
+    // could exist before start.
+    replay_position cut_position() const {
+        return _last_written_position.valid() ? _last_written_position
+                : replay_position(this_shard_id(), _low_id, std::numeric_limits<position_type>::max());
+    }
     // See commitlog::last_written_position(). Set by the callers of segment::allocate(),
     // from segment::last_written_position().
     replay_position _last_written_position;
@@ -548,6 +554,32 @@ public:
     sstring archive_directory() const {
         return cfg.commit_log_location + "/archive";
     }
+
+    // See commitlog::never_reuse_ids(). An empty file in the archive directory
+    // has in its name an id that this shard didn't reach yet, and after a
+    // restart the ids begin above it. When the ids reach it, the file is
+    // replaced by one with a higher id, before the segment is created.
+    future<> never_reuse_ids();
+    struct reserved_ids {
+        sstring name;
+        unsigned shard;
+        segment_id_type last;
+    };
+    future<std::vector<reserved_ids>> list_reserved_ids() const;
+    // How far ahead of the last used id is the id that never_reuse_ids() keeps
+    // on disk. If it was just the last used id, we would need to replace it for
+    // each new segment: create a file, sync two directories and delete the
+    // previous file. Because it is 100 ahead, the next segments don't need any
+    // of this. It is replaced only when the ids reach it, once in 50 to 100
+    // segments (recycling a segment also uses an id). With segments of 32 MB,
+    // this is at least 1.6 GB of writes to this shard, so the cost is
+    // negligible. The unused ids are skipped after a restart, which is
+    // harmless: ids have 54 bits.
+    static constexpr segment_id_type ids_to_reserve = 100;
+    semaphore _reserve_ids_sem{1};
+    // All without the number of the shard. 0 if never_reuse_ids() was never
+    // called in this directory.
+    segment_id_type _last_reserved_id = 0;
 
     future<> clear();
     future<> sync_all_segments();
@@ -2305,6 +2337,47 @@ db::commitlog::segment_manager::list_descriptors(sstring dirname) const {
     co_return result;
 }
 
+// The names of these files begin with a dot, so whoever lists the segments of
+// the directory ignores them.
+static constexpr std::string_view reserved_ids_prefix = ".reserved_ids-";
+
+future<std::vector<db::commitlog::segment_manager::reserved_ids>> db::commitlog::segment_manager::list_reserved_ids() const {
+    static const boost::regex name_re("\\.reserved_ids-(\\d+)-(\\d+)");
+    std::vector<reserved_ids> ret;
+    auto dir = co_await open_checked_directory(commit_error_handler, archive_directory());
+    auto lister = dir.list_directory([&] (directory_entry de) {
+        boost::cmatch m;
+        if (boost::regex_match(de.name.c_str(), m, name_re)) {
+            ret.push_back({de.name, unsigned(std::stoul(m[1].str())), std::stoull(m[2].str())});
+        }
+        return make_ready_future<>();
+    });
+    co_await lister.done();
+    co_return ret;
+}
+
+future<> db::commitlog::segment_manager::never_reuse_ids() {
+    auto units = co_await get_units(_reserve_ids_sem, 1);
+    const auto current = replay_position(_ids).base_id();
+    if (current <= _last_reserved_id) {
+        co_return;
+    }
+    const auto last = current + ids_to_reserve;
+    const auto dir = archive_directory();
+    co_await touch_directory(dir);
+    const auto name = fmt::format("{}{}-{}", reserved_ids_prefix, this_shard_id(), last);
+    auto file = co_await open_checked_file_dma(commit_error_handler, dir + "/" + name, open_flags::wo | open_flags::create);
+    co_await file.close();
+    co_await seastar::sync_directory(dir);
+    co_await seastar::sync_directory(cfg.commit_log_location);
+    _last_reserved_id = last;
+    for (auto& old : co_await list_reserved_ids()) {
+        if (old.shard == this_shard_id() && old.last < last) {
+            co_await seastar::remove_file(dir + "/" + old.name);
+        }
+    }
+}
+
 // #11237 - make get_segments_to_replay on-demand. Since we base the time-part of
 // descriptor ids on highest of wall-clock and segments found on disk on init,
 // we can just scan files now and include only those representing generations before
@@ -2355,6 +2428,10 @@ future<> db::commitlog::segment_manager::init() {
     if (co_await file_exists(archive_directory())) {
         for (auto& d : co_await list_descriptors(archive_directory())) {
             id = std::max(id, replay_position(d.id).base_id());
+        }
+        for (auto& reserved : co_await list_reserved_ids()) {
+            id = std::max(id, reserved.last);
+            _last_reserved_id = id;
         }
     }
 
@@ -2749,6 +2826,9 @@ future<db::commitlog::segment_manager::sseg_ptr> db::commitlog::segment_manager:
 future<db::commitlog::segment_manager::sseg_ptr> db::commitlog::segment_manager::allocate_segment() {
     for (;;) {
         descriptor d(next_id(), cfg.fname_prefix, descriptor::current_version, {}, cfg.descriptor_tag);
+        if (_last_reserved_id && replay_position(d.id).base_id() > _last_reserved_id) {
+            co_await never_reuse_ids();
+        }
         auto dst = filename(d);
         auto flags = open_flags::wo;
         if (cfg.use_o_dsync) {
@@ -4699,6 +4779,14 @@ db::replay_position db::commitlog::current_position() const {
 
 db::replay_position db::commitlog::last_written_position() const {
     return _segment_manager->last_written_position();
+}
+
+db::replay_position db::commitlog::cut_position() const {
+    return _segment_manager->cut_position();
+}
+
+future<> db::commitlog::never_reuse_ids() {
+    return _segment_manager->never_reuse_ids();
 }
 
 size_t db::commitlog::sector_overhead(segment_id_type id, size_t size) const {

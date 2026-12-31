@@ -3754,6 +3754,76 @@ SEASTAR_TEST_CASE(test_commitlog_last_written_position) {
     });
 }
 
+// cut_position() separates the entries added before it from those added after it,
+// also before anything was added in this run. After never_reuse_ids(), this is so
+// also after a restart with a clock that was set back.
+SEASTAR_TEST_CASE(test_commitlog_cut_position) {
+    tmpdir tmp;
+    commitlog::config cfg;
+    cfg.metrics_category_name = "commitlog";
+    cfg.commit_log_location = tmp.path().string();
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.base_segment_id = 1000;
+    auto add = [] (commitlog& log) {
+        return log.add_mutation(make_table_id(), 1, db::commitlog::force_sync::no, [] (db::commitlog::output& dst) {
+            dst.write("a", 1);
+        });
+    };
+    // Runs f in a new run of the commitlog, that begins with no segment files.
+    auto run = [&] (noncopyable_function<future<> (commitlog&)> f) -> future<> {
+        auto log = co_await commitlog::create_commitlog(cfg);
+        std::exception_ptr ex;
+        try {
+            co_await f(log);
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        co_await log.shutdown();
+        co_await log.clear();
+        if (ex) {
+            std::rethrow_exception(ex);
+        }
+    };
+    replay_position last;
+    co_await run([&] (commitlog& log) -> future<> {
+        const auto first_cut = log.cut_position();
+        BOOST_CHECK_EQUAL(first_cut.shard_id(), this_shard_id());
+        auto h1 = co_await add(log);
+        BOOST_CHECK_GT(h1.rp(), first_cut);
+        co_await log.force_new_active_segment();
+        auto h2 = co_await add(log);
+        const auto cut = log.cut_position();
+        BOOST_CHECK_LE(h2.rp(), cut);
+        auto h3 = co_await add(log);
+        BOOST_CHECK_GT(h3.rp(), cut);
+        last = h3.rp();
+    });
+    // The clock was set back.
+    cfg.base_segment_id = 10;
+    // The number of segments that each run creates after never_reuse_ids(). They
+    // must not be reused either, also when there are many of them.
+    bool reserved = false;
+    for (int segments : {0, 3, 150, 0}) {
+        co_await run([&] (commitlog& log) -> future<> {
+            if (std::exchange(reserved, true)) {
+                BOOST_CHECK_GT(log.cut_position(), last);
+            }
+            co_await log.never_reuse_ids();
+            // Calling it again changes nothing.
+            co_await log.never_reuse_ids();
+            for (int i = 0; i <= segments; ++i) {
+                const auto cut = log.cut_position();
+                auto h = co_await add(log);
+                BOOST_CHECK_GT(h.rp(), cut);
+                last = h.rp();
+                co_await log.force_new_active_segment();
+            }
+            // Only one file is left for each shard.
+            BOOST_CHECK_EQUAL(std::ranges::distance(std::filesystem::directory_iterator(std::string(log.archive_directory()))), 1);
+        });
+    }
+}
+
 // An entry spread over several segments reports the position of its first fragment,
 // while last_written_position() is in the segment of its last one, so that everything
 // the entry wrote is at or below it.

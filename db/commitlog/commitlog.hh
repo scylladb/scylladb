@@ -426,6 +426,22 @@ public:
     // once all of it is written, since a failed one is rolled back.
     replay_position last_written_position() const;
 
+    // Like last_written_position(), but also valid if nothing was added since
+    // start: every entry that was added so far, in this run or in earlier runs,
+    // is at or below it, and every entry added later is above it. This includes
+    // entries added after a restart only if never_reuse_ids() was called.
+    replay_position cut_position() const;
+
+    // When the returned future resolves, no segment will get an id that is the
+    // same as or lower than the id of an earlier segment, also after restarts.
+    // Without this, it can happen if the clock is set back and the files of the
+    // earlier segments were already deleted, because the ids begin with the
+    // time of the boot.
+    //
+    // It works by keeping on disk an id that is higher than all those used so
+    // far. After a restart the ids begin above it.
+    future<> never_reuse_ids();
+
     struct synced_segment {
         segment_id_type id;
         sstring path;
