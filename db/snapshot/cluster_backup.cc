@@ -319,6 +319,16 @@ static future<std::optional<sstring>> back_up_cluster_snapshot(db::snapshot_ctl&
     }
 
     if (dc_locations.empty()) {
+        // A backup that took the snapshot and finished, but did not clear it, is retried:
+        // there is nothing left to upload, the clear is all that is left to do.
+        // A backup that did not back up every table hands the snapshot over to the user, so the
+        // locations of a snapshot still taken by a backup hold every table.
+        if (co_await attempt_taken_by_backup(sth, snapshot_name, *committed_name)
+                && co_await names_every_table(sth, *committed_name, ks_tables)
+                && co_await backed_up_in_every_datacenter(sth, *committed_name)) {
+            snap_log.info("Snapshot {} was taken by a backup and is already backed up to every requested location", snapshot_name);
+            co_return *committed_name;
+        }
         // The location rows are per tag, not per table, so a request for other
         // tables of the tag would report success without backing them up.
         throw std::invalid_argument(fmt::format("Snapshot '{}' is already backed up to every requested location", snapshot_name));
@@ -649,6 +659,11 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const tasks::task_
     // Nodes that do not know the clear cannot remove their snapshot directories.
     if (!snap_ctl.sp().local().features().cluster_clear_snapshot) {
         snap_log.info("Backup of '{}' leaves the snapshot a backup took: not every node supports the cluster clear yet", snapshot_name);
+        co_return;
+    }
+    // Leaves a backup that uploaded everything and did not clear, for a retry to clear.
+    if (utils::get_local_injector().enter("cluster_backup_skip_clear")) {
+        snap_log.info("Backup of '{}' skips the clear of the snapshot a backup took: injected", snapshot_name);
         co_return;
     }
     // The backup is done by now, so a failed clear leaves the snapshot for the user to clear

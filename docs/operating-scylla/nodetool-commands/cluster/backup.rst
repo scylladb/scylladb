@@ -55,6 +55,8 @@ ScyllaDB nodetool cluster backup command supports the following options:
   one that existed before the backup stays. A snapshot backed up one datacenter at a time is removed by the backup of its last datacenter.
   It stays if no backup of it succeeds, if a backup did not cover all of its tables, or if the backup could not remove it
   (the backup still succeeds, and logs a warning): remove it with ``nodetool cluster clearsnapshot``.
+  Running a backup again for such a snapshot when it is already backed up to every requested location only removes the snapshot,
+  instead of failing, if the backup selects all of its tables and every datacenter that holds it is backed up.
   When the snapshot does not exist and a backup of it is already in one of the requested locations,
   the backup fails instead of taking a new snapshot that would replace that backup.
 

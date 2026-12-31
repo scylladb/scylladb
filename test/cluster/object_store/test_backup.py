@@ -5213,6 +5213,49 @@ async def test_backup_retry_clears_the_snapshot_it_took(manager: ScyllaClusterMa
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_backup_retry_of_a_backed_up_snapshot_only_clears_it(manager: ScyllaClusterManager, object_storage):
+    """A backup takes the snapshot itself and uploads everything, but does not clear the snapshot,
+    as when the clear fails or the task is aborted after the uploads. Its retry finds the tag backed up
+    to every requested location: it uploads nothing and only clears the snapshot."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    prefix = unique_name('retry_')
+
+    async with new_test_keyspace(manager, f"WITH REPLICATION = {{ 'replication_factor' : {topology.rf} }} AND tablets = {{'initial': 4 }}") as ks:
+        async with new_test_table(manager, ks, "pk text primary key, value int", "") as tbl:
+            cf = tbl.split('.')[1]
+            insert_stmt = cql.prepare(f"INSERT INTO {ks}.{cf} (pk, value) VALUES (?, ?)")
+            insert_stmt.consistency_level = ConsistencyLevel.ALL
+            await asyncio.gather(*(cql.run_async(insert_stmt, (str(i), i)) for i in range(50)))
+
+            async def backup():
+                location = {"datacenter": server.datacenter, "endpoint": object_storage.address,
+                            "bucket": object_storage.bucket_name, "prefix": prefix}
+                tid = await manager.api.backup_cluster_snapshot_to_locations(server.ip_addr, ks, tag, [location], tables=[cf])
+                return await manager.api.wait_task(server.ip_addr, tid)
+
+            await manager.api.enable_injection(server.ip_addr, 'cluster_backup_skip_clear', one_shot=True)
+            status = await backup()
+            assert status is not None and status.get('state') == 'done', f'Backup failed: {status}'
+            attempts = snapshot_attempt_rows(cql, tag)
+            assert [(a.committed, a.taken_by_backup) for a in attempts] == [(True, True)], f'Attempts after the backup: {attempts}'
+            assert snapshot_commit_rows(cql, tag), 'The backup cleared the snapshot despite the injection'
+            uploaded = bucket_objects(object_storage, prefix)
+            assert uploaded, 'The backup uploaded nothing'
+
+            status = await backup()
+            assert status is not None and status.get('state') == 'done', f'Backup retry failed: {status}'
+            assert bucket_objects(object_storage, prefix) == uploaded, 'The retry changed the backup'
+            assert not snapshot_commit_rows(cql, tag), 'The retry left the snapshot marker behind'
+            assert not snapshot_attempt_rows(cql, tag), 'The retry left the snapshot attempts behind'
+            dirs = await local_snapshot_dirs(manager, servers, ks, tag)
+            assert not dirs, f'The retry left the snapshot directories behind: {dirs}'
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_backup_of_some_tables_hands_the_snapshot_to_the_user(manager: ScyllaClusterManager, object_storage):
     """The location rows of a backup are per tag, not per table. A backup that backs up only some tables of
     a snapshot a backup took therefore leaves the snapshot to the user: a later backup of every table finds
