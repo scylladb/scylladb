@@ -161,6 +161,8 @@ public:
         uint64_t segments_put{0};
         std::array<uint64_t, write_source_count> segments_taken{0};
         std::array<uint64_t, write_source_count> segments_wait{0};
+        // The number of consumers that wait for a segment now.
+        std::array<size_t, write_source_count> waiters{0};
         uint64_t refill_failures{0};
     };
 

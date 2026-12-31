@@ -21,6 +21,7 @@
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/try_future.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/util/log.hh>
 #include <seastar/util/optimized_optional.hh>
 
@@ -219,6 +220,10 @@ seg_ptr segment_pool::pop(write_source src) noexcept {
 }
 
 future<seg_ptr> segment_pool::wait_for_segment(write_source src, abort_source* as) {
+    auto& waiter_count = _stats.waiters[static_cast<size_t>(src)];
+    ++waiter_count;
+    auto stop_waiting = defer([&waiter_count] noexcept { --waiter_count; });
+
     auto& waiters = _waiters[static_cast<size_t>(tier_of(src))];
     waiter w(src);
     auto f = w.pr.get_future();
