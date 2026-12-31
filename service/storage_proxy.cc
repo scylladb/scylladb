@@ -2511,6 +2511,12 @@ future<paxos::prepare_summary> paxos_response_handler::prepare_ballot(utils::UUI
                 } else {
                     response = co_await _proxy->remote().send_paxos_prepare(peer, _timeout, tr_state, *_cmd, _key.key(), ballot, only_digest, da, get_fence());
                 }
+                // A replica without the fix to SCYLLADB-6044 returns the proposals of a
+                // reversed read with the reversed schema; the round uses the table schema.
+                if (auto* promise = std::get_if<paxos::promise>(&response)) {
+                    promise->accepted_proposal = paxos::paxos_state::unreverse_if_needed(std::move(promise->accepted_proposal), _schema);
+                    promise->most_recent_commit = paxos::paxos_state::unreverse_if_needed(std::move(promise->most_recent_commit), _schema);
+                }
             } catch (...) {
                 if (request_tracker.p) {
                     auto ex = std::current_exception();
@@ -7209,6 +7215,15 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
         clock_type::time_point write_timeout, clock_type::time_point cas_timeout, bool write, cdc::per_request_options cdc_opts,
         bool bypass_large_data_guardrails) {
 
+    // A SERIAL read in reversed order comes with its reversed query schema. The paxos
+    // round runs on the table schema; the reversed one is only for reading the data.
+    schema_ptr query_schema = schema;
+    if (cmd) {
+        auto schemas = paxos::paxos_state::get_round_schemas(std::move(schema), *cmd);
+        schema = std::move(schemas.table);
+        query_schema = std::move(schemas.query);
+    }
+
     auto& table = local_db().find_column_family(schema->id());
     // Take the guardrail before the first co_await: a concurrent DROP TABLE can
     // destroy the table while cas() is suspended.
@@ -7328,7 +7343,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
                 ++get_stats().cas_failed_read_round_optimization;
 
                 auto pr = partition_ranges; // cannot move original because it can be reused during retry
-                auto cqr = co_await query(schema, cmd, std::move(pr), cl, query_options);
+                auto cqr = co_await query(query_schema, cmd, std::move(pr), cl, query_options);
                 qr = std::move(cqr.query_result);
             }
 
