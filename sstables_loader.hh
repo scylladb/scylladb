@@ -126,8 +126,9 @@ private:
             bool_class<struct primary_replica_only_tag> primary_replica_only, bool unlink_sstables, stream_scope scope,
             shared_ptr<stream_progress> progress);
 
-    // For a table with continuous backup, writes to group0 that sstables are loaded into it.
-    future<> record_load(table_id table_id);
+    // For a table with continuous backup, writes to group0 that sstables are loaded into it from now on, or that
+    // this is done.
+    future<> record_load(table_id table_id, bool done);
     // Calls the function, which loads sstables into the table, and calls record_load() before and after it:
     // the new data isn't in the commitlog, so it isn't backed up until the next snapshot.
     future<> load_and_record(table_id table_id, noncopyable_function<future<>()> load);

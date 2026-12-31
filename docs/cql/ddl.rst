@@ -1547,8 +1547,9 @@ The ``status`` is one of these:
 * ``FAILED``: the restore failed, for the reason in ``error``, and the new table was dropped. The statement can be tried again.
 * ``ABORTED``: the restore was aborted.
 
-The column ``warnings`` is null unless something may be wrong with the restored data, because a part of the backup is damaged.
-Then the restore isn't refused, but this column says what the problem is.
+The column ``warnings`` is null unless something may be wrong with the restored data. When there is only a doubt, for example
+because a part of the backup is damaged or because some write has a timestamp in the future, the restore isn't refused, but
+this column says what the problem is. The statement also returns a warning if this is already known when it starts.
 
 The column ``restore_writetime`` is the time that the table is restored to, as a write timestamp in microseconds. The row is
 deleted 7 days after the restore ended. To abort a restore, drop the new table with ``DROP TABLE``.
@@ -1557,16 +1558,15 @@ If ``ks.new`` already exists, also if it is still being restored, the statement 
 safe to send it again if you don't know whether it succeeded.
 
 **Which times can be used.** The table must exist and have the option ``continuous_backup_enabled`` (see :doc:`configuring a
-cluster with CQL </cql/cluster-config>`), and must have had it without a break since it was created. Then it can be restored to
-any time since it was created. In this version, there are these exceptions:
+cluster with CQL </cql/cluster-config>`). If it had this option since it was created, it can be restored to any time since then.
+If the option was set later, or was disabled for some time, or if the table was created with an explicit ID (``WITH id = ...``),
+the table can be restored to any time since its first snapshot was backed up after that, usually a few seconds later. In this
+version, there are these exceptions:
 
 * A backup can be restored only in the cluster that made it. If the whole cluster is destroyed, the backup can't be restored.
-* If ``continuous_backup_enabled`` was set after the table was created, or was disabled for some time, the table can't be
-  restored.
-* If the table was created with an explicit ID (``WITH id = ...``), it can't be restored.
-* If the table was truncated, or SSTables were loaded into it (for example with ``nodetool refresh``), it can be restored
-  only to a time before that.
-* If a column was dropped, the table can be restored only to a time after that.
+* If the table was truncated, or SSTables were loaded into it (for example with ``nodetool refresh``), it can't be restored to a
+  time after that and before its next snapshot, which is usually backed up a few seconds later.
+* A column that was dropped after the given time is not restored. The statement returns a warning about this.
 
 The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the
 clients must be synchronized, and if you write with ``USING TIMESTAMP``, the timestamps must be the real times of the writes. Don't
@@ -1590,7 +1590,6 @@ These are usually the writes of the last ``continuous_backup_sealing_seconds``, 
 * Data that expired since the given time. Expiration times don't change in the restore, so a value that was written with a TTL
   can't be read after its original expiration time, and in a table with :ref:`per-row TTL <cql-per-row-ttl>` the
   expired rows are deleted after the restore ends.
-* Data that wasn't written with CQL, for example data that was loaded with ``nodetool refresh``.
 
 The new table has the current columns and options of the source table, also if they were changed after the given time. It can be in
 another keyspace if the table doesn't use user-defined types.

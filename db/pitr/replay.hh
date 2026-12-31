@@ -29,6 +29,7 @@
 #include <seastar/core/shared_ptr.hh>
 
 #include "db/pitr/archive_storage.hh"
+#include "db/pitr/base.hh"
 #include "db/pitr/replay_request.hh"
 #include "dht/token.hh"
 #include "mutation/mutation.hh"
@@ -69,7 +70,8 @@ public:
 
 /// Restores the data of a table by its archived commitlog: writes again, to a
 /// new table and with the original write timestamps, what was written to the
-/// source table until the time to restore to. See
+/// source table until the time to restore to. If the table already has the data
+/// of a base, only what is after the base is written. See
 /// docs/dev/point-in-time-recovery.md.
 ///
 /// The work is divided between the nodes by the nodes that wrote the commitlog,
@@ -98,6 +100,13 @@ public:
     };
     /// What was done, so that after a failure only the rest is tried again.
     struct progress {
+        // If the table already has the data of a base: where the base ends in
+        // the commitlog of each node.
+        std::optional<base_positions> base;
+        // The nodes that may have the only copy of some data of the base, until
+        // the table is repaired: all those that were in the cluster since the
+        // load of the base began.
+        std::unordered_set<locator::host_id> base_nodes;
         // The nodes that archived all their writes until the time to restore to.
         // A node that isn't here is down, or was when we last checked.
         std::unordered_set<locator::host_id> archived;

@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-# Tests for the backups that a point-in-time restore starts from: cluster
-# backups of tables with continuous backup. They check what the manifest of such
-# a backup says about the commitlog, how much of the data is stored, and that
-# Scylla takes these backups on its own.
+# Tests for the backups that a point-in-time restore starts from, the "bases":
+# cluster backups of tables with continuous backup. They check what the manifest
+# of such a backup says about the commitlog, how much of the data is stored,
+# that Scylla takes these backups on its own, and that restores use them.
 
 import asyncio
 import json
@@ -18,12 +18,14 @@ from pathlib import Path
 import pytest
 from cassandra.cluster import ConsistencyLevel
 from cassandra.protocol import InvalidRequest
+from cassandra.query import SimpleStatement
 
 from test.cluster.test_pitr_archive import backup_objects
-from test.cluster.util import ensure_group0_leader_on, new_test_keyspace, wait_for_any_log
+from test.cluster.util import ensure_group0_leader_on, get_coordinator_host, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
 from test.pylib.object_storage import Storage
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.util import wait_for, wait_for_first_completed
+from test.pylib.tablets import get_all_tablet_replicas, get_tablet_count
+from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_first_completed
 
 PREFIX = 'cluster1'
 
@@ -31,11 +33,42 @@ PREFIX = 'cluster1'
 async def add_servers(manager: ScyllaClusterManager, storage: Storage, racks: list[str], config: dict | None = None):
     """Adds a node in each of these racks, and sets continuous_backup_location"""
     config = {'object_storage_endpoints': storage.create_endpoint_conf(), 'hinted_handoff_enabled': False} | (config or {})
-    servers = [await manager.server_add(config=config,
-                                        property_file={'dc': 'dc1', 'rack': rack}) for rack in racks]
+    servers = await manager.servers_add(len(racks), config=config, property_file=[{'dc': 'dc1', 'rack': rack} for rack in racks])
     location = {'endpoint': storage.address, 'bucket': storage.bucket_name, 'prefix': PREFIX}
     await manager.get_cql().run_async(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(location)}'")
     return servers
+
+
+async def write(cql, table: str, rows: dict[int, int]) -> None:
+    statement = cql.prepare(f'INSERT INTO {table} (p, v) VALUES (?, ?)')
+    statement.consistency_level = ConsistencyLevel.QUORUM
+    await asyncio.gather(*[cql.run_async(statement, row) for row in rows.items()])
+
+
+async def contents(cql, table: str, host=None, consistency_level=ConsistencyLevel.QUORUM) -> list[tuple]:
+    rows = await cql.run_async(SimpleStatement(f'SELECT p, v FROM {table}', consistency_level=consistency_level), host=host)
+    return sorted((row.p, row.v) for row in rows)
+
+
+async def wait_for_restore(cql, ks: str, table: str):
+    """Waits until the restore into this table ends, returns its row in system.table_restores"""
+    async def ended():
+        [row] = await cql.run_async(f"SELECT * FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = '{table}'")
+        return row if row.status != 'RESTORING' else None
+    return await wait_for(ended, time.time() + 60, period=0.05)
+
+
+async def restore(cql, ks: str, source: str, target: str, timestamp: int | None = None, target_ks: str | None = None):
+    """Restores a table, waits until this is done, returns the row in system.table_restores"""
+    using = f' USING TIMESTAMP {timestamp}' if timestamp else ''
+    await cql.run_async(f'RESTORE TABLE {target_ks or ks}.{target} FROM TABLE {ks}.{source}{using}')
+    row = await wait_for_restore(cql, target_ks or ks, target)
+    assert row.status == 'DONE', row.error
+    return row
+
+
+def is_base(snapshot_name: str | None) -> bool:
+    return snapshot_name is not None and snapshot_name.startswith('continuous_backup-')
 
 
 async def back_up(manager: ScyllaClusterManager, storage: Storage, server, ks: str, tag: str) -> dict:
@@ -465,10 +498,11 @@ async def copy_to_upload_dir(manager: ScyllaClusterManager, server, ks: str, sou
         shutil.copy(file, table_dir / 'upload')
 
 
-# Data that is loaded into a table as sstables isn't written to the commitlog, so
-# only a base can have it. Check that a base is taken after "nodetool refresh",
-# and that until restores use bases, a restore that would miss this data is
-# refused. Loading nothing changes nothing.
+# Data that is loaded into a table as sstables isn't written to the commitlog,
+# so only a base can have it. Check that a base is taken after "nodetool
+# refresh", and that a restore to a later time has this data and what was
+# written after it, but one to an earlier time doesn't. Loading nothing changes
+# nothing.
 async def test_base_after_loading_sstables(manager: ScyllaClusterManager, object_storage: Storage) -> None:
     [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
     # The sstables should not move while the test copies them.
@@ -490,14 +524,16 @@ async def test_base_after_loading_sstables(manager: ScyllaClusterManager, object
         # There may also be a base that was taken just before the load.
         assert latest_base(object_storage, ks, 't')['sstables']
 
-        with pytest.raises(InvalidRequest, match='sstables were loaded into it'):
-            await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
-        await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t USING TIMESTAMP {before}')
-        await cql.run_async(f'DROP TABLE {ks}.restored')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (2, 2)')
+        assert (await restore(cql, ks, 't', 'latest')).warnings is None
+        assert await contents(cql, f'{ks}.latest') == [(1, 1), (2, 2)]
+        await restore(cql, ks, 't', 'before', before)
+        assert await contents(cql, f'{ks}.before') == []
 
 
-# If the node crashes in the middle of loading sstables, a restore must be
-# refused as if the load ended, because some of the data may have been loaded.
+# If the node crashes in the middle of loading sstables, some of the data may
+# have been loaded, and it isn't known when this ended. Check that a restore is
+# still possible, but has a warning.
 async def test_crash_while_loading_sstables(manager: ScyllaClusterManager, object_storage: Storage) -> None:
     [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
     # The sstables should not move while the test copies them.
@@ -517,13 +553,14 @@ async def test_crash_while_loading_sstables(manager: ScyllaClusterManager, objec
             await load
         await manager.server_start(server.server_id)
         cql, _ = await manager.get_ready_cql([server])
-        with pytest.raises(InvalidRequest, match='sstables were loaded into it'):
-            await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+        await wait_for_base(manager, ks, 't')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (2, 2)')
+        assert 'may have only some of their data' in (await restore(cql, ks, 't', 'restored')).warnings
+        assert (2, 2) in await contents(cql, f'{ks}.restored')
 
 
 # A restore of a backup into an existing table also loads sstables into it. Check
-# that then too a base is taken, and that a restore that would miss this data is
-# refused.
+# that then too a base is taken, and that a point-in-time restore has this data.
 @pytest.mark.parametrize('tablet_aware', [False, True])
 async def test_base_after_restoring_backup(manager: ScyllaClusterManager, object_storage: Storage, tablet_aware: bool) -> None:
     [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
@@ -545,5 +582,389 @@ async def test_base_after_restoring_backup(manager: ScyllaClusterManager, object
         assert status['state'] == 'done', status
         assert await cql.run_async(f'SELECT * FROM {ks}.t') == [(1, 1)]
         await wait_for_base(manager, ks, 't', before)
-        with pytest.raises(InvalidRequest, match='sstables were loaded into it'):
-            await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+        await restore(cql, ks, 't', 'restored')
+        assert await contents(cql, f'{ks}.restored') == [(1, 1)]
+
+
+# Check that a table that had data when its continuous backup was enabled can be
+# restored to any time since its first base, and so can a table that was
+# truncated. Restore to times just before and after each base and each change.
+# One restore is in the middle, to check that the backup of the source continues
+# as usual during it and after it. The rest are at the end.
+async def test_restore_from_bases(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    cql, hosts = await manager.get_ready_cql(servers)
+    async with new_test_keyspace(manager, RF3) as ks:
+        options = "tablets = {'min_tablet_count': '2', 'min_per_shard_tablet_count': '0.5'}"
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int) WITH {options}')
+        await write(cql, f'{ks}.t', {p: 1 for p in range(100)})
+        before_enabled = now_us()
+        # The expected contents of the table at different times.
+        times = {}
+
+        async def remember() -> None:
+            times[now_us()] = await contents(cql, f'{ks}.t')
+
+        async def base() -> None:
+            await wait_for_base(manager, ks, 't', now_us())
+            await remember()
+
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        await remember()
+        await write(cql, f'{ks}.t', {p: 2 for p in range(50, 150)})
+        await remember()
+        await cql.run_async(f'DELETE FROM {ks}.t WHERE p = 0')
+        middle = max(times)
+        assert is_base((await restore(cql, ks, 't', 'in_the_middle', middle)).snapshot_name)
+        assert await contents(cql, f'{ks}.in_the_middle') == times[middle]
+        await remember()
+        # Delete, and then purge both the data and the tombstone before the next
+        # base. Only a restore that begins with the previous base can have them.
+        await cql.run_async(f"ALTER TABLE {ks}.t WITH tombstone_gc = {{'mode': 'immediate'}}")
+        await cql.run_async(f'DELETE FROM {ks}.t WHERE p = 1')
+        await remember()
+        await asyncio.sleep(1)
+        for server in servers:
+            await manager.api.keyspace_compaction(server.ip_addr, ks, 't')
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, 'pitr_base_interval_seconds', one_shot=False, parameters={'value': '0'}) for s in servers])
+        await base()
+        await write(cql, f'{ks}.t', {p: 3 for p in range(200, 210)})
+        await remember()
+        await write(cql, f'{ks}.t', {p: 4 for p in range(205, 215)})
+        await base()
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, 'pitr_base_interval_seconds') for s in servers])
+        await write(cql, f'{ks}.t', {200: 4})
+        await remember()
+        await cql.run_async(f'TRUNCATE {ks}.t')
+        after_truncate = now_us()
+        await wait_for_base(manager, ks, 't', after_truncate)
+        await remember()
+        await write(cql, f'{ks}.t', {p: 5 for p in range(10)})
+        await remember()
+
+        async def restore_and_check(i: int, time: int, expected) -> str:
+            row = await restore(cql, ks, 't', f'at{i}', time)
+            assert is_base(row.snapshot_name)
+            assert row.warnings is None
+            for host in hosts:
+                assert await contents(cql, f'{ks}.at{i}', host, ConsistencyLevel.ONE) == expected
+            return row.snapshot_name
+        bases = await asyncio.gather(*[restore_and_check(i, time, expected) for i, (time, expected) in enumerate(times.items())])
+        # A later time never uses an earlier base. There are at least the first
+        # base, two more, and the one after TRUNCATE.
+        assert bases == sorted(bases)
+        assert len(set(bases)) >= 4
+        # The restored table has the tablet options of the source.
+        rows = await cql.run_async(f"SELECT table_name, tablets FROM system_schema.scylla_tables WHERE keyspace_name = '{ks}'")
+        assert {row.table_name for row in rows} == {'t', 'in_the_middle'} | {f'at{i}' for i in range(len(times))}
+        assert all(row.tablets == {'min_tablet_count': '2', 'min_per_shard_tablet_count': '0.5'} for row in rows)
+        for time, error in [(before_enabled, 'the earliest time'), (after_truncate, 'was truncated')]:
+            with pytest.raises(InvalidRequest, match=error):
+                await cql.run_async(f'RESTORE TABLE {ks}.refused FROM TABLE {ks}.t USING TIMESTAMP {time}')
+
+
+# A base with writes that have later timestamps than the time to restore to
+# can't be used without having them in the new table. Check that an earlier base
+# is used instead, and if there is none, that the table is restored with a
+# warning, or only from the archived commitlog if this has everything.
+async def test_restore_with_future_timestamps(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        future = now_us() + 2 * 24 * 3600 * 10**6
+        for table in ['good', 'bad']:
+            await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v int)')
+            await write(cql, f'{ks}.{table}', {1: 1})
+        await cql.run_async(f'INSERT INTO {ks}.bad (p, v) VALUES (2, 2) USING TIMESTAMP {future}')
+        await cql.run_async(f'ALTER KEYSPACE {ks} {PITR}')
+        await cql.run_async(f'CREATE TABLE {ks}.was_empty (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'INSERT INTO {ks}.was_empty (p, v) VALUES (1, 1)')
+        await cql.run_async(f'INSERT INTO {ks}.was_empty (p, v) VALUES (2, 2) USING TIMESTAMP {future}')
+        first = (await wait_for_base(manager, ks, 'good')).first_base_writetime
+        await wait_for_base(manager, ks, 'bad')
+        await cql.run_async(f'INSERT INTO {ks}.good (p, v) VALUES (2, 2) USING TIMESTAMP {future}')
+        await manager.api.enable_injection(server.ip_addr, 'pitr_base_interval_seconds', one_shot=False, parameters={'value': '0'})
+        for table in ['good', 'bad', 'was_empty']:
+            await wait_for_base(manager, ks, table, now_us())
+        await manager.api.disable_injection(server.ip_addr, 'pitr_base_interval_seconds')
+        for table in ['good', 'bad', 'was_empty']:
+            await write(cql, f'{ks}.{table}', {3: 3})
+
+        row = await restore(cql, ks, 'good', 'good_restored')
+        assert row.warnings is None
+        assert list_bases(object_storage, ks, 'good')[row.snapshot_name]['continuous_backup']['cut_time'] == first
+        assert await contents(cql, f'{ks}.good_restored') == [(1, 1), (3, 3)]
+
+        row = await restore(cql, ks, 'was_empty', 'was_empty_restored')
+        assert (row.snapshot_name, row.warnings) == (None, None)
+        assert await contents(cql, f'{ks}.was_empty_restored') == [(1, 1), (3, 3)]
+
+        row = await restore(cql, ks, 'bad', 'bad_restored')
+        assert 'later timestamp than the requested time' in row.warnings
+        assert await contents(cql, f'{ks}.bad_restored') == [(1, 1), (2, 2), (3, 3)]
+        # The client that sent the statement also gets the warning.
+        future = cql.execute_async(f'RESTORE TABLE {ks}.bad_again FROM TABLE {ks}.bad')
+        await asyncio.get_running_loop().run_in_executor(None, future.result)
+        assert any('later timestamp than the requested time' in w for w in future.warnings)
+
+
+# A base has the sstables of each replica. Check that the restored table has all
+# the data also if the replicas were different and the new table has fewer
+# replicas, in other racks, or in other nodes of the same racks.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize('replication', ["['r1', 'r2', 'r3']", "['r4']", "['r4', 'r1']"])
+async def test_restore_base_to_other_racks(manager: ScyllaClusterManager, object_storage: Storage, replication: str) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3', 'r4'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    source_rf = "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2', 'r3']} AND tablets = {'initial': 4}"
+    target_rf = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': {replication}}} AND tablets = {{'initial': 1}}"
+    async with new_test_keyspace(manager, source_rf) as ks, new_test_keyspace(manager, target_rf) as target_ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        expected = {}
+        # Each part of the data is missing from another replica.
+        for i, server in enumerate(servers[:3]):
+            await manager.api.enable_injection(server.ip_addr, 'database_apply', one_shot=False,
+                                               parameters={'ks_name': ks, 'cf_name': 't', 'what': 'throw'})
+            rows = {p: i for p in range(i * 100, i * 100 + 150)}
+            await write(cql, f'{ks}.t', rows)
+            expected.update(rows)
+            await manager.api.disable_injection(server.ip_addr, 'database_apply')
+        hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+        for host in hosts[:3]:
+            assert await contents(cql, f'{ks}.t', host, ConsistencyLevel.ONE) != sorted(expected.items())
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        await restore(cql, ks, 't', 't', target_ks=target_ks)
+        for host in hosts:
+            assert await contents(cql, f'{target_ks}.t', host, ConsistencyLevel.ONE) == sorted(expected.items())
+
+
+# Check that tablets that split, merged and moved between the bases, and after
+# the last one, don't matter.
+async def test_restore_bases_after_tablet_changes(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r1'], FAST_SCHEDULER | {
+        'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False, 'tablet_load_stats_refresh_interval_in_seconds': 1})
+    host_ids = [await manager.get_host_id(server.server_id) for server in servers]
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (p int PRIMARY KEY, v int) WITH tablets = {{'min_tablet_count': 2, 'max_tablet_count': 2}}")
+        times = {}
+
+        async def resize(count: int) -> None:
+            await cql.run_async(f"ALTER TABLE {ks}.t WITH tablets = {{'min_tablet_count': {count}, 'max_tablet_count': {count}}}")
+
+            async def resized():
+                return await get_tablet_count(manager, servers[0], ks, 't') == count or None
+            await wait_for(resized, time.time() + 60)
+
+        async def move_all() -> None:
+            await manager.disable_tablet_balancing()
+            for tablet in await get_all_tablet_replicas(manager, servers[0], ks, 't'):
+                [(host, shard)] = tablet.replicas
+                other = next(h for h in host_ids if h != host)
+                await manager.api.move_tablet(servers[0].ip_addr, ks, 't', host, shard, other, 0, tablet.last_token)
+            await manager.enable_tablet_balancing()
+
+        async def next_base() -> None:
+            await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, 'pitr_base_interval_seconds', one_shot=False, parameters={'value': '0'}) for s in servers])
+            await wait_for_base(manager, ks, 't', now_us())
+            await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, 'pitr_base_interval_seconds') for s in servers])
+
+        version = 0
+
+        async def write_more() -> None:
+            nonlocal version
+            version += 1
+            await write(cql, f'{ks}.t', {p: version for p in range(version * 50, version * 50 + 100)})
+            times[now_us()] = await contents(cql, f'{ks}.t')
+
+        await write(cql, f'{ks}.t', {p: 0 for p in range(100)})
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        for change in [lambda: resize(8), move_all, lambda: resize(4), move_all]:
+            await write_more()
+            await change()
+            await write_more()
+            await next_base()
+        await write_more()
+        await move_all()
+        await resize(1)
+        await write_more()
+
+        async def restore_and_check(i: int, time: int, expected) -> None:
+            assert is_base((await restore(cql, ks, 't', f'at{i}', time)).snapshot_name)
+            assert await contents(cql, f'{ks}.at{i}') == expected
+        await asyncio.gather(*[restore_and_check(i, time, expected) for i, (time, expected) in enumerate(times.items())])
+
+
+# Check that a restore survives crashes while the base is loaded: of the leader,
+# and of a node that downloads a part of it, for which the restore waits.
+async def test_crash_while_loading_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    cql, _ = await manager.get_ready_cql(servers)
+    pause = 'pause_tablet_restore'
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        rows = {p: 1 for p in range(100)}
+        await write(cql, f'{ks}.t', rows)
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        await write(cql, f'{ks}.t', {p: 2 for p in range(100, 110)})
+        for i, crashes in enumerate([servers[0], servers[1]]):
+            await ensure_group0_leader_on(manager, servers[0])
+            await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
+            await cql.run_async(f'RESTORE TABLE {ks}.restored{i} FROM TABLE {ks}.t')
+            await asyncio.gather(*[manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+            await manager.server_stop(crashes.server_id, convict=True)
+            await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in servers if s != crashes])
+            await manager.server_start(crashes.server_id)
+            cql, hosts = await manager.get_ready_cql(servers)
+            row = await wait_for_restore(cql, ks, f'restored{i}')
+            assert row.status == 'DONE'
+            for host in hosts:
+                assert await contents(cql, f'{ks}.restored{i}', host, ConsistencyLevel.ONE) == sorted((rows | {p: 2 for p in range(100, 110)}).items())
+
+
+# Check that dropping the new table while a base is being loaded into it aborts
+# the restore, and that the table can be restored again with the same name.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_drop_table_while_loading_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    cql = manager.get_cql()
+    pause = 'pause_tablet_restore'
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        rows = {p: 1 for p in range(100)}
+        await write(cql, f'{ks}.t', rows)
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
+        await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+        await asyncio.gather(*[manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+        marks = [await log.mark() for log in logs]
+        await cql.run_async(f'DROP TABLE {ks}.restored')
+        assert (await wait_for_restore(cql, ks, 'restored')).status == 'ABORTED'
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in servers])
+        await restore(cql, ks, 't', 'restored')
+        assert await contents(cql, f'{ks}.restored') == sorted(rows.items())
+        # There may be a warning that the table doesn't exist.
+        for log, mark in zip(logs, marks):
+            assert not await log.grep('^ERROR', from_mark=mark)
+
+
+# Check that if the leader changes after the base was loaded, the new leader
+# doesn't load it again, and that the table is repaired only once, at the end.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_new_leader_after_loading_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    # Otherwise a tablet of the new table may move, and then everything is
+    # downloaded again.
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        rows = {p: 1 for p in range(100)}
+        await write(cql, f'{ks}.t', rows)
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        await write(cql, f'{ks}.t', {p: 2 for p in range(100, 110)})
+        pause = 'pitr_restore_pause_after_base'
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
+        await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+        await wait_for_first_completed([manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+        await move_group0_leader(manager, servers)
+        await wait_for_any_log(manager, servers, 'was already loaded into table')
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in servers])
+        assert (await wait_for_restore(cql, ks, 'restored')).status == 'DONE'
+        assert sum([len(await log.grep('Repairing the restored table')) for log in logs]) == 1
+        for host in await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60):
+            assert await contents(cql, f'{ks}.restored', host, ConsistencyLevel.ONE) == sorted((rows | {p: 2 for p in range(100, 110)}).items())
+
+
+# After a base is loaded, a node may have the only copy of some data until the
+# repair at the end of the restore. Check that if a node with a replica is
+# removed before that, the base is loaded again.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_removenode_while_loading_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r2'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        rows = {p: 1 for p in range(100)}
+        await write(cql, f'{ks}.t', rows)
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        pause = 'pitr_restore_pause_after_base'
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
+        await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+        await wait_for_first_completed([manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+        # If the leader is removed, the next one may not know that the base was
+        # loaded.
+        leader = await get_coordinator_host(manager)
+        removed = next(s for s in servers[1:] if s != leader)
+        others = [s for s in servers if s != removed]
+        marks = await mark_logs(manager, others)
+        await manager.server_stop(removed.server_id, convict=True)
+        await manager.remove_node(others[0].server_id, removed.server_id)
+        cql, hosts = await manager.get_ready_cql(others)
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in others])
+        row = await wait_for_restore(cql, ks, 'restored')
+        assert row.status == 'DONE'
+        # The base was loaded again, by the same leader or by a new one. If the
+        # leader also changed during this, the last one found it loaded.
+        await wait_for_any_log(manager, others, r'Loaded \d+ sstables of the base|The base .* was already loaded', marks)
+        for host in hosts:
+            assert await contents(cql, f'{ks}.restored', host, ConsistencyLevel.ONE) == sorted(rows.items())
+
+
+# Check that a column that was dropped after the base doesn't disturb a restore,
+# and that there is a warning only if this was after the requested time. If the
+# column was added again, it must not get its old data.
+async def test_restore_dropped_column_from_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int, w int)')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v, w) VALUES (1, 1, 1)')
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v, w) VALUES (2, 2, 2)')
+        before = now_us()
+        await cql.run_async(f'ALTER TABLE {ks}.t DROP w')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (3, 3)')
+        row = await restore(cql, ks, 't', 'before', before)
+        assert 'column w was dropped after the requested time' in row.warnings
+        assert await contents(cql, f'{ks}.before') == [(1, 1), (2, 2)]
+        assert (await restore(cql, ks, 't', 'after')).warnings is None
+        assert await contents(cql, f'{ks}.after') == [(1, 1), (2, 2), (3, 3)]
+        await cql.run_async(f'ALTER TABLE {ks}.t ADD w int')
+        await restore(cql, ks, 't', 'added')
+        assert sorted(await cql.run_async(f'SELECT p, v, w FROM {ks}.added')) == [(1, 1, None), (2, 2, None), (3, 3, None)]
+
+
+# A restore should read only the part of the archived commitlog that is after
+# the base. Also check that a base that can't be read is ignored.
+async def test_restore_reads_only_after_base(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    [server] = await add_servers(manager, s3_storage, ['r1'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int) {PITR}')
+        await write(cql, f'{ks}.t', {p: 1 for p in range(100)})
+        await manager.api.enable_injection(server.ip_addr, 'pitr_base_interval_seconds', one_shot=False, parameters={'value': '0'})
+        await wait_for_base(manager, ks, 't', now_us())
+        await manager.api.disable_injection(server.ip_addr, 'pitr_base_interval_seconds')
+        await write(cql, f'{ks}.t', {p: 2 for p in range(100, 105)})
+        expected = await contents(cql, f'{ks}.t')
+        assert len(expected) == 105
+        assert is_base((await restore(cql, ks, 't', 'restored')).snapshot_name)
+        assert await contents(cql, f'{ks}.restored') == expected
+        assert await get_metric(manager, server, 'restored_writes') == 5
+
+        for o in backup_objects(s3_storage, f'snapshots/{ks}/t/'):
+            o.put(Body=b'{"bad": 1}')
+        assert (await restore(cql, ks, 't', 'without_base')).snapshot_name is None
+        assert await contents(cql, f'{ks}.without_base') == expected
+        assert await get_metric(manager, server, 'restored_writes') == 110

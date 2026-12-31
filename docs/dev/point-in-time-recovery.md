@@ -584,8 +584,6 @@ only what was written later. We call this copy a _base_. A base is a [cluster
 backup](object_storage.md) of the table: a cluster snapshot, whose sstables are
 then uploaded. The object storage gets a `manifest.json` that lists them.
 
-Restores don't use bases yet, but Scylla already takes them.
-
 ### When bases are taken
 
 Shard 0 of the group0 leader takes the bases (`db/pitr/base_scheduler.hh`). A
@@ -796,8 +794,9 @@ The manifest of a table with PITR has one more member, `continuous_backup`:
   used only for a later point in time. It isn't enough that the base has no
   newer writes, because compaction may have dropped data that was deleted
   between the point in time and the base.
-* `max_write_timestamp`: the latest write in the base. The base can be used only
-  for this point in time or a later one. It is missing if the table was empty.
+* `max_write_timestamp`: the latest write in the base. A restore to an earlier
+  point in time prefers [another base](#finding-the-base). It is missing if the
+  table was empty.
 * `period_start`: the `start_writetime` of the [backup
   period](#which-times-a-table-can-be-restored-to) in which the base was taken.
 * `last_truncate_time`: when the table was last truncated, if it was, as far as
@@ -890,34 +889,50 @@ keyspace must support PITR: for example, it must use tablets.
 
 ### Which times a table can be restored to
 
-A table can be restored to any time from its creation until the present, but
-only if the backup has everything that was ever written to it. So it must have
-PITR **since it was created**, without a break:
+A table can be restored to any time from when its backup had all its data until
+the present:
 
-* If PITR was enabled after the table was created, the table can't be restored
-  at all, because what was written before that isn't in the backup.
-* The same is true if PITR was disabled for some time, and then enabled again.
-* A table that was created with `WITH id = ...` can't be restored. Normally each
-  new table gets a new unique ID, but this option, which `DESCRIBE ... WITH
+* A table that had PITR since it was created can be restored to any time since
+  then.
+* If PITR was enabled later, the table can be restored to any time since its
+  first [base](#base-backups). This base is taken immediately, so this is
+  usually a few seconds later, or more if the table is large. The same is true
+  if PITR was disabled and then enabled again: the table can no longer be
+  restored to a time before the last time that it was enabled.
+* The same is true for a table that was created with `WITH id = ...`. Normally
+  each new table gets a new unique ID, but this option, which `DESCRIBE ... WITH
   INTERNALS` prints, lets the user choose it, also one that a dropped table had.
-  The backup knows a table only by its ID, so it has the writes of the two
-  tables as if they were one table, and restoring the second would also bring
-  back the rows of the first. It isn't known if there was such a first table, so
-  every table that was created in this way is refused.
-* A table that was truncated can be restored only to a time before the first
-  `TRUNCATE`. The writes that `TRUNCATE` deleted are still in the backup, and
-  nothing in the backup says that they were deleted.
+  The archived commitlog knows a table only by its ID, so it has the writes of
+  the two tables as if they were one. Only a base has what is in the new one.
+* A table that was truncated can be restored to a time before the `TRUNCATE`, or
+  after the next base, but not to a time between them: the archived commitlog
+  still has the writes that `TRUNCATE` deleted, and nothing in it says that they
+  were deleted. Again, the next base is taken immediately.
 * The same is true for a table that sstables were loaded into, by `nodetool
-  refresh`, `nodetool restore` or the tablet-aware restore: it can be restored
-  only to a time before that. This data isn't written to the commitlog, so it is
-  only in the next [base](#base-backups), which restores don't use yet.
-* If a column was dropped, the table can't be restored to a time before that,
-  because the new table gets the current schema, without the column.
+  refresh`, `nodetool restore` or the tablet-aware restore. This data isn't
+  written to the commitlog, so it is only in the next base.
 
-In all these cases `RESTORE TABLE` is refused, with an error that says why.
-These are limitations of the current implementation, and all of them can be
-removed later. Only the times before the table was created, and those when PITR
-was disabled, can never be restored.
+A restore to any other time is refused, with an error that says which times are
+possible. Without a requested time, the latest possible one is used.
+
+But a restore is refused only when we know that the restored table would not be
+like the source was. If there is only a doubt, it isn't refused, because it may
+be the only way that the user has to get the data back. Instead, there is a
+warning. `RESTORE TABLE` returns it, and it is also in the column `warnings` of
+`system.table_restores` and in the log of the leader. There is a warning when:
+
+* The best base that can be used has [writes that are later than the requested
+  time](#finding-the-base).
+* A column was dropped after the requested time. The new table gets the current
+  schema, without the column.
+* The table was truncated, or sstables were loaded into it, and there is no base
+  yet from after that, and the statement asked for the latest possible time. The
+  result has nothing that was written since then.
+* Sstables were being loaded into the table at the requested time. Some of
+  their data may be missing. If the node that loaded them crashed, it isn't
+  known when this ended, so there is such a warning for every later time until
+  the next `TRUNCATE` or load, or until PITR is disabled and enabled.
+* [A part of the archived commitlog can't be read](#errors-and-leader-changes).
 
 The backup itself can't show that something is missing from it. So the group0
 table `system.continuous_backup_periods` records when each table had PITR. A row
@@ -934,6 +949,8 @@ is a period in which every write to the table is backed up:
 * `starts_empty`: whether the table had no data when the period began.
 * `first_base_writetime` and `last_base_writetime`: the times of the first and
   of the last [base](#base-backups) in this period, or null.
+* `loading`: whether the period began when sstables began to be loaded into the
+  table. It ends when they were loaded.
 
 Every group0 command that changes whether a table has PITR, in any scope, also
 changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,
@@ -944,8 +961,9 @@ before the load, so that a restore can't silently miss the new data even if the
 node crashes in the middle, and after it, because only a base that is taken
 after the load has all the new data.
 
-A table can be restored if its last period, or the one before a `TRUNCATE` or a
-load, began when it was empty. If some command changed the setting without
+A restore uses only what is from one period. The table can be restored to a time
+in the period if the table was empty when the period began, or if the time is
+after the first base of the period. If some command changed the setting without
 recording it, there would be no such row, and the restore would be refused. So a
 mistake there can't become a table that silently lacks data.
 
@@ -1074,11 +1092,10 @@ SELECT status, error, warnings FROM system.table_restores WHERE keyspace_name = 
   so the same statement can be tried again.
 * `ABORTED`: a user aborted the restore, so there is no such table.
 
-The column `warnings` says what may be wrong with the restored data, one problem
-in each line. It is null if we know of nothing. If there is only a doubt about
-the restored data, for example because [a part of the archive can't be
-read](#errors-and-leader-changes), a restore doesn't fail, because it may be the
-only way that the user has to get the data back.
+The column `warnings` says [what may be wrong with the restored
+data](#which-times-a-table-can-be-restored-to), one problem in each line. It is
+null if we know of nothing. The column `snapshot_name` has the name of the base
+that the restore begins with, or null if it doesn't need any.
 
 The column `restore_writetime` has the time that was chosen, also if the
 statement didn't have it. It is a write timestamp, in microseconds, so it is
@@ -1128,9 +1145,10 @@ it also checks the tag when it is executed. At the end of the restore, a schema
 change removes the tag.
 
 The value of the tag is a JSON object with the options that the table gets when
-the restore ends. For now this is only the `tombstone_gc` of the source. It is
-kept there and not read from the source at the end, because the source may be
-altered or dropped before that.
+the restore ends: the `tombstone_gc` of the source, and also its tablet options
+if the restore began by [loading a base](#loading-the-base). They are kept there
+and not read from the source at that time, because the source may be altered or
+dropped before that.
 
 The new table has the source's current schema, except for these:
 
@@ -1221,9 +1239,96 @@ crashes:
 
 ### How the data is restored
 
-`db::pitr::replayer` reads the archived commitlog of the source table, and
-writes it again to the new table with the original write timestamps. It doesn't
-use the source table, only its `table_id`.
+A restore has two parts. If there is a [base](#base-backups) from before the
+requested time, the restore begins by loading its sstables into the new table.
+Then it reads what the archived commitlog has after the base, and writes it
+again to the new table with the original write timestamps. If the source was
+empty when its backup began, and the requested time is before the first base,
+the archived commitlog has everything, and no base is needed.
+
+The restore doesn't use the source table, only its name and its `table_id`.
+
+#### Finding the base
+
+`db::pitr::plan_restore()` chooses the base when the restore starts. It is the
+latest base:
+
+* Whose `cut_time` is not after the requested time. A later base may be missing
+  data that was deleted between this time and the base.
+* Whose `max_write_timestamp` is also not after the requested time. Loading a
+  base can't leave out some of its writes.
+* That was taken in the same backup period as the requested time.
+
+If a client writes with a timestamp in the future, or the clock of some node was
+ahead, all the later bases have this write, and restores to an earlier time than
+its timestamp should not use them. So they use an older base, and have to replay
+more of the commitlog. If every base in the period has such writes, and the
+table wasn't empty when the period began, the latest base is used and [there is
+a warning](#which-times-a-table-can-be-restored-to). The new table then has
+these later writes, and may be missing data that they replaced or deleted. If
+the table was empty when the period began, no base is used, because the archived
+commitlog has everything.
+
+This doesn't use any table of the cluster: it lists the names of the bases in
+the object storage, which begin with the time when they were taken, and reads
+the manifests of the last ones before the requested time. The object storage
+can't list names backwards, so the list begins two hours before this time. If no
+base there is good, it begins 48 hours before it, and then at the beginning of
+the backup period. A base whose manifest is damaged is ignored. The object
+storage may be slow, so this is done before the statement takes a group0
+guard: nothing else can change group0 while there is one. Then
+`db::pitr::start_restore()`, which has a guard, checks that nothing changed
+meanwhile.
+
+#### Loading the base
+
+The sstables of the base are not written again row by row. Each replica of the
+new table downloads whole sstables and adds them to the table as they are
+(`db/pitr/base_loader.hh`). This is the [tablet-aware
+restore](object_storage.md) of cluster backups, and it is a topology operation,
+so the restore continues also if the topology coordinator changes. It works only
+if each sstable belongs to one tablet, and no tablet moves, splits or merges in
+the middle. So:
+
+* The new table is created with the number of tablets that the base has, and
+  with tablet options that don't let this number change. When the restore ends,
+  the table gets the tablet options of the source, and then the number of
+  tablets can change as usual. The [mark](#a-table-that-is-being-restored) keeps
+  these options until then.
+* While the sstables are being downloaded, the topology coordinator doesn't move
+  the tablets of this table. Other topology operations of the whole cluster,
+  such as TRUNCATE and cluster snapshots, wait until the download ends.
+
+Each replica gets the sstables that a replica in its rack had. If the source was
+replicated to a rack where the new table has no replica, because the replication
+or the racks changed, another replica gets the sstables of that rack too. The
+racks are compared by their names and those of their datacenters. So everything
+in the base is in at least one replica. All the replicas must be up for this.
+The restore waits for a node that is down until it is up, or until its replicas
+are moved because it was removed or marked as permanently down.
+
+The table isn't repaired yet. The [repair at the end](#the-repair-at-the-end)
+is of the base and of what was replayed after it, together. Another repair here
+would save nothing, because the replicas would need to compare the same data.
+
+A node remembers in `system_distributed.snapshot_sstables` what it downloaded.
+So if the leader or the coordinator changes, or a node restarts, only the rest
+is downloaded. A new leader always asks to load the base, and usually finds that
+everything was already downloaded. But if a tablet of the new table moved to
+another node meanwhile, the whole base is downloaded again.
+
+Before the repair ends, one node may have the only copy of some of the data. So
+if any node left the cluster before that, or was marked as permanently down, the
+base is loaded again. This should be rare. It is also usually not a loss of
+data, but we can't know: if all the replicas of the source had the same data, so
+do those of the new table.
+
+#### Replaying the commitlog
+
+`db::pitr::replayer` reads the archived commitlog. For each node that wrote to
+it, it begins from the `first_object` that the base's
+[manifest](#what-the-manifest-has) has for this node, and skips the writes
+before the position of the shard that wrote them.
 
 1. The leader asks every live node to upload what it wrote until now, as
    [above](#uploading-now). If a node that was down comes back before the end,
@@ -1330,6 +1435,8 @@ replicas are repaired, and the restore ends. As after any write while a node is
 down, the replica that is down gets the data when the user repairs the table
 later. The conditions are:
 
+* No base was loaded. All the replicas downloaded a part of the base, so the one
+  that is down may have the only copy of some of it.
 * The live replicas of each tablet are a quorum in every datacenter. So reads
   with `CL=QUORUM` or `LOCAL_QUORUM` see all the data.
 * The replica that is down doesn't have the only copy of any write: its node was
@@ -1360,10 +1467,10 @@ more if it is busy. A restore shouldn't open or even list all of them:
 * To find the nodes that wrote to the archive, the leader lists only the names
   of the "directories": one LIST request for each node.
 * The names of the objects begin with their number. So a list of what a node
-  wrote can start from the object that the restore already reached. For now a
-  restore begins from when the table was created. Later it will begin from a
-  snapshot of the table, and need only the objects after it. Each of the parts
-  of a node's archive is listed separately, which repeats these LIST requests.
+  wrote can start from the base. With the default interval between bases, 30
+  minutes, the base and the requested time are about 15 objects apart in a
+  cluster with few writes. Each of the parts of a node's archive is listed
+  separately, which repeats these LIST requests.
 * The list ends with the first object whose number is more than 10 minutes after
   the requested time, so a restore to an old time doesn't list everything that
   was written since then. Older writes that were archived later are in the [late
@@ -1381,15 +1488,17 @@ more if it is busy. A restore shouldn't open or even list all of them:
 If something fails, the leader tries again, after a delay that grows up to 30
 seconds, and continues from where it was. If an archive object is damaged (for
 example, a checksum is wrong) or missing, it is read once more, and then skipped
-with a [warning](#the-state-of-a-restore), which is also in the
+with a [warning](#which-times-a-table-can-be-restored-to), which is also in the
 leader's log. If only its download was cut, it isn't skipped but downloaded
 again. The other replicas usually have the same writes in their own archives.
 Only an object with an unknown version of the format fails the restore: a newer
 version of Scylla can read it.
 
 The positions that were reached are only in the memory of the leader. So for
-now, if the leader changes, the new one begins from the start, also if the
-previous one had already finished to write the data and was repairing the table.
+now, if the leader changes, the new one replays the commitlog from the base
+again, also if the previous one had already finished to write the data and was
+repairing the table. The base usually [isn't loaded
+again](#loading-the-base).
 
 Nothing must be written to the new table by the restore after users can write to
 it. For example, `tombstone_gc` is not `disabled` any more, so an old tombstone
@@ -1437,11 +1546,10 @@ have no meaning for a table that no longer exists.
 
 ## Not implemented yet
 
-* A restore uses only the archived commitlog, from the time PITR was enabled,
-  and not [bases](#base-backups), so a table that had data before that [can't be
-  restored](#which-times-a-table-can-be-restored-to).
-* A table can't be restored to a time after it was truncated or after sstables
-  were loaded into it, or before a column was dropped.
+* A restored table gets the current schema of the source and not its schema at
+  the requested time, so it doesn't have columns that were dropped since then.
+* A table can't be restored to a time between a `TRUNCATE`, or a load of
+  sstables, and the next base.
 * A backup can be restored only by the cluster that made it, while the original
   table exists. If the table is dropped or the whole cluster is lost, the data
   is still in the object storage, but not [what else is needed to restore

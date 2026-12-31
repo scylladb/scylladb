@@ -70,18 +70,19 @@ static future<> add_period_mutation(cql3::query_processor& qp, const schema& s, 
     service::query_state state(cs, empty_service_permit());
     auto muts = co_await qp.get_mutations_internal(
             fmt::format("INSERT INTO system.{} (keyspace_name, table_name, start_writetime, end_writetime, table_id, starts_empty, "
-                    "first_base_writetime, last_base_writetime) VALUES (?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
+                    "first_base_writetime, last_base_writetime, loading) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
             state, timestamp, {
                 s.ks_name(), s.cf_name(), p.start, optional_time(p.end), s.id().uuid(), p.starts_empty,
-                optional_time(p.first_base), optional_time(p.last_base), ttl,
+                optional_time(p.first_base), optional_time(p.last_base), p.loading, ttl,
             });
     for (auto& m : muts) {
         mutations.push_back(std::move(m));
     }
 }
 
-static future<> begin_period(cql3::query_processor& qp, const schema& s, bool starts_empty, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
-    return add_period_mutation(qp, s, {.start = timestamp, .starts_empty = starts_empty}, 0, mutations, timestamp);
+static future<> begin_period(cql3::query_processor& qp, const schema& s, bool starts_empty, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp,
+        bool loading = false) {
+    return add_period_mutation(qp, s, {.start = timestamp, .starts_empty = starts_empty, .loading = loading}, 0, mutations, timestamp);
 }
 
 // Returns false if no period needed to end.
@@ -116,6 +117,7 @@ static backup_period parse_period(const cql3::untyped_result_set_row& row) {
         .starts_empty = row.get_as<bool>("starts_empty"),
         .first_base = row.get_opt<int64_t>("first_base_writetime"),
         .last_base = row.get_opt<int64_t>("last_base_writetime"),
+        .loading = row.get_as<bool>("loading"),
     };
 }
 
@@ -208,19 +210,24 @@ future<bool> is_open(cql3::query_processor& qp, const open_period& p) {
     co_return (co_await find_open(qp, p)).has_value();
 }
 
-std::optional<restorable_range> find_restorable_range(std::span<const backup_period> periods) {
+std::vector<restorable_range> find_restorable_ranges(std::span<const backup_period> periods) {
+    std::vector<restorable_range> ret;
     if (periods.empty() || periods.back().end) {
-        return std::nullopt;
+        return ret;
     }
-    // Skip the periods that began when an earlier one ended.
-    auto p = periods.rbegin();
-    while (!p->starts_empty) {
-        const auto start = p->start;
-        if (++p == periods.rend() || p->end != start) {
-            return std::nullopt;
+    // Skip the periods from before the last time that it was enabled.
+    size_t first = periods.size() - 1;
+    while (first > 0 && periods[first - 1].end == periods[first].start) {
+        --first;
+    }
+    for (const auto& p : periods.subspan(first)) {
+        const auto earliest = p.starts_empty ? std::optional(p.start) : p.first_base;
+        const auto latest = p.end.transform([] (api::timestamp_type end) { return end - 1; });
+        if (earliest && (!latest || *earliest <= *latest)) {
+            ret.push_back({.period = p, .earliest = *earliest, .latest = latest});
         }
     }
-    return restorable_range{.earliest = p->start, .incomplete_since = p->end};
+    return ret;
 }
 
 future<> record_create_table(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s, enabled_option table_option,
@@ -278,7 +285,7 @@ future<> record_alter_cluster(cql3::query_processor& qp, enabled_option cluster_
 }
 
 // Ends the period of the table, if it has one, and begins another.
-static future<> begin_another_period(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+static future<> begin_another_period(cql3::query_processor& qp, table_id table, bool loading, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     if (!qp.db().features().point_in_time_recovery) {
         co_return;
     }
@@ -288,16 +295,16 @@ static future<> begin_another_period(cql3::query_processor& qp, table_id table, 
     }
     const auto s = t->schema();
     if (co_await end_period(qp, *qp.db().find_keyspace(s->ks_name()).metadata(), *s, mutations, timestamp)) {
-        co_await begin_period(qp, *s, false, mutations, timestamp);
+        co_await begin_period(qp, *s, false, mutations, timestamp, loading);
     }
 }
 
 future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
-    return begin_another_period(qp, table, mutations, timestamp);
+    return begin_another_period(qp, table, false, mutations, timestamp);
 }
 
-future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
-    return begin_another_period(qp, table, mutations, timestamp);
+future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, bool done, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    return begin_another_period(qp, table, !done, mutations, timestamp);
 }
 
 future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {

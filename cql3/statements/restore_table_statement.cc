@@ -118,13 +118,38 @@ future<> restore_table_statement::grant_permissions_to_creator(const service::cl
     }
 }
 
+bool restore_table_statement::needs_guard(query_processor&, service::query_state&) const {
+    return false;
+}
+
+future<::shared_ptr<messages::result_message>> restore_table_statement::execute(query_processor& qp, service::query_state& state,
+        const query_options& options, std::optional<service::group0_guard>) const {
+    abort_source never;
+    auto* as = state.get_client_state().get_abort_source_ptr();
+    auto statement = ::make_shared<restore_table_statement>(*this);
+    for (int attempt = 1; ; ++attempt) {
+        try {
+            // This also moves us to shard 0.
+            co_return co_await qp.execute_with_guard([&qp, statement] (service::query_state& state, ::shared_ptr<cql_statement>, const query_options& options,
+                    std::optional<service::group0_guard> guard) {
+                return statement->schema_altering_statement::execute(qp, state, options, std::move(guard));
+            }, statement, state, options);
+        } catch (const db::pitr::restore_plan_needed&) {
+            if (attempt == 10) {
+                throw;
+            }
+        }
+        statement->_plan = co_await db::pitr::plan_restore(qp, _source.get_keyspace(), _source.get_column_family(), restore_timestamp(), as ? *as : never);
+    }
+}
+
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>> restore_table_statement::prepare_schema_mutations(
         query_processor& qp, service::query_state&, const query_options&, service::group0_batch& mc) const {
     co_await db::pitr::start_restore(qp, _source.get_keyspace(), _source.get_column_family(),
-            keyspace(), column_family(), restore_timestamp(), mc);
+            keyspace(), column_family(), _plan, mc);
     co_return std::make_tuple(
             ::make_shared<event_t>(event_t::change_type::CREATED, event_t::target_type::TABLE, keyspace(), column_family()),
-            cql3::cql_warnings_vec());
+            cql3::cql_warnings_vec(_plan->warnings.begin(), _plan->warnings.end()));
 }
 
 }

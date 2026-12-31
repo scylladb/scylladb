@@ -14,6 +14,7 @@
 #include "cql3/cf_name.hh"
 #include "cql3/statements/property_definitions.hh"
 #include "cql3/statements/schema_altering_statement.hh"
+#include "db/pitr/restore.hh"
 #include "mutation/timestamp.hh"
 
 namespace cql3 {
@@ -47,6 +48,11 @@ public:
     future<> grant_permissions_to_creator(const service::client_state& state, service::group0_batch& mc) const override;
 
 protected:
+    // execute() takes the guard, and may release it to plan the restore, which
+    // reads the object storage, and then take it again.
+    bool needs_guard(query_processor& qp, service::query_state& state) const override;
+    future<::shared_ptr<messages::result_message>> execute(query_processor& qp, service::query_state& state, const query_options& options,
+            std::optional<service::group0_guard> guard) const override;
     void prepare_keyspace(const service::client_state& state) override;
 
 private:
@@ -57,6 +63,8 @@ private:
     // The number in USING TIMESTAMP.
     std::optional<sstring> _timestamp;
     ::shared_ptr<const restore_table_properties> _properties;
+    // Set only in a copy of the statement that execute() makes.
+    std::optional<db::pitr::restore_plan> _plan;
 };
 
 }

@@ -10,6 +10,8 @@
 
 #include <optional>
 #include <set>
+#include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -20,8 +22,11 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/util/noncopyable_function.hh>
 
+#include "db/pitr/base.hh"
+#include "db/pitr/pitr.hh"
 #include "db/pitr/replay.hh"
 #include "db_clock.hh"
+#include "exceptions/exceptions.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
@@ -94,20 +99,63 @@ struct restore {
     table_id source_table;
     // Writes with a timestamp until this one, inclusive, are restored.
     api::timestamp_type restore_timestamp;
+    // The base that the restore begins with, or empty if it uses only the
+    // archived commitlog.
+    sstring base_name;
     db_clock::time_point start_time;
     db_clock::time_point end_time;
 };
 
+/// The backup of a table can't restore it to any time, for example because
+/// continuous backup isn't enabled.
+struct backup_unavailable_exception : public exceptions::invalid_request_exception {
+    using invalid_request_exception::invalid_request_exception;
+};
+
+/// The table can be restored, but not to the requested time.
+struct invalid_restore_time_exception : public exceptions::invalid_request_exception {
+    using invalid_request_exception::invalid_request_exception;
+};
+
+/// What a restore will do, as plan_restore() decided.
+struct restore_plan {
+    table_id source_table;
+    // The time to restore to.
+    api::timestamp_type until;
+    // The start of the period, in the backup of the source, that has this time.
+    api::timestamp_type period_start;
+    // The base to begin with. Without it, the period began with an empty table.
+    std::optional<base_summary> from_base;
+    // What may be wrong with the restored data.
+    std::vector<sstring> warnings;
+};
+
+/// start_restore() needs a new plan: it didn't get any, or the backup of the
+/// source changed since it was made.
+struct restore_plan_needed : public std::runtime_error {
+    restore_plan_needed() : std::runtime_error("the restore should be planned again, because the backup of the table changed") {}
+};
+
+/// Decides how to restore this table to this time, or to the latest possible
+/// time if it is nullopt. Throws if it can't be restored to this time.
+///
+/// This is separate from start_restore() because it reads the object storage,
+/// which may take long, so it must not be done with a group0 guard. The caller
+/// should first call start_restore() without a plan, to check everything else.
+/// When it throws restore_plan_needed, the caller should release the guard,
+/// call this function, and try again.
+future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
+        std::optional<api::timestamp_type> restore_timestamp, abort_source& as);
+
 /// Adds to `mc` the mutations that start to restore the table
 /// `source_keyspace_name.source_table_name` into a new table: they create the
 /// table and register the restore. Later, the group0 leader runs it (see
-/// restorer). `restore_timestamp` is nullopt for the latest possible time; the
-/// returned restore has the time that was chosen. Throws if there can be no
-/// such restore, for example if the new table exists.
+/// restorer). Throws if there can be no such restore, for example if the new
+/// table exists, and restore_plan_needed as explained above.
 ///
 /// Doesn't check permissions.
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
-        sstring keyspace_name, sstring table_name, std::optional<api::timestamp_type> restore_timestamp, service::group0_batch& mc);
+        sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc);
 
 /// The tables that other tables are being restored from now, on this node's
 /// knowledge. They may have been dropped.
@@ -152,9 +200,18 @@ private:
     future<> update_running();
     // Runs the restore until it ends, or until `as` is aborted.
     future<> run(restore r, abort_source& as);
-    future<> replay(const restore& r, replayer::progress& progress, abort_source& as);
+    future<> restore_data(const restore& r, replayer::progress& progress, abort_source& as);
+    // Loads the base into the table, unless a previous leader did, and tells
+    // `progress` to begin after it.
+    future<> load_base(const restore& r, replayer::progress& progress, abort_source& as);
+    // If a node that may have had the only copy of a part of the base is lost,
+    // throws, and then the base will be loaded again.
+    void check_base_nodes(replayer::progress& progress) const;
     // Adds these to what the users see in the state of the restore.
     future<> add_warnings(const restore& r, const std::set<sstring>& warnings, abort_source& as);
+    // Changes the schema of the table to what `make_schema` returns for the
+    // current one, unless the restore ended.
+    future<> update_schema(const restore& r, std::string_view what, noncopyable_function<schema_ptr(const schema_ptr&)> make_schema, abort_source& as);
     enum class restore_result {
         success,
         failure,

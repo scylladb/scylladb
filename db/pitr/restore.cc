@@ -29,6 +29,7 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/base_loader.hh"
 #include "db/pitr/pitr.hh"
 #include "db/pitr/repair.hh"
 #include "db/pitr/restore_mark.hh"
@@ -44,6 +45,8 @@
 #include "service/raft/raft_group0.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_proxy.hh"
+#include "service/storage_service.hh"
+#include "sstables/sstables_manager.hh"
 #include "tasks/task_handler.hh"
 #include "tasks/virtual_task_hint.hh"
 #include "tombstone_gc_extension.hh"
@@ -94,6 +97,7 @@ static restore parse_restore(const cql3::untyped_result_set_row& row) {
         .source_table_name = row.get_as<sstring>("source_table_name"),
         .source_table = table_id(row.get_as<utils::UUID>("source_table_id")),
         .restore_timestamp = row.get_as<int64_t>("restore_writetime"),
+        .base_name = row.get_or<sstring>("snapshot_name", ""),
         .start_time = row.get_as<db_clock::time_point>("start_time"),
         .end_time = row.get_or<db_clock::time_point>("end_time", db_clock::time_point{}),
     };
@@ -135,12 +139,12 @@ static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r
     const auto text = [] (const sstring& s) { return s.empty() ? data_value::make_null(utf8_type) : data_value(s); };
     auto muts = co_await qp.get_mutations_internal(
             fmt::format("INSERT INTO system.{} (keyspace_name, table_name, table_id, status, error, warnings, "
-                    "source_keyspace_name, source_table_name, source_table_id, restore_writetime, "
-                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
+                    "source_keyspace_name, source_table_name, source_table_id, restore_writetime, snapshot_name, "
+                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
             state, mc.write_timestamp(), {
                 r.keyspace_name, r.table_name, r.table.uuid(), status_name(r.state),
                 text(r.error), text(r.warnings),
-                r.source_keyspace_name, r.source_table_name, r.source_table.uuid(), r.restore_timestamp,
+                r.source_keyspace_name, r.source_table_name, r.source_table.uuid(), r.restore_timestamp, text(r.base_name),
                 r.start_time,
                 ended ? data_value(r.end_time) : data_value::make_null(timestamp_type),
                 ended ? int32_t(ended_restore_ttl.count()) : int32_t(0),
@@ -148,10 +152,15 @@ static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r
     mc.add_mutations(std::move(muts));
 }
 
+// The name, in the value of the tag, of the tablet options of the source. Only
+// if the restore begins with a base.
+static constexpr std::string_view TABLET_OPTIONS = "tablets";
+
 // The schema of the new table while it is being restored: that of the source,
-// except for what a restore doesn't copy, and tombstone_gc. The source's
-// tombstone_gc is kept in the value of the tag until the restore ends.
-static schema_ptr make_restored_schema(const schema_ptr& source, const restore& r) {
+// except for what a restore doesn't copy, and what the table gets only later,
+// which is kept in the value of the tag. When the restore ends it gets the
+// source's tombstone_gc and tablet options.
+static schema_ptr make_restored_schema(const schema_ptr& source, const restore& r, const std::optional<base_summary>& from_base) {
     schema_builder builder(source);
     builder.set_uuid(r.table);
     builder.set_name(r.keyspace_name, r.table_name);
@@ -161,6 +170,13 @@ static schema_ptr make_restored_schema(const schema_ptr& source, const restore& 
     extensions.erase(cdc::cdc_extension::NAME);
     auto final_options = rjson::empty_object();
     rjson::add_with_string_name(final_options, tombstone_gc_extension::NAME, rjson::from_string_map(source->tombstone_gc_options().to_map()));
+    if (from_base) {
+        // The sstables of the base can be loaded as they are only if each of
+        // them is in one tablet.
+        rjson::add_with_string_name(final_options, TABLET_OPTIONS, rjson::from_string_map(source->raw_tablet_options()));
+        const auto count = fmt::to_string(from_base->max_tablets);
+        builder.set_tablet_options({{"min_tablet_count", count}, {"max_tablet_count", count}});
+    }
     std::map<sstring, sstring> tags{{RESTORING_TAG_KEY, rjson::print(final_options)}};
     // The only tag to keep is a part of the table's definition: the TTL column.
     if (auto ttl_column = db::find_tag(*source, TTL_TAG_KEY)) {
@@ -191,6 +207,9 @@ static schema_ptr make_ready_schema(const schema_ptr& restoring) {
     extensions[tombstone_gc_extension::NAME] = ::make_shared<tombstone_gc_extension>(tombstone_gc_options(
             rjson::parse_to_map<string_map>(final_options.at(tombstone_gc_extension::NAME))));
     builder.set_extensions(std::move(extensions));
+    if (const auto tablets = final_options.find(sstring(TABLET_OPTIONS)); tablets != final_options.end()) {
+        builder.set_tablet_options(rjson::parse_to_map<string_map>(tablets->second));
+    }
     return builder.build();
 }
 
@@ -206,36 +225,131 @@ static sstring format_time(api::timestamp_type t) {
     return fmt::format("{:%Y-%m-%dT%H:%M:%S}Z (USING TIMESTAMP {})", std::chrono::sys_time<std::chrono::microseconds>(std::chrono::microseconds(t)), t);
 }
 
-// Throws if the backup of the table doesn't have its state at this time.
-static future<> check_restorable(cql3::query_processor& qp, const schema& source, api::timestamp_type until) {
+static backup_unavailable_exception backup_unavailable(std::string_view reason) {
+    return backup_unavailable_exception(cannot_restore(reason).what());
+}
+
+static invalid_restore_time_exception invalid_restore_time(std::string_view reason) {
+    return invalid_restore_time_exception(cannot_restore(reason).what());
+}
+
+// The one of these ranges that has this time. Throws if the table can't be
+// restored to this time.
+static const restorable_range& find_range(const schema& source, std::span<const restorable_range> ranges, api::timestamp_type until) {
     const auto name = fmt::format("{}.{}", source.ks_name(), source.cf_name());
-    const auto range = find_restorable_range(co_await read_backup_periods(qp, source));
-    if (!range) {
-        throw cannot_restore(fmt::format("the backup of {} is not complete, because continuous backup was enabled after the table was created, "
-                "or was disabled for some time, or the table was created with an explicit ID", name));
-    }
-    if (until < range->earliest) {
+    if (until < ranges.front().earliest) {
         // In 2001 or earlier. In a mistaken unit, such as milliseconds, the
         // present is much earlier than that.
         const bool wrong_unit = until < 1'000'000'000'000'000;
-        throw cannot_restore(fmt::format("the earliest time that {} can be restored to is {}. The requested time is {}{}",
-                name, format_time(range->earliest), format_time(until), wrong_unit ? ". USING TIMESTAMP should have the number of microseconds since 1970" : ""));
+        throw invalid_restore_time(fmt::format("the earliest time that {} can be restored to is {}. The requested time is {}{}",
+                name, format_time(ranges.front().earliest), format_time(until), wrong_unit ? ". USING TIMESTAMP should have the number of microseconds since 1970" : ""));
     }
-    if (range->incomplete_since && until >= *range->incomplete_since) {
-        throw cannot_restore(fmt::format("{} was truncated, or sstables were loaded into it (for example by nodetool refresh), at {}, "
-                "and can only be restored to a time before that. The requested time is {}",
-                name, format_time(*range->incomplete_since), format_time(until)));
+    const auto next = std::ranges::upper_bound(ranges, until, {}, &restorable_range::earliest);
+    const auto& range = *std::prev(next);
+    if (range.latest && until > *range.latest) {
+        throw invalid_restore_time(fmt::format("{} was truncated, or sstables were loaded into it (for example by nodetool refresh), at {}. "
+                "It can be restored to a time before that{}. The requested time is {}",
+                name, format_time(*range.latest + 1),
+                next == ranges.end() ? ", or to a later time after the next snapshot of the table is backed up" : fmt::format(", or not before {}", format_time(next->earliest)),
+                format_time(until)));
     }
-    for (const auto& [column, dropped] : source.dropped_columns()) {
-        if (dropped.timestamp > until) {
-            throw cannot_restore(fmt::format("the column {} of {} was dropped after the requested time, at {}, and its data can't be restored",
-                    column, name, format_time(dropped.timestamp)));
-        }
+    return range;
+}
+
+static data_dictionary::table find_source(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
+    const auto table = qp.db().try_find_table(keyspace_name, table_name);
+    if (!table) {
+        throw cannot_restore(fmt::format("the table {}.{} doesn't exist", keyspace_name, table_name));
+    }
+    check_not_being_restored(*table->schema());
+    return *table;
+}
+
+static future<> check_source_settings(cql3::query_processor& qp, const schema& source) {
+    if (!(co_await read_table_settings(qp, *qp.db().find_keyspace(source.ks_name()).metadata(), source)).enabled) {
+        throw backup_unavailable(fmt::format("continuous backup is not enabled for {}.{}", source.ks_name(), source.cf_name()));
     }
 }
 
+// The object storage that has the archive and the bases.
+static future<archive_storage> open_storage(cql3::query_processor& qp) {
+    auto loc = co_await read_location(qp);
+    if (!loc) {
+        throw backup_unavailable("continuous_backup_location is not set");
+    }
+    auto client = qp.db().real_database().get_user_sstables_manager().get_endpoint_client(loc->endpoint);
+    co_return archive_storage{.loc = std::move(*loc), .client = std::move(client)};
+}
+
+future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
+        std::optional<api::timestamp_type> restore_timestamp, abort_source& as) {
+    if (!qp.db().features().point_in_time_recovery) {
+        throw cannot_restore("not all the nodes in the cluster support it yet");
+    }
+    const auto source = find_source(qp, source_keyspace_name, source_table_name).schema();
+    co_await check_source_settings(qp, *source);
+    const auto periods = co_await read_backup_periods(qp, *source);
+
+    // This node's clock may be behind that of the node that began the backup.
+    const auto now = std::max(api::new_timestamp(), periods.empty() ? api::min_timestamp : periods.back().start);
+    if (restore_timestamp && *restore_timestamp > now) {
+        throw invalid_restore_time("the time to restore to is in the future");
+    }
+    const auto ranges = find_restorable_ranges(periods);
+    if (ranges.empty()) {
+        throw backup_unavailable(fmt::format("continuous backup was enabled for {}.{} after it was created, and no snapshot of the table "
+                "was backed up yet. Try again in a few minutes", source_keyspace_name, source_table_name));
+    }
+    const auto latest = std::min(now, ranges.back().latest.value_or(now));
+    const auto until = restore_timestamp.value_or(latest);
+    const auto& range = find_range(*source, ranges, until);
+    restore_plan plan{
+        .source_table = source->id(),
+        .until = until,
+        .period_start = range.period.start,
+        .from_base = std::nullopt,
+        .warnings = {},
+    };
+    if (!restore_timestamp && ranges.back().latest) {
+        plan.warnings.push_back(fmt::format("the table was truncated, or sstables were loaded into it (for example by nodetool refresh), at {}, "
+                "and no snapshot of the table was backed up since then. Restoring the table to its state before that", format_time(latest + 1)));
+    }
+    if (range.period.loading) {
+        plan.warnings.push_back(fmt::format("sstables began to be loaded into the table (for example by nodetool refresh) at {}, before the requested "
+                "time, and this was not known to end by then. The restored table may have only some of their data", format_time(range.period.start)));
+    }
+    if (range.period.first_base && *range.period.first_base <= until) {
+        plan.from_base = co_await find_base(co_await open_storage(qp), *source, range.period, until, as);
+        if (!plan.from_base) {
+            if (!range.period.starts_empty) {
+                throw cannot_restore(fmt::format("the object storage has no snapshot of {}.{} from {} or earlier that can be read",
+                        source_keyspace_name, source_table_name, format_time(until)));
+            }
+            rlogger.warn("Found no snapshot of {}.{} from {} or earlier, although there was one. Restoring the table only from the archived commitlog",
+                    source_keyspace_name, source_table_name, format_time(until));
+        }
+    }
+    if (plan.from_base && plan.from_base->max_write_timestamp && *plan.from_base->max_write_timestamp > until) {
+        if (range.period.starts_empty) {
+            // Slower, but exact.
+            plan.from_base.reset();
+        } else {
+            plan.warnings.push_back(fmt::format("every snapshot of the table that can be used has writes with a later timestamp than the requested time, "
+                    "up to {}. The restored table will have such writes too, and may be missing data that they replaced or deleted",
+                    format_time(*plan.from_base->max_write_timestamp)));
+        }
+    }
+    for (const auto& [column, dropped] : source->dropped_columns()) {
+        if (dropped.timestamp > until) {
+            plan.warnings.push_back(fmt::format("the column {} was dropped after the requested time, at {}. The restored table will not have it",
+                    column, format_time(dropped.timestamp)));
+        }
+    }
+    co_return plan;
+}
+
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
-        sstring keyspace_name, sstring table_name, std::optional<api::timestamp_type> restore_timestamp, service::group0_batch& mc) {
+        sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc) {
     const auto db = qp.db();
     if (!db.features().point_in_time_recovery) {
         throw cannot_restore("not all the nodes in the cluster support it yet");
@@ -246,19 +360,12 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     }
 
     // The source.
-    const auto source_ks = db.try_find_keyspace(source_keyspace_name);
-    const auto source_table = db.try_find_table(source_keyspace_name, source_table_name);
-    if (!source_ks || !source_table) {
-        throw cannot_restore(fmt::format("the table {}.{} doesn't exist", source_keyspace_name, source_table_name));
-    }
-    const auto source = source_table->schema();
-    check_not_being_restored(*source);
-    if (auto reason = unsupported_reason(*source_ks->metadata(), *source)) {
+    const auto source = find_source(qp, source_keyspace_name, source_table_name).schema();
+    const auto source_ks = db.find_keyspace(source_keyspace_name);
+    if (auto reason = unsupported_reason(*source_ks.metadata(), *source)) {
         throw cannot_restore(fmt::format("{}.{} can't have a continuous backup: {}", source_keyspace_name, source_table_name, *reason));
     }
-    if (!(co_await read_table_settings(qp, *source_ks->metadata(), *source)).enabled) {
-        throw cannot_restore(fmt::format("continuous backup is not enabled for {}.{}", source_keyspace_name, source_table_name));
-    }
+    co_await check_source_settings(qp, *source);
 
     // The new table.
     const auto ks = db.try_find_keyspace(keyspace_name);
@@ -274,7 +381,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         throw cannot_restore(fmt::format("the replication of the keyspace {} is being changed, try again when this ends", keyspace_name));
     }
     if (source_keyspace_name != keyspace_name) {
-        for (const auto& [name, type] : source_ks->metadata()->user_types().get_all_types()) {
+        for (const auto& [name, type] : source_ks.metadata()->user_types().get_all_types()) {
             if (std::ranges::any_of(source->all_columns(), [&] (const column_definition& c) {
                 return c.type->references_user_type(source_keyspace_name, name);
             })) {
@@ -284,13 +391,13 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         }
     }
 
-    // This node's clock may be behind that of the node that created the source.
-    const auto now = std::max(api::new_timestamp(), mc.write_timestamp());
-    if (restore_timestamp && *restore_timestamp > now) {
-        throw cannot_restore("the time to restore to is in the future");
+    if (!plan || source->id() != plan->source_table) {
+        throw restore_plan_needed();
     }
-    const auto until = restore_timestamp.value_or(now);
-    co_await check_restorable(qp, *source, until);
+    const auto periods = co_await read_backup_periods(qp, *source);
+    if (std::ranges::none_of(periods, [&] (const backup_period& p) { return p.start == plan->period_start && (!p.end || plan->until < *p.end); })) {
+        throw restore_plan_needed();
+    }
 
     restore r{
         .state = restore::status::restoring,
@@ -300,10 +407,12 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         .source_keyspace_name = source_keyspace_name,
         .source_table_name = source_table_name,
         .source_table = source->id(),
-        .restore_timestamp = until,
+        .restore_timestamp = plan->until,
+        .base_name = plan->from_base ? plan->from_base->name : sstring(),
         .start_time = db_clock::now(),
     };
-    const auto s = make_restored_schema(source, r);
+    r.warnings = fmt::to_string(fmt::join(plan->warnings, "\n"));
+    const auto s = make_restored_schema(source, r, plan->from_base);
     if (auto reason = unsupported_reason(*ks->metadata(), *s)) {
         throw cannot_restore(fmt::format("the new table can't have a continuous backup: {}", *reason));
     }
@@ -534,6 +643,9 @@ future<> restorer::run(restore r, abort_source& as) {
     co_await yield();
     rlogger.info("Restoring {}.{} from {}.{} to the write timestamp {} (table id {})", r.keyspace_name, r.table_name,
             r.source_keyspace_name, r.source_table_name, r.restore_timestamp, r.table);
+    if (!r.warnings.empty()) {
+        rlogger.warn("The restore of {}.{} has problems: {}", r.keyspace_name, r.table_name, r.warnings);
+    }
     replayer::progress progress;
     bool replayed = false;
     // Usually a failure is short, for example when a node restarts.
@@ -554,7 +666,7 @@ future<> restorer::run(restore r, abort_source& as) {
                 const auto left = progress.left.size();
                 const auto writes = progress.writes;
                 try {
-                    co_await replay(r, progress, as);
+                    co_await restore_data(r, progress, as);
                     replayed = true;
                 } catch (const restore_error& e) {
                     result = restore_result::failure;
@@ -586,22 +698,64 @@ future<> restorer::run(restore r, abort_source& as) {
     rlogger.info("Stopped restoring {}.{} on this node (table id {})", r.keyspace_name, r.table_name, r.table);
 }
 
-future<> restorer::replay(const restore& r, replayer::progress& progress, abort_source& as) {
+future<> restorer::restore_data(const restore& r, replayer::progress& progress, abort_source& as) {
     co_await utils::get_local_injector().inject("pitr_restore_pause", utils::wait_for_message(std::chrono::minutes(5), &as));
     utils::get_local_injector().inject("pitr_restore_temporary_failure", [] { throw std::runtime_error("injected failure"); });
     // The nodes that replay need to know the table.
     co_await _group0.client().send_group0_read_barrier_to_live_members();
+    if (!r.base_name.empty() && !progress.base) {
+        co_await load_base(r, progress, as);
+    }
     co_await _replayer.replay_in_cluster(r.table, r.source_table, r.restore_timestamp, progress, as);
     // If this node became the leader during the restore, the requests of the
     // previous leader may still be running.
     co_await _replayer.stop_in_cluster(r.table, as);
+    check_base_nodes(progress);
     // The previous leader may also have made the table ready just now.
     if (const auto table = _qp.db().try_find_table(r.table); table && is_being_restored(*table->schema())) {
         co_await repair_restored_table(_ss, r.table, make_ready_schema(table->schema())->tombstone_gc_options().mode(),
-                [&] (locator::host_id host) { return _replayer.has_no_data(progress, host); }, as);
+                [&] (locator::host_id host) { return !progress.base && _replayer.has_no_data(progress, host); }, as);
     }
+    check_base_nodes(progress);
     if (!progress.unreadable.empty()) {
         co_await add_warnings(r, progress.unreadable, as);
+    }
+}
+
+future<> restorer::load_base(const restore& r, replayer::progress& progress, abort_source& as) {
+    const auto storage = co_await open_storage(_qp);
+    auto b = co_await read_base(storage, r.source_keyspace_name, r.source_table_name, r.base_name, as);
+    const auto table = _qp.db().try_find_table(r.table);
+    if (!table) {
+        throw std::runtime_error("the restored table was dropped");
+    }
+    // Also those that don't have a replica now: a tablet may move to them.
+    progress.base_nodes.clear();
+    _ss.get_token_metadata_ptr()->get_topology().for_each_node([&] (const locator::node& node) {
+        if (node.is_member() && !node.is_excluded()) {
+            progress.base_nodes.insert(node.host_id());
+        }
+    });
+    co_await db::pitr::load_base(_ss, _qp, storage, b, table->schema(), as);
+    co_await utils::get_local_injector().inject("pitr_restore_pause_after_base", utils::wait_for_message(std::chrono::minutes(5), &as));
+    progress.base = std::move(b.positions);
+}
+
+void restorer::check_base_nodes(replayer::progress& progress) const {
+    if (!progress.base) {
+        return;
+    }
+    // Nodes that joined after the base was loaded.
+    for (const auto& [host, generation] : progress.up) {
+        progress.base_nodes.insert(host);
+    }
+    const auto tm = _ss.get_token_metadata_ptr();
+    for (auto host : progress.base_nodes) {
+        const auto* node = tm->get_topology().find_node(host);
+        if (!node || !node->is_member() || node->is_excluded()) {
+            progress.base.reset();
+            throw std::runtime_error(fmt::format("node {} left the cluster before the restored table was repaired, loading the base again", host));
+        }
     }
 }
 
@@ -616,6 +770,25 @@ future<std::optional<restore>> restorer::find_unended(const restore& r) {
 future<> restorer::commit(service::group0_batch mc, const restore& r, std::string_view what, abort_source& as) {
     auto [muts, guard] = co_await std::move(mc).extract();
     co_await _mm.announce(std::move(muts), std::move(guard), fmt::format("{} {}.{}", what, r.keyspace_name, r.table_name), std::nullopt, &as);
+}
+
+future<> restorer::update_schema(const restore& r, std::string_view what, noncopyable_function<schema_ptr(const schema_ptr&)> make_schema,
+        abort_source& as) {
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            const auto table = _qp.db().try_find_table(r.table);
+            if (!table || !is_being_restored(*table->schema()) || !co_await find_unended(r)) {
+                co_return;
+            }
+            mc.add_mutations(co_await service::prepare_column_family_update_announcement(_mm.get_storage_proxy(),
+                    make_schema(table->schema()), {}, mc.write_timestamp()));
+            co_await commit(std::move(mc), r, what, as);
+            co_return;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while changing the schema of the restored table {}.{}, trying again", r.keyspace_name, r.table_name);
+        }
+    }
 }
 
 future<> restorer::add_warnings(const restore& r, const std::set<sstring>& warnings, abort_source& as) {
@@ -655,21 +828,7 @@ future<> restorer::add_warnings(const restore& r, const std::set<sstring>& warni
 }
 
 future<> restorer::make_table_ready(const restore& r, abort_source& as) {
-    while (true) {
-        try {
-            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
-            const auto table = _qp.db().try_find_table(r.table);
-            if (!table || !is_being_restored(*table->schema()) || !co_await find_unended(r)) {
-                break;
-            }
-            mc.add_mutations(co_await service::prepare_column_family_update_announcement(_mm.get_storage_proxy(),
-                    make_ready_schema(table->schema()), {}, mc.write_timestamp()));
-            co_await commit(std::move(mc), r, "Make ready the restored table", as);
-            break;
-        } catch (const service::group0_concurrent_modification&) {
-            rlogger.debug("Concurrent change of group0 while making the restored table {}.{} ready, trying again", r.keyspace_name, r.table_name);
-        }
-    }
+    co_await update_schema(r, "Make ready the restored table", make_ready_schema, as);
     co_await utils::get_local_injector().inject("pitr_restore_pause_when_ready", utils::wait_for_message(std::chrono::minutes(5), &as));
     // A user who sees that the restore is done can use the table immediately,
     // on any node.

@@ -516,16 +516,22 @@ def test_restore_to_different_times(cql, keyspace, s3_location):
             cql.execute(f'DROP TABLE {target}')
 
 
-# Check that a time before a column was dropped is refused, because the data of
-# this column can't be restored, and that a later time isn't.
+# Check that after a column was dropped, a table can be restored to an earlier
+# time only without this column, so there is a warning. A later time has none.
 def test_restore_dropped_column(cql, keyspace, s3_location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int', PITR) as source, new_name(cql, keyspace) as target:
         cql.execute(f'INSERT INTO {source} (p, v, w) VALUES (1, 2, 3)')
         before = now_micros()
         cql.execute(f'ALTER TABLE {source} DROP w')
-        with pytest.raises(InvalidRequest, match='column w .*was dropped'):
-            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
-        restore_and_wait(cql, target, source)
+        future = cql.execute_async(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
+        future.result()
+        [warning] = future.warnings
+        assert re.search('column w was dropped', warning)
+        row = wait_until_ended(cql, target)
+        assert (row.status, row.warnings) == ('DONE', warning)
+        assert contents(cql, target) == [(1, 2)]
+        cql.execute(f'DROP TABLE {target}')
+        assert restore_and_wait(cql, target, source).warnings is None
         assert contents(cql, target) == [(1, 2)]
         # Check that if the column is added again, it doesn't get its old data.
         cql.execute(f'DROP TABLE {target}')
@@ -552,14 +558,17 @@ def test_restore_too_early(cql, keyspace, location):
         assert restore_row(cql, target) is None
 
 
-# Check that a table is refused if its backup may not have everything: if
-# continuous backup was enabled after the table was created, in any scope, or
-# was disabled for some time. Check also that a new table with the ID of a dropped
-# table is refused, because the backup still has the data of the dropped table.
+# Check that until the first base, a table is refused if its archived commitlog
+# may not have everything: if continuous backup was enabled after the table was
+# created, in any scope, or was disabled for some time. Check also that a new
+# table with the ID of a dropped table is refused, because the archive still has
+# the data of the dropped table. Here there is never a base, because the
+# location isn't a real one. Restores with bases are tested in
+# test/cluster/test_pitr_base.py.
 def test_restore_incomplete_backup(cql, keyspace, location):
     with new_tablets_keyspace(cql) as ks, new_name(cql, ks) as target:
         def check_incomplete(source):
-            with pytest.raises(InvalidRequest, match='not complete'):
+            with pytest.raises(InvalidRequest, match='no snapshot of the table was backed up yet'):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
         def check_complete(source):
             cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
@@ -617,16 +626,19 @@ def test_restore_recreated_table(cql, keyspace, s3_location):
 
 
 # Check that a table that was truncated can be restored to a time before the
-# TRUNCATE, with the data that it deleted, and not to a later one.
+# TRUNCATE, with the data that it deleted, but not to a later one before the
+# next base. The latest possible time is then before the TRUNCATE, with a
+# warning.
 def test_restore_truncated_table(cql, keyspace, s3_location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
         before = now_micros()
         cql.execute(f'TRUNCATE {source}')
         cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
+        # This is less than the 10 seconds until the next base is taken.
         with pytest.raises(InvalidRequest, match='was truncated'):
-            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-        restore_and_wait(cql, target, source, f' USING TIMESTAMP {before}')
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {now_micros()}')
+        assert restore_and_wait(cql, target, source, f' USING TIMESTAMP {before}').warnings is None
         assert contents(cql, target) == [(1,)]
 
 

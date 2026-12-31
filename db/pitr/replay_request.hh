@@ -14,6 +14,7 @@
 
 #include <seastar/core/sstring.hh>
 
+#include "db/pitr/base_cut.hh"
 #include "locator/host_id.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
@@ -42,8 +43,12 @@ struct replay_request {
     // Where this node is or was. Empty if this isn't known.
     sstring writer_dc;
     sstring writer_rack;
+    // The table already has the data of a base, which has every write from before
+    // this cut. So those are not written again. The leader sets this only when
+    // it sends the request.
+    commitlog_cut in_base;
     // The archive objects with lower numbers are not read: they were already
-    // replayed.
+    // replayed, or the base has all that they have.
     uint64_t from;
     // The shard that should do this in the node that receives the request.
     uint32_t shard;

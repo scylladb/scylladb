@@ -179,6 +179,36 @@ BOOST_AUTO_TEST_CASE(test_choose_tables_for_base) {
     BOOST_REQUIRE(choose({table("old", 0, false, 9000), had_data}, 10000) == (names{"had_data", "old"}));
 }
 
+// The times that a table can be restored to, by the periods of its backup.
+BOOST_AUTO_TEST_CASE(test_restorable_ranges) {
+    using db::pitr::backup_period;
+    // The first and the last time of each range. The last is 0 if there is
+    // none.
+    using ranges = std::vector<std::pair<int, int>>;
+    const auto find = [] (std::vector<backup_period> periods) {
+        return db::pitr::find_restorable_ranges(periods)
+                | std::views::transform([] (const auto& r) { return std::pair<int, int>(r.earliest, r.latest.value_or(0)); }) | std::ranges::to<ranges>();
+    };
+    BOOST_REQUIRE(find({}) == ranges{});
+    BOOST_REQUIRE(find({{.start = 10, .starts_empty = true}}) == (ranges{{10, 0}}));
+    BOOST_REQUIRE(find({{.start = 10, .starts_empty = true, .first_base = 20}}) == (ranges{{10, 0}}));
+    BOOST_REQUIRE(find({{.start = 10, .starts_empty = false}}) == ranges{});
+    BOOST_REQUIRE(find({{.start = 10, .starts_empty = false, .first_base = 20, .last_base = 30}}) == (ranges{{20, 0}}));
+    // Disabled now.
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}}) == ranges{});
+    // Disabled for some time.
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 21, .starts_empty = false, .first_base = 25}}) == (ranges{{25, 0}}));
+    // Truncated, before the next base and after it.
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = false}}) == (ranges{{10, 19}}));
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = false, .first_base = 25}}) == (ranges{{10, 19}, {25, 0}}));
+    // Truncated twice, and there was no base between them. Then also when there
+    // was one, but only just before the second.
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .end = 30, .starts_empty = false},
+            {.start = 30, .starts_empty = false, .first_base = 35}}) == (ranges{{10, 19}, {35, 0}}));
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = false}, {.start = 20, .end = 30, .starts_empty = false, .first_base = 30},
+            {.start = 30, .starts_empty = false}}) == ranges{});
+}
+
 // Which entries of a node's commitlogs are from before a cut.
 BOOST_AUTO_TEST_CASE(test_cut_has_position) {
     using rp = db::replay_position;

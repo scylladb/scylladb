@@ -584,6 +584,9 @@ CREATE TABLE system.continuous_backup_periods (
     end_writetime bigint,
     table_id uuid,
     starts_empty boolean,
+    first_base_writetime bigint,
+    last_base_writetime bigint,
+    loading boolean,
     PRIMARY KEY (keyspace_name, table_name, start_writetime)
 );
 ```
@@ -594,6 +597,10 @@ CREATE TABLE system.continuous_backup_periods (
   timestamps in microseconds. `end_writetime` is null if it didn't end
 - `table_id`: The ID of the table that had this name in this period
 - `starts_empty`: Whether the table had no data when the period began
+- `first_base_writetime`, `last_base_writetime`: The times of the first and of
+  the last snapshot of the table that was backed up in this period
+- `loading`: Whether the period began when sstables began to be loaded into the
+  table
 
 **Note:** This table is replicated through group0.
 
@@ -1588,6 +1595,7 @@ CREATE TABLE system.table_restores (
     end_time timestamp,
     error text,
     restore_writetime bigint,
+    snapshot_name text,
     source_keyspace_name text,
     source_table_id uuid,
     source_table_name text,
@@ -1609,6 +1617,8 @@ CREATE TABLE system.table_restores (
   is restored
 - `restore_writetime`: The time that it is restored to, as a write timestamp in
   microseconds. Writes with this timestamp or an earlier one are restored
+- `snapshot_name`: The snapshot of the source that the restore begins with. Null
+  if it begins with an empty table
 - `start_time`, `end_time`: When the restore started and ended
 
 **Note:** This table is replicated through group0. A row expires 7 days after its

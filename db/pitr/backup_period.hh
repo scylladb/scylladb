@@ -36,13 +36,12 @@ namespace db::pitr {
 /// A period in which every write to a table is backed up: a row of the group0
 /// table system.continuous_backup_periods. The times are write timestamps.
 ///
-/// A table can be restored only if its backup has everything that was ever
-/// written to it. The backup itself can't tell if something is missing, for
-/// example what was written while continuous backup was disabled. So each group0
-/// command that begins or ends the backup of a table also records this here. A
-/// table without a period that begins with an empty table can't be restored, so
-/// if some command doesn't record the beginning of a period, nothing is lost
-/// without an error.
+/// A restore needs everything that was written to the table since it was empty,
+/// or since the base that the restore begins with. The archived commitlog
+/// itself can't tell if something is missing from it, for example what was
+/// written while continuous backup was disabled. So each group0 command that
+/// begins or ends the backup of a table also records this here, and a restore
+/// uses only what is from one period.
 struct backup_period {
     // The timestamp of the group0 command that began the period.
     api::timestamp_type start;
@@ -57,6 +56,14 @@ struct backup_period {
     // the period. It can be used to restore the table to this time or later.
     std::optional<api::timestamp_type> first_base;
     std::optional<api::timestamp_type> last_base;
+    // The period began when something began to load sstables into the table. It
+    // ends when the loading ends, or fails. If the node that did this crashed,
+    // nothing ends it, and we can't know when the loading ended. A base from
+    // this period may have only a part of these sstables. This isn't always
+    // exact: it isn't set if continuous backup was enabled in the middle of a
+    // load, and if there are two loads together, the end of the first one ends
+    // it.
+    bool loading = false;
 };
 
 /// A table, also one that was dropped. A table with the same name and ID may have
@@ -77,14 +84,17 @@ struct open_period {
     backup_period period;
 };
 
-/// The times that a table can be restored to.
+/// Some of the times that a table can be restored to: those in one period.
 struct restorable_range {
+    backup_period period;
+    // The table can be restored to a time in the period only from here on. If
+    // the period began with an empty table this is its start. Otherwise it is
+    // the first base: the table had data that is only in the bases, and if the
+    // period began because of a TRUNCATE, the archived commitlog still has the
+    // data that it deleted, and nothing in it says so.
     api::timestamp_type earliest;
-    // At this time the table was truncated, or sstables were loaded into it. It
-    // can't be restored to this time or to a later one: the archived commitlog
-    // still has the data that TRUNCATE deleted, and doesn't have the data of the
-    // sstables, and nothing in it says so.
-    std::optional<api::timestamp_type> incomplete_since;
+    // The last time in the period, or nullopt if the period didn't end.
+    std::optional<api::timestamp_type> latest;
 };
 
 /// The periods of a table, from the oldest. Doesn't return those of an older
@@ -99,10 +109,11 @@ future<> update_open_periods(cql3::query_processor& qp, const changed_keyspaces:
 /// Whether this period still didn't end.
 future<bool> is_open(cql3::query_processor& qp, const open_period& p);
 
-/// Returns nullopt if the table can't be restored to any time. `periods` are all
-/// those of a table that has continuous backup now. Only the last time that it
-/// was enabled counts.
-std::optional<restorable_range> find_restorable_range(std::span<const backup_period> periods);
+/// The times that the table can be restored to, from the oldest. There are none
+/// if there was no base yet and the table had data. `periods` are all those of
+/// a table that has continuous backup now. Only the last time that it was
+/// enabled counts.
+std::vector<restorable_range> find_restorable_ranges(std::span<const backup_period> periods);
 
 /// The value of continuous_backup_enabled in one scope, or nullopt if it isn't
 /// set there.
@@ -127,11 +138,11 @@ future<> record_alter_keyspace(cql3::query_processor& qp, const data_dictionary:
 future<> record_alter_cluster(cql3::query_processor& qp, enabled_option cluster_option, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command starts to truncate the table.
 future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
-/// Data is added to the table as sstables, for example by "nodetool refresh", so
-/// it isn't in the commitlog. This is called twice: before any of it is added, so
-/// that it can't be forgotten, and after all of it was added, because an earlier
-/// base has only a part of it.
-future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+/// Data is added to the table as sstables, for example by "nodetool refresh",
+/// so it isn't in the commitlog. This is called twice: before any of it is
+/// added, so that it can't be forgotten, and with `done` after all of it was
+/// added, because an earlier base has only a part of it.
+future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, bool done, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// There is a new base of the table, of this time. Does nothing if the period
 /// ended.
 future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);

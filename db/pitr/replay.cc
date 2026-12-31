@@ -184,6 +184,16 @@ void replayer::check_nodes(progress& progress) const {
     });
 }
 
+// What the base has of the commitlog of this node.
+static const commitlog_cut& cut_in_base(const replayer::progress& progress, locator::host_id host) {
+    static const commitlog_cut nothing;
+    if (!progress.base) {
+        return nothing;
+    }
+    const auto it = progress.base->nodes.find(host);
+    return it == progress.base->nodes.end() ? nothing : it->second;
+}
+
 future<std::vector<locator::host_id>> replayer::archive_in_cluster(const progress& progress, api::timestamp_type until, abort_source& as) {
     std::vector<locator::host_id> hosts;
     std::vector<locator::host_id> down;
@@ -262,7 +272,11 @@ future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id ta
         abort_source& as) {
     co_await _ccm.refresh();
     const auto storage = current_archive_storage(_ccm, _sstm);
-    const auto hosts = co_await list_writers(storage, as);
+    auto hosts = co_await list_writers(storage, as);
+    if (progress.base) {
+        // The base has everything that these nodes wrote.
+        std::erase_if(hosts, [&] (locator::host_id host) { return progress.base->left_nodes.contains(host); });
+    }
     if (!progress.parts) {
         size_t shards = 0;
         const auto live = live_nodes();
@@ -294,7 +308,7 @@ future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id ta
                 .late = part >= progress.parts,
                 .writer_dc = location.dc,
                 .writer_rack = location.rack,
-                .from = 0,
+                .from = cut_in_base(progress, host).first_object.value_or(0),
             });
         }
     }
@@ -414,6 +428,7 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
             // time. So don't keep here what is the same in many of them.
             const auto send = [&] {
                 auto request = archive;
+                request.in_base = cut_in_base(progress, writer.first);
                 request.shard = w.shard;
                 request.targets = progress.up | std::views::keys | std::ranges::to<std::unordered_set>();
                 return ser::pitr_replay_rpc_verbs::send_pitr_replay(&_ms, w.host, as, request);
@@ -478,9 +493,9 @@ future<bool> replayer::flush_in_cluster(table_id table, progress& progress, abor
         progress.flushed = true;
         co_return true;
     }
-    rlogger.info("A node went down or restarted while table {} was being restored, restoring it again from the beginning", table);
+    rlogger.info("A node went down or restarted while table {} was being restored, replaying the archived commitlog again", table);
     for (auto& [w, archive] : progress.archives) {
-        archive.from = {};
+        archive.from = archive.in_base.first_object.value_or(0);
         progress.left.add(archive);
     }
     progress.up.clear();
@@ -669,6 +684,9 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
             co_await utils::get_local_injector().inject("pitr_replay_pause", utils::wait_for_message(std::chrono::minutes(5), &as));
         };
         while (auto w = co_await reader.next()) {
+            if (request.in_base.has(w->position)) {
+                continue;
+            }
             const auto size = w->mutation.representation().size();
             auto m = co_await unfreeze_until(w->mutation, *w->mapping, _db.find_column_family(request.table).schema(), request.until);
             if (!m) {

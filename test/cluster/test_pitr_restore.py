@@ -23,7 +23,7 @@ from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.tasks.task_manager_types import State
 from test.cluster.test_hints import await_sync_point, create_sync_point
 from test.cluster.test_pitr_archive import PREFIX, backup_objects, list_objects
-from test.cluster.util import disable_schema_agreement_wait, ensure_group0_leader_on, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
+from test.cluster.util import disable_schema_agreement_wait, ensure_group0_leader_on, get_coordinator_host, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
 from test.pylib.object_storage import Storage
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -353,15 +353,14 @@ async def test_restore_replica_restarts(manager: ScyllaClusterManager, s3_storag
     servers = await add_servers(manager, s3_storage, 3, [PAUSE_REPLAY], property_file={'dc': 'dc1', 'rack': 'rack1'})
     # The test depends on where the tablets are.
     await manager.disable_tablet_balancing()
-    leader, replica, _ = servers
-    await ensure_group0_leader_on(manager, leader)
     cql = manager.get_cql()
-    log = await manager.server_open_log(leader.server_id)
     async with keyspace(manager, 1) as ks:
         await start_restore(cql, ks)
         # All the nodes sent all their writes: there are few of them.
         for server in servers:
             await wait_until_paused(manager, server, PAUSE_REPLAY)
+        leader = await get_coordinator_host(manager)
+        replica = next(server for server in servers if server != leader)
         tablets = await get_all_tablet_replicas(manager, leader, ks, 'dst')
         assert await manager.get_host_id(replica.server_id) in {tablet.replicas[0][0] for tablet in tablets}
         await manager.server_stop(replica.server_id, convict=True)
@@ -370,7 +369,8 @@ async def test_restore_replica_restarts(manager: ScyllaClusterManager, s3_storag
         for server in servers:
             await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
         await wait_for_status(cql, ks, hosts[0], 'DONE')
-        assert await log.grep('while table .* was being restored, restoring it again from the beginning')
+        # If the leader changed, the new one may begin from the start anyway.
+        await wait_for_any_log(manager, servers, 'while table .* was being restored, replaying the archived commitlog again|Stopped restoring')
         assert await contents(cql, f'{ks}.dst') == ROWS
 
 
@@ -411,7 +411,7 @@ async def test_restore_replica_briefly_up(manager: ScyllaClusterManager, s3_stor
         for server in [leader, other]:
             await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
         await wait_for_status(cql, ks, hosts[0], 'DONE')
-        assert await log.grep('while table .* was being restored, restoring it again from the beginning')
+        assert await log.grep('while table .* was being restored, replaying the archived commitlog again')
         assert await log.grep('Repairing the restored table .* without the nodes that are down')
         for host in hosts:
             assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS

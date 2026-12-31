@@ -673,14 +673,14 @@ future<> sstables_loader::load_and_stream(::table_id table_id,
 // For more details, see distributed_loader::process_upload_dir().
 // All the global operations are going to happen here, and just the reloading happens
 // in there.
-future<> sstables_loader::record_load(::table_id table_id) {
-    return container().invoke_on(0, [table_id] (sstables_loader& loader) -> future<> {
+future<> sstables_loader::record_load(::table_id table_id, bool done) {
+    return container().invoke_on(0, [table_id, done] (sstables_loader& loader) -> future<> {
         auto& mm = loader._mm.local();
         while (true) {
             try {
                 service::group0_batch mc(co_await mm.start_group0_operation());
                 utils::chunked_vector<mutation> mutations;
-                co_await db::pitr::record_loaded_sstables(loader._sys_dist_ks.qp(), table_id, mutations, mc.write_timestamp());
+                co_await db::pitr::record_loaded_sstables(loader._sys_dist_ks.qp(), table_id, done, mutations, mc.write_timestamp());
                 if (!mutations.empty()) {
                     mc.add_mutations(std::move(mutations));
                     auto [muts, guard] = co_await std::move(mc).extract();
@@ -702,7 +702,7 @@ future<> sstables_loader::load_and_record(::table_id table_id, noncopyable_funct
     }
     // Do it before the load, so that a restore never silently misses the new
     // data, even if this node crashes in the middle.
-    co_await record_load(table_id);
+    co_await record_load(table_id, false);
     std::exception_ptr error;
     try {
         co_await load();
@@ -711,7 +711,7 @@ future<> sstables_loader::load_and_record(::table_id table_id, noncopyable_funct
         error = std::current_exception();
     }
     try {
-        co_await record_load(table_id);
+        co_await record_load(table_id, true);
     } catch (...) {
         llog.error("Loaded sstables into table {}, but failed to record that this ended. If the table has continuous backup, disable and enable it, "
                 "or the backup may not have all the new data: {}", table_id, std::current_exception());

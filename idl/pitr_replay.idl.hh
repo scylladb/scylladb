@@ -6,12 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include "db/pitr/base_cut.hh"
 #include "db/pitr/replay_request.hh"
 
+#include "idl/replay_position.idl.hh"
 #include "idl/uuid.idl.hh"
 
 namespace db {
 namespace pitr {
+
+struct commitlog_cut {
+    std::vector<db::replay_position> positions;
+    std::optional<uint64_t> first_object;
+};
 
 struct replay_request {
     table_id table;
@@ -23,6 +30,7 @@ struct replay_request {
     bool late;
     sstring writer_dc;
     sstring writer_rack;
+    db::pitr::commitlog_cut in_base;
     uint64_t from;
     uint32_t shard;
     std::unordered_set<locator::host_id> targets;
