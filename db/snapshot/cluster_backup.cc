@@ -468,6 +468,14 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
 
         auto tables = co_await sth.get_snapshot_tables(*committed_name, keyspace, table);
 
+        auto cut = co_await sth.get_snapshot_cut(*committed_name, keyspace, table);
+        if (cut && !cut->is_complete()) {
+            // Not expected, because the snapshot isn't committed before all the
+            // nodes wrote theirs. The backup itself is still good.
+            snap_log.warn("Snapshot '{}' of {}.{} can't be used to restore to a point in time: the cut of a node is missing", snapshot_name, keyspace, table);
+            cut.reset();
+        }
+
         auto& manager = db.get_sstables_manager(*schema);
 
         // Now generate a manifest
@@ -528,6 +536,12 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
                 if (info.datacenters.contains(n.datacenter)) {
                     manifest.nodes.push(n);
                 }
+            }
+
+            // A restore reads what all the nodes wrote, so this isn't only of the
+            // nodes of this destination.
+            if (cut) {
+                manifest.continuous_backup = manifest_json::continuous_backup_info(*cut);
             }
 
             auto client = manager.get_endpoint_client(dst.endpoint);

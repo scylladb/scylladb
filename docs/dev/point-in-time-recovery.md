@@ -563,6 +563,171 @@ wrong by one microsecond:
   to a replica that missed both. In the case of read repair, the other replicas
   have the deletion as a separate write, which is restored.
 
+## Base backups
+
+A restore that only reads the archived commitlog has to read all of it, from the
+time the table got PITR. If it starts from a copy of the table's data, it needs
+only what was written later. We call this copy a _base_. A base is a [cluster
+backup](object_storage.md) of the table: a cluster snapshot, whose sstables are
+then uploaded. The object storage gets a `manifest.json` that lists them.
+
+Restores don't use bases yet, and nothing takes them automatically. But the
+backups that are taken with `nodetool cluster snapshot` and `nodetool cluster
+backup` already have what a restore will need.
+
+### The cut
+
+The replay after a base must not miss a write that isn't in the base. It should
+also not repeat older writes: compaction may have already purged a deleted row
+together with its tombstone, and then writing the row again would bring it back.
+So the snapshot has to know exactly where in the commitlog of each shard the
+replay should begin. This is the _cut_ (`db/pitr/base_cut.hh`). Each shard of
+each node does the following, for each table with PITR:
+
+1. It takes the position of the last write in its commitlog, and at the same
+   time, without preemption, starts a new phase of the table's pending writes.
+   The position is the cut.
+2. It waits for the writes of the previous phases. A write enters a phase before
+   it is added to the commitlog, and leaves it after it is in the memtable. So
+   now all the writes up to the cut are in the memtable, except those that failed
+   on this replica in the middle.
+3. It flushes the memtables, and then takes the snapshot, which therefore has
+   all the writes up to the cut.
+
+The replay is of the writes **after** the cut. Some of them may also be in the
+snapshot. This is harmless, because applying a write twice changes nothing.
+
+No write is delayed by the cut, but the snapshot waits for the slowest write in
+progress.
+
+**Every node of the cluster** takes part, also nodes without a replica of the
+table. The replay reads a write only if it is after the cut of the shard that
+wrote it to its commitlog, so it doesn't matter which nodes have the tablet's
+replicas later:
+
+* If a tablet moves to another node after the snapshot, that node's commitlog
+  has the new writes, after its own cut, so they are replayed. The old node may
+  have nothing more to replay.
+* If a tablet left a node before the snapshot, its writes in that node's
+  commitlog are before the cut, so they aren't replayed.
+* A tablet can't move in the middle, because a snapshot can't run at the same
+  time as a tablet migration, split or merge.
+
+The cut isn't a timestamp, because the timestamp of a write is set before the
+write reaches the replicas. A write that is a bit older than the snapshot may
+arrive just after it, or even hours later, as a hint. The snapshot doesn't have
+it, and a replay of only the writes with later timestamps would miss it. A
+replay that begins at an earlier timestamp, to be safe, would repeat older
+writes, and as explained above it could bring back deleted data.
+
+There is one very unlikely case in which a replay after the cut can still bring
+back deleted data. A write that is older than an existing tombstone arrives at a
+node just after its cut, and before the node chooses the sstables of the
+snapshot, a compaction purges them both. Then the base has neither of them, and
+the replay writes the old data again. For this, the tombstone must already be
+old enough to be purged when the write arrives, so it can only happen if
+`gc_grace_seconds` is shorter than the time that a write can be late (hints are
+kept for 3 hours by default), or if the table's tombstone GC mode is
+`immediate`. We don't prevent it, because then each base would have to stop the
+purging of tombstones.
+
+The positions can be compared only if a shard never uses the same or a lower
+segment id again. The ids begin with the time that the node started, so they
+could go back if the clock was set back. To prevent this, the commitlog keeps on
+disk an id that is higher than all those used so far, and after a restart the
+ids begin above it. The id is in the name of an empty file in the `archive`
+directory, `.reserved_ids-<shard>-<id>`. To not replace this file for each new
+segment, the id is 100 ahead, and the file is replaced only when the ids reach
+it. All this starts when the shard archives for the first time, because the
+archive objects have these positions too.
+
+**There can be no new base while a node is down.** This is so for any cluster
+snapshot, but here it also matters that we need the cut of every node. The
+continuous backup itself doesn't stop: the other nodes still archive their
+commitlogs, and a restore can start from an older base. But it has to replay
+everything that was written since that base. This isn't a problem if the node is
+down for a short time, for example during a rolling restart. But if it is down
+for days, the commitlog to replay keeps growing, and a restore becomes much
+slower. So a node that isn't going to return should be removed or replaced, or
+marked as permanently down with `nodetool excludenode`. An excluded node can
+never return to the cluster, so the snapshot treats it like a node that already
+left.
+
+If a snapshot is taken without a flush (`skip_flush`), it has no cut, and a
+restore can't start from it. The log of the topology coordinator says so.
+
+### What the manifest has
+
+The manifest of a table with PITR has one more member, `continuous_backup`:
+
+```json
+"continuous_backup": {
+    "cut_time": 1798707600123000,
+    "max_write_timestamp": 1798707599876543,
+    "last_truncate_time": 1798700000000000,
+    "nodes": [
+        {
+            "host_id": "2ef3a1f4-...",
+            "segment_ids": [1798700000001, 1798700000003, ...],
+            "positions": [4096, 118784, ...],
+            "first_object": 1798707480000
+        },
+        ...
+    ],
+    "left_nodes": ["7c1b09aa-...", ...]
+}
+```
+
+* `cut_time`: a time after all the nodes chose their sstables. The base can be
+  used only for a later point in time. It isn't enough that the base has no
+  newer writes, because compaction may have dropped data that was deleted
+  between the point in time and the base.
+* `max_write_timestamp`: the latest write in the base. The base can be used only
+  for this point in time or a later one. It is missing if the table was empty.
+* `last_truncate_time`: when the table was last truncated, if it was, as far as
+  the nodes know: a node that got its replica later doesn't know. The full
+  history is in `system.continuous_backup_periods`.
+* `nodes`: the nodes that were in the cluster, and the cut of each of their
+  shards, by the shard's number: a segment id (without the shard number that is
+  in the name of the segment's file) and a position in this segment.
+  If the node restarts with a different number of shards, its archived commitlog
+  may have shards that aren't in this list. For such a shard, the replay should
+  read only segments whose id is higher than all the segment ids in the node's
+  list. This is right both for a shard that existed only before the base and for
+  one that exists only after it, because the segment ids of all the shards grow
+  when a node restarts.
+  `first_object` is a number in the names of the node's archive
+  [objects](#objects): all the writes after the cut are in objects with this
+  number or a higher one, so a restore lists only those.
+* `left_nodes`: the nodes that had left the cluster, or were marked as
+  permanently down. Nothing that they wrote should be replayed. A node that is
+  in neither list joined after the base, so everything that it wrote should be.
+
+All the times are in microseconds since the epoch, like write timestamps. Each
+node measures them by its own clock, and the manifest has the latest.
+
+Until the backup, all this is in the table `system_distributed.snapshot_cuts`.
+It has to be saved, because the backup is a separate operation, which may run
+much later and on another node. The backup can't ask the nodes for their
+positions, because by then they are after writes that the snapshot doesn't have.
+The other things that the backup needs to know about the snapshot are also in
+tables. A restore doesn't need any of these tables, only what is in the object
+storage.
+
+### How many copies are stored
+
+Each write is archived RF times, because each replica archives its own
+commitlog. Bases can do better, thanks to incremental repair: after it, the
+repaired sstables of all the replicas of a tablet have the same data. So a
+cluster backup stores the repaired sstables of only one replica of each tablet,
+and the sstables that weren't repaired yet of all the replicas. A table that is
+never repaired incrementally is stored RF times.
+
+An sstable is uploaded only once, even if it is part of many bases. But when
+incremental repair marks an sstable as repaired it also gives it a new id, so
+data that was uploaded before it was repaired is uploaded once more after it. So
+the best time for a base is right after a repair.
+
 ## Restoring a table
 
 ```cql
@@ -1131,10 +1296,10 @@ have no meaning for a table that no longer exists.
 
 ## Not implemented yet
 
-* The only thing that is backed up is the commitlog, from the time PITR was
-  enabled. There are no copies of the sstables, so the data that a table had
-  before that is not in the backup, and [such a table can't be
-  restored](#which-times-a-table-can-be-restored-to).
+* A restore uses only the archived commitlog, from the time PITR was enabled,
+  and not [bases](#base-backups), so a table that had data before that [can't be
+  restored](#which-times-a-table-can-be-restored-to). Bases are not taken
+  automatically.
 * A table can't be restored to a time after it was truncated, or before a column
   was dropped.
 * A backup can be restored only by the cluster that made it, while the original
