@@ -10,6 +10,12 @@ permissions: {}
 jobs:
   trigger-jenkins:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write # log in to Google
+    env:
+      # Jenkins is private. This service starts the job for us, see
+      # terraform/gcp-jenkins-controller/jenkins-trigger in scylla-pkg.
+      JENKINS_TRIGGER_URL: https://jenkins-trigger-fxvvdxyjgq-lz.a.run.app
     steps:
       - name: Determine Jenkins Job Name
         env:
@@ -17,47 +23,92 @@ jobs:
         run: |
           if [[ "$REF_NAME" == "next" ]]; then
             FOLDER_NAME="scylla-master"
-          elif [[ "$REF_NAME" == "next-enterprise" ]]; then
-            FOLDER_NAME="scylla-enterprise"
+          elif [[ "$REF_NAME" =~ ^next-([0-9]+\.[0-9]+)$ ]]; then
+            FOLDER_NAME="scylla-${BASH_REMATCH[1]}"
           else
-            VERSION=$(echo "$REF_NAME" | awk -F'-' '{print $2}')
-            if [[ "$VERSION" =~ ^202[0-4]\.[0-9]+$ ]]; then
-              FOLDER_NAME="enterprise-$VERSION"
-            elif [[ "$VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
-              FOLDER_NAME="scylla-$VERSION"
-            fi
+            echo "$REF_NAME is not a release branch. Skipping trigger."
+            exit 0
           fi
-          echo "JOB_NAME=${FOLDER_NAME}/job/next" >> $GITHUB_ENV
+          echo "JOB_NAME=${FOLDER_NAME}/next" >> "$GITHUB_ENV"
+
+      - name: Log in to the Jenkins trigger service
+        if: env.JOB_NAME != ''
+        id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: projects/445982296508/locations/global/workloadIdentityPools/jenkins-trigger/providers/github
+          service_account: jenkins-trigger-caller@jenkins-288011.iam.gserviceaccount.com
+          token_format: id_token
+          id_token_audience: ${{ env.JENKINS_TRIGGER_URL }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
 
       - name: Trigger Jenkins Job
+        if: env.JOB_NAME != ''
+        id: trigger-jenkins
         env:
-          JENKINS_USER: ${{ secrets.JENKINS_USERNAME }}
-          JENKINS_API_TOKEN: ${{ secrets.JENKINS_TOKEN }}
-          JENKINS_URL: "https://jenkins.scylladb.com"
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
+          ID_TOKEN: ${{ steps.auth.outputs.id_token }}
         run: |
           echo "Triggering Jenkins Job: $JOB_NAME"
-          if ! curl -X POST "$JENKINS_URL/job/$JOB_NAME/buildWithParameters" --fail --user "$JENKINS_USER:$JENKINS_API_TOKEN" -i -v; then
-            echo "Error: Jenkins job trigger failed"
+          # No retry: after a timeout the build may have started.
+          HTTP_CODE=$(curl --silent --show-error --max-time 90 --output response.json --write-out '%{http_code}' \
+            -H "Authorization: Bearer $ID_TOKEN" -H 'Content-Type: application/json' \
+            --data "$(jq -n --arg job "$JOB_NAME" '{job: $job}')" \
+            "$JENKINS_TRIGGER_URL/trigger") || HTTP_CODE="no answer"
+          # Google's own errors are not JSON.
+          ERROR=$(jq -r '.error // empty' response.json 2>/dev/null || true)
+          MESSAGE=$(jq -r '.message // empty' response.json 2>/dev/null || true)
 
-            # Send Slack message
-            curl -X POST -H 'Content-type: application/json' \
-              -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
-              --data "$(jq -n \
-                --arg channel '#releng-team' \
-                --arg text "🚨 @here '${JOB_NAME}' failed to be triggered, please check https://github.com/${REPO}/actions/runs/${RUN_ID} for more details" \
-                --arg icon ':warning:' \
-                '{channel: $channel, text: $text, icon_emoji: $icon}')" \
-              https://slack.com/api/chat.postMessage
-
+          if [[ "$HTTP_CODE" == "201" ]]; then
+            echo "Queued: $(cat response.json)"
+            echo "job_exists=true" >> "$GITHUB_OUTPUT"
+          # A new release branch may have no job yet. The master job always exists:
+          # not found means the service's Jenkins user cannot see it.
+          elif [[ "$ERROR" == "job_not_found" && "$JOB_NAME" != "scylla-master/next" ]]; then
+            echo "::warning::Skipping trigger: $MESSAGE"
+            echo "job_exists=false" >> "$GITHUB_OUTPUT"
+          else
+            REASON="$HTTP_CODE${ERROR:+ $ERROR}"
+            echo "ERROR: Jenkins job trigger failed: $REASON: $MESSAGE" >&2
+            echo "reason=$REASON" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
-      - name: Comment "Queued" on the originating PR(s)
+      - name: Report a failed trigger to Slack
+        if: failure() && steps.trigger-jenkins.outcome != 'success'
         env:
-          GH_TOKEN: ${{ secrets.AUTO_BACKPORT_TOKEN }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          REASON: ${{ steps.trigger-jenkins.outputs.reason || 'login to the trigger service failed' }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
+            --data "$(jq -n \
+              --arg channel '#releng-team' \
+              --arg text "🚨 @here '${JOB_NAME}' failed to be triggered (${REASON}), please check https://github.com/${REPO}/actions/runs/${RUN_ID} for more details" \
+              --arg icon ':warning:' \
+              '{channel: $channel, text: $text, icon_emoji: $icon}')" \
+            https://slack.com/api/chat.postMessage
+
+      # Not GITHUB_TOKEN: its events start no workflows, and removing
+      # status/merge_candidate must start call_jira_sync.yml (unlabeled).
+      - name: Create GitHub App token
+        if: steps.trigger-jenkins.outputs.job_exists == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BACKPORT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
+          permission-contents: read # read the pushed commits
+          permission-pull-requests: write # comment, remove a label
+
+      - name: Comment "Queued" on the originating PR(s)
+        if: steps.trigger-jenkins.outputs.job_exists == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
           REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           BEFORE_SHA: ${{ github.event.before }}
@@ -92,7 +143,6 @@ jobs:
           fi
 
           MARKER="Queued to \`$REF_NAME\` (${AFTER_SHA:0:8})"
-          BOT_LOGIN=$(gh api user --jq '.login')
           HAD_FAILURE=0
 
           while IFS= read -r LINE; do
