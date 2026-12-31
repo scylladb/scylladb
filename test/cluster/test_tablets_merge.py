@@ -535,6 +535,41 @@ async def test_merge_with_drop(manager: ScyllaClusterManager, feature_config: Fe
         await drop_table_fut
 
 
+# After a tablet merge, the compaction groups of the merged tablets are stopped
+# in the background. Each flushes its memtable only near the end, after its
+# compactions stopped. Check that a flush of the table in the meanwhile doesn't
+# skip these memtables. If it did, "nodetool snapshot", which begins with a
+# flush, would miss their data.
+# Reproduces SCYLLADB-7964.
+@pytest.mark.requires_error_injection
+async def test_flush_while_merged_groups_are_stopped(manager: ScyllaClusterManager):
+    # With one shard, no tablet has to move before the merge. The move would flush
+    # its memtable.
+    server = await manager.server_add(config={'tablet_load_stats_refresh_interval_in_seconds': 1}, cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    await manager.disable_tablet_balancing()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int) WITH tablets = {{'min_tablet_count': 4}}")
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k})") for k in range(100)])
+
+        injection = 'compaction_group_stop_gate_closed'
+        await manager.api.enable_injection(server.ip_addr, injection, one_shot=False)
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+        await manager.enable_tablet_balancing()
+        await manager.api.wait_for_injection_enter(server.ip_addr, injection)
+
+        async def keys_in_memtables():
+            rows = await cql.run_async(f"SELECT pk, mutation_source FROM MUTATION_FRAGMENTS({ks}.test)")
+            assert {r.pk for r in rows} == set(range(100))
+            return {r.pk for r in rows if r.mutation_source.startswith('memtable')}
+        try:
+            assert await keys_in_memtables() == set(range(100))
+            await manager.api.flush_keyspace(server.ip_addr, ks)
+            assert await keys_in_memtables() == set()
+        finally:
+            await manager.api.disable_injection(server.ip_addr, injection)
+
+
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
 @pytest.mark.requires_error_injection
