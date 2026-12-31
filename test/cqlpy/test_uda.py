@@ -494,3 +494,19 @@ def test_aggregate_with_final_func_and_initcond(scylla_only, cql, test_keyspace)
                 # A function which doesn't exist can't be the final function
                 with pytest.raises(InvalidRequest, match='Final function .* not found'):
                     cql.execute(f'CREATE AGGREGATE {test_keyspace}.{unique_name()}(int) SFUNC {plus} STYPE int FINALFUNC {unique_name()}')
+
+# A frozen collection column can be passed to an aggregate whose argument is
+# the non-frozen collection type (#13855). A full scan with an aggregate that
+# has a REDUCEFUNC is normally run in parallel, and the replicas then look
+# the aggregate up again by the column's type, which they wouldn't find. So
+# such a query must not be run in parallel. This test is scylla_only because
+# REDUCEFUNC is a Scylla extension.
+# Reproduces #13855 (an edge case of its fix).
+def test_uda_reducefunc_frozen_collection_column(scylla_only, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, fl frozen<list<int>>') as table:
+        for p in range(3):
+            cql.execute(f'INSERT INTO {table} (p, fl) VALUES ({p}, [1, 2])')
+        with new_function(cql, test_keyspace, "(state int, val list<int>) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return state + #val'") as sfunc, \
+             new_function(cql, test_keyspace, "(a int, b int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return a + b'") as rfunc:
+            with new_aggregate(cql, test_keyspace, f'(list<int>) SFUNC {sfunc} STYPE int REDUCEFUNC {rfunc} INITCOND 0') as agg:
+                assert list(cql.execute(f'SELECT {test_keyspace}.{agg}(fl) FROM {table}')) == [(6,)]

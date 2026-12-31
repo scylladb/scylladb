@@ -304,6 +304,27 @@ public:
                     if (!std::ranges::all_of(fc->args, expr::is<expr::column_value>)) {
                         return false;
                     }
+                    // The replicas find the aggregate again by the types of these
+                    // columns (see get_functions() in service/mapreduce_service.cc,
+                    // which also treats a counter as a bigint), so they must be the
+                    // aggregate's argument types. They may differ, e.g., when a
+                    // frozen collection column is passed to an aggregate taking the
+                    // non-frozen collection type.
+                    if (!expr::is_count_rows_call(*fc)) {
+                        auto replica_type = [] (const data_type& t) {
+                            auto u = t->underlying_type();
+                            return u->is_counter() ? long_type : u;
+                        };
+                        if (fc->args.size() != agg_func->arg_types().size()) {
+                            return false;
+                        }
+                        for (size_t i = 0; i < fc->args.size(); ++i) {
+                            auto& col = expr::as<expr::column_value>(fc->args[i]);
+                            if (replica_type(col.col->type) != replica_type(agg_func->arg_types()[i])) {
+                                return false;
+                            }
+                        }
+                    }
                     return true;
                 }
         );
