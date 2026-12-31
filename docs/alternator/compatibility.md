@@ -399,8 +399,8 @@ Alternator Streams differ in some respects from DynamoDB Streams:
   <https://github.com/scylladb/scylla/issues/6929>
 * In GetRecords responses, Alternator sets `eventSource` to
   `scylladb:alternator`, rather than `aws:dynamodb`, and doesn't set the
-  `SizeBytes` subfield inside the `dynamodb` field.
-  <https://github.com/scylladb/scylla/issues/6931>
+  `SizeBytes` subfield inside the `dynamodb` field. These differences are
+  deliberate.
 * By default (with `alternator_streams_increased_compatibility` off)
   Alternator Streams are optimized for performance: write operations
   do not read the previous state of the item, which has two
