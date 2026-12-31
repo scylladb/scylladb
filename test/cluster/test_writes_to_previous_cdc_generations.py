@@ -76,7 +76,9 @@ async def test_writes_to_recent_previous_cdc_generations(request, manager: Scyll
     await cql.run_async("CREATE TABLE test.test (pk int PRIMARY KEY, c int) WITH cdc = {'enabled': true}")
 
     async def do_write(timestamp: int):
-        await cql.run_async(f"INSERT INTO test.test (pk, c) VALUES (0, 0) USING TIMESTAMP {timestamp}")
+        # Fixed values and a fixed timestamp make the write safe to repeat.
+        await cql.run_async(SimpleStatement(
+            f"INSERT INTO test.test (pk, c) VALUES (0, 0) USING TIMESTAMP {timestamp}", is_idempotent=True))
 
     logger.info("Executing writes to all generations")
     for ts in gen_timestamps:

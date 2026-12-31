@@ -256,7 +256,7 @@ class TestSchemaManagement(Tester):
         def create_table_case(populate=True):
             try:
                 logger.debug("Creating table")
-                create_c1c2_table(session)
+                create_c1c2_table(session, idempotent=True)
 
                 # When create_c1c2_table() completes, only node1 is guaranteed to see the new table.  But node3 can
                 # handle requests before it sees the latest schema.  To fix this we need to add a read barrier for
@@ -283,7 +283,7 @@ class TestSchemaManagement(Tester):
 
         def drop_table_case():
             try:
-                session.execute("DROP TABLE cf;", timeout=180)
+                session.execute(SimpleStatement("DROP TABLE IF EXISTS cf;", is_idempotent=True), timeout=180)
             except InvalidRequest as exc:
                 # the CQL command can be called multiple time case of retries
                 assert "Cannot drop non existing table" in str(exc)
