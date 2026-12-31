@@ -2820,6 +2820,11 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
             co_await coroutine::exception(std::move(ex));
         }
     }
+    co_await utils::get_local_injector().inject("database_apply_after_commitlog", [&s] (auto& handler) -> future<> {
+        if (s->cf_name() == handler.get("cf_name")) {
+            co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{5});
+        }
+    });
     auto f = co_await coroutine::as_future(
         this->apply_in_memory(m, s, std::move(h), timeout, std::move(guardrails), &violations));
     if (f.failed()) {

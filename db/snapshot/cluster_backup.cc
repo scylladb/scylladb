@@ -126,6 +126,9 @@ static std::optional<data_dictionary::storage_options> snapshot_storage_options(
 
 future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
         const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth) {
+    for (const auto& [ks_name, table_name] : tables) {
+        co_await sth.delete_snapshot_cut(name, ks_name, table_name, api::new_timestamp());
+    }
     auto nodes = co_await sth.get_snapshot_nodes(name, {}, {}, db::consistency_level::QUORUM);
     std::set<std::pair<std::string, std::string>> partitions;
     for (const auto& n : nodes) {

@@ -53,6 +53,9 @@ static constexpr uint64_t max_object_bytes = 16 << 20;
 // time of the next one.
 static constexpr std::chrono::seconds retry_delay{30};
 
+// How long a snapshot waits to know the number of the last object.
+static constexpr std::chrono::seconds listing_timeout{10};
+
 namespace {
 
 // Keeps the segments that are released after the archiver stopped, for its next
@@ -351,6 +354,7 @@ future<> archiver::retry_storage(std::string_view what, noncopyable_function<fut
 }
 
 future<> archiver::find_last_object(const archive_storage& dest) {
+    const auto units = co_await get_units(_listing, 1, _as);
     const auto location = fmt::format("{}/{}/{}", dest.loc.endpoint, dest.loc.bucket, dest.loc.prefix);
     if (_last_object && _listed_location == location) {
         co_return;
@@ -376,8 +380,30 @@ future<> archiver::find_last_object(const archive_storage& dest) {
             break;
         }
     }
-    _last_object = std::max(_last_object.value_or(0), last ? last->number : 0);
+    _last_stored_object = last ? last->number : 0;
+    _last_object = std::max(_last_object.value_or(0), _last_stored_object);
     _listed_location = location;
+}
+
+future<std::optional<uint64_t>> archiver::first_object_of_new_entries() {
+    const auto holder = _gate.hold();
+    try {
+        // After a timeout, it continues in the background.
+        co_await with_timeout(lowres_clock::now() + listing_timeout, [] (archiver& a) -> future<> {
+            const auto holder = a._gate.hold();
+            const auto dest = current_archive_storage(a._ccm, a._sstm);
+            co_await a.find_last_object(dest);
+        } (*this));
+    } catch (...) {
+        archiver_log.info("Cannot list the archived commitlog: {:t}", std::current_exception());
+        co_return std::nullopt;
+    }
+    // An object gets its number only when its contents are ready. So those that
+    // are being stored now have only earlier entries, whatever their numbers are.
+    // Not *_last_object + 1: if that object wasn't stored yet, and the node
+    // crashes before it is, its number may be used again. But never a number
+    // before that of an object that was stored, also if the clock goes back.
+    co_return _last_stored_object + 1;
 }
 
 future<archiver::new_object> archiver::begin_object(std::map<uint32_t, replay_position> archived_until) {
@@ -393,7 +419,8 @@ future<archiver::new_object> archiver::begin_object(std::map<uint32_t, replay_po
     co_return new_object{.number = *_last_object, .archived_until = std::move(archived_until)};
 }
 
-void archiver::end_object(const std::map<uint32_t, replay_position>& archived_until) {
+void archiver::end_object(uint64_t number, const std::map<uint32_t, replay_position>& archived_until) {
+    _last_stored_object = std::max(_last_stored_object, number);
     for (const auto& [shard, position] : archived_until) {
         auto& until = _archived_until_position[shard];
         until = std::max(until, position);
@@ -434,7 +461,7 @@ future<> archiver::store(const std::vector<const archive_part*>& parts) {
     ++_stats.objects;
     _stats.bytes += data.size();
     archiver_log.debug("Uploaded {} ({} bytes, of {} shards)", name.to_string(), data.size(), parts.size());
-    co_await container().invoke_on(0, [&] (archiver& a) { a.end_object(archived_until); });
+    co_await container().invoke_on(0, [&] (archiver& a) { a.end_object(object.number, archived_until); });
 }
 
 future<> archiver::store_one(archive_part part) {

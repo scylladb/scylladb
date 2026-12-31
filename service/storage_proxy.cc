@@ -42,7 +42,9 @@
 #include "db/config.hh"
 #include "db/batchlog.hh"
 #include "db/batchlog_manager.hh"
+#include "db/cluster_config_manager.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/base_cut.hh"
 #include "db/hints/manager.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -281,6 +283,7 @@ class storage_proxy::remote {
     raft_group0_client& _group0_client;
     topology_state_machine& _topology_state_machine;
     const db::view::view_building_state_machine& _vb_state_machine;
+    sharded<db::cluster_config_manager>& _cluster_config;
     abort_source _group0_as;
 
     // These two could probably share, but nice to
@@ -295,8 +298,10 @@ class storage_proxy::remote {
 
 public:
     remote(storage_proxy& sp, netw::messaging_service& ms, gms::gossiper& g, migration_manager& mm, sharded<db::system_keyspace>& sys_ks,
-                sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm)
+                sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm,
+                sharded<db::cluster_config_manager>& cluster_config)
         : _sp(sp), _ms(ms), _gossiper(g), _mm(mm), _sys_ks(sys_ks), _paxos_store(paxos_store), _group0_client(group0_client), _topology_state_machine(tsm), _vb_state_machine(vbsm)
+        , _cluster_config(cluster_config)
         , _truncate_gate("storage_proxy::remote::truncate_gate")
         , _snapshot_gate("storage_proxy::remote::snapshot_gate")
         , _connection_dropped(std::bind_front(&remote::connection_dropped, this))
@@ -1069,7 +1074,7 @@ private:
         co_await replica::database::truncate_table_on_all_shards(_sp._db, _sys_ks, ksname, cfname);
     }
 
-    future<> handle_snapshot_with_tablets(utils::chunked_vector<table_id> ids, sstring tag, gc_clock::time_point ts, bool skip_flush, std::optional<gc_clock::time_point> expiry, service::frozen_topology_guard frozen_guard) {
+    future<> handle_snapshot_with_tablets(utils::chunked_vector<table_id> ids, sstring tag, gc_clock::time_point ts, bool skip_flush, std::optional<gc_clock::time_point> expiry, service::frozen_topology_guard frozen_guard, rpc::optional<utils::chunked_vector<table_id>> tables_to_cut) {
         topology_guard guard(frozen_guard);
         db::snapshot_options opts {
             .skip_flush = skip_flush,
@@ -1078,18 +1083,49 @@ private:
         };
         auto local = _sp.get_token_metadata_ptr()->get_topology().get_location();
         auto me = _sp.get_token_metadata_ptr()->get_topology().my_host_id();
-        co_await coroutine::parallel_for_each(ids, [&] (const table_id& id) -> future<> {
-            if (!_sp._db.local().get_tables_metadata().get_table_if_exists(id)) {
+        const auto to_snapshot = ids | std::ranges::to<std::unordered_set>();
+        const auto to_cut = tables_to_cut.value_or(utils::chunked_vector<table_id>()) | std::ranges::to<std::unordered_set>();
+        // A node with no replica of a table may be asked only to cut its
+        // commitlog, because it may have had a replica earlier.
+        auto tables = to_snapshot;
+        tables.insert(to_cut.begin(), to_cut.end());
+        if (!to_cut.empty()) {
+            // If continuous backup was enabled just now, the archiver of this
+            // node may not know it yet. Until it does, it doesn't keep the
+            // commitlog, and writes after the cut could be lost.
+            co_await _cluster_config.local().refresh();
+        }
+        co_await coroutine::parallel_for_each(tables, [&] (const table_id& id) -> future<> {
+            const auto table = _sp._db.local().get_tables_metadata().get_table_if_exists(id);
+            if (!table) {
                 // Dropped since the operation was created.
                 slogger.warn("Snapshot '{}': table {} no longer exists, skipping", tag, id);
                 co_return;
             }
             try {
-                co_await replica::database::snapshot_table_on_all_shards(_sp._db, id, tag, opts, [&](const db::snapshot_entries& e) -> future<> {
-                    auto s = _sp._db.local().find_schema(id);
+                db::snapshot_node_cut cut;
+                if (to_cut.contains(id)) {
+                    // This must be before the flush, see cut_commitlog().
+                    auto c = co_await db::pitr::cut_commitlog(_sp._db, id);
+                    cut.positions = std::move(c.positions);
+                    cut.first_object = c.first_object;
+                }
+                if (to_snapshot.contains(id)) {
+                    co_await replica::database::snapshot_table_on_all_shards(_sp._db, id, tag, opts, [&](const db::snapshot_entries& e) -> future<> {
+                        auto s = _sp._db.local().find_schema(id);
+                        db::snapshot_table_helper sth(_sp.system_keyspace().query_processor());
+                        co_await sth.insert_snapshot_entries(tag, s->ks_name(), s->cf_name(), local.dc, local.rack, me, e);
+                        cut.max_timestamp = e.max_timestamp;
+                    });
+                }
+                if (to_cut.contains(id)) {
+                    cut.cut_time = db_clock::now();
+                    if (const auto t = table->get_truncation_time(); t > db_clock::time_point()) {
+                        cut.truncated_at = t;
+                    }
                     db::snapshot_table_helper sth(_sp.system_keyspace().query_processor());
-                    co_await sth.insert_snapshot_entries(tag, s->ks_name(), s->cf_name(), local.dc, local.rack, me, e);
-                });
+                    co_await sth.insert_snapshot_node_cut(tag, table->schema()->ks_name(), table->schema()->cf_name(), me, cut);
+                }
             } catch (const replica::no_such_column_family&) {
                 // Dropped since the operation was created.
                 slogger.warn("Snapshot '{}': table {} no longer exists, skipping", tag, id);
@@ -7597,8 +7633,9 @@ const db::view::view_building_state_machine& storage_proxy::view_building_state_
 
 
 void storage_proxy::start_remote(netw::messaging_service& ms, gms::gossiper& g, migration_manager& mm, sharded<db::system_keyspace>& sys_ks,
-        sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm) {
-    _remote = std::make_unique<struct remote>(*this, ms, g, mm, sys_ks, paxos_store, group0_client, tsm, vbsm);
+        sharded<paxos::paxos_store>& paxos_store, raft_group0_client& group0_client, topology_state_machine& tsm, const db::view::view_building_state_machine& vbsm,
+        sharded<db::cluster_config_manager>& cluster_config) {
+    _remote = std::make_unique<struct remote>(*this, ms, g, mm, sys_ks, paxos_store, group0_client, tsm, vbsm, cluster_config);
 }
 
 future<> storage_proxy::stop_remote() {

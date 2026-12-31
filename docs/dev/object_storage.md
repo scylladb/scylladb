@@ -625,6 +625,9 @@ which the exact reference name is derived, while `snapshot_nodes`, `snapshot_tab
 `snapshot_keyspaces` and `snapshot_tables` record who participated and what the schema
 looked like. The `snapshots` row is the commit marker for a cluster snapshot, and
 `snapshot_attempts` lists the tag's attempts and which one committed.
+For tables with continuous backup there are also rows in `snapshot_cuts`, with what a
+point-in-time restore needs to continue from the snapshot, see
+[point-in-time-recovery.md](point-in-time-recovery.md#the-cut).
 
 ### Attempts
 
@@ -649,11 +652,11 @@ If an attempt fails/crashes/etc, a re-take basically repeats steps 2-5. The fail
 ### Write order
 
 The coordinator writes the attempt into the request entry and into `snapshot_attempts`,
-then the schema rows (`snapshot_keyspaces`, `snapshot_tables`) under the attempt name,
-before fanning out the per-node RPCs. This is what makes a crashed attempt enumerable
-from the catalog.
+then the schema rows (`snapshot_keyspaces`, `snapshot_tables`) and the static row of
+`snapshot_cuts` under the attempt name, before fanning out the per-node RPCs. This is
+what makes a crashed attempt enumerable from the catalog.
 Each node inserts its `snapshot_sstables`/`snapshot_nodes`/`snapshot_tablets` rows, and only then
-it creates its snapshot `refs/`.
+it creates its snapshot `refs/`. Its `snapshot_cuts` row is last.
 The coordinator commits the attempt and writes the snapshots marker last, after all nodes succeeded,
 then collects the failed attempts of the tag.
 

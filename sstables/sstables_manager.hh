@@ -70,6 +70,7 @@ struct sstable_snapshot_metadata {
     int64_t first_token;
     int64_t last_token;
     int64_t repaired_at;
+    int64_t max_timestamp;
     std::optional<size_t> tablet_id;
 };
 

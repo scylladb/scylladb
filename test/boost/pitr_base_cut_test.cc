@@ -1,0 +1,147 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#undef SEASTAR_TESTING_MAIN
+#include <boost/test/unit_test.hpp>
+#include <seastar/core/sleep.hh>
+#include <seastar/testing/thread_test_case.hh>
+
+#include "db/commitlog/commitlog.hh"
+#include "db/pitr/base_cut.hh"
+#include "db/snapshot_types.hh"
+#include "db/system_distributed_keyspace.hh"
+#include "replica/database.hh"
+#include "test/lib/cql_assertions.hh"
+#include "test/lib/cql_test_env.hh"
+#include "test/lib/eventually.hh"
+#include "utils/error_injection.hh"
+
+BOOST_AUTO_TEST_SUITE(pitr_base_cut_test)
+
+// Gives the shard some time to run whatever is ready to run.
+static void run_other_tasks() {
+    for (int i = 0; i < 100; ++i) {
+        seastar::yield().get();
+    }
+}
+
+static size_t memtable_partitions(replica::table& t) {
+    size_t count = 0;
+    t.for_each_active_memtable([&count] (replica::memtable& m) { count += m.partition_count(); });
+    return count;
+}
+
+// A write that begins after the cut has a later position, and doesn't delay the
+// cut. A write that is in progress does.
+SEASTAR_THREAD_TEST_CASE(test_cut_waits_for_earlier_writes) {
+    do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE ks.t (p int PRIMARY KEY, v int)").get();
+        auto& table = e.local_db().find_column_family("ks", "t");
+        const auto id = table.schema()->id();
+        auto& log = *table.commitlog();
+
+        auto earlier = std::make_optional(table.write_in_progress());
+        const auto before = log.cut_position();
+        auto cut = db::pitr::cut_commitlog(e.db(), id);
+        run_other_tasks();
+        BOOST_REQUIRE(!cut.available());
+        // A later write doesn't delay the cut.
+        auto later = table.write_in_progress();
+        earlier.reset();
+        const auto result = cut.get();
+        // There is no archiver here.
+        BOOST_REQUIRE(!result.first_object);
+        const auto& positions = result.positions;
+        BOOST_REQUIRE_EQUAL(positions.size(), this_smp_shard_count());
+        for (unsigned shard = 0; shard < positions.size(); ++shard) {
+            BOOST_REQUIRE_EQUAL(positions[shard].shard_id(), shard);
+        }
+        BOOST_REQUIRE(positions[this_shard_id()] >= before);
+    }).get();
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A write is added to the commitlog and then to the memtable. Check that if a
+// cut is made in the middle, and so the write's position is before the cut, the
+// cut waits until the write is in the memtable. Otherwise a snapshot after the
+// cut would not have it, and a restore would not look for it in the commitlog.
+SEASTAR_THREAD_TEST_CASE(test_cut_between_commitlog_and_memtable) {
+    do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE ks.stalled (p int PRIMARY KEY, v int)").get();
+        const auto id = e.local_db().find_column_family("ks", "stalled").schema()->id();
+        constexpr auto injection = "database_apply_after_commitlog";
+        auto partitions = [&] {
+            return e.db().map_reduce0([id] (replica::database& db) { return memtable_partitions(db.find_column_family(id)); }, size_t(0), std::plus<size_t>()).get();
+        };
+        auto is_waiting = [&] {
+            return e.db().map_reduce0([] (replica::database&) { return utils::get_local_injector().waiters(injection); }, size_t(0), std::plus<size_t>()).get() > 0;
+        };
+        smp::invoke_on_all([] {
+            utils::get_local_injector().enable(injection, false, {{"cf_name", "stalled"}});
+        }).get();
+        auto write = e.execute_cql("INSERT INTO ks.stalled (p, v) VALUES (1, 2)");
+        BOOST_REQUIRE(eventually_true(is_waiting));
+        BOOST_REQUIRE_EQUAL(partitions(), 0);
+
+        auto cut = db::pitr::cut_commitlog(e.db(), id);
+        run_other_tasks();
+        BOOST_REQUIRE(!cut.available());
+        utils::error_injection_type::receive_message_on_all(injection).get();
+        cut.get();
+        BOOST_REQUIRE_EQUAL(partitions(), 1);
+        write.get();
+        smp::invoke_on_all([] {
+            utils::get_local_injector().disable(injection);
+        }).get();
+    }).get();
+}
+#endif
+
+// What the nodes write to system_distributed.snapshot_cuts is what is read.
+SEASTAR_THREAD_TEST_CASE(test_snapshot_cuts_table) {
+    do_with_cql_env_thread([] (cql_test_env& e) {
+        db::snapshot_table_helper sth(e.local_qp());
+        const auto cl = db::consistency_level::ONE;
+        const auto host1 = locator::host_id::create_random_id();
+        const auto host2 = locator::host_id::create_random_id();
+        const auto host3 = locator::host_id::create_random_id();
+        const auto now = db_clock::now();
+        BOOST_REQUIRE(!sth.get_snapshot_cut("s", "ks", "t", cl).get());
+
+        sth.insert_snapshot_cut_members("s", "ks", "t", {host1, host2}, {host3}, cl).get();
+        auto cut = sth.get_snapshot_cut("s", "ks", "t", cl).get();
+        BOOST_REQUIRE(cut);
+        BOOST_REQUIRE(cut->members == (std::unordered_set{host1, host2}));
+        BOOST_REQUIRE(cut->left == std::unordered_set{host3});
+        BOOST_REQUIRE(cut->nodes.empty());
+        BOOST_REQUIRE(!cut->is_complete());
+
+        // Both numbers are unsigned, and don't fit in the signed types of CQL.
+        const db::snapshot_node_cut cut1{
+            .positions = {db::replay_position(0, 123, 456), db::replay_position(1023, 789, std::numeric_limits<uint32_t>::max())},
+            .cut_time = now,
+            .max_timestamp = 17,
+            .truncated_at = now - std::chrono::hours(1),
+        };
+        const db::snapshot_node_cut cut2{.positions = {db::replay_position(0, 1, 2)}, .cut_time = now};
+        sth.insert_snapshot_node_cut("s", "ks", "t", host1, cut1, cl).get();
+        BOOST_REQUIRE(!sth.get_snapshot_cut("s", "ks", "t", cl).get()->is_complete());
+        sth.insert_snapshot_node_cut("s", "ks", "t", host2, cut2, cl).get();
+        cut = sth.get_snapshot_cut("s", "ks", "t", cl).get();
+        BOOST_REQUIRE(cut->is_complete());
+        BOOST_REQUIRE_EQUAL(cut->nodes.size(), 2);
+        BOOST_REQUIRE(cut->nodes.at(host1) == cut1);
+        BOOST_REQUIRE(cut->nodes.at(host2) == cut2);
+
+        BOOST_REQUIRE(!sth.get_snapshot_cut("s", "ks", "t2", cl).get());
+        sth.delete_snapshot_cut("s", "ks", "t", api::new_timestamp(), cl).get();
+        BOOST_REQUIRE(!sth.get_snapshot_cut("s", "ks", "t", cl).get());
+    }).get();
+}
+
+BOOST_AUTO_TEST_SUITE_END()

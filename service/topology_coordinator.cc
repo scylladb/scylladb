@@ -31,6 +31,7 @@
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
 #include "cql3/statements/ks_prop_defs.hh"
+#include "db/pitr/base_cut.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/system_keyspace.hh"
@@ -202,6 +203,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     topology_coordinator_cmd_rpc_tracker& _topology_cmd_rpc_tracker;
 
     hints_batchlog_flusher _hints_batchlog_flusher;
+    const db::cluster_config_manager& _cluster_config;
 
     const locator::token_metadata& get_token_metadata() const noexcept {
         return *_shared_tm.get();
@@ -4461,11 +4463,49 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         );
     }
 
+    // The tables of a snapshot whose commitlogs are cut, so that a point-in-time
+    // restore can start from the snapshot, the nodes that cut them, and the nodes
+    // that will never write again. See db/pitr/base_cut.hh.
+    struct snapshot_cut_plan {
+        utils::chunked_vector<table_id> tables;
+        std::unordered_set<locator::host_id> members;
+        std::unordered_set<locator::host_id> left;
+    };
+
+    // A snapshot that can't have a cut is still a good snapshot, so this never
+    // fails it.
+    snapshot_cut_plan plan_snapshot_cut(const db::system_keyspace::topology_requests_entry& entry) const {
+        if (!_feature_service.point_in_time_recovery) {
+            return {};
+        }
+        snapshot_cut_plan plan{.tables = db::pitr::tables_to_cut(_db, _cluster_config, *entry.snapshot_table_ids)};
+        if (plan.tables.empty()) {
+            return {};
+        }
+        if (entry.snapshot_skip_flush) {
+            rtlogger.info("Snapshot '{}' can't be used to restore tables {} to a point in time, because it was taken without a flush",
+                    *entry.snapshot_tag, plan.tables);
+            return {};
+        }
+        // A node that isn't a replica of a table now may have been one before,
+        // or may be one later. So all of them must take part, except the nodes
+        // that are excluded: they are down and can never return, so like the
+        // nodes that left, they will not write anything after the cut.
+        for (const auto& host : get_token_metadata_ptr()->get_normal_token_owners()) {
+            (is_excluded(raft::server_id(host.uuid())) ? plan.left : plan.members).insert(host);
+        }
+        for (const auto& id : _topo_sm._topology.left_nodes) {
+            plan.left.insert(locator::host_id(id.uuid()));
+        }
+        return plan;
+    }
+
     // Called from handle_snapshot_tables before the RPCs are sent out, once
     // the attempt is in the request entry. Records the round in the snapshot_attempts
     // table and writes its schema rows under the attempt name, so a failed
     // round leaves residue that is enumerable by name.
-    future<> prepare_snapshot_tables(const db::system_keyspace::topology_requests_entry& entry, utils::UUID attempt, db::snapshot_table_helper& sth) {
+    future<> prepare_snapshot_tables(const db::system_keyspace::topology_requests_entry& entry, utils::UUID attempt, const snapshot_cut_plan& cut,
+            db::snapshot_table_helper& sth) {
         const auto& tag = *entry.snapshot_tag;
         co_await sth.insert_snapshot_attempt(tag, attempt);
         std::vector<lw_shared_ptr<replica::table>> tables;
@@ -4476,6 +4516,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }
         const auto name = db::make_snapshot_attempt_name(tag, attempt);
         co_await sth.insert_snapshot_schema_rows(name, tables);
+        for (const auto& id : cut.tables) {
+            if (const auto table = _db.get_tables_metadata().get_table_if_exists(id)) {
+                co_await sth.insert_snapshot_cut_members(name, table->schema()->ks_name(), table->schema()->cf_name(), cut.members, cut.left);
+            }
+        }
     }
 
     // Collects what the snapshot request's failed attempts left behind.
@@ -4548,6 +4593,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         bool skip_flush;
         gc_clock::time_point t;
         std::optional<gc_clock::time_point> expiry;
+        snapshot_cut_plan cut;
         auto desc = [&] {
             return fmt::format("SNAPSHOT on tables {}", ids);
         };
@@ -4598,6 +4644,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 // the coordinator retries it every second, check here first.
                 const auto replica_hosts = co_await tablet_replica_hosts(*topo_entry.snapshot_table_ids);
                 check_hosts_alive(replica_hosts, fmt::format("SNAPSHOT '{}'", *topo_entry.snapshot_tag));
+                cut = plan_snapshot_cut(topo_entry);
                 const auto attempt = utils::UUID_gen::get_time_UUID();
                 while (true) {
                     guard = co_await start_operation();
@@ -4611,7 +4658,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     }
                 }
                 try {
-                    co_await prepare_snapshot_tables(topo_entry, attempt, sth);
+                    co_await prepare_snapshot_tables(topo_entry, attempt, cut, sth);
                 } catch (term_changed_error&) {
                     throw;
                 } catch (raft::request_aborted&) {
@@ -4652,9 +4699,16 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 rtlogger.info("Performing SNAPSHOT TABLES for {} as '{}'", ids, attempt_name);
                 return *topology_requests_entry.snapshot_table_ids;
             }
-            , [&](const std::unordered_set<table_id>& tables, const service::frozen_topology_guard& frozen_guard, utils::UUID) {
-                return send_to_tablet_replica_hosts(tables, desc, [&] (locator::host_id host_id) {
-                    return ser::storage_proxy_rpc_verbs::send_snapshot_with_tablets(&_messaging, host_id, ids, attempt_name, t, skip_flush, expiry, frozen_guard);
+            , [&](const std::unordered_set<table_id>& tables, const service::frozen_topology_guard& frozen_guard, utils::UUID) -> future<> {
+                const auto replica_hosts = co_await tablet_replica_hosts(tables);
+                auto hosts = replica_hosts;
+                hosts.insert(cut.members.begin(), cut.members.end());
+                check_hosts_alive(hosts, desc());
+                co_await coroutine::parallel_for_each(hosts, [&] (const locator::host_id& host_id) -> future<> {
+                    // The other nodes have nothing to snapshot, they only cut.
+                    const auto ids_to_snapshot = replica_hosts.contains(host_id) ? ids : utils::chunked_vector<table_id>();
+                    co_await ser::storage_proxy_rpc_verbs::send_snapshot_with_tablets(&_messaging, host_id, ids_to_snapshot, attempt_name, t, skip_flush, expiry,
+                            frozen_guard, cut.tables);
                 });
             }
             , desc
@@ -6313,6 +6367,7 @@ public:
         , _voter_handler(group0, topo_sm._topology, gossiper, feature_service)
         , _topology_cmd_rpc_tracker(topology_cmd_rpc_tracker)
         , _hints_batchlog_flusher(_gossiper, _messaging, _shared_tm, db.get_config().repair_hints_batchlog_flush_cache_time_in_ms, cluster_config, _as)
+        , _cluster_config(cluster_config)
         , _async_gate("topology_coordinator")
     {
         _lifecycle_notifier.register_subscriber(this);

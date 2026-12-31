@@ -1042,7 +1042,8 @@ future<utils::chunked_vector<sstable_snapshot_metadata>> sstables_manager::take_
             .index_size = sstable->index_size(),
             .first_token = dht::token::to_int64(sstable->get_first_decorated_key().token()),
             .last_token = dht::token::to_int64(sstable->get_last_decorated_key().token()),
-            .repaired_at = sst_stats.repaired_at, 
+            .repaired_at = sst_stats.repaired_at,
+            .max_timestamp = sst_stats.max_timestamp,
         };
         sstables_metadata.push_back(std::move(md));
         return io_check([sstable, &name] {

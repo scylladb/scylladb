@@ -16,6 +16,7 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/lowres_clock.hh>
 #include <seastar/core/metrics_registration.hh>
+#include <seastar/core/semaphore.hh>
 #include <seastar/core/sharded.hh>
 #include "db/cluster_config_manager.hh"
 #include "db/commitlog/commitlog.hh"
@@ -112,6 +113,7 @@ private:
     action on_segment_released(segment_id_type id, uint64_t synced_size) noexcept override;
     void on_segment_moved(segment_id_type id, const sstring& path, uint64_t size) noexcept override;
     void on_segment_move_failed(segment_id_type id) noexcept override;
+    future<std::optional<uint64_t>> first_object_of_new_entries() override;
 
     // What one shard has for the current round.
     struct shard_writes {
@@ -142,7 +144,7 @@ private:
     // positions, and was not archived before. end_object() must be called when
     // it was stored.
     future<new_object> begin_object(std::map<uint32_t, replay_position> archived_until);
-    void end_object(const std::map<uint32_t, replay_position>& archived_until);
+    void end_object(uint64_t number, const std::map<uint32_t, replay_position>& archived_until);
 
     // The next ones run on each shard. First, reads what this shard wrote until
     // now. Uploads it if it is a lot, and returns the rest.
@@ -213,8 +215,11 @@ private:
     // The highest number that an object of this node has, or had in an earlier
     // run, or is going to have. Unset until find_last_object().
     std::optional<uint64_t> _last_object;
+    // The highest number of an object that was stored.
+    uint64_t _last_stored_object = 0;
     // By the shard that wrote it, until where the commitlog is archived.
     std::map<uint32_t, replay_position> _archived_until_position;
+    semaphore _listing{1};
     // Something may need to be archived. If not, there are no rounds.
     bool _needs_rounds = true;
     std::optional<db_clock::time_point> _archived_until;
