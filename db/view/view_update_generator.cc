@@ -293,6 +293,8 @@ void view_update_generator::do_abort() noexcept {
     vug_logger.info("Terminating background fiber");
     _as.request_abort();
     _pending_sstables.signal();
+    // Nothing returns units anymore. Those who wait for them would hold up the shutdown forever.
+    _registration_sem.broken();
 }
 
 future<> view_update_generator::drain() {
@@ -308,7 +310,6 @@ future<> view_update_generator::stop() {
     co_await drain();
     co_await std::exchange(_started, make_ready_future<>());
     _progress_tracker = {};
-    _registration_sem.broken();
 }
 
 bool view_update_generator::should_throttle() const {
@@ -325,7 +326,11 @@ future<> view_update_generator::register_staging_sstable(sstables::shared_sstabl
 
     _pending_sstables.signal();
     if (should_throttle()) {
-        return _registration_sem.wait(1);
+        // The sstable stays in staging, as when registered after the abort. Shutdown can't handle a failure.
+        return _registration_sem.wait(1).handle_exception_type([s = table->schema()] (const broken_semaphore&) {
+            vug_logger.debug("Stopped waiting to register a staging sstable of {}.{}, the view update generator is stopping",
+                    s->ks_name(), s->cf_name());
+        });
     } else {
         _registration_sem.consume(1);
         return make_ready_future<>();

@@ -9,13 +9,15 @@ from cassandra.query import SimpleStatement, ConsistencyLevel
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_view
 from test.pylib.internal_types import ServerInfo
-from test.cluster.util import new_test_keyspace, wait_for_cql_and_get_hosts
+from test.cluster.util import new_materialized_view, new_test_keyspace, new_test_table, wait_for_cql_and_get_hosts
 
 import asyncio
 import logging
 import os
+import pathlib
 import time
 import re
+import shutil
 import pytest
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,21 @@ async def delete_table_sstables(manager: ScyllaClusterManager, server: ServerInf
             path = os.path.join(root, file)
             os.remove(path)
         break # break unconditionally here to remove only files in `table_dir`
+
+def bare_name(table: str):
+    return table.split('.')[1]
+
+async def copy_to_upload(manager: ScyllaClusterManager, server: ServerInfo, ks: str, src: str, dst: str):
+    upload = pathlib.Path(await get_table_dir(manager, server, ks, dst)) / "upload"
+    for f in pathlib.Path(await get_table_dir(manager, server, ks, src)).iterdir():
+        if f.is_file():
+            shutil.copy(f, upload)
+
+async def wait_for_empty_staging(manager: ScyllaClusterManager, server: ServerInfo, ks: str, table: str, timeout: float):
+    staging = pathlib.Path(await get_table_dir(manager, server, ks, table)) / "staging"
+    async def empty():
+        return not any(staging.iterdir()) or None
+    await wait_for(empty, time.time() + timeout)
 
 @pytest.mark.requires_error_injection
 async def test_staging_backlog_processed_after_restart(manager: ScyllaClusterManager):
@@ -126,3 +143,70 @@ async def test_staging_backlog_processed_after_restart(manager: ScyllaClusterMan
         await assert_row_count_on_host(cql, hosts[0], ks, "mv", 1000)
         await manager.server_start(servers[1].server_id)
         await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+
+
+@pytest.mark.requires_error_injection
+async def test_shutdown_while_repair_waits_to_register_staging_sstable(manager: ScyllaClusterManager, scale_timeout):
+    """
+    Verifies that a node stops, and loses no view update, when a repair waits
+    because too many staging sstables are queued for view updates.
+    Reproduces SCYLLADB-7744.
+    """
+    # Without read balancing, a node which coordinates a read with CL=LOCAL_ONE reads its own replica.
+    servers = await manager.servers_add(2, cmdline=["--smp", "1"], config={"cache_hit_rate_read_balancing": False}, auto_rack_dc="dc1")
+    cql, _ = await manager.get_ready_cql(servers)
+    node, other = servers
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} "
+                                          "AND tablets = {'enabled': false}") as ks, \
+            new_test_table(manager, ks, "key int PRIMARY KEY, c int", "WITH compaction = {'class': 'NullCompactionStrategy'}") as src, \
+            new_test_table(manager, ks, "key int PRIMARY KEY, c int", "WITH compaction = {'class': 'NullCompactionStrategy'}") as tab, \
+            new_materialized_view(manager, tab, "*", "c, key", "key IS NOT NULL AND c IS NOT NULL") as mv:
+        src_name = bare_name(src)
+        tab_name = bare_name(tab)
+        mv_name = bare_name(mv)
+        await wait_for_view(cql, mv_name, len(servers))
+
+        async def upload(server: ServerInfo):
+            await copy_to_upload(manager, server, ks, src_name, tab_name)
+
+        queue_size = 100 # view_update_generator::registration_queue_size
+        insert = cql.prepare(f"INSERT INTO {src} (key, c) VALUES (?, ?)")
+        insert.consistency_level = ConsistencyLevel.ALL
+        for i in range(queue_size):
+            await cql.run_async(insert, [i, i])
+            await manager.api.keyspace_flush(node.ip_addr, ks, src_name)
+        await upload(node)
+        # Only the other node has this row, so that repair writes an sstable.
+        await cql.run_async(insert, [queue_size, queue_size])
+        await manager.api.keyspace_flush(other.ip_addr, ks, src_name)
+        await upload(other)
+        await manager.api.load_new_sstables(other.ip_addr, ks, tab_name)
+
+        # Sstables which fail to be processed stay in the queue.
+        await manager.api.enable_injection(node.ip_addr, "view_update_generator_consume_staging_sstable", one_shot=False)
+        # Hangs if registration_queue_size got smaller than queue_size.
+        await asyncio.wait_for(manager.api.load_new_sstables(node.ip_addr, ks, tab_name), timeout=scale_timeout(60))
+        repair = asyncio.create_task(manager.api.repair(node.ip_addr, ks, tab_name))
+        try:
+            async def repair_waits():
+                metrics = await manager.metrics.query(node.ip_addr)
+                return metrics.get("scylla_view_update_generator_pending_registrations") > 0 or None
+            await wait_for(repair_waits, time.time() + scale_timeout(60))
+
+            await manager.server_stop_gracefully(node.server_id)
+        finally:
+            repair.cancel()
+            await asyncio.gather(repair, return_exceptions=True)
+        await manager.server_start(node.server_id)
+        host = (await wait_for_cql_and_get_hosts(cql, [node], time.time() + scale_timeout(60)))[0]
+
+        await wait_for_empty_staging(manager, node, ks, tab_name, scale_timeout(60))
+        # Read this node's own replicas, the other node has all the rows.
+        async def local_rows(table: str):
+            return set(await cql.run_async(SimpleStatement(f"SELECT key, c FROM {ks}.{table}", consistency_level=ConsistencyLevel.LOCAL_ONE), host=host))
+        base_rows = await local_rows(tab_name)
+        assert len(base_rows) == queue_size + 1
+        async def view_complete():
+            return await local_rows(mv_name) == base_rows or None
+        await wait_for(view_complete, time.time() + scale_timeout(30))
