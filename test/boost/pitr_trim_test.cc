@@ -346,6 +346,21 @@ SEASTAR_THREAD_TEST_CASE(test_trim_random) {
         BOOST_REQUIRE(older(trimmed) == older(m));
         // What is left has the original values.
         require_equal(trimmed + m, m);
+
+        // Splitting by time, and then merging, loses only what is dropped
+        // because a write is exactly at `middle`.
+        auto newer = trim(m, api::max_timestamp, middle).get();
+        BOOST_REQUIRE_GT(expected_timestamps(newer).min, middle);
+        std::map<std::string, api::timestamp_type> expected, actual;
+        for_each_timestamp(m, [&] (std::string what, api::timestamp_type ts) {
+            if (ts > middle) {
+                expected.emplace(std::move(what), ts);
+            }
+        });
+        for_each_timestamp(newer, [&] (std::string what, api::timestamp_type ts) { actual.emplace(std::move(what), ts); });
+        BOOST_REQUIRE(actual == expected);
+        BOOST_REQUIRE(trim(m, middle, middle).get().partition().empty());
+        require_equal(newer + m, m);
     }
 }
 

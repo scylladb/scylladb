@@ -145,7 +145,8 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
     if (created) {
         // With an explicit ID, the backup may have the data of a table that had
         // the same ID and was dropped.
-        co_await db::pitr::record_create_table(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema, continuous_backup_enabled, !_id, m, ts);
+        co_await db::pitr::record_create_table(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema, continuous_backup_enabled,
+                _id ? db::pitr::new_table_data::reused_id : db::pitr::new_table_data::only_writes, m, ts);
     }
 
     // If an IF NOT EXISTS clause was used and resource was already created

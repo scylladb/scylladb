@@ -83,6 +83,20 @@ def restore_row(cql, table):
     return cql.execute(f"SELECT * FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = '{cf}'").one()
 
 
+# The rows of system.continuous_backup_periods about tables with this name.
+def backup_periods(cql, table):
+    ks, cf = table.split('.')
+    return list(cql.execute(f"SELECT * FROM system.continuous_backup_periods WHERE keyspace_name = '{ks}' AND table_name = '{cf}'"))
+
+
+# Waits until a snapshot of the table, from its current period, can be used.
+def wait_for_snapshot(cql, table):
+    deadline = time.monotonic() + 60
+    while backup_periods(cql, table)[-1].last_base_writetime is None:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
 def table_exists(cql, table):
     ks, cf = table.split('.')
     return bool(list(cql.execute(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{cf}'")))
@@ -563,13 +577,11 @@ def test_restore_too_early(cql, keyspace, location):
 
 # Check that until the first base, a table is refused if its archived commitlog
 # may not have everything: if continuous backup was enabled after the table was
-# created, in any scope, or was disabled for some time. Check also that a new
-# table with the ID of a dropped table is refused, because the archive still has
-# the data of the dropped table. Here there is never a base, because the
-# location isn't a real one. Restores with bases are tested in
+# created, in any scope, or was disabled for some time. Here there is never a
+# base, because the bucket doesn't exist. Restores with bases are tested in
 # test/cluster/test_pitr_base.py.
-def test_restore_incomplete_backup(cql, keyspace, location):
-    with new_tablets_keyspace(cql) as ks, new_name(cql, ks) as target:
+def test_restore_incomplete_backup(cql, keyspace, s3_server):
+    with new_s3_location(cql, s3_server, bucket='no-such-bucket'), new_tablets_keyspace(cql) as ks, new_name(cql, ks) as target:
         def check_incomplete(source):
             with pytest.raises(InvalidRequest, match='no snapshot of the table was backed up yet'):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
@@ -583,12 +595,6 @@ def test_restore_incomplete_backup(cql, keyspace, location):
             check_complete(source)
             cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
             cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = true')
-            check_incomplete(source)
-        with new_test_table(cql, ks, 'p int PRIMARY KEY', PITR) as source:
-            check_complete(source)
-            table_id = cql.execute(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{source.split('.')[1]}'").one().id
-            cql.execute(f'DROP TABLE {source}')
-            cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY) {PITR} AND id = {table_id}')
             check_incomplete(source)
         for scope in ['TABLE', 'KEYSPACE', 'CLUSTER']:
             with new_test_table(cql, ks, 'p int PRIMARY KEY') as source:
@@ -610,6 +616,28 @@ def test_restore_incomplete_backup(cql, keyspace, location):
                 cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = null')
 
 
+# Check that if a table is dropped and another one is created with the same ID,
+# restoring the second doesn't bring back the data of the first, although the
+# archived commitlog has the writes of both under the same ID.
+def test_restore_table_with_reused_id(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 1)')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 1)')
+        table_id = backup_periods(cql, source)[-1].table_id
+        cql.execute(f'DROP TABLE {source}')
+        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY, v int) {PITR} AND id = {table_id}')
+        created = backup_periods(cql, source)[-1].start_writetime
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2) USING TIMESTAMP {created + 1}')
+        # Before the first snapshot, and after it.
+        row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {created + 1}')
+        assert 'the ID of an older table' in row.warnings
+        assert contents(cql, target) == [(2, None)]
+        cql.execute(f'DROP TABLE {target}')
+        wait_for_snapshot(cql, source)
+        assert restore_and_wait(cql, target, source).warnings is None
+        assert contents(cql, target) == [(2, None)]
+
+
 # Check that if a table is dropped and another one is created with the same
 # name, restoring the second doesn't bring back the data of the first.
 def test_restore_recreated_table(cql, keyspace, s3_location):
@@ -629,20 +657,30 @@ def test_restore_recreated_table(cql, keyspace, s3_location):
 
 
 # Check that a table that was truncated can be restored to a time before the
-# TRUNCATE, with the data that it deleted, but not to a later one before the
-# next base. The latest possible time is then before the TRUNCATE, with a
-# warning.
+# TRUNCATE, with the data that it deleted, and to a time after it, without that
+# data. After the TRUNCATE a snapshot is taken immediately, and then restores
+# are exact. For the short time between them, there is only the timestamp of
+# each write to tell whether it was before the TRUNCATE, and a warning says so.
 def test_restore_truncated_table(cql, keyspace, s3_location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
         before = now_micros()
         cql.execute(f'TRUNCATE {source}')
-        cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
-        # This is less than the 10 seconds until the next base is taken.
-        with pytest.raises(InvalidRequest, match='was truncated'):
-            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {now_micros()}')
-        assert restore_and_wait(cql, target, source, f' USING TIMESTAMP {before}').warnings is None
-        assert contents(cql, target) == [(1,)]
+        period = backup_periods(cql, source)[-1]
+        requested, truncated = period.older_writes_until, period.start_writetime
+        assert before < requested < truncated < now_micros()
+        # The write at requested + 1 is like one that was made during the
+        # TRUNCATE. It isn't known if the TRUNCATE deleted it, so it is restored.
+        for p, timestamp in [(2, truncated + 1), (3, requested), (4, truncated + 10), (5, requested + 1)]:
+            cql.execute(f'INSERT INTO {source} (p) VALUES ({p}) USING TIMESTAMP {timestamp}')
+        assert 'the table was truncated' in restore_and_wait(cql, target, source, f' USING TIMESTAMP {truncated + 5}').warnings
+        assert contents(cql, target) == [(2,), (5,)]
+        cql.execute(f'DROP TABLE {target}')
+        wait_for_snapshot(cql, source)
+        for time, expected in [(f' USING TIMESTAMP {before}', [(1,)]), ('', [(2,), (3,), (4,), (5,)])]:
+            assert restore_and_wait(cql, target, source, time).warnings is None
+            assert contents(cql, target) == expected
+            cql.execute(f'DROP TABLE {target}')
 
 
 # Check that deleted data doesn't come back to life if the tombstone is restored
@@ -1001,19 +1039,12 @@ def test_rest_restorable_range(cql, location):
             with pytest.raises(InvalidRequest, match='earliest time'):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {earliest - 1}')
             assert restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=other_cf) == []
-            # After TRUNCATE, and until the next base, only times before it are
-            # allowed. This is also what the latest time means.
+            # TRUNCATE doesn't change the earliest time.
             cql.execute(f'TRUNCATE {source}')
             truncated = now_micros()
             [r] = restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=cf)
             assert to_micros(datetime.fromisoformat(r['earliest'])) == earliest
-            latest = to_micros(datetime.fromisoformat(r['latest']))
-            assert latest < truncated
-            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-            row = restore_row(cql, target)
-            assert row.restore_writetime // 1000 == latest // 1000
-            assert 'the table was truncated' in row.warnings
-            cql.execute(f'DROP TABLE {target}')
+            assert truncated <= to_micros(datetime.fromisoformat(r['latest'])) <= now_micros()
             # A table that can't be restored is listed without the times.
             cql.execute(f'ALTER TABLE {other} WITH continuous_backup_enabled = true')
             assert restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=other_cf) == [{'keyspace': ks, 'table': other_cf}]

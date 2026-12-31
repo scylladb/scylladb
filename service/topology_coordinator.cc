@@ -3908,6 +3908,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     // can identify itself to the replicas.
     using send_all_func = std::function<future<>(const std::unordered_set<table_id>& tables, const service::frozen_topology_guard&, utils::UUID request_id)>;
     using before_finalize_func = std::function<future<>()>;
+    using on_done_func = std::function<future<>(utils::chunked_vector<mutation>&, api::timestamp_type)>;
 
     // Hosts that hold a tablet replica of one of `tables`, excluded nodes left
     // out. A table that no longer exists has no replicas.
@@ -3958,7 +3959,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     // the guard is out: a deposed coordinator can still be inside bf() when
     // the new one retries the request and runs it again, so bf must tolerate
     // a concurrent bf of the same request.
-    future<> handle_topology_ordered_op(group0_guard guard, get_table_ids_func get_table_ids, send_all_func send_all, desc_func desc, std::string_view what, before_finalize_func bf = {}) {
+    //
+    // `on_done` adds mutations of other tables, with the given timestamp, to the
+    // group0 command that ends the request. It is called with the group0 guard.
+    future<> handle_topology_ordered_op(group0_guard guard, get_table_ids_func get_table_ids, send_all_func send_all, desc_func desc, std::string_view what, before_finalize_func bf = {},
+            on_done_func on_done = {}) {
         // Execute a barrier to make sure the nodes we are performing truncate on see the session
         // and are able to create a topology_guard using the frozen_guard we are sending over RPC
         // TODO: Exclude nodes which don't contain replicas of the table we are truncating
@@ -4068,6 +4073,13 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             updates.push_back(topology_request_tracking_mutation_builder(global_request_id)
                                 .done(bf_error)
                                 .build());
+            if (on_done) {
+                utils::chunked_vector<mutation> more;
+                co_await on_done(more, guard.write_timestamp());
+                for (const auto& m : more) {
+                    updates.emplace_back(m);
+                }
+            }
 
             try {
                 co_await update_topology_state(std::move(guard), std::move(updates), fmt::format("{}{} has completed", static_cast<char>(::toupper(what[0])), what.substr(1)));
@@ -4461,6 +4473,17 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             }
             , desc
             , "truncate"
+            , before_finalize_func()
+            , [this] (utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) -> future<> {
+                // Another coordinator may have truncated the table, so read its ID again.
+                const auto id = _topo_sm._topology.global_request_id.value();
+                const auto entry = co_await _sys_ks.get_topology_request_entry(id);
+                if (entry.error.empty()) {
+                    // The request's ID has the time when it was made.
+                    co_await db::pitr::record_truncate_table(_sys_ks.query_processor(), entry.truncate_table_id,
+                            utils::UUID_gen::micros_timestamp(id), mutations, timestamp);
+                }
+            }
         );
     }
 

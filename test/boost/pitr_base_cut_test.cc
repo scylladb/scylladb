@@ -169,6 +169,10 @@ BOOST_AUTO_TEST_CASE(test_choose_tables_for_base) {
     // doesn't bring forward the bases of others.
     const auto had_data = table("had_data", 10000, false, std::nullopt);
     BOOST_REQUIRE(choose({table("a", 0, true, 9100), had_data}, 10000) == names{"had_data"});
+    // So does a table that was truncated.
+    auto truncated = table("truncated", 10000, true, std::nullopt);
+    truncated.period.older_writes_until = 15;
+    BOOST_REQUIRE(choose({truncated}, 10000) == names{"truncated"});
     // A table that was empty needs one only after the interval.
     const auto was_empty = table("was_empty", 10000, true, std::nullopt);
     BOOST_REQUIRE(choose({was_empty}, 10999) == names{});
@@ -199,9 +203,13 @@ BOOST_AUTO_TEST_CASE(test_restorable_ranges) {
     // Disabled for some time.
     BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 21, .starts_empty = false, .first_base = 25}}) == (ranges{{25, 0}}));
     // Truncated, before the next base and after it.
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = true, .older_writes_until = 15}}) == (ranges{{10, 19}, {20, 0}}));
+    BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = true, .older_writes_until = 15, .first_base = 25}})
+            == (ranges{{10, 19}, {20, 0}}));
+    // sstables were loaded, before the next base and after it.
     BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = false}}) == (ranges{{10, 19}}));
     BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .starts_empty = false, .first_base = 25}}) == (ranges{{10, 19}, {25, 0}}));
-    // Truncated twice, and there was no base between them. Then also when there
+    // Loaded twice, and there was no base between them. Then also when there
     // was one, but only just before the second.
     BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = true}, {.start = 20, .end = 30, .starts_empty = false},
             {.start = 30, .starts_empty = false, .first_base = 35}}) == (ranges{{10, 19}, {35, 0}}));

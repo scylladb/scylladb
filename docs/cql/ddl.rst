@@ -1559,13 +1559,12 @@ safe to send it again if you don't know whether it succeeded.
 
 **Which times can be used.** The table must exist and have the option ``continuous_backup_enabled`` (see :doc:`configuring a
 cluster with CQL </cql/cluster-config>`). If it had this option since it was created, it can be restored to any time since then.
-If the option was set later, or was disabled for some time, or if the table was created with an explicit ID (``WITH id = ...``),
-the table can be restored to any time since its first snapshot was backed up after that, usually a few seconds later. In this
-version, there are these exceptions:
+If the option was set later, or was disabled for some time, the table can be restored to any time since its first snapshot was
+backed up after that, usually a few seconds later. In this version, there are these exceptions:
 
 * A backup can be restored only in the cluster that made it. If the whole cluster is destroyed, the backup can't be restored.
-* If the table was truncated, or SSTables were loaded into it (for example with ``nodetool refresh``), it can't be restored to a
-  time after that and before its next snapshot, which is usually backed up a few seconds later.
+* If SSTables were loaded into the table (for example with ``nodetool refresh``), it can't be restored to a time after that and
+  before its next snapshot, which is usually backed up a few seconds later.
 * A column that was dropped after the given time is not restored. The statement returns a warning about this.
 
 The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the

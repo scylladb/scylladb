@@ -51,6 +51,15 @@ struct backup_period {
     std::optional<api::timestamp_type> end;
     // The table had no data when the period began, so the backup has everything.
     bool starts_empty;
+    // Although the table had no data, the archived commitlog also has writes
+    // that are not a part of this period, because this is the same table before
+    // it was truncated, or an older table with the same ID. Nothing in the
+    // archive says that these writes were deleted. Only a base tells exactly
+    // which writes came later. Until there is one, a restore takes those whose
+    // timestamp is after this one: when the TRUNCATE was requested, or when the
+    // table was created. The period begins when the TRUNCATE ends, but a write
+    // that was made during the TRUNCATE may have survived it.
+    std::optional<api::timestamp_type> older_writes_until;
     // The times of the first and of the last base of this period, if there are
     // any. A base is a snapshot that was uploaded, also with the data from before
     // the period. It can be used to restore the table to this time or later.
@@ -89,9 +98,7 @@ struct restorable_range {
     backup_period period;
     // The table can be restored to a time in the period only from here on. If
     // the period began with an empty table this is its start. Otherwise it is
-    // the first base: the table had data that is only in the bases, and if the
-    // period began because of a TRUNCATE, the archived commitlog still has the
-    // data that it deleted, and nothing in it says so.
+    // the first base, because the table had data that is only in the bases.
     api::timestamp_type earliest;
     // The last time in the period, or nullopt if the period didn't end.
     std::optional<api::timestamp_type> latest;
@@ -123,10 +130,19 @@ using enabled_option = std::optional<bool>;
 // end periods. `timestamp` is the timestamp of the command. They do nothing in a
 // cluster that doesn't support point-in-time recovery yet.
 
-/// The command creates the table `s` in the keyspace `ks`. `starts_empty` should
-/// be false if the table will get data that isn't written like users' writes.
+/// What the command that creates a table knows about its future data.
+enum class new_table_data {
+    // The table will have only what users write to it.
+    only_writes,
+    // The same, but the user chose the ID of the table. Another table may have
+    // had the same ID, and then the archive also has its writes.
+    reused_id,
+    // The table will get data that isn't written like users' writes.
+    other,
+};
+/// The command creates the table `s` in the keyspace `ks`.
 future<> record_create_table(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s, enabled_option table_option,
-        bool starts_empty, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+        new_table_data data, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command changes the table, or its options, or both. `table_option` is
 /// nullopt if it doesn't change continuous_backup_enabled.
 future<> record_alter_table(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& old_schema, const schema& new_schema,
@@ -136,8 +152,8 @@ future<> record_alter_keyspace(cql3::query_processor& qp, const data_dictionary:
         utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command changes continuous_backup_enabled in the CLUSTER scope.
 future<> record_alter_cluster(cql3::query_processor& qp, enabled_option cluster_option, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
-/// The command starts to truncate the table.
-future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+/// The table was truncated, by a request that was made at the time `requested`.
+future<> record_truncate_table(cql3::query_processor& qp, table_id table, api::timestamp_type requested, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// Data is added to the table as sstables, for example by "nodetool refresh",
 /// so it isn't in the commitlog. This is called twice: before any of it is
 /// added, so that it can't be forgotten, and with `done` after all of it was

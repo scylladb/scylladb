@@ -587,6 +587,7 @@ CREATE TABLE system.continuous_backup_periods (
     first_base_writetime bigint,
     last_base_writetime bigint,
     loading boolean,
+    older_writes_until bigint,
     PRIMARY KEY (keyspace_name, table_name, start_writetime)
 );
 ```
@@ -601,6 +602,9 @@ CREATE TABLE system.continuous_backup_periods (
   the last snapshot of the table that was backed up in this period
 - `loading`: Whether the period began when sstables began to be loaded into the
   table
+- `older_writes_until`: If not null, the backup may have older writes that aren't
+  a part of this period, although `starts_empty` is true: those with this write
+  timestamp or an earlier one
 
 **Note:** This table is replicated through group0.
 
@@ -1594,6 +1598,7 @@ CREATE TABLE system.table_restores (
     table_name text,
     end_time timestamp,
     error text,
+    restore_after_writetime bigint,
     restore_writetime bigint,
     snapshot_name text,
     source_keyspace_name text,
@@ -1617,6 +1622,8 @@ CREATE TABLE system.table_restores (
   is restored
 - `restore_writetime`: The time that it is restored to, as a write timestamp in
   microseconds. Writes with this timestamp or an earlier one are restored
+- `restore_after_writetime`: If not null, only later writes than this are
+  restored
 - `snapshot_name`: The snapshot of the source that the restore begins with. Null
   if it begins with an empty table
 - `start_time`, `end_time`: When the restore started and ended

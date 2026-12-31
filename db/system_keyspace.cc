@@ -1372,6 +1372,7 @@ schema_ptr system_keyspace::table_restores() {
                 .with_column("source_table_name", utf8_type)
                 .with_column("source_table_id", uuid_type)
                 .with_column("restore_writetime", long_type)
+                .with_column("restore_after_writetime", long_type)
                 .with_column("snapshot_name", utf8_type)
                 .with_column("warnings", utf8_type)
                 .with_column("start_time", timestamp_type)
@@ -1396,6 +1397,7 @@ schema_ptr system_keyspace::continuous_backup_periods() {
                 .with_column("first_base_writetime", long_type)
                 .with_column("last_base_writetime", long_type)
                 .with_column("loading", boolean_type)
+                .with_column("older_writes_until", long_type)
                 .set_comment("When each table had continuous backup")
                 .with_hash_version()
                 .build();

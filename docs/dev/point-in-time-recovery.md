@@ -620,11 +620,13 @@ Shard 0 of the group0 leader takes the bases (`db/pitr/base_scheduler.hh`). A
 table needs a new base:
 
 * Immediately, if there was no base since its current backup period began and
-  the table had data when it began: after PITR was enabled for an existing
-  table, after a `TRUNCATE`, after sstables were loaded into the table (for
-  example by `nodetool refresh`), and when a table that was restored becomes
-  ready. A table that was empty when it got PITR doesn't need this, because an
-  empty base would have nothing.
+  the archived commitlog isn't enough to know what the table has: after PITR was
+  enabled for an existing table, after a `TRUNCATE`, after sstables were loaded
+  into the table (for example by `nodetool refresh`), when a table that was
+  restored becomes ready, and when a table is created `WITH id = ...`. A new
+  table with its own ID doesn't need this, because an empty base would have
+  nothing. The leader notices all these at once, and not only in its next check,
+  because all of them change `system.continuous_backup_periods`.
 * When `continuous_backup_snapshot_interval_seconds` passed since its last base.
   All the tables whose last base is older than half of this time are then
   included in the same base, so tables that got PITR at different times soon
@@ -929,18 +931,26 @@ the present:
   usually a few seconds later, or more if the table is large. The same is true
   if PITR was disabled and then enabled again: the table can no longer be
   restored to a time before the last time that it was enabled.
+* A table that was truncated can be restored to a time before the `TRUNCATE` or
+  after it. The archived commitlog still has the writes that `TRUNCATE` deleted,
+  and nothing in it says that they were deleted, so a restore to a later time
+  begins with the next base, which is taken immediately. For a time between the
+  `TRUNCATE` and this base, usually less than a second, the restore takes only
+  the writes whose timestamp is after the `TRUNCATE` was requested, and there is
+  a warning. The result can be different from what the table had only in two
+  ways: data with older timestamps that was written to it in this time is
+  missing, and writes that were made during the `TRUNCATE` are there even if it
+  deleted them.
 * The same is true for a table that was created with `WITH id = ...`. Normally
   each new table gets a new unique ID, but this option, which `DESCRIBE ... WITH
   INTERNALS` prints, lets the user choose it, also one that a dropped table had.
   The archived commitlog knows a table only by its ID, so it has the writes of
-  the two tables as if they were one. Only a base has what is in the new one.
-* A table that was truncated can be restored to a time before the `TRUNCATE`, or
-  after the next base, but not to a time between them: the archived commitlog
-  still has the writes that `TRUNCATE` deleted, and nothing in it says that they
-  were deleted. Again, the next base is taken immediately.
-* The same is true for a table that sstables were loaded into, by `nodetool
-  refresh`, `nodetool restore` or the tablet-aware restore. This data isn't
-  written to the commitlog, so it is only in the next base.
+  the two tables as if they were one.
+* If sstables were loaded into a table, by `nodetool refresh`, `nodetool
+  restore` or the tablet-aware restore, it can be restored to a time before that
+  or after the next base, but not to a time between them. This data isn't
+  written to the commitlog, so it is only in the next base. Again, it is taken
+  immediately.
 
 A restore to any other time is refused, with an error that says which times are
 possible. Without a requested time, the latest possible one is used.
@@ -955,9 +965,11 @@ warning. `RESTORE TABLE` returns it, and it is also in the column `warnings` of
   time](#finding-the-base).
 * A column was dropped after the requested time. The new table gets the current
   schema, without the column.
-* The table was truncated, or sstables were loaded into it, and there is no base
-  yet from after that, and the statement asked for the latest possible time. The
-  result has nothing that was written since then.
+* The requested time is after the table was truncated, or created `WITH id`, and
+  there is no base from between the two.
+* Sstables were loaded into the table, and there is no base yet from after that,
+  and the statement asked for the latest possible time. The result has nothing
+  that was written since then.
 * Sstables were being loaded into the table at the requested time. Some of
   their data may be missing. If the node that loaded them crashed, it isn't
   known when this ended, so there is such a warning for every later time until
@@ -977,6 +989,11 @@ is a period in which every write to the table is backed up:
   by their IDs, so restoring the second doesn't bring back the rows of the
   first.
 * `starts_empty`: whether the table had no data when the period began.
+* `older_writes_until`: if it isn't null, then although the table had no data,
+  the archived commitlog may have writes to a table with this ID from before the
+  period, because of a `TRUNCATE` or of `WITH id`. The writes until this
+  timestamp aren't a part of the period: the time when the `TRUNCATE` was
+  requested, or when the table was created.
 * `first_base_writetime` and `last_base_writetime`: the times of the first and
   of the last [base](#base-backups) in this period, or null.
 * `loading`: whether the period began when sstables began to be loaded into the
@@ -985,9 +1002,9 @@ is a period in which every write to the table is backed up:
 Every group0 command that changes whether a table has PITR, in any scope, also
 changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,
 `ALTER KEYSPACE`, `ALTER CLUSTER` and `UpdateContinuousBackups`. `DROP TABLE`
-deletes the rows. `TRUNCATE` ends a period and begins another one. Loading
-sstables into the table does this twice (`sstables_loader::load_and_record()`):
-before the load, so that a restore can't silently miss the new data even if the
+deletes the rows. `TRUNCATE` ends a period and begins another one when it
+completes. Loading sstables into the table does this twice
+(`sstables_loader::load_and_record()`): before the load, so that a restore can't silently miss the new data even if the
 node crashes in the middle, and after it, because only a base that is taken
 after the load has all the new data.
 
@@ -1736,8 +1753,8 @@ have no meaning for a table that no longer exists.
 
 * A restored table gets the current schema of the source and not its schema at
   the requested time, so it doesn't have columns that were dropped since then.
-* A table can't be restored to a time between a `TRUNCATE`, or a load of
-  sstables, and the next base.
+* A table can't be restored to a time between a load of sstables and the next
+  base.
 * A backup can be restored only by the cluster that made it, while the original
   table exists. If the table is dropped or the whole cluster is lost, the data
   is still in the object storage, but not [what else is needed to restore

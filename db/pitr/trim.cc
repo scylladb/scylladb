@@ -79,11 +79,13 @@ class row_trimmer {
     const schema& _schema;
     column_kind _kind;
     api::timestamp_type _until;
+    api::timestamp_type _after;
     // The timestamp of the newest tombstone to keep. See trim().
     api::timestamp_type _tombstone_until;
 public:
-    row_trimmer(const schema& s, column_kind kind, const row_tombstone& deleted_at, const row_marker& marker, const row& cells, api::timestamp_type until)
-        : _schema(s), _kind(kind), _until(until)
+    row_trimmer(const schema& s, column_kind kind, const row_tombstone& deleted_at, const row_marker& marker, const row& cells,
+            api::timestamp_type until, api::timestamp_type after)
+        : _schema(s), _kind(kind), _until(until), _after(after)
     {
         const auto next = until + 1;
         bool has_next = deleted_at.regular().timestamp == next || deleted_at.shadowable().tomb().timestamp == next || marker.timestamp() == next;
@@ -102,7 +104,7 @@ public:
     }
 
     tombstone trim(tombstone t) const {
-        return t.timestamp <= _tombstone_until ? t : tombstone();
+        return t.timestamp <= _tombstone_until && t.timestamp > _after ? t : tombstone();
     }
 
     row_tombstone trim(const row_tombstone& t) const {
@@ -142,7 +144,7 @@ public:
     }
 private:
     bool keep(api::timestamp_type ts, bool live) const {
-        return ts <= (live ? _until : _tombstone_until);
+        return ts > _after && ts <= (live ? _until : _tombstone_until);
     }
     bool keep(const atomic_cell_view& cell) const {
         return keep(cell.timestamp(), cell.is_live());
@@ -172,8 +174,8 @@ future<timestamp_range> write_timestamps(const frozen_mutation& fm) {
     co_return range;
 }
 
-future<mutation> trim(const mutation& m, api::timestamp_type until) {
-    if (until == api::max_timestamp) {
+future<mutation> trim(const mutation& m, api::timestamp_type until, api::timestamp_type after) {
+    if (until == api::max_timestamp && after == api::missing_timestamp) {
         co_return m;
     }
     const auto& s = *m.schema();
@@ -183,24 +185,25 @@ future<mutation> trim(const mutation& m, api::timestamp_type until) {
         co_return ret;
     }
     auto& to = ret.partition();
+    const auto keep = [&] (tombstone t) { return t.timestamp <= until && t.timestamp > after; };
 
-    if (from.partition_tombstone().timestamp <= until) {
+    if (keep(from.partition_tombstone())) {
         to.apply(from.partition_tombstone());
     }
     const auto& static_row = from.static_row().get();
     if (!static_row.empty()) {
-        row_trimmer trimmer(s, column_kind::static_column, {}, {}, static_row, until);
+        row_trimmer trimmer(s, column_kind::static_column, {}, {}, static_row, until, after);
         to.static_row() = lazy_row(trimmer.trim(static_row));
     }
     for (const auto& rt : from.row_tombstones()) {
-        if (rt.tombstone().tomb.timestamp <= until) {
+        if (keep(rt.tombstone().tomb)) {
             to.apply_row_tombstone(s, rt.tombstone());
         }
         co_await coroutine::maybe_yield();
     }
     for (const auto& e : from.non_dummy_rows()) {
         const auto& r = e.row();
-        row_trimmer trimmer(s, column_kind::regular_column, r.deleted_at(), r.marker(), r.cells(), until);
+        row_trimmer trimmer(s, column_kind::regular_column, r.deleted_at(), r.marker(), r.cells(), until, after);
         deletable_row trimmed(trimmer.trim(r.deleted_at()), trimmer.trim(r.marker()), trimmer.trim(r.cells()));
         if (!trimmed.empty()) {
             to.append_clustered_row(s, e.position(), is_dummy::no, is_continuous::yes) = std::move(trimmed);
@@ -211,9 +214,9 @@ future<mutation> trim(const mutation& m, api::timestamp_type until) {
 }
 
 future<std::optional<mutation>> unfreeze_until(const frozen_mutation& fm, const column_mapping& mapping,
-        schema_ptr schema, api::timestamp_type until) {
+        schema_ptr schema, api::timestamp_type until, api::timestamp_type after) {
     auto timestamps = co_await write_timestamps(fm);
-    if (timestamps.empty() || timestamps.min > until) {
+    if (timestamps.empty() || timestamps.min > until || timestamps.max <= after) {
         co_return std::nullopt;
     }
     // As frozen_mutation::unfreeze_upgrading(), but without a stall if there
@@ -221,8 +224,8 @@ future<std::optional<mutation>> unfreeze_until(const frozen_mutation& fm, const 
     mutation m(schema, fm.key());
     converting_mutation_partition_applier applier(mapping, *schema, m.partition());
     co_await fm.partition().accept_gently(mapping, applier);
-    if (timestamps.max > until) {
-        m = co_await trim(m, until);
+    if (timestamps.max > until || timestamps.min <= after) {
+        m = co_await trim(m, until, after);
     }
     if (m.partition().empty()) {
         co_return std::nullopt;

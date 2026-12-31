@@ -27,6 +27,9 @@ namespace db::pitr {
 struct replay_request {
     table_id table;
     table_id source_table;
+    // Only what was written with a timestamp after this one. It is
+    // api::missing_timestamp if there is no such limit.
+    api::timestamp_type after;
     // Only what was written with this timestamp or an earlier one.
     api::timestamp_type until;
     // Whose archive to read. This node may no longer exist.

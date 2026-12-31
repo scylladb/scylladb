@@ -24,6 +24,7 @@ struct commitlog_cut {
 struct replay_request {
     table_id table;
     table_id source_table;
+    api::timestamp_type after;
     api::timestamp_type until;
     locator::host_id writer_host;
     uint32_t part;

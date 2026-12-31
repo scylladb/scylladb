@@ -304,8 +304,8 @@ static future<std::vector<locator::host_id>> list_writers(const archive_storage&
     co_return ret;
 }
 
-future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id table, table_id source_table, api::timestamp_type until, progress& progress,
-        abort_source& as) {
+future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until,
+        progress& progress, abort_source& as) {
     co_await _ccm.refresh();
     const auto storage = current_archive_storage(_ccm, _sstm);
     auto hosts = co_await list_writers(storage, as);
@@ -337,6 +337,7 @@ future<utils::chunked_vector<replay_request>> replayer::find_writers(table_id ta
             requests.push_back({
                 .table = table,
                 .source_table = source_table,
+                .after = after,
                 .until = until,
                 .writer_host = host,
                 .part = part % progress.parts,
@@ -383,7 +384,8 @@ replayer::writer replayer::writer_queue::take(const sstring& dc, const sstring& 
     return ret;
 }
 
-future<> replayer::replay_in_cluster(table_id table, table_id source_table, api::timestamp_type until, progress& progress, abort_source& as) {
+future<> replayer::replay_in_cluster(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+        abort_source& as) {
     const auto holder = _gate.hold();
     while (true) {
         check_nodes(progress);
@@ -392,7 +394,7 @@ future<> replayer::replay_in_cluster(table_id table, table_id source_table, api:
         const auto hosts = co_await archive_in_cluster(progress, until, as);
         if (!hosts.empty()) {
             const bool first = progress.archived.empty();
-            for (auto& request : co_await find_writers(table, source_table, until, progress, as)) {
+            for (auto& request : co_await find_writers(table, source_table, after, until, progress, as)) {
                 const writer w(request.writer_host, part_index(request));
                 const auto begin = request.from;
                 const auto [it, added] = progress.archives.try_emplace(w, std::move(request));
@@ -724,7 +726,8 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
                 continue;
             }
             const auto size = w->mutation.representation().size();
-            auto m = co_await unfreeze_until(w->mutation, *w->mapping, _db.find_column_family(request.table).schema(), request.until);
+            auto m = co_await unfreeze_until(w->mutation, *w->mapping, _db.find_column_family(request.table).schema(),
+                    request.until, request.after);
             if (!m) {
                 continue;
             }

@@ -77,7 +77,7 @@ static std::optional<api::timestamp_type> base_time(const open_period& t) {
         return t.period.last_base;
     }
     // A table that was empty is like one with a base that has nothing.
-    return t.period.starts_empty ? std::make_optional(t.period.start) : std::nullopt;
+    return t.period.starts_empty && !t.period.older_writes_until ? std::make_optional(t.period.start) : std::nullopt;
 }
 
 utils::chunked_vector<open_period> choose_tables_for_base(utils::chunked_vector<open_period> tables, api::timestamp_type now, std::chrono::seconds interval) {

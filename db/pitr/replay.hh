@@ -139,7 +139,8 @@ public:
             const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms);
     future<> stop();
 
-    /// Restores into `table` the data of `source_table`, using all the live
+    /// Restores into `table` what was written to `source_table` with a timestamp
+    /// after `after` (see replay_request) and until `until`, using all the live
     /// nodes. Fails if a part of it failed, and then can be called again with
     /// the same `progress`, unless the error is a restore_error. Doesn't use the
     /// source table itself, which may no longer exist.
@@ -148,7 +149,8 @@ public:
     /// are in sstables, and a node for which has_no_data() is true has none of
     /// them. So the table is complete after a repair that leaves out only such
     /// nodes.
-    future<> replay_in_cluster(table_id table, table_id source_table, api::timestamp_type until, progress& progress, abort_source& as);
+    future<> replay_in_cluster(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+            abort_source& as);
 
     /// Whether this node was down since the replay began, so it can't have any of
     /// the restored data. This may change from true to false at any time.
@@ -200,8 +202,8 @@ private:
     void check_all_archived(const progress& progress) const;
     // The nodes that wrote anything to the archive, in all their parts. Also
     // decides progress.parts.
-    future<utils::chunked_vector<replay_request>> find_writers(table_id table, table_id source_table, api::timestamp_type until, progress& progress,
-            abort_source& as);
+    future<utils::chunked_vector<replay_request>> find_writers(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until,
+            progress& progress, abort_source& as);
 
     // Replays what is in progress.left.
     future<> replay_left(progress& progress, abort_source& as);

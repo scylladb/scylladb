@@ -103,6 +103,7 @@ static restore parse_restore(const cql3::untyped_result_set_row& row) {
         .source_table_name = row.get_as<sstring>("source_table_name"),
         .source_table = table_id(row.get_as<utils::UUID>("source_table_id")),
         .restore_timestamp = row.get_as<int64_t>("restore_writetime"),
+        .restore_after = row.get_opt<int64_t>("restore_after_writetime"),
         .base_name = row.get_or<sstring>("snapshot_name", ""),
         .start_time = row.get_as<db_clock::time_point>("start_time"),
         .end_time = row.get_or<db_clock::time_point>("end_time", db_clock::time_point{}),
@@ -145,12 +146,13 @@ static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r
     const auto text = [] (const sstring& s) { return s.empty() ? data_value::make_null(utf8_type) : data_value(s); };
     auto muts = co_await qp.get_mutations_internal(
             fmt::format("INSERT INTO system.{} (keyspace_name, table_name, table_id, status, error, warnings, "
-                    "source_keyspace_name, source_table_name, source_table_id, restore_writetime, snapshot_name, "
-                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
+                    "source_keyspace_name, source_table_name, source_table_id, restore_writetime, restore_after_writetime, snapshot_name, "
+                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
             state, mc.write_timestamp(), {
                 r.keyspace_name, r.table_name, r.table.uuid(), status_name(r.state),
                 text(r.error), text(r.warnings),
-                r.source_keyspace_name, r.source_table_name, r.source_table.uuid(), r.restore_timestamp, text(r.base_name),
+                r.source_keyspace_name, r.source_table_name, r.source_table.uuid(), r.restore_timestamp,
+                r.restore_after ? data_value(*r.restore_after) : data_value::make_null(long_type), text(r.base_name),
                 r.start_time,
                 ended ? data_value(r.end_time) : data_value::make_null(timestamp_type),
                 ended ? int32_t(ended_restore_ttl.count()) : int32_t(0),
@@ -280,7 +282,7 @@ static const restorable_range& find_range(const schema& source, std::span<const 
     const auto next = std::ranges::upper_bound(ranges, until, {}, &restorable_range::earliest);
     const auto& range = *std::prev(next);
     if (range.latest && until > *range.latest) {
-        throw invalid_restore_time(fmt::format("{} was truncated, or sstables were loaded into it (for example by nodetool refresh), at {}. "
+        throw invalid_restore_time(fmt::format("sstables were loaded into {} (for example by nodetool refresh) at {}. "
                 "It can be restored to a time before that{}. The requested time is {}",
                 name, format_time(*range.latest + 1),
                 next == ranges.end() ? ", or to a later time after the next snapshot of the table is backed up" : fmt::format(", or not before {}", format_time(next->earliest)),
@@ -358,11 +360,12 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
         .source_table = source->id(),
         .until = until,
         .period_start = range.period.start,
+        .after = std::nullopt,
         .from_base = std::nullopt,
         .warnings = {},
     };
     if (!restore_timestamp && ranges.back().latest) {
-        plan.warnings.push_back(fmt::format("the table was truncated, or sstables were loaded into it (for example by nodetool refresh), at {}, "
+        plan.warnings.push_back(fmt::format("sstables were loaded into the table (for example by nodetool refresh) at {}, "
                 "and no snapshot of the table was backed up since then. Restoring the table to its state before that", format_time(latest + 1)));
     }
     if (range.period.loading) {
@@ -391,7 +394,7 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
         if (base_name) {
             plan.warnings.push_back(fmt::format("the requested snapshot has writes with a later timestamp than the requested time, up to {}. The restored "
                     "table will have such writes too, and may be missing data that they replaced or deleted", format_time(*plan.from_base->max_write_timestamp)));
-        } else if (range.period.starts_empty) {
+        } else if (range.period.starts_empty && !range.period.older_writes_until) {
             // Slower, but exact.
             plan.from_base.reset();
         } else {
@@ -399,6 +402,13 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
                     "up to {}. The restored table will have such writes too, and may be missing data that they replaced or deleted",
                     format_time(*plan.from_base->max_write_timestamp)));
         }
+    }
+    if (!plan.from_base && range.period.older_writes_until) {
+        plan.after = range.period.older_writes_until;
+        plan.warnings.push_back(fmt::format("the table was truncated (or created with the ID of an older table) at {}, and no snapshot of the table was "
+                "backed up between then and the requested time. Restoring only the writes whose timestamp is after {}. If data with older timestamps "
+                "was written to the table later, it is not restored, and writes that were made during the TRUNCATE are restored even if it deleted them",
+                format_time(range.period.start), format_time(*plan.after)));
     }
     for (const auto& [column, dropped] : source->dropped_columns()) {
         if (dropped.timestamp > until) {
@@ -472,6 +482,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         .source_table_name = source_table_name,
         .source_table = source->id(),
         .restore_timestamp = plan->until,
+        .restore_after = plan->after,
         .base_name = plan->from_base ? plan->from_base->name : sstring(),
         .start_time = db_clock::now(),
     };
@@ -492,7 +503,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     } else {
         // If the keyspace or the cluster has continuous backup, the new table
         // has it too. But the restored writes are not a part of its own backup.
-        co_await record_create_table(qp, *ks, *s, std::nullopt, false, muts, mc.write_timestamp());
+        co_await record_create_table(qp, *ks, *s, std::nullopt, new_table_data::other, muts, mc.write_timestamp());
     }
     mc.add_mutations(std::move(muts));
     co_await add_restore_mutation(qp, r, mc);
@@ -782,7 +793,7 @@ future<> restorer::restore_data(const restore& r, replayer::progress& progress, 
     if (!r.base_name.empty() && !progress.base) {
         co_await load_base(r, progress, as);
     }
-    co_await _replayer.replay_in_cluster(r.table, r.source_table, r.restore_timestamp, progress, as);
+    co_await _replayer.replay_in_cluster(r.table, r.source_table, r.restore_after.value_or(api::missing_timestamp), r.restore_timestamp, progress, as);
     // If this node became the leader during the restore, the requests of the
     // previous leader may still be running.
     co_await _replayer.stop_in_cluster(r.table, as);

@@ -638,7 +638,7 @@ async def test_restore_from_bases(manager: ScyllaClusterManager, object_storage:
         await remember()
         await cql.run_async(f'TRUNCATE {ks}.t')
         after_truncate = now_us()
-        await wait_for_base(manager, ks, 't', after_truncate)
+        period = await wait_for_base(manager, ks, 't', after_truncate)
         await remember()
         await write(cql, f'{ks}.t', {p: 5 for p in range(10)})
         await remember()
@@ -659,9 +659,13 @@ async def test_restore_from_bases(manager: ScyllaClusterManager, object_storage:
         rows = await cql.run_async(f"SELECT table_name, tablets FROM system_schema.scylla_tables WHERE keyspace_name = '{ks}'")
         assert {row.table_name for row in rows} == {'t', 'in_the_middle'} | {f'at{i}' for i in range(len(times))}
         assert all(row.tablets == {'min_tablet_count': '2', 'min_per_shard_tablet_count': '0.5'} for row in rows)
-        for time, error in [(before_enabled, 'the earliest time'), (after_truncate, 'was truncated')]:
-            with pytest.raises(InvalidRequest, match=error):
-                await cql.run_async(f'RESTORE TABLE {ks}.refused FROM TABLE {ks}.t USING TIMESTAMP {time}')
+        with pytest.raises(InvalidRequest, match='the earliest time'):
+            await cql.run_async(f'RESTORE TABLE {ks}.refused FROM TABLE {ks}.t USING TIMESTAMP {before_enabled}')
+        # Between the TRUNCATE and the base that it caused.
+        row = await restore(cql, ks, 't', 'truncated', period.start_writetime + 1)
+        assert row.snapshot_name is None
+        assert 'the table was truncated' in row.warnings
+        assert await contents(cql, f'{ks}.truncated') == []
 
 
 # A base with writes that have later timestamps than the time to restore to

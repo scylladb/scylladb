@@ -59,16 +59,19 @@ future<timestamp_range> write_timestamps(const frozen_mutation&);
 /// although at the time `until` they were not replaced yet. A deleted cell is
 /// handled like a tombstone here.
 ///
+/// If `after` is given, also drops what was written at `after` or earlier.
+///
 /// The mutation may have a huge number of rows, so this yields. `m` must stay
 /// alive until the returned future resolves.
-future<mutation> trim(const mutation& m, api::timestamp_type until);
+future<mutation> trim(const mutation& m, api::timestamp_type until, api::timestamp_type after = api::missing_timestamp);
 
-/// Returns what a write to a table did until the time `until`, as a mutation of
+/// Returns what a write to a table did after the time `after`, if it is given,
+/// and until the time `until`, as a mutation of
 /// `schema`, or nullopt if it did nothing by then. `mapping` describes the
 /// columns of the schema version that `fm` uses, which may be different from
 /// `schema`: data of columns that `schema` doesn't have is dropped. `fm` and
 /// `mapping` must stay alive until the returned future resolves.
 future<std::optional<mutation>> unfreeze_until(const frozen_mutation& fm, const column_mapping& mapping,
-        schema_ptr schema, api::timestamp_type until);
+        schema_ptr schema, api::timestamp_type until, api::timestamp_type after = api::missing_timestamp);
 
 }

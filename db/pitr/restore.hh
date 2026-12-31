@@ -106,6 +106,9 @@ struct restore {
     table_id source_table;
     // Writes with a timestamp until this one, inclusive, are restored.
     api::timestamp_type restore_timestamp;
+    // If set, writes with this timestamp or an earlier one are not restored,
+    // because the table was truncated then. See backup_period::older_writes_until.
+    std::optional<api::timestamp_type> restore_after;
     // The base that the restore begins with, or empty if it uses only the
     // archived commitlog.
     sstring base_name;
@@ -131,6 +134,8 @@ struct restore_plan {
     api::timestamp_type until;
     // The start of the period, in the backup of the source, that has this time.
     api::timestamp_type period_start;
+    // See restore::restore_after.
+    std::optional<api::timestamp_type> after;
     // The base to begin with. Without it, the period began with an empty table.
     std::optional<base_summary> from_base;
     // What may be wrong with the restored data.
