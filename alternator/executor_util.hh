@@ -181,8 +181,15 @@ std::string lsi_name(std::string_view table_name, std::string_view index_name,
 /// check that the key doesn't have any spurious components.
 void check_key(const rjson::value& key, const schema_ptr& schema);
 
-/// Fail with api_error::validation if the expression if has unused attribute
-/// names or values. This is how DynamoDB behaves, so we do too.
+/// Check if the given string has only characters which are valid in a table
+/// name: a-z, A-Z, 0-9, _ (underscore), - (dash), . (dot). Note that this
+/// function does not check the length of the name - to validate both the
+/// characters and the length of a new table's name, use validate_table_name().
+bool valid_table_name_chars(std::string_view name);
+
+/// Fail with api_error::validation if the expression has unused attribute
+/// names or values, or if the given map of names or values is empty (it may
+/// be missing, but not empty). This is how DynamoDB behaves, so we do too.
 void verify_all_are_used(const rjson::value* field,
         const std::unordered_set<std::string>& used,
         const char* field_name,

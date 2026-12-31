@@ -289,7 +289,7 @@ def test_lsi_empty_value(test_table_lsi_1):
 
 # Setting a binary key to an empty value is also illegal.
 def test_lsi_empty_value_binary(test_table_lsi_2):
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         test_table_lsi_2.put_item(Item={'p':  random_string(), 'c': random_string(), 'b': b''})
 
 # Test that if an item in a batch has an empty indexed column and fails the
@@ -679,7 +679,7 @@ def test_lsi_filter_expression_and_projection_expression(test_table_lsi_1):
 # Duplicate index name: samename"
 # Reproduces issue #10789.
 def test_lsi_and_gsi_same_name(dynamodb):
-    with pytest.raises(ClientError, match='ValidationException.*Duplicate'):
+    with pytest.raises(ClientError, match="ValidationException.*Duplicate.*samename'?$"):
         table = create_test_table(dynamodb,
             KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }, { 'AttributeName': 'c', 'KeyType': 'RANGE' } ],
             AttributeDefinitions=[

@@ -1881,7 +1881,7 @@ def test_gsi_6_write_s(test_table_gsi_6):
 
 def test_gsi_6_write_s_fail(test_table_gsi_6):
     p = random_string()
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty string'):
         test_table_gsi_6.put_item(Item={'p': p, 's': ''})
     with pytest.raises(ClientError, match='ValidationException.*mismatch'):
         test_table_gsi_6.put_item(Item={'p': p, 's': 3})
@@ -1899,7 +1899,7 @@ def test_gsi_6_write_b(test_table_gsi_6):
 
 def test_gsi_6_write_b_fail(test_table_gsi_6):
     p = random_string()
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         test_table_gsi_6.put_item(Item={'p': p, 'b': b''})
     with pytest.raises(ClientError, match='ValidationException.*mismatch'):
         test_table_gsi_6.put_item(Item={'p': p, 'b': 3})
@@ -1994,7 +1994,7 @@ def test_gsi_number_key_query_paging(test_table_gsi_6):
 # See also test_lsi.py::test_lsi_and_gsi_same_same which shows even GSIs
 # and LSIs may not have the same name (and explains why)
 def test_gsi_same_name_forbidden(dynamodb):
-    with pytest.raises(ClientError, match='ValidationException.*Duplicate.*index1'):
+    with pytest.raises(ClientError, match="ValidationException.*Duplicate.*index1'?$"):
         with new_test_table(dynamodb,
             KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }],
             AttributeDefinitions=[
@@ -2015,7 +2015,7 @@ def test_gsi_same_name_forbidden(dynamodb):
             pass
     # Even if the two indexes are identical twins - having the same definition
     # exactly - it's not allowed.
-    with pytest.raises(ClientError, match='ValidationException.*Duplicate.*index1'):
+    with pytest.raises(ClientError, match="ValidationException.*Duplicate.*index1'?$"):
         with new_test_table(dynamodb,
             KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }],
             AttributeDefinitions=[
