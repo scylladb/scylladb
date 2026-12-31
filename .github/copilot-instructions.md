@@ -113,6 +113,8 @@ ninja build/<mode>/scylla
   when asked for, and then as separate patches (see "Patch organization" in
   `docs/dev/review-checklist.md`).
 - Adding or updating comments that explain the change is welcome.
+- Changes that users or operators can observe add a release notes entry to
+  `docs/release-notes/<section>/` in the same commit; see `docs/release-notes/README.md`.
 - Keep nodetool (`tools/scylla-nodetool.cc`) in step with the REST API (`api/api-doc/*.json`,
   `api/*.cc`). When a change touches an endpoint that nodetool uses, update the nodetool command
   and its documentation in the same series. When it touches an endpoint that nodetool does not
