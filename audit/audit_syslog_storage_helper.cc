@@ -56,8 +56,9 @@ static std::string json_escape(std::string_view str) {
 
 future<> audit_syslog_storage_helper::syslog_send_helper(temporary_buffer<char> msg) {
     try {
-        auto lock = co_await get_units(_semaphore, 1, std::chrono::hours(1));
-        co_await _sender.send(_syslog_address, std::span(&msg, 1));
+        // The other requests of the shard queue for the lock. Do not yield while holding it.
+        auto lock = co_await coroutine::without_preemption_check(get_units(_semaphore, 1, std::chrono::hours(1)));
+        co_await coroutine::without_preemption_check(_sender.send(_syslog_address, std::span(&msg, 1)));
     }
     catch (const std::exception& e) {
         auto error_msg = seastar::format(
