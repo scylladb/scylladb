@@ -1114,6 +1114,7 @@ sstables::sstable_version_types choose_output_sstable_version(const bpo::variabl
 class scylla_sstable_compaction_group_view : public compaction::compaction_group_view {
     struct dummy_compaction_backlog_tracker : public compaction::compaction_backlog_tracker::impl {
         virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override { }
+        virtual void memtable_flushed(const compaction::compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) override { }
         virtual double backlog(const compaction::compaction_backlog_source& src, const compaction::compaction_backlog_tracker::ongoing_writes& ow, const compaction::compaction_backlog_tracker::ongoing_compactions& oc) const override { return 0.0; }
         virtual compaction::compaction_rates rates(const compaction::compaction_backlog_source& src) const override { return compaction::achieved_compaction_rates(src); }
     };

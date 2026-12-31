@@ -16,6 +16,7 @@
 #include "schema/schema_fwd.hh"
 #include "utils/log.hh"
 #include "utils/rate.hh"
+#include <seastar/core/lowres_clock.hh>
 
 namespace sstables {
 class sstable_set;
@@ -28,6 +29,15 @@ class compaction_backlog_manager;
 // Logs what the compaction controller matches compaction to, per compaction group
 // and per shard, at debug level.
 extern logging::logger compaction_rates_logger;
+
+// The window a compaction group averages its flushed bytes over, and when it started. A
+// tracker averaging the flushes into a part of the group, e.g. a time window, uses the same,
+// so that the parts cover the same interval as the group's flushed rate and add up to it.
+// A window of zero means the flushed bytes aren't averaged.
+struct flushed_bytes_window_params {
+    seastar::lowres_clock::time_point start;
+    seastar::lowres_clock::duration window = seastar::lowres_clock::duration::zero();
+};
 
 // Rates measured by a compaction group, for the compaction controller. Each covers
 // its window, or the time since the group was created if it is younger. The flushed
@@ -62,6 +72,8 @@ public:
     virtual lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const = 0;
     // The rates measured by the group.
     virtual rate_stats rates() const = 0;
+    // The window the group averages its flushed bytes over, and when it started.
+    virtual flushed_bytes_window_params flushed_bytes_params() const noexcept = 0;
     // The number of runs a tier needs for regular compaction to compact it.
     virtual unsigned effective_compaction_min_threshold() const noexcept = 0;
 };
@@ -173,6 +185,9 @@ public:
         // The compaction rates of the group, computed from the strategy's model of the work
         // ingestion creates.
         virtual compaction_rates rates(const compaction_backlog_source& src) const = 0;
+        // The group flushed memtables into these sstables, which the group already counts
+        // in its flushed rate, for a tracker which also measures where the flushes went.
+        virtual void memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) = 0;
         virtual ~impl() { }
     };
 
@@ -188,6 +203,7 @@ public:
     compaction_rates rates(const compaction_backlog_source& src);
     // FIXME: Should provide strong exception safety guarantees
     void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts);
+    void memtable_flushed(const compaction_backlog_source& src, const std::vector<sstables::shared_sstable>& ssts) noexcept;
     void register_partially_written_sstable(sstables::shared_sstable sst, backlog_write_progress_manager& wp);
     void register_compacting_sstable(sstables::shared_sstable sst, backlog_read_progress_manager& rp);
     void copy_ongoing_charges(compaction_backlog_tracker& new_bt, bool move_read_charges = true) const;
