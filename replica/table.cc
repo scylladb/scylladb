@@ -4056,6 +4056,7 @@ future<> compaction_group::stop(sstring reason) noexcept {
     // this group is being stopped, aborting the currently registered task merely lets
     // them start a new one for the next view, and the gate never drains.
     auto closed_gate_fut = _async_gate.close();
+    co_await utils::get_local_injector().inject("compaction_group_stop_gate_closed", utils::wait_for_message(60s));
     for (auto view : all_views()) {
         co_await _t._compaction_manager.stop_ongoing_compactions(reason, view);
     }
@@ -5437,8 +5438,27 @@ future<> table::flush_memtables(std::optional<db::replay_position> pos) {
         co_return;
     }
     auto op = _pending_flushes_phaser.start();
-    // no std::bind_back in the clang version I'm on... :-(
-    co_await parallel_foreach_compaction_group([pos](auto& cg) { return cg.flush_memtables(pos); });
+    // Unlike parallel_foreach_compaction_group(), don't skip a group that is
+    // being stopped. After a tablet merge, the groups of the merged tablets are
+    // stopped in the background, and each flushes its memtable only after its
+    // compactions stopped. Until then this data is only in the memtable, and
+    // the caller, for example a snapshot, needs it in sstables. When a group's
+    // flush gate is closed, it already flushed everything. This can also happen
+    // while our flush waits for its turn to start, and then it fails to enter
+    // the gate. This isn't an error, there is nothing left to flush.
+    co_await _sg_manager->parallel_foreach_storage_group([pos] (storage_group& sg) -> future<> {
+        co_await coroutine::parallel_for_each(sg.compaction_groups_immediate(), [pos] (compaction_group_ptr cg) -> future<> {
+            if (auto holder = try_hold_gate(cg->flush_gate())) {
+                auto f = co_await coroutine::as_future(cg->flush_memtables(pos));
+                if (f.failed()) {
+                    auto ex = f.get_exception();
+                    if (!cg->flush_gate().is_closed() || !try_catch<gate_closed_exception>(ex)) {
+                        co_await coroutine::return_exception_ptr(std::move(ex));
+                    }
+                }
+            }
+        });
+    });
 }
 
 future<> table::flush_separator() {
