@@ -503,6 +503,48 @@ functions::try_get(data_dictionary::database db,
         }
     });
 
+    // For unqualified names, look for a UDF in the current keyspace before
+    // falling through to the built-in handlers below (see SCYLLADB-2799).
+    // A sole exact-matching UDF always wins; several are ambiguous. A sole
+    // weak-matching UDF wins over special-cased builtins (token, tojson, ...)
+    // that are not in _declared, but falls through for declared builtins and
+    // for the dynamic aggregates (min, max, count), so that a builtin which
+    // is an exact match still wins.
+    // Note: for special-cased builtins, a weak UDF wins even if the builtin
+    // would be an exact match (e.g. token(blob) vs token(int)), because the
+    // builtin isn't built and compared here; this deviates from Cassandra.
+    // A weak match is common: a literal is an exact match only for its
+    // preferred type (int for 10), so token(10) is only a weak match for a
+    // UDF token(double) - which must still be called, as in Cassandra, when
+    // the builtin token() needs two arguments for a two-column partition key.
+    if (!name.has_keyspace()) {
+        auto user_range = _declared.equal_range(function_name(keyspace, name.name));
+        std::vector<shared_ptr<function>> exact_udfs;
+        std::vector<shared_ptr<function>> weak_udfs;
+        for (auto i = user_range.first; i != user_range.second; ++i) {
+            auto r = match_arguments(db, keyspace, schema.get(), i->second, provided_args, receiver_ks, receiver_cf);
+            if (r == assignment_testable::test_result::EXACT_MATCH) {
+                exact_udfs.push_back(i->second);
+            } else if (r == assignment_testable::test_result::WEAKLY_ASSIGNABLE) {
+                weak_udfs.push_back(i->second);
+            }
+        }
+        if (exact_udfs.size() > 1) {
+            return resolution_failed(
+                    seastar::format("Ambiguous call to function {} (can be matched by following signatures: {}): use type casts to disambiguate",
+                        name, fmt::join(exact_udfs, ", ")));
+        }
+        if (exact_udfs.size() == 1) {
+            return exact_udfs[0];
+        }
+        if (weak_udfs.size() == 1) {
+            auto native_range = _declared.equal_range(name.as_native_function());
+            if (native_range.first == native_range.second && !get_dynamic_aggregate(name, provided_args)) {
+                return weak_udfs[0];
+            }
+        }
+    }
+
     const auto func_name = name.has_keyspace() ? name : name.as_native_function();
     if (func_name == RRF_FUNCTION_NAME) {
         // Variadic: one argument per search being fused, so the signature is built per call site.
@@ -603,7 +645,9 @@ functions::try_get(data_dictionary::database db,
         }
     };
     if (!name.has_keyspace()) {
-        // add 'SYSTEM' (native) candidates
+        // Collect system (native) candidates and any UDFs with this name.
+        // Exact UDF matches are already handled by the early block above, so
+        // any UDF that reaches here will only contribute as a weak candidate.
         add_declared(name.as_native_function());
         // Skip the duplicate when the current keyspace is already the system
         // keyspace: there `function_name(keyspace, name.name)` equals the native

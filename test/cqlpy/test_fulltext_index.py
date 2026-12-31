@@ -1008,16 +1008,21 @@ def test_bm25_column_reference_in_where_with_valid_order_by_term_rejected(cql, f
 
 
 # Test that a UDF named "bm25" (same name as the system BM25 scoring operator)
-# can be defined and invoked in qualified form (ks.bm25(...)).
-# Since BM25 is not a reserved keyword, defining a same-named UDF makes unqualified
-# BM25() ambiguous - the system operator must then be addressed as system.bm25().
+# can be defined and invoked. Since BM25 is not a reserved keyword, an
+# unqualified BM25() then calls the UDF of the current keyspace, which is an
+# exact match for the arguments, as an exact-matching UDF wins over a builtin
+# of the same name (SCYLLADB-2799). The system operator must then be addressed
+# as system.bm25().
 def test_udf_named_bm25_coexists_with_system_bm25(cql, test_keyspace, fulltext_table):
     func_body = "(v text, term text) CALLED ON NULL INPUT RETURNS double LANGUAGE lua AS 'return 1.0'"
     with new_function(cql, test_keyspace, func_body, name="bm25", args="text, text"):
         # The user-defined bm25 must be callable in qualified form in SELECT
         cql.execute(f"SELECT {test_keyspace}.bm25(content, 'hello') FROM {fulltext_table}")
-        # Unqualified BM25 is ambiguous when both system.bm25 and ks.bm25 exist
-        with pytest.raises(InvalidRequest, match="Ambiguous call to function bm25"):
+        # Unqualified BM25 calls the UDF, which returns 1.0
+        rows = list(cql.execute(f"SELECT BM25(content, 'hello') FROM {fulltext_table}"))
+        assert rows and all(row[0] == 1.0 for row in rows)
+        # So an unqualified BM25 in ORDER BY doesn't name a search
+        with pytest.raises(InvalidRequest, match="must name at least one search"):
             cql.execute(f"SELECT * FROM {fulltext_table} WHERE BM25(content, 'hello') > 0 ORDER BY BM25(content, 'hello') LIMIT 10")
         # The system BM25 operator is reachable via system. qualification
         cql.prepare(f"SELECT * FROM {fulltext_table} WHERE system.bm25(content, 'hello') > 0 ORDER BY system.bm25(content, 'hello') LIMIT 10")
