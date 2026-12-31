@@ -7664,6 +7664,49 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_group_removal_keeps_the_erase_semaphore_un
     require_recovery_matches(ls, schema, cg.logstor_index());
 }
 
+// An erase removes every record of a group that its range covers in full, so it does not wait for
+// the end of a compaction of such a group. It aborts the compaction, and frees the segments of the
+// group, the inputs of the compaction too.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_aborts_the_compaction_of_a_group_that_it_covers) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    auto& cm = ls.get_compaction_manager();
+
+    test_logstor_group cg(schema, ls);
+    // The third write makes the record of the first segment dead, so compaction has a batch.
+    auto setup_guard = std::make_optional(cm.disable_compaction(cg).get());
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0-new", api::timestamp_type(3)));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_compaction_wait_for_abort";
+    injector.enable(hold, true);
+    const auto failures = read_segment_manager_metric("compaction_failures");
+    setup_guard.reset();
+    cm.submit(cg);
+    wait_for_waiter(hold);
+
+    // The test sends no message to the injection, so the erase ends only if it aborts the
+    // compaction.
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
+
+    BOOST_REQUIRE_EQUAL(injector.waiters(hold), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("compaction_failures"), failures + 1);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+    require_recovery_matches(ls, schema, cg.logstor_index());
+
+    // The compaction of the group runs again after the erase.
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk2", "v2", api::timestamp_type(4)));
+    injector.disable(hold);
+    cm.submit(cg);
+    auto compaction_guard = cm.disable_compaction(cg).get();
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("compaction_failures"), failures + 1);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+}
+
 // A group that joins the registry during an erase is not in the list of the erase. The erase does
 // not fail, and a record that is written to the group after the erase stays after a recovery.
 SEASTAR_THREAD_TEST_CASE(test_logstor_erase_takes_no_step_for_a_group_that_joins_during_the_erase) {

@@ -559,6 +559,11 @@ public:
 
     virtual future<compaction_reenabler> disable_compaction(logstor_group&) = 0;
     virtual compaction_reenabler disable_compaction_no_wait(logstor_group&) = 0;
+    // Disables the compaction of the group as disable_compaction() does, and also requests the
+    // abort of the compaction of the group that runs, so that the call does not wait for the end of
+    // its work. The compaction that the abort ends fails, and it leaves the records that it did not
+    // copy in their segments.
+    virtual future<compaction_reenabler> stop_and_disable_compaction(logstor_group&) = 0;
 
     // See schema_table_size_estimator.
     virtual size_t schema_table_size_estimate(table_id) const noexcept = 0;

@@ -128,7 +128,10 @@ range, and the stopped groups that still hold segments. The erase does this work
   erase lists the groups again after the wait, until the list has no new group.
 - It then holds the separator flushes of the registered groups before it chooses `S`, so every
   record of the range is in a segment at a sequence of at most `S`, and nothing copies one to a
-  segment above `S`. The hold ends a flush in flight that waits for a free segment.
+  segment above `S`. The hold ends a flush in flight that waits for a free segment. The erase aborts
+  the compaction of a group that the range covers in full, because the erase removes every record
+  that the compaction copies. It waits for the end of the compaction of a group that the range
+  covers in part.
 - It discards the separator buffers after the save of the erased range and before the erase of the
   index range. When the save fails, the erase discards nothing, and the groups flush their buffers
   as before.

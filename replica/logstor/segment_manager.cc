@@ -218,6 +218,7 @@ public:
     bool is_registered(logstor_group&) const noexcept override;
     future<compaction_reenabler> disable_compaction(logstor_group&) override;
     compaction_reenabler disable_compaction_no_wait(logstor_group&) override;
+    future<compaction_reenabler> stop_and_disable_compaction(logstor_group&) override;
     // `limits` bound the batch that the job selects: the limits of the automatic policy, or any
     // batch with a net gain for a compaction that was asked for explicitly.
     future<> submit_normal_compaction(logstor_group&, compaction_batch_limits limits) override;
@@ -1631,6 +1632,11 @@ void segment_manager_impl::free_segment(log_segment_id segment_id) noexcept {
     _stats.segments_freed++;
 }
 
+// Returns true when `range` holds every token of the range of `group`.
+static bool covers(const dht::token_range& range, const logstor_group& group) {
+    return range.contains(group.token_range(), dht::token_comparator());
+}
+
 // Erases the records of the table of `index` in `range` so that recovery does not bring them back.
 // Freeing a segment leaves its records on disk, so the erase saves an erased range
 // {table, range, S}, and recovery leaves out each record of the range in a segment at a sequence of
@@ -1650,7 +1656,9 @@ void segment_manager_impl::free_segment(log_segment_id segment_id) noexcept {
 //
 // The erase takes these steps:
 // 1. Disable compaction of the registered groups, so that nothing copies a record of the range to
-//    a new segment. Split compaction uses the same compaction state, so this stops it too.
+//    a new segment. Split compaction uses the same compaction state, so this stops it too. The
+//    erase aborts the compaction of a group that `range` covers in full, and waits for the end of
+//    the compaction of the other groups.
 // 2. Hold the separator flushes of the registered groups, so that no flush writes a copy of a
 //    record of the range to a segment above S. The hold also ends a flush that waits for a free
 //    segment. It comes after step 1, so that the flushes do not wait for a compaction that runs.
@@ -1690,6 +1698,11 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
 
     // Step 1. Disable the compaction of each registered group and wait for the compaction that runs.
     // After this, no compaction copies a record of the range until `compaction_disabled` is cleared.
+    // The erase removes every record of a group that `range` covers in full, so the copies that a
+    // compaction of such a group makes are of no use, and the erase aborts that compaction. Such a
+    // compaction can also wait for a free segment that only the erase can free.
+    // A compaction of a group that `range` covers in part also copies records that stay, so the
+    // erase waits for its end.
     // A tablet split can add groups during the wait for a compaction. When that compaction is a split
     // compaction, it can still move a segment to such a group. So the erase lists the groups again
     // after each wait, until the list has no new group.
@@ -1709,8 +1722,11 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
             break;
         }
         compaction_disabled.reserve(known_groups.size());
-        co_await coroutine::parallel_for_each(new_groups, [this, &compaction_disabled] (logstor_group* group) {
-            return _compaction_mgr.disable_compaction(*group).then([&compaction_disabled] (compaction_reenabler reenabler) {
+        co_await coroutine::parallel_for_each(new_groups, [this, &range, &compaction_disabled] (logstor_group* group) {
+            auto disabled = covers(range, *group)
+                    ? _compaction_mgr.stop_and_disable_compaction(*group)
+                    : _compaction_mgr.disable_compaction(*group);
+            return std::move(disabled).then([&compaction_disabled] (compaction_reenabler reenabler) {
                 compaction_disabled.push_back(std::move(reenabler));
             });
         });
@@ -1773,11 +1789,8 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
 // The caller must hold the erase semaphore of the index of the groups.
 future<utils::chunked_vector<logstor_group::separator_hold>> segment_manager_impl::hold_separators(const dht::token_range& range,
         erase_groups registered_groups) {
-    auto covers = [&range] (const logstor_group* group) {
-        return range.contains(group->token_range(), dht::token_comparator());
-    };
     for (const auto* group : registered_groups) {
-        if (!covers(group) && group->separator_has_data()) {
+        if (!covers(range, *group) && group->separator_has_data()) {
             on_internal_error(logstor_logger, fmt::format("The erase of range {} of table {} covers only a part of a compaction group"
                     " with range {} that has records in its separator buffers", range, group->table_id(), group->token_range()));
         }
@@ -1786,7 +1799,7 @@ future<utils::chunked_vector<logstor_group::separator_hold>> segment_manager_imp
     utils::chunked_vector<logstor_group::separator_hold> holds;
     holds.reserve(registered_groups.size());
     co_await coroutine::parallel_for_each(registered_groups, [&] (logstor_group* group) -> future<> {
-        if (covers(group)) {
+        if (covers(range, *group)) {
             holds.push_back(co_await group->hold_separator());
         }
     });
@@ -2080,6 +2093,23 @@ compaction_reenabler compaction_manager_impl::disable_compaction_no_wait(logstor
     return hold_compaction_disabled(cg, get_group_state(cg));
 }
 
+future<compaction_reenabler> compaction_manager_impl::stop_and_disable_compaction(logstor_group& cg) {
+    auto* state = find_group_state(cg);
+    if (!state) {
+        co_return compaction_reenabler();
+    }
+
+    auto reenabler = hold_compaction_disabled(cg, *state);
+
+    // The next compaction of the group starts with a new abort source, so the request ends only the
+    // compaction that runs now.
+    state->as.request_abort();
+    auto f = co_await coroutine::as_future(state->completion.get_future());
+    f.ignore_ready_future();
+
+    co_return reenabler;
+}
+
 compaction_reenabler compaction_manager_impl::hold_compaction_disabled(logstor_group& cg, group_compaction_state& state) {
     ++state.compaction_disabled_counter;
     return compaction_reenabler([this, &cg] noexcept {
@@ -2371,6 +2401,11 @@ future<> compaction_manager_impl::do_compaction(logstor_group& cg, compaction_ba
     logstor_logger.trace("Starting compaction of segments {} of table {}: {} in, {} out, {} reclaimed, efficiency {}",
             segments, cg.table_id(), batch->score.n_in, batch->score.n_out, batch->score.reclaimed(),
             batch->score.efficiency(segment_size));
+
+    // The injection holds the compaction in a wait that an abort of the compaction ends, as the
+    // wait for a free segment does.
+    co_await utils::get_local_injector().inject("logstor_compaction_wait_for_abort",
+            utils::wait_for_message(std::chrono::seconds{60}, &as));
 
     auto& index = cg.logstor_index();
     const size_t compaction_segments_in = segments.size();
