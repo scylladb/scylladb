@@ -51,7 +51,7 @@
 
 import pytest
 from botocore.exceptions import ClientError
-from .util import create_test_table, random_string, new_test_table
+from .util import create_test_table, random_string, new_test_table, scylla_config_temporary, metrics, check_increases_metric_exact
 
 @pytest.fixture(scope="function", autouse=True)
 def all_tests_are_scylla_only(scylla_only):
@@ -480,3 +480,41 @@ def test_isolation_batchwriteitem(dynamodb):
             assert table.get_item(Key={'p': p1, 'c': 'item3'}, ConsistentRead=True)['Item'] == {'p': p1, 'c': 'item3', 'x': 'dog'}
             assert table.get_item(Key={'p': p1, 'c': 'item4'}, ConsistentRead=True)['Item'] == {'p': p1, 'c': 'item4', 'x': 'cat'}
             assert table.get_item(Key={'p': p2, 'c': 'item5'}, ConsistentRead=True)['Item'] == {'p': p2, 'c': 'item5', 'x': 'mouse'}
+
+#############################################################################
+# The alternator_force_read_before_write configuration option makes PutItem,
+# UpdateItem and DeleteItem read the item before writing it, only to calculate
+# the write capacity units (WCU) they consume. This read is not part of the
+# operation, so it must not make a write-only PutItem, UpdateItem or DeleteItem
+# a read-modify-write operation: forbid_rmw mode would reject it, and
+# only_rmw_uses_lwt mode would use LWT for it. Only always_use_lwt mode
+# should use LWT, as it does for every write.
+# Reproduces SCYLLADB-6144.
+@pytest.mark.parametrize('table_fixture,lwt_writes', [
+    ('table_forbid_rmw', 0), ('table_only_rmw_uses_lwt', 0),
+    ('table_unsafe_rmw', 0), ('table_always_use_lwt', 3)])
+def test_isolation_force_read_before_write(request, dynamodb, metrics, table_fixture, lwt_writes):
+    table = request.getfixturevalue(table_fixture)
+    cf = {'cf': table.name}
+    with scylla_config_temporary(dynamodb, 'alternator_force_read_before_write', 'true'):
+        p = random_string()
+        # Check that each of the three writes reads the item before the write,
+        # and that only in always_use_lwt mode they use LWT.
+        with check_increases_metric_exact(metrics, 'scylla_alternator_table_reads_before_write', [[3, cf]]), \
+             check_increases_metric_exact(metrics, 'scylla_alternator_table_write_using_lwt', [[lwt_writes, cf]]):
+            table.put_item(Item={'p': p, 'b': 2})
+            assert table.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == {'p': p, 'b': 2}
+            table.update_item(Key={'p': p},
+                UpdateExpression='SET a = :val',
+                ExpressionAttributeValues={':val': 1})
+            assert table.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == {'p': p, 'a': 1, 'b': 2}
+            table.delete_item(Key={'p': p})
+            assert 'Item' not in table.get_item(Key={'p': p}, ConsistentRead=True)
+        # Check that forbid_rmw mode still rejects a write which reads the
+        # item as part of the operation.
+        if table_fixture == 'table_forbid_rmw':
+            with pytest.raises(ClientError, match=rmw_forbidden):
+                table.update_item(Key={'p': p},
+                    UpdateExpression='SET a = :val',
+                    ConditionExpression='attribute_exists(p)',
+                    ExpressionAttributeValues={':val': 1})
