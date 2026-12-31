@@ -797,8 +797,7 @@ std::optional<shard_id> groups_manager::find_shard_for_tablet(global_tablet_id t
 future<bool> groups_manager::truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
         service::frozen_topology_guard frozen_guard) {
     // Throws once the topology coordinator has closed the session; the caller sees an RPC error.
-    // No timeout of its own: the waits below are bounded by the guard's abort source, which
-    // fires when the session closes.
+    // No timeout of its own: the waits below end when the session closes or the manager stops.
     topology_guard guard(frozen_guard);
 
     const auto it = _raft_groups.find(gid);
@@ -814,7 +813,11 @@ future<bool> groups_manager::truncate_tablet_group(raft::group_id gid, utils::UU
         co_return false;
     }
 
-    auto& as = guard.abort_source();
+    // A draining node no longer learns that the session closed, and stop_all_shards() waits
+    // for this handler.
+    abort_source as;
+    const auto session_sub = utils::chain_abort_source(as, guard.abort_source());
+    const auto stop_sub = utils::chain_abort_source(as, _as);
 
     while (true) {
         auto disposition = srv->begin_mutate(as);

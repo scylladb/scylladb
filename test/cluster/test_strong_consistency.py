@@ -5275,6 +5275,44 @@ async def test_truncate_coordinator_crash_dedup(manager: ScyllaClusterManager):
 
 
 @pytest.mark.requires_error_injection
+async def test_drain_with_truncate_waiting_for_commit(manager: ScyllaClusterManager):
+    """Reproducer for SCYLLADB-7621. The followers of the tablet's group take no entries, so the
+    leader's handler of the truncate RPC waits for a commit that does not come. The leader is
+    then drained. Only the topology session bounds the handler's wait, and a node whose transport
+    is down never learns that the session was closed, so the drain itself has to abort the wait."""
+    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
+    (cql, hosts) = await manager.get_ready_cql(servers)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int);")
+        table_id = await manager.get_table_id(ks, 'test')
+        group_id = str((await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}"))[0].raft_group_id)
+
+        # The drained node is not the topology coordinator, so the same coordinator drives the
+        # truncate for the whole test.
+        coord = await get_topology_coordinator_server(manager, servers)
+        leader = next(s for s in servers if s != coord)
+        followers = [s for s in servers if s != leader]
+        await ensure_raft_group_leader_on(manager, leader, group_id)
+        leader_log = await manager.server_open_log(leader.server_id)
+
+        # The failure detector still sees every node as alive, so the leader keeps the leadership.
+        for f in followers:
+            await manager.api.enable_injection(f.ip_addr, "raft_drop_incoming_append_entries_for_specified_group",
+                                               one_shot=False, parameters={"value": group_id})
+        trunc = cql.run_async(f"TRUNCATE TABLE {ks}.test", host=next(h for h in hosts if h.address == coord.ip_addr))
+        await leader_log.wait_for("adding a truncate", timeout=60)
+
+        await asyncio.wait_for(manager.api.drain(leader.ip_addr), timeout=60)
+
+        # The group has a quorum again, and the request ends with a barrier on every node.
+        for f in followers:
+            await manager.api.disable_injection(f.ip_addr, "raft_drop_incoming_append_entries_for_specified_group")
+        await manager.server_restart(leader.server_id)
+        await trunc
+
+
+@pytest.mark.requires_error_injection
 async def test_repair_refused(manager: ScyllaClusterManager):
     """
     Repair is not supported for strongly consistent tables: raft replicates

@@ -318,7 +318,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     // Appends a truncate of the group's tablet to the log of the group `gid` if this replica
     // leads it, and tells whether the entry is committed. Runs on the shard hosting the group.
-    // Waits until the entry commits or the topology session of `frozen_guard` closes.
+    // Waits until the entry commits, the topology session of `frozen_guard` closes or the
+    // manager stops.
     future<bool> truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
             service::frozen_topology_guard frozen_guard);
 
