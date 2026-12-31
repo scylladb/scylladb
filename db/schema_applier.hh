@@ -247,6 +247,10 @@ private:
     // commit(), so that a failure to create it leaves the in-memory schema
     // unchanged.
     future<> open_table_storage();
+    // Loads the CDC streams of the CDC log tables that the change creates, on
+    // every shard. As soon as commit() makes the log table visible, writes to
+    // its base table need the streams, and fail if they are not loaded.
+    future<> load_cdc_streams();
 
     void commit_tables_and_views();
     future<> finalize_tables_and_views();
