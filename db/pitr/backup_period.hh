@@ -9,6 +9,7 @@
 #pragma once
 
 #include <compare>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -130,6 +131,10 @@ future<std::vector<backup_history>> read_backup_histories(cql3::query_processor&
 /// The histories of all the tables that were dropped while they had continuous
 /// backup, and may still be restored.
 future<utils::chunked_vector<backup_history>> read_dropped_tables(cql3::query_processor& qp);
+
+/// Calls `f` with the history of each of these tables, but only of those in
+/// keyspaces that changed.
+future<> for_each_changed_history(cql3::query_processor& qp, const changed_keyspaces::changes& changes, std::function<void(backup_history)> f);
 
 
 /// The periods of a table, from the oldest. Doesn't return those of an older

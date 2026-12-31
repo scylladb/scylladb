@@ -2937,7 +2937,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 start_cql(*cql_maintenance_server_ctl, stop_maintenance_cql, "maintenance native server");
             }
 
-            archiver.invoke_on(0, &db::pitr::archiver::start_archiving).get();
+            archiver.invoke_on(0, [&] (db::pitr::archiver& a) { return a.start_archiving(group0_client); }).get();
 
             // Semantic validation of sstable compression parameters from config.
             // Adding here (i.e., after `join_cluster`) to ensure that the

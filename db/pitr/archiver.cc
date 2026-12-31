@@ -22,6 +22,7 @@
 #include "db/commitlog/commitlog_extensions.hh"
 #include "db/pitr/archive_reader.hh"
 #include "db/extensions.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/node_object.hh"
 #include "db/pitr/restore.hh"
 #include "db/system_keyspace.hh"
@@ -29,6 +30,7 @@
 #include "replica/database.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstables_manager.hh"
+#include "utils/error_injection.hh"
 #include "utils/lister.hh"
 #include "utils/log.hh"
 #include "utils/memory_data_sink.hh"
@@ -87,6 +89,8 @@ static commitlog::segment_archiver& get_move_always() {
 archiver::archiver(config cfg, replica::database& db, db::system_keyspace& sys_ks, sstables::storage_manager& sstm, cluster_config_manager& ccm,
         const locator::shared_token_metadata& stm)
     : _cfg(cfg), _db(db), _sys_ks(sys_ks), _sstm(sstm), _ccm(ccm), _stm(stm)
+    , _changed_periods{db::system_keyspace::continuous_backup_periods()}
+    , _find_ended_backups([this] { return find_ended_backups(); })
 {}
 
 future<> archiver::attach() {
@@ -114,14 +118,18 @@ future<> archiver::attach() {
     register_metrics();
 }
 
-future<> archiver::start_archiving() {
+future<> archiver::start_archiving(service::raft_group0_client& group0_client) {
     if (_log) {
+        // There may have been changes since attach().
+        _changed_periods.forget();
+        _changed_periods.start(group0_client);
         _archiving_fiber = with_scheduling_group(_cfg.sched_group, [this] { return archiving_fiber(); });
     }
     return make_ready_future<>();
 }
 
 future<> archiver::stop_archiving() {
+    _changed_periods.stop();
     _as.request_abort();
     _wake_up.broadcast();
     _segment_moved.broadcast();
@@ -133,6 +141,7 @@ future<> archiver::stop_archiving() {
 future<> archiver::stop() {
     co_await _gate.close();
     co_await _enabled_callback.stop();
+    co_await _find_ended_backups.join();
     if (_log) {
         _log->set_archiver(_active ? &get_move_always() : nullptr);
     }
@@ -219,6 +228,54 @@ void archiver::update_segments() {
     }
 }
 
+future<> archiver::find_ended_backups() {
+    auto changes = _changed_periods.take();
+    auto known_until = _ended_known_until;
+    std::exception_ptr ex;
+    try {
+        co_await for_each_changed_history(_sys_ks.query_processor(), changes, [&] (backup_history h) {
+            if (h.dropped()) {
+                const auto ended = *h.periods.back().end;
+                // Other changes in the same keyspace, such as new snapshots,
+                // bring also the old ones here.
+                if (ended > _ended_archived_until) {
+                    // The last one of the tables that had this ID, one after the other.
+                    auto& end = _ended_backups.try_emplace(h.table, api::min_timestamp).first->second;
+                    end = std::max(end, ended);
+                    known_until = std::max(known_until, ended);
+                }
+            }
+        });
+        // One command can end the backups of many tables, with the same
+        // timestamp, and maybe only some of them were there.
+        if (!_changed_periods.changed()) {
+            _ended_known_until = known_until;
+        }
+    } catch (...) {
+        ex = std::current_exception();
+        _changed_periods.put_back(std::move(changes));
+    }
+    if (ex) {
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+}
+
+future<archiver::ended_backups_map> archiver::ended_backups() {
+    auto ret = co_await container().invoke_on(0, [] (archiver& a) -> future<ended_backups_map> {
+        co_await a._find_ended_backups.trigger();
+        co_return a._ended_backups;
+    });
+    co_return ret;
+}
+
+// How long after the continuous backup of an existing table ended this node can
+// still get writes from before that.
+static api::timestamp_type last_writes_delay() {
+    // For tests, that should not wait so long.
+    const auto ms = utils::get_local_injector().inject_parameter<int64_t>("pitr_last_writes_delay_ms");
+    return std::chrono::microseconds(ms ? std::chrono::milliseconds(*ms) : max_write_delay).count();
+}
+
 future<> archiver::update_tables() {
     static const auto& opt = *reg::find(reg::option_name::continuous_backup_enabled);
     static const auto& location_opt = *reg::find(reg::option_name::continuous_backup_location);
@@ -243,10 +300,8 @@ future<> archiver::update_tables() {
     // When no table has continuous backup, the location can be removed. Then
     // there is nowhere to archive the last writes of the dropped tables.
     if (!_ccm.resolve_text_config(location_opt, {}).empty()) {
-        for (auto id : _tables) {
-            if (!_db.get_tables_metadata().contains(id)) {
-                tables.insert(id);
-            }
+        for (const auto& [id, end] : co_await ended_backups()) {
+            tables.insert(id);
         }
     }
     // A restore needs all the writes that were made before it started. When it
@@ -508,11 +563,16 @@ future<archiver::shard_writes> archiver::read_new_writes() {
     _round_ranges.clear();
     std::exception_ptr ex;
     try {
-        // All the writes of these are in this round, so later rounds don't need
-        // them. A table that is dropped from now on may still have later writes.
-        _round_dropped_tables = _tables
-                | std::views::filter([&] (table_id id) { return !_db.get_tables_metadata().contains(id); })
-                | std::ranges::to<std::vector>();
+        // All the writes of these from before their backup ended are in this round,
+        // so later rounds don't need them. As long as the table exists, it can still
+        // get such writes for a short time. It may exist also after it was dropped:
+        // this shard may not know it yet, or a new table has the same ID.
+        const auto now = api::new_timestamp();
+        for (const auto& [id, end] : co_await ended_backups()) {
+            if (_db.get_tables_metadata().contains(id) && now < end + last_writes_delay()) {
+                ret.still_written.push_back(id);
+            }
+        }
         co_await _log->sync_all_segments();
         update_segments();
         auto pending = pending_ranges();
@@ -582,9 +642,6 @@ future<archiver::shard_writes> archiver::read_new_writes() {
 future<> archiver::finish_round() {
     mark_archived(std::exchange(_round_ranges, {}));
     co_await delete_archived_files();
-    for (auto id : std::exchange(_round_dropped_tables, {})) {
-        _tables.erase(id);
-    }
     if (!_active) {
         std::erase_if(_segments, [] (auto& e) { return !e.second.moving && e.second.moved_path.empty(); });
     }
@@ -620,6 +677,10 @@ future<bool> archiver::archive_round() {
             co_await container().invoke_on_all(&archiver::skip_archived, _archived_until_position);
         }
     }
+    // Without a location nothing is archived, but it may be set again.
+    const bool has_location = !_ccm.resolve_text_config(*reg::find(reg::option_name::continuous_backup_location), {}).empty();
+    auto ended = has_location ? co_await ended_backups() : ended_backups_map();
+    auto ended_until = has_location ? _ended_known_until : api::min_timestamp;
     std::vector<foreign_ptr<std::unique_ptr<shard_writes>>> writes(this_smp_shard_count());
     co_await container().invoke_on_all([&] (archiver& a) -> future<> {
         writes[this_shard_id()] = make_foreign(std::make_unique<shard_writes>(co_await a.read_new_writes()));
@@ -634,8 +695,21 @@ future<bool> archiver::archive_round() {
     });
     _needs_rounds = std::ranges::any_of(writes, [] (const auto& w) { return w->active; });
     bool failed = std::ranges::any_of(writes, [] (const auto& w) { return w->failed; });
-    if (!failed) {
+    if (!failed && has_location) {
         _archived_until = now;
+        for (const auto& w : writes) {
+            for (auto id : w->still_written) {
+                if (const auto it = ended.find(id); it != ended.end()) {
+                    ended_until = std::min(ended_until, it->second - 1);
+                    ended.erase(it);
+                }
+            }
+        }
+        _ended_archived_until = std::max(_ended_archived_until, ended_until);
+        std::erase_if(_ended_backups, [&] (const auto& e) {
+            const auto it = ended.find(e.first);
+            return it != ended.end() && it->second == e.second;
+        });
     }
     const auto sync_calls = _sync_calls;
     std::exception_ptr ex;

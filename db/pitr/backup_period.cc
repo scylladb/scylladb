@@ -175,6 +175,28 @@ future<utils::chunked_vector<backup_history>> read_dropped_tables(cql3::query_pr
     co_return ret;
 }
 
+future<> for_each_changed_history(cql3::query_processor& qp, const changed_keyspaces::changes& changes, std::function<void(backup_history)> f) {
+    // Doesn't keep more than one history.
+    std::vector<backup_history> last;
+    const auto add = [&] (const cql3::untyped_result_set_row& row) {
+        add_to_histories(last, row);
+        if (last.size() > 1) {
+            f(std::move(last.front()));
+            last.erase(last.begin());
+        }
+        return make_ready_future<stop_iteration>(stop_iteration::no);
+    };
+    if (changes.all) {
+        co_await qp.query_internal(select_periods(), add);
+    }
+    for (const auto& keyspace : changes.keyspaces) {
+        co_await qp.query_internal(select_periods("WHERE keyspace_name = ?"), db::consistency_level::ONE, {keyspace}, 1000, add);
+    }
+    if (!last.empty()) {
+        f(std::move(last.front()));
+    }
+}
+
 future<> update_open_periods(cql3::query_processor& qp, const changed_keyspaces::changes& changes, std::map<table_key, backup_period>& periods) {
     if (changes.all) {
         periods.clear();
@@ -186,20 +208,11 @@ future<> update_open_periods(cql3::query_processor& qp, const changed_keyspaces:
             co_await coroutine::maybe_yield();
         }
     }
-    const auto add = [&] (const cql3::untyped_result_set_row& row) {
-        const table_key table{row.get_as<sstring>("keyspace_name"), row.get_as<sstring>("table_name"), table_id(row.get_as<utils::UUID>("table_id"))};
-        auto period = parse_period(row);
-        if (!period.end && qp.db().try_find_table(table.table)) {
-            periods.insert_or_assign(table, std::move(period));
+    co_await for_each_changed_history(qp, changes, [&] (backup_history h) {
+        if (!h.periods.back().end && qp.db().try_find_table(h.table)) {
+            periods.insert_or_assign({h.keyspace_name, h.table_name, h.table}, std::move(h.periods.back()));
         }
-        return make_ready_future<stop_iteration>(stop_iteration::no);
-    };
-    if (changes.all) {
-        co_await qp.query_internal(select_periods(), add);
-    }
-    for (const auto& keyspace : changes.keyspaces) {
-        co_await qp.query_internal(select_periods("WHERE keyspace_name = ?"), db::consistency_level::ONE, {keyspace}, 1000, add);
-    }
+    });
 }
 
 future<std::vector<backup_period>> read_backup_periods(cql3::query_processor& qp, const schema& s) {

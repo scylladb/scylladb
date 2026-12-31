@@ -10,6 +10,7 @@
 
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <unordered_set>
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/condition-variable.hh>
@@ -23,10 +24,12 @@
 #include "db/pitr/archive_builder.hh"
 #include "db/pitr/archive_status.hh"
 #include "db/pitr/archive_storage.hh"
+#include "db/pitr/changed_keyspaces.hh"
 #include "db/pitr/pitr.hh"
 #include "db_clock.hh"
 #include "locator/host_id.hh"
 #include "seastarx.hh"
+#include "utils/serialized_action.hh"
 
 namespace db {
 class system_keyspace;
@@ -40,12 +43,20 @@ namespace locator {
 class shared_token_metadata;
 }
 
+namespace service {
+class raft_group0_client;
+}
+
 namespace sstables {
 class object_storage_client;
 class storage_manager;
 }
 
 namespace db::pitr {
+
+/// A write may reach a replica this long after its write timestamp, because it
+/// was slow or because of a difference between clocks.
+inline constexpr std::chrono::seconds max_write_delay{5};
 
 /// Archives the commitlog: uploads to continuous_backup_location, every
 /// continuous_backup_sealing_seconds, the new writes of the tables with
@@ -71,7 +82,7 @@ public:
     /// schema and the cluster config are loaded.
     future<> attach();
     /// Starts to archive. Called on shard 0, after the node joined the cluster.
-    future<> start_archiving();
+    future<> start_archiving(service::raft_group0_client& group0_client);
     /// Must be called on all the shards before any of them is stopped.
     future<> stop_archiving();
     future<> stop();
@@ -117,6 +128,9 @@ private:
         bool failed = false;
         // It needs more rounds.
         bool active = true;
+        // The tables whose backup ended, but this shard may still get writes
+        // from before that.
+        std::vector<table_id> still_written;
     };
 
     future<> scan_archive_directory();
@@ -150,6 +164,15 @@ private:
     // positions.
     void skip_archived(const std::map<uint32_t, replay_position>& archived_until);
     void update_segments();
+    // The tables whose continuous backup ended, because they were dropped, and the
+    // group0 timestamp of this, if their last writes weren't archived yet on all
+    // the shards. Usually there are none. After a restart these are all those
+    // that are known, and the first round archives whatever is still left of
+    // them.
+    using ended_backups_map = std::unordered_map<table_id, api::timestamp_type>;
+    // Updates _ended_backups.
+    future<> find_ended_backups();
+    future<ended_backups_map> ended_backups();
     // Updates _tables and _active by the current schema and the cluster config
     // cache.
     future<> update_tables();
@@ -192,6 +215,14 @@ private:
     // dropped while they had it, until a round archives their last writes, and
     // those that another table is being restored from.
     std::unordered_set<table_id> _tables;
+    // Used only by shard 0, for ended_backups().
+    ended_backups_map _ended_backups;
+    // All those that ended until the first of these are there, except those that
+    // ended until the second, whose last writes were archived.
+    api::timestamp_type _ended_known_until = api::min_timestamp;
+    api::timestamp_type _ended_archived_until = api::min_timestamp;
+    changed_keyspaces _changed_periods;
+    serialized_action _find_ended_backups;
     // Whether the commitlog must be kept until it is archived. It is set as
     // soon as a table gets continuous backup, while _tables is updated only in
     // the next round.
@@ -202,9 +233,6 @@ private:
     // What read_new_writes() read in the current round. It is archived only when
     // what it returned is uploaded.
     std::vector<commitlog_range> _round_ranges;
-    // The tables that were already dropped when the current round began, so all
-    // their writes are in it.
-    std::vector<table_id> _round_dropped_tables;
 
     // All these are used only by shard 0.
     //

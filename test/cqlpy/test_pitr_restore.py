@@ -733,6 +733,54 @@ def test_restore_recreated_table(cql, keyspace, s3_location, same_id):
             cql.execute(f'RESTORE TABLE {source}2 FROM TABLE {source}')
 
 
+# Check that tables can be restored after their whole keyspace was dropped. It
+# should be created again, and so should the types that the tables use.
+def test_restore_after_drop_keyspace(cql, s3_location):
+    ks = unique_name()
+    create_keyspace = f"CREATE KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}"
+    create_type = f'CREATE TYPE {ks}.u (a int, b text)'
+    try:
+        for statement in [create_keyspace, create_type, f'CREATE TABLE {ks}.t1 (p int PRIMARY KEY, v int) {PITR}',
+                          f'CREATE TABLE {ks}.t2 (p int PRIMARY KEY, v frozen<u>) {PITR}',
+                          f'INSERT INTO {ks}.t1 (p, v) VALUES (1, 2)', f"INSERT INTO {ks}.t2 (p, v) VALUES (1, {{a: 1, b: 'x'}})",
+                          f'DROP KEYSPACE {ks}']:
+            cql.execute(statement)
+        with pytest.raises(InvalidRequest, match=f"the keyspace {ks} doesn't exist"):
+            cql.execute(f'RESTORE TABLE {ks}.t1 FROM TABLE {ks}.t1')
+        cql.execute(create_keyspace)
+        restore_and_wait(cql, f'{ks}.t1', f'{ks}.t1')
+        assert contents(cql, f'{ks}.t1') == [(1, 2)]
+        with pytest.raises(InvalidRequest, match='a user-defined type was dropped'):
+            cql.execute(f'RESTORE TABLE {ks}.t2 FROM TABLE {ks}.t2')
+        cql.execute(create_type)
+        restore_and_wait(cql, f'{ks}.t2', f'{ks}.t2')
+        assert contents(cql, f'{ks}.t2', 'p, v.a, v.b') == [(1, 1, 'x')]
+    finally:
+        cql.execute(f'DROP KEYSPACE IF EXISTS {ks}')
+
+
+# Check that if continuous_backup_location was changed since a table was dropped,
+# a restore doesn't silently find nothing in the new location. It is refused
+# with an error that has the old location, and works when this is set again.
+def test_restore_dropped_table_from_old_location(cql, keyspace, s3_location):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
+        cql.execute(f'DROP TABLE {source}')
+        # Wait until the write is in the old location.
+        restore_and_wait(cql, target, source)
+        cql.execute(f'DROP TABLE {target}')
+        old = cluster_configs(cql)['continuous_backup_location']
+        new = json.dumps(json.loads(old) | {'prefix': unique_name()})
+        cql.execute(f"ALTER CLUSTER WITH continuous_backup_location = '{new}'")
+        try:
+            with pytest.raises(InvalidRequest, match=re.escape(f'the backup of {source} is in {old}')):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+        finally:
+            cql.execute(f"ALTER CLUSTER WITH continuous_backup_location = '{old}'")
+        restore_and_wait(cql, target, source)
+        assert contents(cql, target) == [(1,)]
+
+
 # Check that a table that didn't have continuous backup when it was dropped
 # can't be restored, also if it had it before.
 def test_restore_dropped_table_without_backup(cql, keyspace, location):

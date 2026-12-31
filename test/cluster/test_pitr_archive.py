@@ -24,7 +24,7 @@ from cassandra import OperationTimedOut, WriteTimeout
 
 from test.cluster.util import new_test_keyspace, new_test_table
 from test.pylib.object_storage import Storage
-from test.pylib.rest_client import HTTPError
+from test.pylib.rest_client import HTTPError, inject_error
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
 
@@ -245,7 +245,8 @@ async def test_wrong_location(manager: ScyllaClusterManager, s3_storage: Storage
 
 async def test_dropped_table(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
     """Check that the last writes of a table that was dropped are uploaded, also
-    if the first attempt fails, unless continuous_backup_location is removed.
+    if the first attempt fails, or if continuous_backup_location was removed and
+    then set again.
     """
     server = await add_server(manager, s3_storage)
     cql = manager.get_cql()
@@ -275,7 +276,7 @@ async def test_dropped_table(manager: ScyllaClusterManager, s3_storage: Storage)
         await sync(manager, server)
         assert not await is_active(manager, server)
 
-        # Check that removing the location gives up on the writes.
+        # Check that without a location, nothing waits to be uploaded.
         await cql.run_async(wrong_location)
         await write_and_drop_table()
         await cql.run_async('ALTER CLUSTER WITH continuous_backup_location = null')
@@ -283,7 +284,35 @@ async def test_dropped_table(manager: ScyllaClusterManager, s3_storage: Storage)
         assert not await is_active(manager, server)
         await cql.run_async(set_location)
         await sync(manager, server)
-        assert list_objects(s3_storage, 'commitlog/') == objects
+        assert len(list_objects(s3_storage, 'commitlog/')) > len(objects)
+
+
+async def test_upload_while_table_is_dropped(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    """Check that the last writes of a table are uploaded also if an upload begins
+    while the node is still applying the DROP TABLE, and the table was already
+    removed from its memory.
+    """
+    servers = [await add_server(manager, s3_storage) for _ in range(2)]
+    server = servers[0]
+    host_id = await manager.get_host_id(server.server_id)
+    cql = manager.get_cql()
+    # Only the calls to sync() upload.
+    await cql.run_async('ALTER CLUSTER WITH continuous_backup_sealing_seconds = 3600')
+    async with new_test_keyspace(manager, TABLETS) as ks:
+        table = f'{ks}.t'
+        await cql.run_async(f'CREATE TABLE {table} (p int PRIMARY KEY, v blob) {PITR}')
+        # The first time, the node looks for all the tables that were dropped.
+        await sync(manager, server)
+        await write(cql, table, range(100))
+        injection = 'group0_pause_before_topology_transition'
+        async with inject_error(manager.api, server.ip_addr, injection):
+            drop = cql.run_async(f'DROP TABLE {table}')
+            await manager.api.wait_for_injection_enter(server.ip_addr, injection)
+            await sync(manager, server)
+            objects = list_objects(s3_storage, f'commitlog/{host_id}/')
+            await manager.api.message_injection(server.ip_addr, injection)
+            await drop
+        assert objects
 
 
 async def test_table_becomes_supported(manager: ScyllaClusterManager, s3_storage: Storage) -> None:

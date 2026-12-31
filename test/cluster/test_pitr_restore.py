@@ -865,6 +865,40 @@ async def test_restore_after_tablet_changes(manager: ScyllaClusterManager, s3_st
         assert await contents(cql, f'{ks}.dst') == sorted(rows.items())
 
 
+# Check that the last writes of tables that were dropped are uploaded after a
+# restart, although until then no table of the node was known to need this: one
+# table was dropped after some of its writes were uploaded, and the other was
+# created and dropped since the last upload.
+async def test_restore_dropped_tables_after_restart(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    server, = await add_servers(manager, s3_storage, 1)
+    cql = manager.get_cql()
+    # Only the calls to sync() and the restores upload.
+    await cql.run_async('ALTER CLUSTER WITH continuous_backup_sealing_seconds = 3600')
+
+    async def sync() -> None:
+        await manager.api.client.post('/storage_service/continuous_backup/sync', host=server.ip_addr)
+    async with keyspace(manager, 1) as ks:
+        async def create_and_write(table: str, rows) -> None:
+            await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v int) WITH continuous_backup_enabled = true')
+            await write(cql, f'{ks}.{table}', rows)
+        await create_and_write('t1', ROWS[:50])
+        await sync()
+        await write(cql, f'{ks}.t1', ROWS[50:])
+        await cql.run_async(f'DROP TABLE {ks}.t1')
+        await create_and_write('t2', ROWS)
+        await cql.run_async(f'DROP TABLE {ks}.t2')
+        await manager.server_stop_gracefully(server.server_id)
+        await manager.server_start(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        # Not by the restore: it asks for the writes of its source even if
+        # nothing else would upload them.
+        await sync()
+        for table in ['t1', 't2']:
+            await cql.run_async(f'RESTORE TABLE {ks}.{table} FROM TABLE {ks}.{table}')
+            await wait_for_status(cql, ks, None, 'DONE', table)
+            assert await contents(cql, f'{ks}.{table}') == ROWS
+
+
 # Check what can expire in the middle of a restore. With per-row TTL, a row that
 # seems to have expired, because a newer expiration time wasn't restored yet,
 # must not be deleted. An expired value must not be purged before an older value

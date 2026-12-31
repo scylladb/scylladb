@@ -334,10 +334,19 @@ the memory that a shard needs, or when it has so many tables that its
 request is negligible.
 
 A table that is dropped while it has PITR remains in the list of tables to
-archive until a round archives its last writes. A table whose PITR is disabled
-doesn't: as in DynamoDB, disabling gives up the table's backup, so what wasn't
-uploaded yet is never uploaded, and after PITR is enabled again the backup is
-not continuous with what was there before.
+archive until a round archives its last writes. The list of the dropped tables
+comes from `system.continuous_backup_periods`, so it also has a table that was
+created and dropped between two rounds, or that was dropped just before the node
+restarted. A round can also begin while the node is still applying the `DROP
+TABLE`, after the table was removed from memory. So the archiver is told about
+the change before the node begins to apply it. The last writes can be lost only
+if `continuous_backup_location` is removed or changed before they are archived,
+which is possible if no other table has PITR.
+
+A table whose PITR is disabled is removed from the list immediately: as in
+DynamoDB, disabling gives up the table's backup, so what wasn't uploaded yet is
+never uploaded, and after PITR is enabled again the backup is not continuous
+with what was there before.
 
 The source tables of the running restores are also archived, even if they no
 longer have PITR or no longer exist. The archiver learns about tables only in
@@ -408,8 +417,9 @@ the commitlog of each shard was archived. What is before these positions isn't
 archived again. If this object is damaged, everything that is still on the disk
 is archived, maybe again. Applying a write twice is harmless.
 
-Which tables were dropped is also known only in memory. So if a node restarts
-before it uploaded the last writes of a dropped table, they are lost.
+The first round after a restart also archives what is left of every dropped
+table that can still be restored, because the node doesn't remember whether it
+already did this.
 
 A clean shutdown doesn't wait for the last writes to be uploaded. They wait in
 the `archive` directory for the next start.

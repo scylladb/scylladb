@@ -70,10 +70,6 @@ static constexpr std::chrono::seconds status_timeout{10};
 // How often to check if any node restarted.
 static constexpr std::chrono::seconds check_nodes_interval{1};
 
-// A write may reach a replica this long after its write timestamp, because it
-// was slow or because of a difference between clocks.
-static constexpr std::chrono::seconds max_write_delay{5};
-
 // How many archive objects one request reads at the same time. Usually they have
 // very little of one table, and most of the time of reading it is waiting for
 // the object storage.
