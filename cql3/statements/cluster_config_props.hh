@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <set>
@@ -17,6 +18,7 @@
 #include <seastar/core/format.hh>
 #include <seastar/core/sstring.hh>
 
+#include "audit/audit_rule.hh"
 #include "cql3/statements/property_definitions.hh"
 #include "cql3/statements/request_validations.hh"
 #include "db/cluster_config_registry.hh"
@@ -70,6 +72,18 @@ inline const db::cluster_config_registry::option* supported_config_option(
         return opt;
     }
     return nullptr;
+}
+
+// The audit category of a CREATE or ALTER statement on a keyspace (scope::keyspace) or a table
+// (scope::table) with the properties `props`, which may be null: CLUSTER_CONFIG if it sets or
+// removes a cluster config option, else DDL.
+// The cluster's features are not consulted: a refused attempt to set an option is audited too.
+inline audit::statement_category audit_category(db::cluster_config_registry::scope s, const property_definitions* props) {
+    const bool has_config_option = props && std::ranges::any_of(props->properties(), [s] (const auto& property) {
+        const auto* opt = db::cluster_config_registry::find(property.first);
+        return opt && db::cluster_config_registry::supports_scope(*opt, s);
+    });
+    return has_config_option ? audit::statement_category::CLUSTER_CONFIG : audit::statement_category::DDL;
 }
 
 // True iff `name` is a registry option registered for scope `s` and supported by the cluster.

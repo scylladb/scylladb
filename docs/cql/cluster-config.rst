@@ -133,6 +133,37 @@ The permission required depends on the scope, not on the option:
 * ``ALTER KEYSPACE ... WITH`` requires ``ALTER`` permission on the keyspace.
 * ``ALTER CLUSTER``, ``ALTER DATACENTER``, ``ALTER RACK`` and ``ALTER NODE`` require a superuser.
 
+.. _cluster-config-auditing:
+
+Auditing
+--------
+
+With :doc:`auditing </operating-scylla/security/auditing>` enabled, every statement that changes
+the cluster configuration is recorded in the ``CLUSTER_CONFIG`` audit category:
+
+* ``ALTER CLUSTER``, ``ALTER DATACENTER``, ``ALTER RACK`` and ``ALTER NODE``.
+* ``CREATE`` and ``ALTER`` of a keyspace or a table that set or remove a cluster configuration
+  option in the ``WITH`` clause, including a statement that changes other properties as well.
+
+They are audited by default. ``DDL``, which is in the default ``audit_categories``, includes
+``CLUSTER_CONFIG``; to audit configuration changes without other schema changes, list
+``CLUSTER_CONFIG`` instead of ``DDL``. The ``audit_keyspaces`` and ``audit_tables`` settings, and the
+table patterns of audit rules, do not apply: a configuration change is audited whichever keyspace or
+table it is made on.
+
+The audit record holds the statement as it was sent, so it shows the scope, the option and the new
+value (or ``NULL`` for a removal), together with the role and the client address. A keyspace or
+table statement also has its keyspace and table in the record. The record does not hold the value
+that was replaced. Attempts refused for lack of permission are logged with the error flag set.
+
+.. note::
+
+   ScyllaDB 2026.4 recorded these statements in the ``DDL`` category. If you search the audit log or
+   filter syslog messages by category, look for ``CLUSTER_CONFIG`` as well.
+
+The statements applied from ``initial_cluster_config_file`` when a cluster is created (see
+:ref:`cql-cluster-config-initial`) do not come from a client and are not audited.
+
 Inspecting effective values
 ---------------------------
 

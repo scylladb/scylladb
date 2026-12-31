@@ -17,6 +17,7 @@
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/statements/cluster_config_props.hh"
 #include "cql3/statements/alter_table_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/alter_type_statement.hh"
@@ -710,6 +711,10 @@ alter_table_statement::raw_statement::raw_statement(cf_name name,
     , _attrs(std::move(attrs))
     , _ttl_change(std::move(ttl_change))
     {}
+
+audit::statement_category alter_table_statement::raw_statement::category() const {
+    return cluster_config_props::audit_category(db::cluster_config_registry::scope::table, _properties ? &*_properties : nullptr);
+}
 
 std::unique_ptr<cql3::statements::prepared_statement>
 alter_table_statement::raw_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {

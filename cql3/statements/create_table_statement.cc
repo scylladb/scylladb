@@ -9,6 +9,7 @@
  */
 
 
+#include "cql3/statements/cluster_config_props.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 #include "utils/assert.hh"
 #include <inttypes.h>
@@ -669,7 +670,7 @@ std::optional<sstring> check_restricted_table_properties(
 }
 
 audit::statement_category create_table_statement::raw_statement::category() const {
-    return audit::statement_category::DDL;
+    return cluster_config_props::audit_category(db::cluster_config_registry::scope::table, _properties.properties().get());
 }
 
 }

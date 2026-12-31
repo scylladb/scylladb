@@ -40,6 +40,8 @@ public:
     virtual std::unique_ptr<prepared_statement> prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) override;
     virtual future<::shared_ptr<messages::result_message>> execute(query_processor& qp, service::query_state& state, const query_options& options, std::optional<service::group0_guard> guard) const override;
     bool changes_tablets(query_processor& qp) const;
+protected:
+    virtual audit::statement_category category() const override;
 };
 
 }

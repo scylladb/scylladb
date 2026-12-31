@@ -9,6 +9,7 @@
  */
 
 #include <seastar/core/coroutine.hh>
+#include "cql3/statements/cluster_config_props.hh"
 #include "cql3/statements/create_keyspace_statement.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
@@ -167,6 +168,10 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
     // To force synchronization always emit the event (see
     // github.com/scylladb/scylladb/issues/16909).
     co_return std::make_tuple(created_event(), std::move(m), std::move(warnings));
+}
+
+audit::statement_category cql3::statements::create_keyspace_statement::category() const {
+    return cluster_config_props::audit_category(db::cluster_config_registry::scope::keyspace, _attrs.get());
 }
 
 std::unique_ptr<cql3::statements::prepared_statement>
