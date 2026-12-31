@@ -831,6 +831,12 @@ def test_restorable_tables(cql, keyspace, s3_location):
         for t in [dropped.earliest, dropped.latest]:
             assert restore_and_wait(cql, target, source, f" WITH restore_timestamp = '{t.isoformat(timespec='milliseconds')}+0000'").source_table_id == dropped.table_id
             cql.execute(f'DROP TABLE {target}')
+        # The REST API has the same.
+        ks, cf = source.split('.')
+        ranges = restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=cf)
+        assert {r['table_id']: 'dropped' in r for r in ranges} == {str(dropped.table_id): True, str(backup_periods(cql, source)[-1].table_id): False}
+        [r] = [r for r in ranges if 'dropped' in r]
+        assert to_micros(datetime.fromisoformat(r['latest'])) == backup_periods(cql, source)[0].end_writetime - 1
         # A table that can't be restored to any time is also listed.
         cql.execute(f'ALTER TABLE {other} {PITR}')
         with new_user(cql) as user, new_session(cql, user) as session:
@@ -1243,7 +1249,8 @@ def test_rest_restorable_range(cql, location):
             assert truncated <= to_micros(datetime.fromisoformat(r['latest'])) <= now_micros()
             # A table that can't be restored is listed without the times.
             cql.execute(f'ALTER TABLE {other} WITH continuous_backup_enabled = true')
-            assert restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=other_cf) == [{'keyspace': ks, 'table': other_cf}]
+            assert restore_api(cql, 'GET', 'restorable_range', keyspace=ks, table=other_cf) == [
+                {'keyspace': ks, 'table': other_cf, 'table_id': str(backup_periods(cql, other)[-1].table_id)}]
         for params in [{'keyspace': 'nonexistent'}, {'keyspace': ks, 'table': 'nonexistent'}, {'table': 'x'}]:
             with pytest.raises(requests.HTTPError, match='^400 '):
                 restore_api(cql, 'GET', 'restorable_range', **params)

@@ -1885,7 +1885,7 @@
          "operations":[
             {
                "method":"GET",
-               "summary":"Lists the tables that have continuous backup, with the times that each can be restored to by /storage_service/tablets/restore with point_in_time",
+               "summary":"Lists the tables that have continuous backup, and those that had it when they were dropped, with the times that each can be restored to by /storage_service/tablets/restore with point_in_time",
                "type":"array",
                "items":{
                   "type":"restorable_range"
@@ -4338,6 +4338,14 @@
             "latest":{
                "type":"string",
                "description":"The latest time, in the same format"
+            },
+            "table_id":{
+               "type":"string",
+               "description":"The table ID. Tables that existed at different times may have the same name"
+            },
+            "dropped":{
+               "type":"string",
+               "description":"When the table was dropped, in the same format. Missing if it exists"
             }
          }
       },

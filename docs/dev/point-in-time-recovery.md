@@ -1810,13 +1810,15 @@ continuous backup and the times that they can be restored to. The optional
 parameters `keyspace` and `table` limit the list:
 
 ```json
-[{"keyspace": "ks", "table": "old", "earliest": "2026-12-20T08:15:30.123456Z", "latest": "2026-12-27T10:00:00.654321Z"}]
+[{"keyspace": "ks", "table": "old", "table_id": "5e6f...", "earliest": "2026-12-20T08:15:30.123456Z", "latest": "2026-12-27T10:00:00.654321Z"}]
 ```
+
+It is the same list as in [`system.restorable_tables`](#dropped-tables). A table
+that was dropped also has the time `dropped`.
 
 `point_in_time` accepts these times. A table that [can't be restored to any
 time](#which-times-a-table-can-be-restored-to) is listed without them. A table
-that is being restored is not listed, and for now, neither is a dropped table,
-because it can't be restored.
+that is being restored is not listed.
 
 The earliest time is never before the retention period of the table. But a
 restore doesn't refuse an older time if the backup still has it.

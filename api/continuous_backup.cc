@@ -185,43 +185,29 @@ void set_restorable_range(routes& r, sharded<cql3::query_processor>& qp_) {
         if (keyspace.empty() && !table.empty()) {
             throw bad_param_exception("The parameter table needs also keyspace");
         }
-        const auto db = qp.db();
-        std::vector<schema_ptr> tables;
-        if (!table.empty()) {
-            const auto t = db.try_find_table(keyspace, table);
-            if (!t) {
+        const auto tables = co_await db::pitr::list_restorable_tables(qp, [&] (const sstring& ks, const sstring& name) {
+            return (keyspace.empty() || ks == keyspace) && (table.empty() || name == table);
+        });
+        if (!keyspace.empty()) {
+            if (tables.empty() && !table.empty() && !qp.db().has_schema(keyspace, table)) {
                 throw bad_param_exception(fmt::format("The table {}.{} doesn't exist", keyspace, table));
             }
-            tables.push_back(t->schema());
-        } else {
-            if (!keyspace.empty() && !db.has_keyspace(keyspace)) {
+            if (tables.empty() && !qp.db().has_keyspace(keyspace)) {
                 throw bad_param_exception(fmt::format("The keyspace {} doesn't exist", keyspace));
-            }
-            for (const auto& t : db.get_tables()) {
-                if (keyspace.empty() || t.schema()->ks_name() == keyspace) {
-                    tables.push_back(t.schema());
-                }
-                co_await coroutine::maybe_yield();
             }
         }
         std::vector<ss::restorable_range> ranges;
-        for (const auto& s : tables) {
-            const auto ks = db.try_find_keyspace(s->ks_name());
-            // unsupported_reason() saves reading the settings of tables that
-            // can't have continuous backup, such as views and system tables.
-            if (!ks || db::pitr::is_being_restored(*s) || db::pitr::unsupported_reason(*ks->metadata(), *s)) {
-                continue;
-            }
-            const auto settings = co_await db::pitr::read_table_settings(qp, *ks->metadata(), *s);
-            if (!settings.enabled) {
-                continue;
-            }
+        for (const auto& t : tables) {
             ss::restorable_range range;
-            range.keyspace = s->ks_name();
-            range.table = s->cf_name();
-            if (const auto times = co_await db::pitr::find_restorable_times(qp, *s, settings)) {
-                range.earliest = format_point_in_time(times->earliest);
-                range.latest = format_point_in_time(times->latest);
+            range.keyspace = t.keyspace_name;
+            range.table = t.table_name;
+            range.table_id = fmt::to_string(t.table);
+            if (t.times) {
+                range.earliest = format_point_in_time(t.times->earliest);
+                range.latest = format_point_in_time(t.times->latest);
+            }
+            if (t.dropped) {
+                range.dropped = format_point_in_time(*t.dropped);
             }
             ranges.push_back(std::move(range));
         }
