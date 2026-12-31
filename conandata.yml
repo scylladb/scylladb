@@ -20,6 +20,21 @@
 # a new revision of an unchanged version, delete its line from conan.lock first,
 # and add --update to the command.
 #
+# conan-binaries.lock pins the binary of each package, for each architecture.
+# After changing conan.lock, or options, settings or conf below, upload the
+# binaries of the new or changed packages and of all their dependencies, for every
+# architecture, and run scripts/update_conan_binaries.py. This includes
+# dependencies that are linked statically into a shared library: Conan does not
+# install them, but the package ID of the library depends on theirs, so without
+# them its binary is not found. Until then, build with
+# "configure.py --allow-unpinned-conan-binaries".
+#
+# configure.py keeps the pinned binaries in ~/.conan2/scylla-pinned (under
+# $CONAN_HOME, if set), in one directory for each version of the pins, and never
+# removes any. Old ones can be deleted. A build directory that was configured with
+# a deleted one must be configured and linked again, as its executables load
+# shared libraries from there.
+#
 # Each entry has:
 #   name:    Conan package name.
 #   version: Conan package version. Always quoted: an unquoted 1.10 is the
