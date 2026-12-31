@@ -182,6 +182,39 @@ of `*-Data.*` would also match other files, such as
 `...-Data.db.decompressed`. `sstable_prefix()` gives the prefix of the files
 of an sstable from the path of any of its components.
 
+### Running tests with random events
+
+Some bugs appear only when a tablet migrates, or group0 gets a new leader,
+in the middle of an operation. A short test rarely sees such an event by
+chance. The option `--random-events` makes these events happen at random
+times in the Scylla clusters of all the tests that `test.py` runs:
+
+    $ ./test.py --mode=dev --random-events=tablet-migrations test/cluster/test_tablets.py
+
+The kinds of events are:
+
+* `tablet-migrations`: in a quarter of the time, the tablet load balancer
+  migrates tablets even if the load is balanced. This also makes it refresh
+  its statistics once a second instead of once a minute.
+* `leader-changes`: on average once in 10 seconds, the leader of group0,
+  which is also the topology coordinator, passes the leadership to another
+  node. This does nothing in a cluster of one node.
+
+To have both, give the option twice. The events are defined in
+`test/pylib/random_events.py`. They are error injections, so they need a
+build mode that has those, such as `dev`. They don't affect boost tests. A
+test that sets `error_injections_at_startup` when it adds a node gets both its
+own injections and these. But if it changes this option of an existing node,
+or disables the same injections, there are no more random events in that node.
+
+The option is a tool for finding bugs, not a mode in which every test is
+expected to pass. For example, a test that finds the leader and then relies
+on it to stay the leader can fail with `leader-changes`, and a test that
+stops a node can wait for a migration that needs this node. So check
+whether a failure is a bug or a broken assumption of the test. The times of
+the events are not controlled by `--random-seed`, so a failure may not
+happen again in the next run.
+
 ## How it works
 
 `test.py` is a thin wrapper around `pytest`. On start it invokes `ninja`

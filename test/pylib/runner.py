@@ -40,10 +40,12 @@ from test.pylib.resource_gather import setup_cgroup, setup_worker_cgroup, get_re
     CGROUP_TESTS
 from test.pylib.db.writer import SQLiteWriter, DEFAULT_DB_NAME, HOST_INFO_TABLE
 from test.pylib.host_registry import HostRegistry
+from test.pylib.random_events import RANDOM_EVENTS
 from test.pylib.s3_proxy import S3ProxyServer
 from test.pylib.s3_server_mock import MockS3Server
 from test.pylib.scylla_server import merge_cmdline_options
 from test.pylib.skip_reason_plugin import skip_marker
+from test.pylib.skip_types import error_injection_enabled
 from test.pylib.testpy_logs import FAILED_TEST_DIR, PYTEST_TESTS_LOGS_FOLDER, finish_session_log, save_phase_log, setup_session_log
 from test.pylib.util import NO_BUILD_CONFIGURED, build_is_configured, get_modes_to_run, scale_timeout_by_mode, \
     get_xdist_worker_id, LogPrefixAdapter
@@ -127,6 +129,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--extra-scylla-cmdline-options", default='',
                      help="Passing extra scylla cmdline options for all tests.  Options should be space separated:"
                           " '--logger-log-level raft=trace --default-log-level error'")
+    parser.addoption("--random-events", action="append", default=[], choices=sorted(RANDOM_EVENTS),
+                     help="Make this kind of event happen at random times in the Scylla clusters of all tests, to find"
+                          " bugs that only such events expose.  Can be given more than once.")
     parser.addoption('--x-log2-compaction-groups', action="store", default="0", type=int,
                      help="Controls number of compaction groups to be used by Scylla tests. Value of 3 implies 8 groups.")
     parser.addoption('--repeat', action="store", default=1, type=int,
@@ -608,6 +613,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
     os.environ["TOPOLOGY_RANDOM_FAILURES_TEST_SHUFFLE_SEED"] = os.environ.get("TOPOLOGY_RANDOM_FAILURES_TEST_SHUFFLE_SEED", str(random.randint(0, sys.maxsize)))
     config.build_modes = get_modes_to_run(config)
+    if config.getoption("--random-events") and not all(error_injection_enabled(mode) for mode in config.build_modes):
+        raise pytest.UsageError("--random-events needs a build mode with error injection, for example --mode=dev")
 
     if testpy_run_id := config.getoption("--run_id"):
         if config.getoption("--repeat") != 1:

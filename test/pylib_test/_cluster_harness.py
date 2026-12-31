@@ -52,6 +52,7 @@ CONFTEST = textwrap.dedent("""\
         parser.addoption("--save-log-on-success", action="store_true", dest="save_log_on_success")
         parser.addoption("--coverage", action="store_true")
         parser.addoption("--extra-scylla-cmdline-options", default="")
+        parser.addoption("--random-events", action="append", default=[])
         parser.addoption("--gather-metrics", action="store_true")
 
     def pytest_collection_modifyitems(items):

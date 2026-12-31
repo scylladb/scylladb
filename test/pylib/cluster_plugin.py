@@ -18,6 +18,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 import _pytest.nodes
 import pytest
 
+from test.pylib.random_events import RANDOM_EVENTS, add_config_options
 from test.pylib.runner import BUILD_MODE, TEST_SUITE, get_params_stash
 from test.pylib.s3mock_server import S3MockServer, create_conf
 from test.pylib.scylla_cluster import ScyllaCluster
@@ -71,6 +72,8 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
             config_options["object_storage_endpoints"] = create_conf(
                 f"http://{os.environ[S3MockServer.ENV_ADDRESS]}:{os.environ[S3MockServer.ENV_PORT]}",
                 S3MockServer.DEFAULT_REGION)
+        for event in options.random_events:
+            config_options = add_config_options(config_options, RANDOM_EVENTS[event])
         node.stash[CLUSTER_KEY] = cluster = ScyllaCluster(
             test_name=test_name,
             logger=testpy_logger,
