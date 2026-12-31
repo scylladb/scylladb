@@ -11,7 +11,7 @@ import scylla_util
 
 RELEASE = '7.0.0-1014-aws'
 DROPIN = '/etc/default/grub.d/99-scylla-kho.cfg'
-GRUBBY = 'grubby --update-kernel=ALL --args=kho=off'
+GRUBBY = 'grubby --update-kernel=ALL --args="kho=off skew_tick=1"'
 KHO_DEFAULT_ON = 'CONFIG_KEXEC_HANDOVER=y\nCONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y\n'
 SYSCTL_CONF = '/etc/sysctl.d/99-scylla-lowmem-reserve.conf'
 SYSCTL = f'sysctl -p {SYSCTL_CONF}'
@@ -39,13 +39,14 @@ def tools(monkeypatch, *names):
 
 
 def test_debian_grub_dropin(kernel, monkeypatch, capsys):
-    """On Debian/Ubuntu kho=off goes into a GRUB drop-in that extends the command line, then grub.cfg is regenerated."""
+    """On Debian/Ubuntu the kernel arguments go into a GRUB drop-in that extends the command line, then grub.cfg is regenerated."""
     kernel.distro('ubuntu')
     tools(monkeypatch, 'update-grub')
     assert kernel.run('scylla_kernel_memory_setup') == 0
     assert 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX kho=off"\n' in kernel.read(DROPIN)
+    assert 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX skew_tick=1"\n' in kernel.read(DROPIN)
     assert kernel.cmd.calls == ['update-grub', SYSCTL]
-    assert 'Reboot the machine to apply kho=off' in capsys.readouterr().out
+    assert 'Reboot the machine to apply kho=off skew_tick=1.' in capsys.readouterr().out
 
 
 def test_debian_prefers_dropin_over_grubby(kernel, monkeypatch):
@@ -58,7 +59,7 @@ def test_debian_prefers_dropin_over_grubby(kernel, monkeypatch):
 
 
 def test_debian_rerun_rewrites_dropin(kernel, monkeypatch):
-    """Running setup again leaves a single kho=off in the drop-in rather than appending another one."""
+    """Running setup again leaves each argument once in the drop-in rather than appending another one."""
     kernel.distro('ubuntu')
     tools(monkeypatch, 'update-grub')
     kernel.run('scylla_kernel_memory_setup')
@@ -66,26 +67,34 @@ def test_debian_rerun_rewrites_dropin(kernel, monkeypatch):
     kernel.run('scylla_kernel_memory_setup')
     assert kernel.read(DROPIN) == first
     assert first.count('kho=off') == 1
+    assert first.count('skew_tick=1') == 1
 
 
 def test_grubby(kernel, monkeypatch):
-    """Elsewhere (the Red Hat family) grubby adds kho=off to every installed kernel's boot entry."""
+    """Elsewhere (the Red Hat family) grubby adds the kernel arguments to every installed kernel's boot entry."""
     tools(monkeypatch, 'grubby')
     assert kernel.run('scylla_kernel_memory_setup') == 0
     assert kernel.cmd.calls == [GRUBBY, SYSCTL]
 
 
-@pytest.mark.parametrize('config,message', [(KHO_DEFAULT_ON, True), ('CONFIG_KEXEC_HANDOVER=y\n', False)],
-                         ids=['kho-enabled', 'kho-disabled'])
-def test_unsupported_bootloader(scripts, monkeypatch, capsys, config, message):
-    """Without a known bootloader tool setup goes on; the user is asked to add kho=off by hand only if KHO is on."""
-    boot(scripts, monkeypatch, config=config)
+@pytest.mark.parametrize('cmdline,config,missing', [
+    ('ro', KHO_DEFAULT_ON, 'kho=off skew_tick=1'),
+    ('ro', 'CONFIG_KEXEC_HANDOVER=y\n', 'skew_tick=1'),
+    ('ro skew_tick=1', KHO_DEFAULT_ON, 'kho=off'),
+    ('ro skew_tick=1', 'CONFIG_KEXEC_HANDOVER=y\n', None),
+], ids=['both', 'kho-disabled', 'tick-skewed', 'none'])
+def test_unsupported_bootloader(scripts, monkeypatch, capsys, cmdline, config, missing):
+    """Without a known bootloader tool setup goes on; the user is asked to add by hand only the arguments that matter now."""
+    boot(scripts, monkeypatch, cmdline=cmdline, config=config)
     scripts.distro('ubuntu')
     tools(monkeypatch)
     assert scripts.run('scylla_kernel_memory_setup') == 0
     assert scripts.cmd.calls == [SYSCTL]
     out = capsys.readouterr().out
-    assert ('add kho=off to the kernel command line manually' in out) == message
+    if missing:
+        assert f'add {missing} to the kernel command line manually' in out
+    else:
+        assert 'manually' not in out
     assert 'Reboot' not in out
 
 
@@ -94,12 +103,12 @@ def test_bootloader_failure_does_not_fail_setup(kernel, monkeypatch, capsys):
     tools(monkeypatch, 'grubby')
     kernel.cmd.set('grubby', returncode=1)
     assert kernel.run('scylla_kernel_memory_setup') == 0
-    assert 'Disabling Kexec HandOver failed' in capsys.readouterr().out
+    assert 'Updating the kernel command line failed' in capsys.readouterr().out
     assert kernel.cmd.calls[-1] == SYSCTL
 
 
 def test_sysctl_failure_does_not_skip_kho(kernel, monkeypatch, capsys):
-    """A failing sysctl (e.g. a read-only /proc/sys in a container) neither skips kho=off nor fails scylla_setup."""
+    """A failing sysctl (e.g. a read-only /proc/sys in a container) neither skips the kernel arguments nor fails scylla_setup."""
     tools(monkeypatch, 'grubby')
     kernel.cmd.set('sysctl', returncode=1)
     assert kernel.run('scylla_kernel_memory_setup') == 0
@@ -129,18 +138,31 @@ def test_kho_enabled(scripts, monkeypatch, cmdline, config, enabled):
     assert scylla_util.kho_enabled() == enabled
 
 
-@pytest.mark.parametrize('enabled', [True, False])
-def test_reboot_message(scripts, monkeypatch, capsys, enabled):
-    """kho=off is always written, so a later KHO kernel is covered, but a reboot is asked for only if KHO is on now."""
-    boot(scripts, monkeypatch, cmdline='ro' if enabled else 'ro kho=off')
+@pytest.mark.parametrize('cmdline,pending', [
+    ('ro', 'kho=off skew_tick=1'),
+    ('ro kho=off', 'skew_tick=1'),
+    ('ro skew_tick=1', 'kho=off'),
+    ('ro kho=off skew_tick=0', 'skew_tick=1'),
+    ('ro kho=off skew_tick=1', None),
+], ids=['both', 'kho-off', 'tick-skewed', 'tick-not-skewed', 'none'])
+def test_reboot_message(scripts, monkeypatch, capsys, cmdline, pending):
+    """Both arguments are always written, but a reboot is asked for only for those the running kernel lacks."""
+    boot(scripts, monkeypatch, cmdline=cmdline)
     tools(monkeypatch, 'grubby')
     assert scripts.run('scylla_kernel_memory_setup') == 0
     assert scripts.cmd.calls == [GRUBBY, SYSCTL]
-    assert ('Reboot the machine' in capsys.readouterr().out) == enabled
+    out = capsys.readouterr().out
+    if pending:
+        assert f'Reboot the machine to apply {pending}.' in out
+    else:
+        assert 'Reboot' not in out
 
 
-ADDED = ('# Added by scylla_kernel_memory_setup: Kexec HandOver keeps memory the kernel needs next to Scylla.\n'
-         'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX kho=off"\n')
+ADDED_KHO = ('# Added by scylla_kernel_memory_setup: Kexec HandOver keeps memory the kernel needs next to Scylla.\n'
+             'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX kho=off"\n')
+ADDED_SKEW_TICK = ('# Added by scylla_kernel_memory_setup: keep the timer ticks of all CPUs from firing together and contending on kernel locks.\n'
+                   'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX skew_tick=1"\n')
+ADDED = ADDED_KHO + ADDED_SKEW_TICK
 
 
 @pytest.mark.parametrize('before', [
@@ -150,7 +172,7 @@ ADDED = ('# Added by scylla_kernel_memory_setup: Kexec HandOver keeps memory the
     'GRUB_TIMEOUT=8',
 ], ids=['plain', 'export-indented', 'continued-commented', 'no-final-newline'])
 def test_default_grub_fallback(kernel, monkeypatch, before):
-    """GRUB without grub.d drop-ins or grubby (e.g. SUSE): /etc/default/grub gets one line extending
+    """GRUB without grub.d drop-ins or grubby (e.g. SUSE): /etc/default/grub gets a line per argument extending
     GRUB_CMDLINE_LINUX, so however it was set before is kept, and grub.cfg is regenerated."""
     kernel.distro('opensuse-leap')
     kernel.file('/etc/default/grub', before)
@@ -164,6 +186,16 @@ def test_default_grub_fallback(kernel, monkeypatch, before):
     assert kernel.read('/etc/default/grub') == after
 
 
+def test_default_grub_fallback_upgrade(kernel, monkeypatch):
+    """A machine set up by a version that only added kho=off gets just skew_tick=1 when setup runs again."""
+    kernel.distro('opensuse-leap')
+    kernel.file('/etc/default/grub', ADDED_KHO)
+    kernel.file('/boot/grub2/grub.cfg')
+    tools(monkeypatch, 'grub2-mkconfig')
+    assert kernel.run('scylla_kernel_memory_setup') == 0
+    assert kernel.read('/etc/default/grub') == ADDED_KHO + ADDED_SKEW_TICK
+
+
 def test_default_grub_fallback_needs_grub_cfg(kernel, monkeypatch, capsys):
     """Without an existing grub.cfg to regenerate, /etc/default/grub is left alone and the user is asked to do it."""
     kernel.distro('opensuse-leap')
@@ -172,7 +204,7 @@ def test_default_grub_fallback_needs_grub_cfg(kernel, monkeypatch, capsys):
     assert kernel.run('scylla_kernel_memory_setup') == 0
     assert kernel.read('/etc/default/grub') == 'GRUB_CMDLINE_LINUX=""\n'
     assert kernel.cmd.calls == [SYSCTL]
-    assert 'add kho=off to the kernel command line manually' in capsys.readouterr().out
+    assert 'add kho=off skew_tick=1 to the kernel command line manually' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('zones,expected', [('256\t256\t32\t0\t0\n', '0 0 0 0 0'), ('256\t32\t0\t0\n', '0 0 0 0')],
