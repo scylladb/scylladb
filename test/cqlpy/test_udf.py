@@ -137,6 +137,21 @@ def test_create_function_in_missing_keyspace(cql, has_java_udf):
         with pytest.raises((InvalidRequest, ConfigurationException), match=f"Keyspace '?{ks}'? doesn't exist"):
             cql.execute(stmt)
 
+# Test that a call of a user-defined function in WHERE, without ALLOW
+# FILTERING, is rejected with the error asking for ALLOW FILTERING. With
+# ALLOW FILTERING, Scylla doesn't support such a query yet (#13746).
+# Translated from scylla-dtest's user_functions_test.py::TestUserFunctions::test_udf_overload_test,
+# which accepted this error or an error that the call is ambiguous.
+def test_udf_in_where_needs_allow_filtering(cql, test_keyspace, has_java_udf):
+    if has_java_udf:
+        body = '(t text) CALLED ON NULL INPUT RETURNS text LANGUAGE java AS \'return "f3";\''
+    else:
+        body = '(t text) CALLED ON NULL INPUT RETURNS text LANGUAGE lua AS \'return "f3"\''
+    with new_test_table(cql, test_keyspace, 'v varchar PRIMARY KEY, t text') as table, \
+         new_function(cql, test_keyspace, body) as fun:
+        with pytest.raises(InvalidRequest, match='might involve data filtering'):
+            cql.execute(f"SELECT v FROM {table} WHERE t = {test_keyspace}.{fun}('foo')")
+
 # Test overloaded functions: a call is resolved by the type of its argument,
 # a string literal argument picks one of the string overloads, varchar is an alias
 # of text so the function on varchar is the one on text, DROP FUNCTION of
@@ -157,9 +172,10 @@ def test_udf_overload(cql, test_keyspace, has_java_udf):
             cql.execute(f'CREATE OR REPLACE FUNCTION {fun}{body("t text", "f3")}')
             cql.execute(f'CREATE OR REPLACE FUNCTION {fun}{body("a ascii", "f4")}')
             # A string literal matches both the text and ascii overloads.
-            # The dtest expected the call to be rejected as ambiguous, but
-            # neither Scylla nor Cassandra does that: Scylla picks the text
-            # overload, and Cassandra the ascii one.
+            # Neither Scylla nor Cassandra rejects the call as ambiguous:
+            # Scylla picks the text overload, and Cassandra the ascii one.
+            # The dtest called the function in WHERE, see
+            # test_udf_in_where_needs_allow_filtering.
             assert list(cql.execute(f"SELECT {fun}('foo') FROM {table}"))[0][0] in ['f3', 'f4']
             # varchar is the same as text, so the "t text" overload replaced
             # the "v varchar" one
