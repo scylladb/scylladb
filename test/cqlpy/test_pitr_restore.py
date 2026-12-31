@@ -99,6 +99,11 @@ def backup_periods(cql, table):
     return list(cql.execute(f"SELECT * FROM system.continuous_backup_periods WHERE keyspace_name = '{ks}' AND table_name = '{cf}'"))
 
 
+def restorable_tables(cql, table):
+    ks, cf = table.split('.')
+    return list(cql.execute(f"SELECT * FROM system.restorable_tables WHERE keyspace_name = '{ks}' AND table_name = '{cf}'"))
+
+
 # The columns of the table, with their types.
 def columns(cql, table):
     ks, cf = table.split('.')
@@ -140,6 +145,11 @@ def contents(cql, table, columns='*'):
 # The time as a write timestamp, in microseconds since the epoch.
 def to_micros(time):
     return (time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
+
+
+# A write timestamp as the driver returns times: in UTC, without a time zone.
+def to_datetime(micros):
+    return datetime(1970, 1, 1) + timedelta(microseconds=micros)
 
 
 # The present as a write timestamp. Tests that restore to an exact time write
@@ -722,8 +732,11 @@ def test_restore_recreated_table(cql, keyspace, s3_location, same_id):
             with pytest.raises(InvalidRequest, match='was dropped at .*, and the backup of the next table with this name begins at'):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {between}')
         check_both()
+        assert [row.dropped is None for row in restorable_tables(cql, source)].count(True) == 1
         cql.execute(f'DROP TABLE {source}')
         check_both()
+        rows = restorable_tables(cql, source)
+        assert len(rows) == 2 and all(row.dropped for row in rows)
         # Check that a third table with this name, without continuous backup,
         # doesn't hide the older ones.
         cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY)')
@@ -791,6 +804,37 @@ def test_restore_dropped_table_without_backup(cql, keyspace, location):
         for time in ['', f' USING TIMESTAMP {before}']:
             with pytest.raises(InvalidRequest, match="doesn't exist"):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}')
+        assert not restorable_tables(cql, source)
+
+
+# Check system.restorable_tables: it has the tables with continuous backup and
+# those that were dropped, each table can be restored to both ends of its range,
+# and every user can read it.
+def test_restorable_tables(cql, keyspace, s3_location):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_source_table(cql, keyspace, 'p int PRIMARY KEY') as other, new_name(cql, keyspace) as target:
+        assert not restorable_tables(cql, other)
+        created, period = to_datetime(now_micros()), backup_periods(cql, source)[-1]
+        [row] = restorable_tables(cql, source)
+        assert row.table_id == period.table_id
+        assert to_datetime(period.start_writetime) <= row.earliest <= created <= row.latest + timedelta(milliseconds=1)
+        assert row.dropped is None
+        cql.execute(f'DROP TABLE {source}')
+        end = to_datetime(backup_periods(cql, source)[-1].end_writetime)
+        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY) {PITR}')
+        rows = {row.dropped: row for row in restorable_tables(cql, source)}
+        assert len(rows) == 2 and rows[None].table_id == backup_periods(cql, source)[-1].table_id
+        dropped = rows.pop(None) and next(iter(rows.values()))
+        assert dropped.table_id == period.table_id
+        assert dropped.earliest == row.earliest
+        assert end - timedelta(milliseconds=2) < dropped.latest <= end
+        assert end - timedelta(milliseconds=1) < dropped.dropped <= end
+        for t in [dropped.earliest, dropped.latest]:
+            assert restore_and_wait(cql, target, source, f" WITH restore_timestamp = '{t.isoformat(timespec='milliseconds')}+0000'").source_table_id == dropped.table_id
+            cql.execute(f'DROP TABLE {target}')
+        # A table that can't be restored to any time is also listed.
+        cql.execute(f'ALTER TABLE {other} {PITR}')
+        with new_user(cql) as user, new_session(cql, user) as session:
+            assert {row.dropped is None for row in restorable_tables(session, source)} == {True, False}
 
 
 # Check that a table that was truncated can be restored to a time before the

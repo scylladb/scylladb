@@ -1573,6 +1573,10 @@ name, until ``continuous_backup_retention_seconds`` passed since it was dropped:
 
 Without a time, it is restored to its state just before it was dropped. If several tables had this name, one after the other, the
 given time decides which of them is restored. If the keyspace was dropped too, create it again first, with its user-defined types.
+To see which tables can be restored, and to which times, use::
+
+  SELECT * FROM system.restorable_tables WHERE keyspace_name = 'ks';
+
 The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the
 clients must be synchronized, and if you write with ``USING TIMESTAMP``, the timestamps must be the real times of the writes. Don't
 use continuous backup for a table whose timestamps have another meaning, such as version numbers. A single write is always

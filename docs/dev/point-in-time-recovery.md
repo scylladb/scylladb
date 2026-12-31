@@ -1065,6 +1065,23 @@ time decides which one is restored: the one that existed then. A time between
 them, when no table had this name, is refused. Without a time, it is the table
 that exists now, or the last one if none exists.
 
+The virtual table `system.restorable_tables` lists the tables that can be
+restored, both existing and dropped, with the times that each one can be
+restored to:
+
+```cql
+SELECT * FROM system.restorable_tables WHERE keyspace_name = 'ks';
+
+ keyspace_name | table_name | table_id | backup_start            | dropped                 | earliest                | latest
+---------------+------------+----------+-------------------------+-------------------------+-------------------------+-------------------------
+            ks |          t | 0a1b...  | 2026-12-20 08:15:30.124 | 2026-12-27 10:00:00.123 | 2026-12-20 08:15:30.124 | 2026-12-27 10:00:00.122
+            ks |          t | 5e6f...  | 2026-12-27 10:05:12.001 |                    null | 2026-12-27 10:05:12.001 | 2026-12-27 11:30:00.456
+```
+
+A table that has PITR but can't be restored yet has null times. Every user can
+read this table, so it shows the names of the tables to users that can't read
+them, as `system_schema.tables` does.
+
 ### Which schema is restored
 
 The new table gets the schema that the source had at the requested time: its
@@ -1819,6 +1836,34 @@ can create tables in any keyspace, can restore any table that has PITR and read
 the copy, including tables that this user has no permission to read. The
 permissions on the source table are deliberately not checked: such a check would
 have no meaning for a table that no longer exists.
+
+## System tables
+
+These are the tables that PITR adds. The columns of those in the keyspace
+`system` are described in [system_keyspace.md](system_keyspace.md).
+
+| Table | Kind | What it has |
+|---|---|---|
+| `system.table_restores` | group0 | [The state of each restore](#the-state-of-a-restore), until 7 days after it ended |
+| `system.continuous_backup_periods` | group0 | [When each table was backed up](#which-times-a-table-can-be-restored-to), truncated or dropped, in the retention period |
+| `system.continuous_backup_schemas` | group0 | [The old schemas](#which-schema-is-restored) of these tables, in the retention period |
+| `system_distributed.snapshot_cuts` | distributed | [Where the replay begins](#what-the-manifest-has) after each snapshot, until the snapshot is deleted |
+| `system.restorable_tables` | virtual | [What can be restored](#dropped-tables). It stores nothing |
+
+The first three are in group0 because they must change in the same command as
+the schema: for example, a table must never be dropped without a record of this.
+`snapshot_cuts` doesn't need this, and has a row for each node and table, so it
+is with the other tables of cluster snapshots.
+
+No row stays forever. When a period ends, its row and the row of an old schema
+get a TTL of the retention period, so they disappear when no restore can need
+them. Only the current period of each table that is being backed up has no TTL.
+The rows of `snapshot_cuts` are deleted together with their snapshot, which for
+the bases is right after they are uploaded, or when they fail.
+
+The periods and the schemas are both history, but they are separate because all
+the periods are read often, by the archiver and by the service that takes bases,
+and a schema can be large and is read only by a restore.
 
 ## Not implemented yet
 

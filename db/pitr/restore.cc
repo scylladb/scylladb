@@ -291,22 +291,77 @@ static const restorable_range& find_range(const backup_history& source, std::spa
     return range;
 }
 
-future<std::optional<restorable_times>> find_restorable_times(cql3::query_processor& qp, const schema& s, const table_settings& settings) {
-    const auto ranges = find_restorable_ranges(co_await read_backup_periods(qp, s));
+// The times that a table with these periods can be restored to. Not before
+// `oldest`, which is when the retention period begins.
+static std::optional<restorable_times> get_restorable_times(std::span<const backup_period> periods, api::timestamp_type oldest) {
+    const auto ranges = find_restorable_ranges(periods);
     if (ranges.empty()) {
-        co_return std::nullopt;
+        return std::nullopt;
     }
     // There is no need to stay behind the present: a restore begins by
     // uploading what was written until the requested time.
     const auto now = api::new_timestamp();
-    restorable_times times{
-        .earliest = std::max(ranges.front().earliest, (now / 1'000'000 - settings.retention_seconds + 1) * 1'000'000),
+    const restorable_times times{
+        .earliest = std::max(ranges.front().earliest, oldest),
         .latest = std::min(now, ranges.back().latest.value_or(now)),
     };
-    if (times.earliest > times.latest) {
-        co_return std::nullopt;
+    return times.earliest <= times.latest ? std::make_optional(times) : std::nullopt;
+}
+
+// When the retention period of an existing table begins.
+static api::timestamp_type oldest_restorable(const table_settings& settings) {
+    return (api::new_timestamp() / 1'000'000 - settings.retention_seconds + 1) * 1'000'000;
+}
+
+future<std::optional<restorable_times>> find_restorable_times(cql3::query_processor& qp, const schema& s, const table_settings& settings) {
+    co_return get_restorable_times(co_await read_backup_periods(qp, s), oldest_restorable(settings));
+}
+
+future<std::vector<restorable_table>> list_restorable_tables(cql3::query_processor& qp,
+        std::function<bool(const sstring& keyspace_name, const sstring& table_name)> filter) {
+    const auto db = qp.db();
+    std::vector<schema_ptr> tables;
+    for (const auto& t : db.get_tables()) {
+        if (auto s = t.schema(); filter(s->ks_name(), s->cf_name())) {
+            tables.push_back(std::move(s));
+        }
+        co_await coroutine::maybe_yield();
     }
-    co_return times;
+    std::vector<restorable_table> ret;
+    for (const auto& s : tables) {
+        const auto ks = db.try_find_keyspace(s->ks_name());
+        // unsupported_reason() saves reading the settings of tables that can't
+        // have continuous backup, such as views and system tables.
+        if (!ks || is_being_restored(*s) || unsupported_reason(*ks->metadata(), *s)) {
+            continue;
+        }
+        const auto settings = co_await read_table_settings(qp, *ks->metadata(), *s);
+        if (settings.enabled) {
+            const auto periods = co_await read_backup_periods(qp, *s);
+            ret.push_back({
+                .keyspace_name = s->ks_name(),
+                .table_name = s->cf_name(),
+                .table = s->id(),
+                .times = get_restorable_times(periods, oldest_restorable(settings)),
+                .backup_start = periods.empty() ? 0 : periods.front().start,
+            });
+        }
+    }
+    for (const auto& h : co_await read_dropped_tables(qp)) {
+        if (!filter(h.keyspace_name, h.table_name)) {
+            continue;
+        }
+        // The retention period of a dropped table is known from the TTL, which
+        // began at the drop with the whole period. So what is left of it is the
+        // part of the period that is before the drop.
+        const auto& last = h.periods.back();
+        const auto oldest = *last.end - last.ttl.value_or(0) * api::timestamp_type(1'000'000);
+        if (const auto times = get_restorable_times(h.periods, oldest)) {
+            ret.push_back({.keyspace_name = h.keyspace_name, .table_name = h.table_name, .table = h.table, .times = times,
+                    .backup_start = h.periods.front().start, .dropped = last.end});
+        }
+    }
+    co_return ret;
 }
 
 namespace {

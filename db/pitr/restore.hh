@@ -215,6 +215,26 @@ struct restorable_times {
 /// Returns nullopt if it can't be restored to any time.
 future<std::optional<restorable_times>> find_restorable_times(cql3::query_processor& qp, const schema& s, const table_settings& settings);
 
+/// A table that has continuous backup, or had it when it was dropped.
+struct restorable_table {
+    sstring keyspace_name;
+    sstring table_name;
+    table_id table;
+    // Unset if it can't be restored to any time.
+    std::optional<restorable_times> times;
+    // Since when its backup is kept. Two tables with the same name and ID have
+    // different times.
+    api::timestamp_type backup_start;
+    // When it was dropped, if it was.
+    std::optional<api::timestamp_type> dropped;
+};
+
+/// Those of the tables that have a continuous backup whose names pass the
+/// filter. Dropped tables are listed only if they can be restored. Several
+/// tables may have the same name, and even the same ID.
+future<std::vector<restorable_table>> list_restorable_tables(cql3::query_processor& qp,
+        std::function<bool(const sstring& keyspace_name, const sstring& table_name)> filter);
+
 /// The last restore into a table with this name, if it is running or ended
 /// lately. Its table may have been dropped, and may not be the one that has
 /// this name now.

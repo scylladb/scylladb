@@ -222,6 +222,7 @@ public:
     static constexpr auto TABLE_RESTORES = "table_restores";
     static constexpr auto CONTINUOUS_BACKUP_PERIODS = "continuous_backup_periods";
     static constexpr auto CONTINUOUS_BACKUP_SCHEMAS = "continuous_backup_schemas";
+    static constexpr auto RESTORABLE_TABLES = "restorable_tables";
     static constexpr auto VERSIONS = "versions";
     static constexpr auto ONE_ROW = "one_row";
     static constexpr auto BATCHES = "batches";

@@ -42,6 +42,7 @@ This section describes the layouts and usage of `system.*` tables.
 - [system.raft_state](#systemraft_state)
 - [system.repair_history](#systemrepair_history)
 - [system.repair_tasks](#systemrepair_tasks)
+- [system.restorable_tables](#systemrestorable_tables)
 - [system.role_attributes](#systemrole_attributes)
 - [system.role_members](#systemrole_members)
 - [system.role_permissions](#systemrole_permissions)
@@ -80,7 +81,7 @@ This section describes the layouts and usage of `system.*` tables.
 | **Lightweight Transactions (Paxos)** | [paxos](#systempaxos) |
 | **Compaction** | [compaction_history](#systemcompaction_history) |
 | **Repair** | [repair_history](#systemrepair_history), [repair_tasks](#systemrepair_tasks) |
-| **Backup** | [continuous_backup_periods](#systemcontinuous_backup_periods), [continuous_backup_schemas](#systemcontinuous_backup_schemas), [table_restores](#systemtable_restores) |
+| **Backup** | [continuous_backup_periods](#systemcontinuous_backup_periods), [continuous_backup_schemas](#systemcontinuous_backup_schemas), [restorable_tables](#systemrestorable_tables), [table_restores](#systemtable_restores) |
 | **Diagnostic and Monitoring** | [large_partitions](#systemlarge_partitions), [large_rows](#systemlarge_rows), [large_cells](#systemlarge_cells), [clients](#systemclients), [client_routes](#systemclient_routes), [corrupt_data](#systemcorrupt_data), [custom_indexes](#systemcustom_indexes), [protocol_servers](#systemprotocol_servers), [runtime_info](#systemruntime_info) |
 | **Configuration** | [config](#systemconfig), [versions](#systemversions) |
 | **Batchlog** | [batchlog](#systembatchlog), [batchlog_v2](#systembatchlog_v2) |
@@ -1303,6 +1304,38 @@ CREATE TABLE system.repair_tasks (
 - `last_token`: Last token of the tablet (clustering key)
 - `timestamp`: When the repair task was recorded
 - `table_uuid`: (static) UUID of the table being repaired
+
+---
+
+## system.restorable_tables
+
+Virtual table with the tables that have a continuous backup, including tables
+that were dropped, and the times that they can be restored to. See
+[Point-in-time recovery](point-in-time-recovery.md#dropped-tables). Several
+tables that had the same name can be here, each with its own `table_id`.
+
+Schema:
+```cql
+CREATE TABLE system.restorable_tables (
+    keyspace_name text,
+    table_name text,
+    table_id uuid,
+    backup_start timestamp,
+    dropped timestamp,
+    earliest timestamp,
+    latest timestamp,
+    PRIMARY KEY (keyspace_name, table_name, table_id, backup_start)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`, `table_id`: The table
+- `backup_start`: Since when the backup of the table is known. It is different
+  for two tables with the same name and the same ID, which is possible if the
+  second one was created `WITH id`
+- `dropped`: When the table was dropped. Null if it exists
+- `earliest`, `latest`: The first and the last time that the table can be
+  restored to. Null if it can't be restored yet
 
 ---
 
