@@ -162,7 +162,6 @@ public:
     future<> rebuild_index_from_disk(index_resolver);
 
     future<> start();
-    void begin_stop() noexcept;
     future<> stop();
 
     future<> write(mixed_write_buffer& wb);
