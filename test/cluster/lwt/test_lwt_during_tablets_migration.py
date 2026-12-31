@@ -163,12 +163,11 @@ async def test_multi_column_lwt_during_migration(manager: ScyllaClusterManager, 
             migration_task = asyncio.create_task(
                 tablet_migration_ops(stop_event_, manager, servers, tester, NUM_MIGRATIONS)
             )
-            # 10*2+15 = 35s before scaling, 10*5+15 = 65s on object storage,
-            # where the migrations were observed to need the larger budget.
-            per_migration = 5 if storage_config.on_object_storage else 2
+            # On a slow test machine, a migration under the LWT load was seen to
+            # take about 7s on average, and up to 11s.
             await asyncio.wait_for(
                 migration_task,
-                timeout=scale_timeout(NUM_MIGRATIONS * per_migration + 15),
+                timeout=scale_timeout(NUM_MIGRATIONS * 10 + 15),
             )
             logger.info("LWT during migrating phase: %d ops", tester.get_phase_ops(PHASE_MIGRATING))
 
