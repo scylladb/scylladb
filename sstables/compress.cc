@@ -16,6 +16,7 @@
 #include <seastar/core/byteorder.hh>
 #include <seastar/core/fstream.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <seastar/core/preempt.hh>
 
 #include "compress.hh"
 #include "compressor.hh"
@@ -29,6 +30,7 @@
 #include "utils/assert.hh"
 #include "utils/unqualified_name.hh"
 #include "reader_permit.hh"
+#include "reader_concurrency_semaphore.hh"
 #include "data_source_types.hh"
 #include "utils/div_ceil.hh"
 #include "vint-serialization.hh"
@@ -599,6 +601,11 @@ std::map<sstring, sstring> options_from_compression(const compression& c) {
 
 } // namespace sstables
 
+// The most decompressed data one read returns: to finish a value the parser asked for,
+// and speculatively, for the ramp.
+static constexpr size_t max_coalesced_output_size = 128 * 1024;
+static constexpr size_t max_ramp_output_size = 32 * 1024;
+
 // For SSTables 2.x (formats 'ka' and 'la'), the full checksum is a combination of checksums of compressed chunks.
 // For SSTables 3.x (format 'mc'), however, it is supposed to contain the full checksum of the file written so
 // the per-chunk checksums also count.
@@ -616,19 +623,72 @@ class compressed_file_data_source_impl : public data_source_impl {
     sstables::framed_chunk_codec _codec;
     [[no_unique_address]] sstables::digest_members<check_digest> _digests;
     reader_permit _permit;
+    // Compressed bytes taken from the underlying stream and not yet consumed.
+    temporary_buffer<char> _buf;
     uint64_t _underlying_pos;
     uint64_t _pos;
     uint64_t _beg_pos;
     uint64_t _end_pos;
+    // options.buffer_size, which caps the coalesced output.
+    size_t _buffer_size = 0;
+    // Chunks get() may speculatively coalesce next: 1 after a fresh read or skip,
+    // doubling while values are large and halving otherwise.
+    uint64_t _coalesce_chunks = 1;
+    // Bytes the parser still needs for the value it is reading, if it said so.
+    lw_shared_ptr<sstables::read_demand> _demand;
+
+    // Counts the current chunk plus the whole chunks in the `avail` bytes buffered
+    // after it. Exact, unlike an estimate based on one chunk's size.
+    uint64_t count_buffered_chunks(uint64_t chunk_index, uint64_t chunk_end, uint64_t avail,
+            uint64_t max_chunks) const {
+        const auto& offsets = _compression_metadata->offsets;
+        uint64_t count = 1; // the chunk that was just consumed
+        while (count < max_chunks) {
+            const uint64_t next_index = chunk_index + count;
+            if (next_index >= offsets.size()) {
+                break;
+            }
+            const uint64_t next_end = (next_index + 1 == offsets.size())
+                    ? _compression_metadata->compressed_file_length()
+                    : _offsets.at(next_index + 1);
+            if (next_end - chunk_end > avail) {
+                break; // the next chunk is not buffered whole
+            }
+            avail -= next_end - chunk_end;
+            chunk_end = next_end;
+            ++count;
+        }
+        return count;
+    }
+
+    // Assembles a chunk that straddles underlying reads; get() shares whole buffered chunks itself.
+    future<temporary_buffer<char>> read_chunk(size_t len) {
+        temporary_buffer<char> chunk(len);
+        size_t filled = 0;
+        while (filled < len) {
+            if (_buf.empty()) {
+                _buf = co_await _input_stream->read();
+                if (_buf.empty()) {
+                    sstables::throw_malformed_sstable_exception(format("compressed reader hit premature end-of-file at file offset {}, expected chunk_len={}, actual={}", _underlying_pos, len, filled));
+                }
+            }
+            auto n = std::min(len - filled, _buf.size());
+            std::copy_n(_buf.get(), n, chunk.get_write() + filled);
+            _buf.trim_front(n);
+            filled += n;
+        }
+        co_return chunk;
+    }
 public:
     compressed_file_data_source_impl(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
                 sstables::sstable_version_types version,
                 sstables::disk_read_range range, file_input_stream_options options,
-                reader_permit permit, std::optional<uint32_t> digest)
+                reader_permit permit, std::optional<uint32_t> digest, lw_shared_ptr<sstables::read_demand> demand)
             : _compression_metadata(cm)
             , _offsets(_compression_metadata->offsets.get_accessor())
             , _codec(version, cm->uncompressed_chunk_length())
             , _permit(std::move(permit))
+            , _demand(std::move(demand))
     {
         // This class is not supposed to be used with sstables indexed by physical position.
         // They are handled elsewhere.
@@ -636,6 +696,7 @@ public:
 
         uint64_t pos = range.start.to_logical();
         size_t len = range.end.to_logical() - range.start.to_logical();
+        _buffer_size = options.buffer_size;
         _pos = _beg_pos = pos;
         if (pos > _compression_metadata->uncompressed_file_length()) {
             sstables::throw_malformed_sstable_exception(format("attempt to uncompress beyond end: pos={} uncompressed_file_length={}",
@@ -681,36 +742,143 @@ public:
         if (!_input_stream) {
             _input_stream.emplace(co_await _stream_creator());
         }
-        auto addr = _compression_metadata->locate(_pos, _offsets);
-        // Uncompress the next chunk. We need to skip part of the first
-        // chunk, but then continue to read from beginning of chunks.
-        if (_pos != _beg_pos && addr.offset != 0) {
-            throw std::runtime_error(format("compressed reader not aligned to chunk boundary: pos={} offset={}", _pos, addr.offset));
+        // Decompress every whole chunk already buffered into one output
+        // buffer, so the parser sees one fragment per underlying read.
+        const auto uncompressed_chunk_len = _compression_metadata->uncompressed_chunk_length();
+        const uint64_t chunk_base = _pos - _pos % uncompressed_chunk_len;
+        const uint64_t remaining_chunks = (_end_pos - chunk_base + uncompressed_chunk_len - 1) / uncompressed_chunk_len;
+        const uint64_t max_coalesce_chunks = std::max<uint64_t>(1,
+                std::min(max_coalesced_output_size, _buffer_size) / uncompressed_chunk_len);
+        const uint64_t max_ramp_chunks = std::max<uint64_t>(1,
+                std::min(max_ramp_output_size, _buffer_size) / uncompressed_chunk_len);
+        // Bytes the parser still needs to finish the value it stopped in, if it told us.
+        const uint64_t demand = _demand ? std::exchange(_demand->bytes, 0) : 0;
+        // Decode the chunks wholly inside that value. The partial last one comes with the next read, so data
+        // after the value (e.g. a partition end a stopped reader keeps) doesn't pin a large buffer.
+        const uint64_t demand_chunks = std::min(max_coalesce_chunks,
+                (_pos % uncompressed_chunk_len + demand) / uncompressed_chunk_len);
+        // Speculate further only while values are large: the ramp starts at one chunk after a seek, doubles when
+        // a value of 1/4 chunk or more is pending and halves otherwise, so small rows never over-decode.
+        const uint64_t ramp_chunks = std::min(_coalesce_chunks, max_ramp_chunks);
+        if (!_demand || demand * 4 >= uncompressed_chunk_len) {
+            _coalesce_chunks = ramp_chunks * 2;
+        } else {
+            _coalesce_chunks = std::max<uint64_t>(1, ramp_chunks / 2);
         }
-        if (!addr.chunk_len) {
-            sstables::throw_malformed_sstable_exception(format("compressed chunk_len must be greater than zero, chunk_start={}", addr.chunk_start));
-        }
-        auto buf = co_await _input_stream->read_exactly(addr.chunk_len);
-        if (buf.size() != addr.chunk_len) {
-            sstables::throw_malformed_sstable_exception(format("compressed reader hit premature end-of-file at file offset {}, expected chunk_len={}, actual={}", _underlying_pos, addr.chunk_len, buf.size()));
-        }
-        auto res_units = co_await _permit.request_memory(_compression_metadata->uncompressed_chunk_length());
-        auto chunk = _codec.parse(std::string_view(buf.get(), buf.size()));
-        // FIXME: Do not always calculate checksum - Cassandra has a
-        // probability (defaulting to 1.0, but still...)
-        auto actual_checksum = chunk.template verify_checksum<ChecksumType>(_underlying_pos);
+        const uint64_t coalesce_ceiling_chunks = std::max(ramp_chunks, demand_chunks);
+        temporary_buffer<char> out;
+        std::optional<reader_permit::resource_units> res_units_holder;
+        size_t produced = 0;
+        size_t first_offset = 0;
+        while (true) {
+            try {
+                auto addr = _compression_metadata->locate(_pos, _offsets);
+                // Uncompress the next chunk. We need to skip part of the first
+                // chunk, but then continue to read from beginning of chunks.
+                if (_pos != _beg_pos && addr.offset != 0) {
+                    throw std::runtime_error(format("compressed reader not aligned to chunk boundary: pos={} offset={}", _pos, addr.offset));
+                }
+                if (!addr.chunk_len) {
+                    sstables::throw_malformed_sstable_exception(format("compressed chunk_len must be greater than zero, chunk_start={}", addr.chunk_start));
+                }
+                // Never wait for I/O once something was produced; the rest comes next call.
+                if (produced && _buf.size() < addr.chunk_len) {
+                    break;
+                }
+                if (_buf.empty()) {
+                    _buf = co_await _input_stream->read();
+                }
+                temporary_buffer<char> buf;
+                const bool in_buf = _buf.size() >= addr.chunk_len;
+                if (in_buf) {
+                    // Common case: whole chunk already buffered; skip the read_chunk coroutine frame.
+                    buf = _buf.share(0, addr.chunk_len);
+                } else {
+                    buf = co_await read_chunk(addr.chunk_len);
+                }
+                auto chunk = _codec.parse(std::string_view(buf.get(), buf.size()));
+                // FIXME: Do not always calculate checksum - Cassandra has a
+                // probability (defaulting to 1.0, but still...)
+                auto actual_checksum = chunk.template verify_checksum<ChecksumType>(_underlying_pos);
 
-        if constexpr (check_digest) {
-            if (_digests.can_calculate_digest) {
-                _digests.actual_digest = chunk.template fold_into_digest<ChecksumType>(_digests.actual_digest, actual_checksum,
-                        mode == compressed_checksum_mode::checksum_all);
+                if (!produced) {
+                    // Size the output for the chunks that are actually buffered.
+                    const uint64_t buffered_chunks = count_buffered_chunks(
+                            _pos / uncompressed_chunk_len,
+                            addr.chunk_start + addr.chunk_len,
+                            _buf.size() - (in_buf ? addr.chunk_len : 0),
+                            coalesce_ceiling_chunks);
+                    // Under preemption the loop below stops after this chunk, so don't size (and later shrink) for more.
+                    // Coalesce only while the semaphore has memory left: then request_memory() grants any size
+                    // at once, whereas a larger request under pressure could queue (or be shed) where one chunk would not.
+                    uint64_t cap_chunks = need_preempt() || _permit.semaphore().available_resources().memory <= 0
+                            ? 1 : std::min(buffered_chunks, remaining_chunks);
+                    // Request the permit for the real allocation size, before allocating it.
+                    // A coalesced request can hit the kill limit where one chunk would pass: fall back to one.
+                    bool retry_single = false;
+                    try {
+                        res_units_holder = co_await _permit.request_memory(cap_chunks * uncompressed_chunk_len);
+                    } catch (const std::bad_alloc&) {
+                        if (cap_chunks == 1) {
+                            throw;
+                        }
+                        retry_single = true;
+                    }
+                    if (retry_single) {
+                        cap_chunks = 1;
+                        res_units_holder = co_await _permit.request_memory(uncompressed_chunk_len);
+                    }
+                    out = temporary_buffer<char>(cap_chunks * uncompressed_chunk_len);
+                    first_offset = addr.offset;
+                }
+                // We know that the uncompressed data will take exactly
+                // chunk_length bytes (or less, if reading the last chunk).
+                auto len = _compression_metadata->get_compressor().uncompress(chunk.compressed.data(), chunk.compressed.size(), out.get_write() + produced, uncompressed_chunk_len);
+                // An in-buffer chunk is consumed only once it decoded, so an error leaves _buf and the digest consistent with _pos.
+                if (in_buf) {
+                    _buf.trim_front(addr.chunk_len);
+                }
+                if constexpr (check_digest) {
+                    if (_digests.can_calculate_digest) {
+                        _digests.actual_digest = chunk.template fold_into_digest<ChecksumType>(_digests.actual_digest, actual_checksum,
+                                mode == compressed_checksum_mode::checksum_all);
+                    }
+                }
+                produced += len;
+                _pos += len - addr.offset;
+                _underlying_pos += addr.chunk_len;
+                if (_pos >= _end_pos || produced + uncompressed_chunk_len > out.size() || need_preempt()) {
+                    break;
+                }
+            } catch (...) {
+                // Bad chunk or failed decompression/allocation: with data already produced, deliver it;
+                // the next get() fails on this chunk.
+                if (!produced) {
+                    throw;
+                }
+                break;
             }
         }
-
-        auto out = _codec.decompress(_compression_metadata->get_compressor(), chunk);
-        out.trim_front(addr.offset);
-        _pos += out.size();
-        _underlying_pos += addr.chunk_len;
+        std::optional<temporary_buffer<char>> shrunk;
+        if (produced * 2 <= out.size()) {
+            // Stopped well short: free the unused capacity and its permit memory.
+            // The stream already advanced, so on bad_alloc keep the big buffer rather than fail.
+            try {
+                shrunk.emplace(produced);
+                std::copy_n(out.get(), produced, shrunk->get_write());
+            } catch (const std::bad_alloc&) {
+                shrunk.reset();
+            }
+        }
+        if (shrunk) {
+            out = std::move(*shrunk);
+            res_units_holder->reset_to(reader_resources::with_memory(produced));
+        } else {
+            out.trim(produced);
+        }
+        out.trim_front(first_offset);
+        // Deliberately not trimmed at _end_pos: like the pre-coalescing reader, the last chunk's
+        // tail stays in input_stream's buffer, and single-partition readers rely on it for skip().
 
         if constexpr (check_digest) {
             if (_digests.can_calculate_digest
@@ -719,7 +887,7 @@ public:
                 sstables::throw_malformed_sstable_exception(seastar::format("Digest mismatch: expected={}, actual={}", _digests.expected_digest, _digests.actual_digest));
             }
         }
-        co_return make_tracked_temporary_buffer(std::move(out), std::move(res_units));
+        co_return make_tracked_temporary_buffer(std::move(out), std::move(*res_units_holder));
     }
 
     virtual future<> close() override {
@@ -747,9 +915,19 @@ public:
         auto underlying_n = addr.chunk_start - _underlying_pos;
         _underlying_pos = addr.chunk_start;
         _beg_pos = _pos;
+        _coalesce_chunks = 1;
+        if (_demand) {
+            _demand->bytes = 0; // a skip abandons the value the demand was for
+        }
         if (!_input_stream) {
             _input_stream = co_await _stream_creator();
         }
+        if (underlying_n <= _buf.size()) {
+            _buf.trim_front(underlying_n);
+            co_return temporary_buffer<char>();
+        }
+        underlying_n -= _buf.size();
+        _buf = {};
         co_await _input_stream->skip(underlying_n);
         co_return temporary_buffer<char>();
     }
@@ -884,9 +1062,9 @@ class compressed_file_data_source : public data_source {
 public:
     compressed_file_data_source(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
             sstables::sstable_version_types version, sstables::disk_read_range range, file_input_stream_options options, reader_permit permit,
-            std::optional<uint32_t> digest)
+            std::optional<uint32_t> digest, lw_shared_ptr<sstables::read_demand> demand)
         : data_source(std::make_unique<compressed_file_data_source_impl<ChecksumType, check_digest, mode>>(
-                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest))
+                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand)))
         {}
 };
 
@@ -894,14 +1072,14 @@ template <ChecksumUtils ChecksumType, compressed_checksum_mode mode>
 inline input_stream<char> make_compressed_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,
         sstables::sstable_version_types version, sstables::disk_read_range range,
         file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest)
+        std::optional<uint32_t> digest, lw_shared_ptr<sstables::read_demand> demand)
 {
     if (digest) [[unlikely]] {
         return input_stream<char>(compressed_file_data_source<ChecksumType, true, mode>(
-                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest));
+                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand)));
     }
     return input_stream<char>(compressed_file_data_source<ChecksumType, false, mode>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest));
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand)));
 }
 
 // compressed_file_data_sink_impl works as a filter for a file output stream,
@@ -1065,18 +1243,18 @@ inline output_stream<char> make_compressed_file_output_stream(output_stream<char
 input_stream<char> sstables::make_compressed_file_k_l_format_input_stream(stream_creator_fn stream_creator,
         sstables::compression* cm, sstable_version_types version, disk_read_range range,
         class file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest)
+        std::optional<uint32_t> digest, lw_shared_ptr<read_demand> demand)
 {
     return make_compressed_file_input_stream<adler32_utils, compressed_checksum_mode::checksum_chunks_only>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest);
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand));
 }
 
 input_stream<char> sstables::make_compressed_file_m_format_input_stream(stream_creator_fn stream_creator,
         sstables::compression *cm, sstable_version_types version, disk_read_range range,
         class file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest) {
+        std::optional<uint32_t> digest, lw_shared_ptr<read_demand> demand) {
     return make_compressed_file_input_stream<crc32_utils, compressed_checksum_mode::checksum_all>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest);
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand));
 }
 
 output_stream<char> sstables::make_compressed_file_m_format_output_stream(output_stream<char> out,

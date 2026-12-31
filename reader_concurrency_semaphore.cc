@@ -120,7 +120,8 @@ void reader_permit::resource_units::reset_to(reader_resources res) {
     if (res == _resources) {
         return;
     }
-    if (res.count < _resources.count && res.memory < _resources.memory) {
+    // Shrinking memory alone (equal counts) must not go through consume(), which can throw.
+    if (res.count <= _resources.count && res.memory < _resources.memory) {
         _permit.signal(reader_resources{_resources.count - res.count, _resources.memory - res.memory});
         _resources = res;
         return;
