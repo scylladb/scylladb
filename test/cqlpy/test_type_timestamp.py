@@ -99,6 +99,63 @@ def test_type_timestamp_from_string(cql, table1):
     with pytest.raises(InvalidRequest):
         cql.execute(f"INSERT INTO {table1} (p, t) VALUES ({p}, 'an invalid timestamp')")
 
+# Check that a string with an hour, minute, second or time zone offset that is
+# out of range is an error, and doesn't silently become a different time.
+# Reproduces SCYLLADB-7959.
+@pytest.mark.parametrize('t', [
+    '2011-02-03T25:00:00Z',
+    '2011-02-03T100:00Z',
+    '2011-02-03T10:60Z',
+    '2011-02-03T10:61:00Z',
+    '2011-02-03T10:10:60Z',
+    # 24:00:00 is allowed (see the next test), but no later time is.
+    '2011-02-03T24:00:01Z',
+    '2011-02-03T24:01Z',
+    '2011-02-03T24:00:00.001Z',
+    '2011-02-03T10:00+25:00',
+    '2011-02-03T10:00-2500',
+    '2011-02-03T10:00+18:01',
+    '2011-02-03T10:00-19',
+    '2011-02-03T10:00+1260',
+    # The colon must be followed by minutes.
+    '2011-02-03T10:00+01:',
+])
+def test_type_timestamp_from_string_out_of_range(cql, table1, t):
+    p = unique_key_int()
+    with pytest.raises(InvalidRequest, match='nable to parse'):
+        cql.execute(f"INSERT INTO {table1} (p, t) VALUES ({p}, '{t}')")
+
+# Check the largest values that are in range. The time 24:00 is the end of the
+# day, so it is the same as 00:00 of the next day.
+@pytest.mark.parametrize('t,expected', [
+    ('2011-02-03T23:59:59.999Z', datetime(2011, 2, 3, 23, 59, 59, 999000)),
+    ('2011-02-03T24:00Z', datetime(2011, 2, 4)),
+    ('2011-02-28T24:00:00.000Z', datetime(2011, 3, 1)),
+    ('2011-02-03T10:00+18:00', datetime(2011, 2, 2, 16, 0)),
+    ('2011-02-03T10:00-1800', datetime(2011, 2, 4, 4, 0)),
+    ('2011-02-03T10:00+0059', datetime(2011, 2, 3, 9, 1)),
+])
+def test_type_timestamp_from_string_largest_in_range(cql, table1, t, expected):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table1} (p, t) VALUES ({p}, '{t}')")
+    assert list(cql.execute(f'SELECT t FROM {table1} WHERE p = {p}')) == [(expected,)]
+
+# Check that a month or a day that doesn't exist is an error.
+@pytest.mark.parametrize('t', ['2011-13-01Z', '2011-00-01T10:00Z', '2011-01-00Z', '2011-01-32T10:00Z'])
+def test_type_timestamp_from_string_invalid_date(cql, table1, t):
+    p = unique_key_int()
+    with pytest.raises(InvalidRequest, match='nable to parse'):
+        cql.execute(f"INSERT INTO {table1} (p, t) VALUES ({p}, '{t}')")
+
+# If the month has fewer than 31 days, Cassandra silently replaces days up to
+# 31 by the last day of the month, so '2011-02-30' becomes February 28th. This
+# is a Cassandra bug, CASSANDRA-22010.
+@pytest.mark.parametrize('t', ['2011-02-29Z', '2011-02-30T10:00Z', '2011-04-31Z'])
+def test_type_timestamp_from_string_day_not_in_month(cql, table1, cassandra_bug, t):
+    p = unique_key_int()
+    with pytest.raises(InvalidRequest, match='nable to parse'):
+        cql.execute(f"INSERT INTO {table1} (p, t) VALUES ({p}, '{t}')")
+
 # Scylla allows extra spaces around the timezone name in a timestamp string,
 # but Cassandra doesn't ("Unable to parse a date/time"), so this test is
 # Scylla-only.

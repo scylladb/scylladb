@@ -233,6 +233,11 @@ static boost::posix_time::ptime get_time(const boost::smatch& sm) {
     auto hour = sm[5].length() ? boost::lexical_cast<int>(sm[5]) : 0;
     auto minute = sm[6].length() ? boost::lexical_cast<int>(sm[6]) : 0;
     auto second = sm[8].length() ? boost::lexical_cast<int>(sm[8]) : 0;
+    // time_duration accepts any numbers, and carries them over (25:61 is one
+    // day, two hours and one minute), so we need to check them here.
+    if (hour > 24 || minute >= 60 || second >= 60) {
+        throw marshal_exception(fmt::format("Time of day out of range: {}:{:02}:{:02}", hour, minute, second));
+    }
     boost::posix_time::time_duration time(hour, minute, second);
 
     if (sm[10].length()) {
@@ -248,27 +253,27 @@ static boost::posix_time::ptime get_time(const boost::smatch& sm) {
         }
         time += boost::posix_time::milliseconds(value);
     }
+    // 24:00:00 is the end of the day, i.e., the midnight that starts the next
+    // day. Nothing later than that is a valid time of day.
+    if (time > boost::posix_time::hours(24)) {
+        throw marshal_exception("Time of day out of range: later than 24:00:00");
+    }
 
     return boost::posix_time::ptime(date, time);
 }
 
-static boost::posix_time::time_duration get_utc_offset(const std::string& s) {
-    static constexpr const char* formats[] = {
-            "%H:%M",
-            "%H%M",
-    };
-    for (auto&& f : formats) {
-        auto tif = new boost::posix_time::time_input_facet(f);
-        std::istringstream ss(s);
-        ss.imbue(std::locale(ss.getloc(), tif));
-        auto sign = ss.get();
-        boost::posix_time::ptime p;
-        ss >> p;
-        if (ss.good() && ss.peek() == std::istringstream::traits_type::eof()) {
-            return p.time_of_day() * (sign == '-' ? -1 : 1);
-        }
+// Gets the UTC offset from a match of tz_re in timestamp_from_string(): the
+// sign, two digits of hours and, optionally, two digits of minutes.
+static boost::posix_time::time_duration get_utc_offset(const boost::smatch& sm) {
+    auto hours = boost::lexical_cast<int>(sm[2]);
+    auto minutes = sm[3].length() ? boost::lexical_cast<int>(sm[3]) : 0;
+    boost::posix_time::time_duration offset(hours, minutes, 0);
+    // No place on Earth is further than 14 hours from UTC. The limit of 18
+    // hours is the one that Cassandra has.
+    if (minutes >= 60 || offset > boost::posix_time::hours(18)) {
+        throw marshal_exception(fmt::format("UTC offset out of range: '{}'", sm.str()));
     }
-    throw marshal_exception("Cannot get UTC offset for a timestamp");
+    return sm[1] == "-" ? -offset : offset;
 }
 
 int64_t timestamp_from_string(std::string_view s) {
@@ -304,10 +309,10 @@ int64_t timestamp_from_string(std::string_view s) {
             tz_trim.remove_suffix(tz_trim.size() - str_end - 1);
         }
 
-        static const boost::regex tz_re("([\\+-]\\d{2}:?(\\d{2})?)");
+        static const boost::regex tz_re("([\\+-])(\\d{2})(?::?(\\d{2}))?");
         boost::smatch tsm;
         if (boost::regex_match(tz, tsm, tz_re)) {
-            t -= get_utc_offset(tsm.str());
+            t -= get_utc_offset(tsm);
         } else if (is_tz_empty) {
             typedef boost::date_time::c_local_adjustor<boost::posix_time::ptime> local_tz;
             // local_tz::local_to_utc(), where are you?
@@ -339,9 +344,19 @@ requires requires (ConstIterator it) {
     { it[0] } -> std::same_as<const char&>;
 }
 static date::year_month_day get_simple_date_time(const boost::match_results<ConstIterator>& sm) {
-    auto year = boost::lexical_cast<long>(sm[1]);
-    auto month = boost::lexical_cast<unsigned>(sm[2]);
-    auto day = boost::lexical_cast<unsigned>(sm[3]);
+    long year;
+    unsigned month;
+    unsigned day;
+    if (!boost::conversion::try_lexical_convert(sm[1], year) ||
+            !boost::conversion::try_lexical_convert(sm[2], month) ||
+            !boost::conversion::try_lexical_convert(sm[3], day) ||
+            // Check the month and the day before converting them to date::month
+            // and date::day, which only have 8 bits.
+            month < 1 || month > 12 || day < 1 || day > 31 ||
+            // Check that this month has this day.
+            date::day{day} > (date::year{year} / date::month{month} / date::last).day()) {
+        throw marshal_exception(fmt::format("Invalid date '{}'", sm.str()));
+    }
     return date::year_month_day{date::year{year}, date::month{month}, date::day{day}};
 }
 static uint32_t serialize(std::string_view input, int64_t days) {

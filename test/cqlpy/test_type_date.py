@@ -87,3 +87,33 @@ def test_type_date_from_string_number_unprepared(cql, table1):
     ds = list(cql.execute(f"SELECT d from {table1} where p = {p}"))
     assert len(ds) == 1
     assert ds[0].d == -2**31 + 123
+
+# Check that a string with a month or a day that doesn't exist is an error, and
+# doesn't silently become a different date.
+# Reproduces SCYLLADB-7959.
+@pytest.mark.parametrize('d', [
+    '2011-02-29',
+    '2011-02-30',
+    '1900-02-29',
+    '2011-04-31',
+    '2011-01-32',
+    '2011-01-00',
+    '2011-00-01',
+    '2011-13-01',
+    # Numbers that don't fit in 8 or 32 bits
+    '2011-257-01',
+    '2011-01-257',
+    '2011-99999999999-01',
+    '2011-01-99999999999',
+])
+def test_type_date_from_string_invalid_date(cql, table1, d):
+    p = unique_key_int()
+    with pytest.raises(InvalidRequest, match=d):
+        cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, '{d}')")
+
+# Check that the last day of a month is accepted, also in a leap year.
+def test_type_date_from_string_last_day_of_month(cql, table1):
+    p = unique_key_int()
+    for d in ['2011-02-28', '2012-02-29', '2000-02-29', '2011-04-30', '2011-12-31']:
+        cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, '{d}')")
+        assert list(cql.execute(f'SELECT d FROM {table1} WHERE p = {p}')) == [(Date(d),)]
