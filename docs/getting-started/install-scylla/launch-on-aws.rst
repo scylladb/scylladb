@@ -62,8 +62,6 @@ Launching Instances from ScyllaDB AMI
 
    * ScyllaDB AMI requires XFS to work. You **must** attach at least one drive for ScyllaDB to use as XFS for the data directory. 
      When attaching more than one drive, the AMI setup will install RAID0 on all of them.
-   * The ScyllaDB AMI requires at least two instance store volumes. The ScyllaDB data directory will be formatted with XFS when the instance 
-     first boots. ScyllaDB will fail to start if only one volume is configured.
 
 #. Tag your instance.
 #. Click **Launch Cluster**. You now have a running ScyllaDB cluster on EC2.
