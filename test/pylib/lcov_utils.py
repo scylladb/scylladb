@@ -61,6 +61,20 @@ class MakeLcovRouter(type):
         return super().__new__(cls, name, bases, dct)
 
 
+# llvm-cov writes a counter expression that came out negative as its unsigned 64-bit value:
+# coverage builds count without -fprofile-update=atomic (759d70deee), so increments racing on
+# different shards get lost, and a - b can go below 0. Read as signed, clamped at 0.
+NEGATIVE_MIN = 2**63
+
+
+def hit_count(count: int) -> int:
+    return count if count < NEGATIVE_MIN else 0
+
+
+# Cobertura readers (SonarQube) take hits as 32-bit signed integers.
+COBERTURA_MAX_HITS = 2**31 - 1
+
+
 class LcovRecord(metaclass = MakeLcovRouter):
     routes = [
         "TN",
@@ -152,7 +166,7 @@ class LcovRecord(metaclass = MakeLcovRouter):
     def add_FNDA(self, fields: List[str]) -> bool:
         hits, func_name = fields
         line = self.functions_to_lines[func_name]
-        hits = int(hits)
+        hits = hit_count(int(hits))
         self.function_hits[(line, func_name)] = hits
         return False
 
@@ -169,7 +183,7 @@ class LcovRecord(metaclass = MakeLcovRouter):
         line = int(line)
         block = int(block)
         branch = int(branch)
-        count = int(count) if count != "-" else None
+        count = hit_count(int(count)) if count != "-" else None
         self.branch_hits.setdefault((line, block, branch), count)
         return False
 
@@ -184,7 +198,7 @@ class LcovRecord(metaclass = MakeLcovRouter):
     def add_DA(self, fields: List[str]) -> bool:
         line, hits = fields
         line = int(line)
-        hits = int(hits)
+        hits = hit_count(int(hits))
         self.line_hits.setdefault(line, hits)
         return False
 
@@ -596,16 +610,19 @@ class LcovRecord(metaclass = MakeLcovRouter):
             tag, _, value = line.partition(":")
             if tag == "DA":
                 number, hits = value.split(",")
-                line_hits.setdefault(int(number), int(hits))
+                hits = int(hits)
+                line_hits.setdefault(int(number), hits if hits < NEGATIVE_MIN else 0)
             elif tag == "BRDA":
                 number, block, branch, count = value.split(",")
                 count = count.strip()
+                count = None if count == "-" else int(count)
                 branch_hits.setdefault((int(number), int(block), int(branch)),
-                                       None if count == "-" else int(count))
+                                       count if count is None or count < NEGATIVE_MIN else 0)
             elif tag == "FNDA":
                 hits, name = value.split(",")
                 name = name.strip()
-                function_hits[(functions_to_lines[name], name)] = int(hits)
+                hits = int(hits)
+                function_hits[(functions_to_lines[name], name)] = hits if hits < NEGATIVE_MIN else 0
             elif tag == "FN":
                 number, name = value.split(",")
                 name = name.strip()
@@ -813,7 +830,7 @@ class LcovFile:
             lines = ET.SubElement(class_element, "lines")
             file_lines_valid = file_lines_covered = file_branches_valid = file_branches_covered = 0
             for line, hits in sorted(line_hits[source_file].items()):
-                attrs = {"number": str(line), "hits": str(hits), "branch": "false"}
+                attrs = {"number": str(line), "hits": str(min(hits, COBERTURA_MAX_HITS)), "branch": "false"}
                 file_lines_valid += 1
                 file_lines_covered += hits > 0
                 if line in line_branches:

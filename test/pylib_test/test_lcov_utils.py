@@ -162,3 +162,29 @@ def test_load_union_matches_union(tmp_path: pathlib.Path) -> None:
     [record] = [r for r in expected.records.values() if r.source_file.name == "uuid.cc"]
     assert record.function_hits == {(3, "f"): 6}
     assert record.branch_hits == {(5, 0, 0): 6, (5, 0, 1): None}
+
+
+def test_negative_counts_are_no_hits(tmp_path: pathlib.Path) -> None:
+    """llvm-cov writes a counter expression that came out negative (racing increments
+    lost) as 2^64-n. It must not count as a hit, nor cancel other traces' hits."""
+    minus_one = 2**64 - 1
+    (tmp_path / "trace.info").write_text(
+        "SF:utils/uuid.cc\n"
+        "FN:3,f\n"
+        f"FNDA:{minus_one},f\n"
+        f"DA:3,{minus_one}\n"
+        "DA:5,7\n"
+        f"DA:7,{2**40}\n"
+        f"DA:9,{2**64 - 3}\n"
+        f"BRDA:5,0,0,{minus_one}\n"
+        "end_of_record\n"
+    )
+    for loaded in (LcovFile(tmp_path / "trace.info"), LcovFile().load_union([tmp_path / "trace.info"])):
+        record = next(iter(loaded.records.values()))
+        assert record.function_hits == {(3, "f"): 0}
+        assert record.line_hits == {3: 0, 5: 7, 7: 2**40, 9: 0}
+        assert record.branch_hits == {(5, 0, 0): 0}
+
+    LcovFile(tmp_path / "trace.info").write_cobertura(tmp_path / "coverage.xml")
+    hits = [line.get("hits") for line in ET.parse(tmp_path / "coverage.xml").getroot().iter("line")]
+    assert hits == ["0", "7", str(2**31 - 1), "0"]
