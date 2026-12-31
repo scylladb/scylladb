@@ -2673,6 +2673,44 @@ def cmake_input_files(cmake_build_dir):
     return inputs
 
 
+def submodule_build_ninja_files():
+    """List the submodule build files which configure.py generates, for all modes."""
+    return [f'{outdir}/{mode}/{submodule}/build.ninja'
+            for mode in build_modes
+            for submodule in ['seastar', 'abseil', 'fmt']]
+
+
+def update_ninja_log(outputs):
+    """Record the current mtimes of outputs in ninja's build log.
+
+    ninja considers an output dirty if the mtime recorded in its log is older
+    than an input, even if the file itself is newer. Files generated outside
+    ninja need their log entries refreshed, or ninja generates them again.
+
+    This is what "ninja -t restat" is for, but it doesn't read the build file,
+    so it doesn't find a log which is placed in builddir.
+    """
+    log_path = f'{outdir}/.ninja_log'
+    entries = {}
+    try:
+        with open(log_path) as log:
+            for line in log:
+                # start time, end time, mtime, output, command hash
+                fields = line.rstrip('\n').split('\t')
+                if len(fields) == 5 and fields[3] in outputs:
+                    entries[fields[3]] = fields
+    except FileNotFoundError:
+        return
+    # The log is append-only, and the last entry for an output wins. An output
+    # without an entry is only checked by its mtime on disk.
+    updates = ''
+    for output, fields in entries.items():
+        fields[2] = str(os.stat(output).st_mtime_ns)
+        updates += '\t'.join(fields) + '\n'
+    with open(log_path, 'a') as log:
+        log.write(updates)
+
+
 def real_relpath(path, start):
     return os.path.relpath(os.path.realpath(path), os.path.realpath(start))
 
@@ -3778,11 +3816,7 @@ def write_build_file(f,
             '''))
 
 
-    build_ninja_files=[]
-    for mode in build_modes:
-        build_ninja_files += [f'{outdir}/{mode}/seastar/build.ninja']
-        build_ninja_files += [f'{outdir}/{mode}/abseil/build.ninja']
-        build_ninja_files += [f'{outdir}/{mode}/fmt/build.ninja']
+    build_ninja_files = submodule_build_ninja_files()
 
     # Re-run configure.py (and with it, cmake) whenever the cmake
     # configuration of a submodule changes.
@@ -3899,6 +3933,18 @@ def create_build_system(args):
                          scylla_release,
                          compiler_cache,
                          args)
+
+    # The submodules are configured one after the other, so the build.ninja of
+    # one is older than the CMakeCache.txt of the next. All of them are outputs
+    # and inputs, respectively, of the rule which runs configure.py. Make the
+    # outputs newer than the inputs, so that ninja doesn't run it again.
+    generated_build_files = [f for f in submodule_build_ninja_files() if os.path.exists(f)]
+    for build_file in generated_build_files:
+        os.utime(build_file)
+    # When ninja runs configure.py, it updates the log by itself.
+    if args.buildfile == buildfile_final_name:
+        update_ninja_log({args.buildfile, *generated_build_files})
+
     generate_compdb('compile_commands.json', ninja, args.buildfile, selected_modes)
 
 
