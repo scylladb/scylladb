@@ -878,24 +878,11 @@ future<executor::request_return_type> executor::describe_stream(client_state& cl
 
     auto& opts = bs->cdc_options();
 
-    auto status = "DISABLED";
     // CDC may be enabled solely for a vector index, which is not a user-
     // facing stream. Use cdc_is_not_stream() to detect this case.
     bool stream_disabled = !opts.enabled() || cdc_is_not_stream(*bs);
 
-    if (!stream_disabled) {
-        if (!_cdc_metadata.streams_available()) {
-            status = "ENABLING";
-        } else {
-            status = "ENABLED";
-        }
-    } else if (opts.enable_requested()) {
-        status = "ENABLING";
-    }
-
     auto ttl = std::chrono::seconds(opts.ttl());
-
-    rjson::add(stream_desc, "StreamStatus", rjson::from_string(status));
 
     stream_view_type type = cdc_options_to_stream_view_type(opts);
 
@@ -927,6 +914,20 @@ future<executor::request_return_type> executor::describe_stream(client_state& cl
         auto low_ts = std::max(as_timepoint(schema->id()), db_clock::now() - ttl);
         topologies = co_await _sdks.cdc_get_versioned_streams(low_ts, { normal_token_owners });
     }
+
+    const char* status;
+    if (stream_disabled) {
+        status = opts.enable_requested() ? "ENABLING" : "DISABLED";
+    } else if (!_cdc_metadata.streams_available() || topologies.empty()) {
+        // A stream which is enabled but has no shards yet is still "ENABLING".
+        // With tablets, this happens briefly after the stream is enabled,
+        // before the table's CDC streams are loaded; with vnodes, before the
+        // cluster publishes its first CDC generation (SCYLLADB-6446).
+        status = "ENABLING";
+    } else {
+        status = "ENABLED";
+    }
+    rjson::add(stream_desc, "StreamStatus", rjson::from_string(status));
 
     const auto e = topologies.end();
     std::optional<shard_id> shard_filter;
