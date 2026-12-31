@@ -3,6 +3,7 @@ target_sources(replica
   PRIVATE
     distributed_loader.cc
     database.cc
+    data_dictionary_snapshot.cc
     table.cc
     tablets.cc
     distributed_loader.cc
