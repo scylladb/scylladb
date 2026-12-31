@@ -96,6 +96,7 @@
 #include "utils/result_combinators.hh"
 #include "utils/result_loop.hh"
 #include "utils/result_try.hh"
+#include "utils/chain_abort_source.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/tuple_utils.hh"
@@ -522,9 +523,9 @@ public:
         }
     }
 
-    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>>& ks_cf_names, sstring tag, const db::snapshot_options& opts, abort_source* as) {
         co_await seastar::with_gate(_snapshot_gate, [&] () -> future<> {
-            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts);
+            co_await request_snapshot_with_tablets(ks_cf_names, tag, opts, as);
         });
     }
 
@@ -1283,18 +1284,25 @@ private:
     using add_mutations_func = std::function<future<>(utils::chunked_vector<mutation>&, api::timestamp_type)>;
 
     future<> do_topology_request(std::string_view reason, begin_op_func begin, can_replace_op_with_ongoing_func can_replace_op, create_op_mutations_func create_mutations, std::string_view origin,
-            add_mutations_func add_mutations = {}) {
+            add_mutations_func add_mutations = {}, abort_source* caller_as = nullptr) {
         if (this_shard_id() != 0) {
+            if (caller_as) {
+                on_internal_error(slogger, "An abortable topology request must be made on shard 0");
+            }
             // group0 is only set on shard 0
             co_return co_await _sp.container().invoke_on(0, [&] (storage_proxy& sp) {
                 return sp.remote().do_topology_request(reason, begin, can_replace_op, create_mutations, origin, add_mutations);
             });
         }
 
+        // Stop also when the node shuts down, as without caller_as.
+        abort_source as;
+        const auto stop_on_shutdown = utils::chain_abort_source(as, _group0_as);
+        const auto stop_for_caller = utils::chain_abort_source(as, caller_as);
         // Create the global topology request
         utils::UUID global_request_id;
         while (true) {
-            group0_guard guard = co_await _group0_client.start_operation(_group0_as, raft_timeout{});
+            group0_guard guard = co_await _group0_client.start_operation(as, raft_timeout{});
 
             auto desc = begin();
 
@@ -1345,7 +1353,7 @@ private:
             }
             group0_command g0_cmd = _group0_client.prepare_command(std::move(change), guard, reason);
             try {
-                co_await _group0_client.add_entry(std::move(g0_cmd), std::move(guard), _group0_as, raft_timeout{});
+                co_await _group0_client.add_entry(std::move(g0_cmd), std::move(guard), as, raft_timeout{});
                 co_await utils::get_local_injector().inject("do_topology_request/request_added", utils::wait_for_message(5min));
                 break;
             } catch (group0_concurrent_modification&) {
@@ -1355,7 +1363,7 @@ private:
 
         // Wait for the topology request to complete
         sstring error = co_await _topology_state_machine.wait_for_request_completion(_sys_ks.local(),
-                _group0_client, _group0_as, global_request_id, true);
+                _group0_client, as, global_request_id, true);
         if (!error.empty()) {
             throw std::runtime_error(error);
         }
@@ -1392,7 +1400,7 @@ private:
         );
     }
 
-    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts) {
+    future<> request_snapshot_with_tablets(const std::vector<std::pair<sstring, sstring>> ks_cf_names, sstring tag, const db::snapshot_options& opts, abort_source* as) {
         std::unordered_set<table_id> ids;
         co_await do_topology_request("Snapshot table"
             , [&] {
@@ -1428,6 +1436,8 @@ private:
                 return global_topology_request::snapshot_tables;
             }
             , "request_snapshot_with_tablets"
+            , {}
+            , as
         );
     }
 
@@ -7596,7 +7606,7 @@ future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std:
     }
 }
 
-future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts) {
+future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts, abort_source* as) {
     if (!features().snapshot_as_topology_operation) {
         throw std::runtime_error("Cannot do cluster wide snapshot. Feature 'snapshot_as_topology_operation' is not available in cluster");
     }
@@ -7616,7 +7626,7 @@ future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstri
     auto table_pairs = ks_tables | std::views::transform([](auto& p) { return std::pair<sstring, sstring>(p.first, p.second); }) 
         | std::ranges::to<std::vector>()
         ;
-    co_await remote().snapshot_with_tablets(table_pairs, tag, opts);
+    co_await remote().snapshot_with_tablets(table_pairs, tag, opts, as);
 }
 
 future<bool> storage_proxy::snapshot_in_progress(sstring tag) {

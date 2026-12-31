@@ -818,8 +818,11 @@ public:
 
     /**
      * Performs snapshot on keyspace/tables. To snapshot all tables in a keyspace, put "ks: ''" in map
+     *
+     * If `as` is given and is aborted, stops waiting for the snapshot and fails, but the snapshot
+     * may still be taken later. Then this must be called on shard 0.
      */
-    future<> snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts);
+    future<> snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts, abort_source* as = nullptr);
 
     // True while a cluster snapshot request of `tag` is queued or running. The request stays in the
     // topology state until the coordinator finalizes it, after the commit marker is written.
