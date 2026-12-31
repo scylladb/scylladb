@@ -67,7 +67,9 @@ The following options are available for all compaction strategies.
 =====
 
 ``tombstone_threshold`` (default: 0.2)
-  The ratio (expressed as a decimal) of garbage-collectable tombstones compared to the data. When this threshold is exceeded on a specific table, a single SSTable compaction begins. Acceptable values are numbers in the range 0 -1. 
+  The ratio (expressed as a decimal) of garbage-collectable tombstones compared to the data. When this threshold is exceeded on a specific table, a single SSTable compaction begins. Acceptable values are numbers in the range 0 -1.
+
+  The default applies to all compaction strategies except TimeWindowCompactionStrategy (TWCS). TWCS removes expired data by dropping whole SSTables, so it disables single-SSTable tombstone compaction by default. To enable tombstone compaction for TWCS, set ``tombstone_threshold`` or ``tombstone_compaction_interval`` explicitly.
 
 =====
 
