@@ -1398,7 +1398,8 @@ The ``ALTER TABLE`` statement can:
   below. Due to lazy removal, the altering itself is a constant (in the amount of data removed or contained in the
   cluster) time operation. A column that an index or a materialized view uses cannot be removed; drop the index or
   the view first.
-- Change data type of the column to a compatible type.
+- Change data type of the column to a compatible type (through the ``ALTER`` instruction). See
+  :ref:`Changing the Type of a Column <alter-table-column-type>` for the supported type changes.
 - Change some of the table options (through the ``WITH`` instruction). The :ref:`supported options
   <create-table-options>` are the same that when creating a table (outside of ``COMPACT STORAGE`` and ``CLUSTERING
   ORDER`` that cannot be changed after creation). Note that setting any ``compaction`` sub-options has the effect of
@@ -1433,6 +1434,76 @@ Otherwise, you can resurrect your data (if you skip ``ALTER ... DROP/ADD ...`` e
 or you can lose data inserted after column re-addition (if you drop the column without the timestamp).
 
 .. warning:: Dropping a column with specified timestamp should only be used to restore schema from description (``DESCRIBE SCHEMA WITH INTERNALS``).
+
+.. _alter-table-column-type:
+
+Changing the Type of a Column
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``ALTER TABLE ... ALTER column_name TYPE cql_type`` changes the type of an existing column.
+The data already stored in the column is not rewritten. The following changes are supported,
+because the new type reads the stored values exactly as they are:
+
+.. list-table::
+   :widths: 30 30 40
+   :header-rows: 1
+
+   * - Current type
+     - New type
+     - Supported for
+   * - ``ascii``
+     - ``text`` (``varchar``)
+     - All columns
+   * - ``ascii``, ``text``
+     - ``blob``
+     - All columns
+   * - Any other native type, except ``counter``
+     - ``blob``
+     - Partition key, regular, and static columns
+   * - ``timeuuid``
+     - ``uuid``
+     - Partition key, regular, and static columns
+   * - ``bigint``
+     - ``timestamp``
+     - Partition key, regular, and static columns
+   * - ``timestamp``
+     - ``bigint``
+     - Partition key, regular, and static columns
+
+If the column is part of the primary key of a
+:doc:`materialized view </features/materialized-views>` or of the view behind a
+:doc:`secondary index </cql/secondary-indexes>`, the change must also be supported for
+the column's role in the view. For example:
+
+* If a regular column of the base table is a clustering column of a view, only the changes
+  supported for all columns are allowed.
+* If the table has a global secondary index, its partition key columns, except the indexed
+  column, are clustering columns of the index view, so only the changes supported for all
+  columns are allowed for them.
+* If a column has a local secondary index, it is a clustering column of the index view, so
+  only the changes supported for all columns are allowed for it.
+
+.. warning:: Do not change the type of the column that holds the expiration time for
+   :ref:`per-row TTL <cql-per-row-ttl>`. The change is accepted, but it changes when rows
+   in the table expire:
+
+   * If the column is changed to ``blob``, rows in the table no longer expire.
+   * If the column is changed from ``bigint`` to ``timestamp``, or back, the stored expiration
+     times are read in a different unit: seconds for ``bigint``, milliseconds for ``timestamp``.
+     Depending on the stored values, rows can stop expiring or expire at the wrong time. For
+     example, after a change to ``timestamp``, an expiration time of ``2000000000`` (seconds,
+     May 2033) is read as a date in January 1970. Expiration times more than five years in
+     the past are ignored, so the row no longer expires.
+
+Examples:
+
+.. code-block:: cql
+
+   CREATE TABLE events (id int, day text, at timestamp, note text, PRIMARY KEY (id, day));
+
+   ALTER TABLE events ALTER note TYPE blob;
+   ALTER TABLE events ALTER at TYPE bigint;
+   ALTER TABLE events ALTER day TYPE blob;
 
 .. _drop-table-statement:
 
