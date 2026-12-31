@@ -197,12 +197,26 @@ For queries against a single partition, it's possible to use Paxos
 for reading. Paxos reads are useful if it's necessary to retrieve
 the most up to date version of a row: a simple QUORUM read may not
 see a value that is currently being updated by a conditional
-write. In order to ensure a read is serial, set ``CONSISTENCY`` to
-``SERIAL`` in *cqlsh* or prepared statement properties.
+write. In order to ensure a read is serial, set the consistency level
+of the read to ``SERIAL`` (or ``LOCAL_SERIAL``): with the
+:ref:`CONSISTENCY <cqlsh-consistency>` command in *cqlsh*, or in the
+statement properties of your driver.
+
+A serial read must restrict the query to a single partition. Otherwise,
+ScyllaDB rejects it with the error "SERIAL/LOCAL_SERIAL consistency may
+only be requested for one partition at a time".
+
+For example, in *cqlsh*:
 
 .. code-block:: cql
 
-  SELECT * FROM employees WHERE firstname = 'John' AND lastname = 'Doe'
+  CONSISTENCY SERIAL;
+  SELECT * FROM employees WHERE firstname = 'John' AND lastname = 'Doe';
+
+In this example, ``firstname`` and ``lastname`` are the primary key of
+the ``employees`` table (the same table as in the ``UPDATE`` example at
+the top of this page), so the query reads a single row from a single
+partition.
 
 CQL examples with lightweight transactions
 ==========================================
