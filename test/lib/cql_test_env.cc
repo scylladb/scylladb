@@ -490,6 +490,10 @@ public:
         return _ms;
     }
 
+    virtual sharded<streaming::stream_manager>& stream_manager() override {
+        return _stream_manager;
+    }
+
     virtual sharded<gms::gossiper>& gossiper() override {
         return _gossiper;
     }

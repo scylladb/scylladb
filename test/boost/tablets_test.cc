@@ -2261,6 +2261,33 @@ SEASTAR_TEST_CASE(test_intranode_sharding) {
     }, tablet_cql_test_config());
 }
 
+// Reproducer for SCYLLADB-7673.
+SEASTAR_THREAD_TEST_CASE(test_check_tablet_replica_shards_pending_replica) {
+    auto h1 = host_id(utils::UUID_gen::get_time_UUID());
+    auto h2 = host_id(utils::UUID_gen::get_time_UUID());
+    auto table1 = table_id(utils::UUID_gen::get_time_UUID());
+
+    auto check = [&] (tablet_replica pending) {
+        tablet_map tmap(1);
+        auto tid = tmap.first_tablet();
+        tmap.set_tablet(tid, tablet_info{tablet_replica_set{tablet_replica{h1, 0}}});
+        tmap.set_tablet_transition_info(tid, tablet_transition_info{
+            tablet_transition_stage::streaming,
+            tablet_transition_kind::migration,
+            tablet_replica_set{pending},
+            pending
+        });
+        tablet_metadata tm;
+        tm.set_tablet_map(table1, std::move(tmap));
+        return check_tablet_replica_shards(tm, h2).get();
+    };
+
+    BOOST_REQUIRE(check(tablet_replica{h2, this_smp_shard_count() - 1}));
+    BOOST_REQUIRE(!check(tablet_replica{h2, this_smp_shard_count()}));
+    // Other hosts' shard counts are not this node's concern.
+    BOOST_REQUIRE(check(tablet_replica{h1, this_smp_shard_count()}));
+}
+
 SEASTAR_TEST_CASE(test_large_tablet_metadata) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
         tablet_metadata tm;

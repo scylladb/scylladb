@@ -1070,7 +1070,7 @@ public:
 /// replication but at least one of its tables has a tablet map.
 bool is_keyspace_undergoing_tablets_migration(const tablet_metadata& tmeta, const data_dictionary::keyspace_metadata& ksm);
 
-// Check that all tablets which have replicas on this host, have a valid replica shard (< this_smp_shard_count()).
+// Check that all tablets which have replicas or a pending replica on this host, have a valid replica shard (< this_smp_shard_count()).
 future<bool> check_tablet_replica_shards(const tablet_metadata& tm, host_id this_host);
 
 std::optional<tablet_replica> maybe_get_primary_replica(tablet_id id, const tablet_replica_set& replica_set, const locator::topology& topo, std::function<bool(const tablet_replica&)> filter);

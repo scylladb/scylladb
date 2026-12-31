@@ -88,6 +88,12 @@ static sstables::sstable_state sstable_state(const streaming::stream_blob_meta& 
     return meta.sstable_state.value_or(sstables::sstable_state::normal);
 }
 
+void check_dst_shard(seastar::shard_id shard) {
+    if (shard >= this_smp_shard_count()) {
+        throw std::runtime_error(fmt::format("Invalid destination shard {}, shard count is {}", shard, this_smp_shard_count()));
+    }
+}
+
 static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard) {
     auto& sharded_vbw = vbw.container();
     co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id] (replica::database& db) -> future<> {
@@ -522,6 +528,7 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
         rpc::source<streaming::stream_blob_cmd_data> source) {
 
     co_await stream_blob_handler(db, ms, std::move(from), meta, std::move(sink), std::move(source), [&vbw] (replica::database& db, const streaming::stream_blob_meta& meta) -> future<output_result> {
+        check_dst_shard(meta.dst_shard_id);
         auto foptions = file_open_options();
         foptions.sloppy_size = true;
         foptions.extent_allocation_size_hint = 32 << 20;
@@ -1010,6 +1017,7 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
 }
 
 future<stream_files_response> clone_sstable_handler(replica::database& db, db::view::view_building_worker& vbw, const gms::feature_service& features, streaming::clone_sstable_request req) {
+    check_dst_shard(req.dst_shard_id);
     stream_files_response resp;
     // Keeps the stream operation from ending before this handler does.
     auto status = get_tablet_stream(req.ops_id);

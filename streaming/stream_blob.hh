@@ -196,6 +196,9 @@ public:
     size_t stream_bytes = 0;
 };
 
+// Throws if the shard, which comes from a peer, doesn't exist on this node.
+void check_dst_shard(seastar::shard_id shard);
+
 // The handler for the TABLET_STREAM_FILES verb. The receiver of this verb will
 // stream sstables files specified by the stream_files_request req.
 // For object-storage tables, it takes a snapshot and sends per-SSTable

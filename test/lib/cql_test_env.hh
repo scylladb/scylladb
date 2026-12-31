@@ -70,6 +70,10 @@ namespace sstables {
 class storage_manager;
 }
 
+namespace streaming {
+class stream_manager;
+}
+
 namespace tasks {
 class task_manager;
 }
@@ -250,6 +254,8 @@ public:
     virtual sharded<db::cluster_config_manager>& cluster_config_manager() = 0;
 
     virtual sharded<netw::messaging_service>& get_messaging_service() = 0;
+
+    virtual sharded<streaming::stream_manager>& stream_manager() = 0;
 
     virtual sharded<gms::gossiper>& gossiper() = 0;
 

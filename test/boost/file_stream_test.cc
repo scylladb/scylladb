@@ -10,6 +10,8 @@
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/cql_assertions.hh"
 #include "streaming/stream_blob.hh"
+#include "streaming/stream_manager.hh"
+#include "streaming/prepare_message.hh"
 #include "message/messaging_service.hh"
 #include "test/lib/error_injection.hh"
 #include "test/lib/log.hh"
@@ -42,6 +44,7 @@
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
+#include "idl/streaming.dist.hh"
 
 future<sstring> generate_file_hash(sstring filename) {
     auto f = co_await seastar::open_file_dma(filename, seastar::open_flags::ro);
@@ -1139,6 +1142,39 @@ SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_corruption_compressed_data
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_corruption_uncompressed_data) {
     test_sstable_stream_receiver_corruption(component_type::Data, compress_sstable::no);
+}
+
+// Reproducer for SCYLLADB-7673.
+SEASTAR_TEST_CASE(test_clone_sstable_rejects_invalid_shard) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        streaming::clone_sstable_request req{};
+        req.dst_shard_id = this_smp_shard_count();
+        BOOST_REQUIRE_EXCEPTION(
+                streaming::clone_sstable_handler(env.local_db(), env.view_building_worker().local(), env.get_feature_service().local(), std::move(req)).get(),
+                std::runtime_error,
+                [] (const std::runtime_error& e) { return std::string_view(e.what()).contains("Invalid destination shard"); });
+    });
+}
+
+// Reproducer for SCYLLADB-7410.
+SEASTAR_THREAD_TEST_CASE(test_stream_session_verbs_reject_invalid_shard) {
+    cql_test_config cfg;
+    cfg.ms_listen = true;
+    // The verb handlers refer to it until the env stops.
+    abort_source as;
+    do_with_cql_env_thread([&as] (cql_test_env& env) {
+        env.stream_manager().invoke_on_all([&as] (streaming::stream_manager& sm) { return sm.start(as); }).get();
+
+        using verbs = ser::streaming_rpc_verbs;
+        auto* ms = &env.get_messaging_service().local();
+        const auto self = env.local_db().get_token_metadata().get_my_id();
+        const auto plan_id = streaming::plan_id::create_random_id();
+        const unsigned shard = this_smp_shard_count();
+        auto invalid_shard = [] (const std::runtime_error& e) { return std::string_view(e.what()).contains("Invalid destination shard"); };
+        BOOST_REQUIRE_EXCEPTION(verbs::send_prepare_done_message(ms, self, plan_id, shard).get(), std::runtime_error, invalid_shard);
+        BOOST_REQUIRE_EXCEPTION(verbs::send_stream_mutation_done(ms, self, plan_id, {}, table_id::create_random_id(), shard).get(), std::runtime_error, invalid_shard);
+        BOOST_REQUIRE_EXCEPTION(verbs::send_complete_message(ms, self, plan_id, shard, true).get(), std::runtime_error, invalid_shard);
+    }, cfg).get();
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_receiver_no_corruption_compressed) {

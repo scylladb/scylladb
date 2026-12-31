@@ -1781,11 +1781,17 @@ bool tablet_metadata::has_replica_on(host_id host) const {
 future<bool> check_tablet_replica_shards(const tablet_metadata& tm, host_id this_host) {
     bool valid = true;
     for (const auto& [table, tmap] : tm.all_tables_ungrouped()) {
-        co_await tmap->for_each_tablet([this_host, &valid] (locator::tablet_id tid, const tablet_info& tinfo) -> future<> {
-            for (const auto& replica : tinfo.replicas) {
+        co_await tmap->for_each_tablet([this_host, &valid, &tmap] (locator::tablet_id tid, const tablet_info& tinfo) -> future<> {
+            auto check = [this_host, &valid] (const tablet_replica& replica) {
                 if (replica.host == this_host) {
                     valid &= replica.shard < this_smp_shard_count();
                 }
+            };
+            std::ranges::for_each(tinfo.replicas, check);
+            // A migration resumed after restart streams into, or cleans up, the pending replica's shard.
+            auto* trinfo = tmap->get_tablet_transition_info(tid);
+            if (trinfo && trinfo->pending_replica) {
+                check(*trinfo->pending_replica);
             }
             return make_ready_future<>();
         });

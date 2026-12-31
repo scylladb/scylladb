@@ -1593,6 +1593,11 @@ future<> storage_service::update_topology_with_local_metadata(raft::server& raft
         const auto unsafe_to_disable_features = _topology_state_machine._topology.calculate_not_yet_enabled_features();
         _feature_service.check_features(enabled_features, unsafe_to_disable_features);
 
+        // Repeat the startup check: a migration to this node may have started while it was down.
+        if (!co_await locator::check_tablet_replica_shards(get_token_metadata_ptr()->tablets(), my_host_id())) {
+            throw std::runtime_error("Detected a tablet migrating to an invalid shard of this node, reducing shard count with tablet-enabled tables is not yet supported. Restart with the previous shard count.");
+        }
+
         rtlogger.info("updating topology with local metadata");
 
         co_await _sys_ks.local().set_must_synchronize_topology(true);
