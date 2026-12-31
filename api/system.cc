@@ -10,7 +10,6 @@
 #include "api/api-doc/system.json.hh"
 #include "api/api-doc/metrics.json.hh"
 
-#include <rapidjson/document.h>
 #include <boost/lexical_cast.hpp>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/metrics_api.hh>
@@ -20,6 +19,7 @@
 #include <seastar/util/short_streams.hh>
 
 #include "utils/log.hh"
+#include "utils/rjson.hh"
 
 extern logging::logger apilog;
 
@@ -51,40 +51,52 @@ void set_system(routes& r) {
     });
 
     hm::set_metrics_config.set(r, [](std::unique_ptr<http::request> req) -> future<json::json_return_type> {
-        rapidjson::Document doc;
         auto content = co_await util::read_entire_stream_contiguous(*req->content_stream);
-        doc.Parse(content.c_str());
+        // rjson::parse() limits nesting, so a deep body cannot exhaust the stack.
+        rjson::value doc;
+        try {
+            doc = rjson::parse(content);
+        } catch (const rjson::error& e) {
+            throw bad_param_exception(e.what());
+        }
         if (!doc.IsArray()) {
             throw bad_param_exception("Expected a json array");
         }
         std::vector<seastar::metrics::relabel_config> relabels;
-        relabels.resize(doc.Size());
-        for (rapidjson::SizeType i = 0; i < doc.Size(); i++) {
-            const auto& element = doc[i];
-            if (element.HasMember("source_labels")) {
-                std::vector<std::string> source_labels;
-                source_labels.resize(element["source_labels"].Size());
+        // utils/rjson.hh turns a RapidJSON type mismatch into rjson::error.
+        try {
+            relabels.resize(doc.Size());
+            for (rapidjson::SizeType i = 0; i < doc.Size(); i++) {
+                const auto& element = doc[i];
+                if (element.HasMember("source_labels")) {
+                    std::vector<std::string> source_labels;
+                    source_labels.resize(element["source_labels"].Size());
 
-                for (size_t j = 0; j < element["source_labels"].Size(); j++) {
-                    source_labels[j] = element["source_labels"][j].GetString();
+                    for (size_t j = 0; j < element["source_labels"].Size(); j++) {
+                        source_labels[j] = element["source_labels"][j].GetString();
+                    }
+                    relabels[i].source_labels = source_labels;
                 }
-                relabels[i].source_labels = source_labels;
+                if (element.HasMember("action")) {
+                    relabels[i].action = seastar::metrics::relabel_config_action(element["action"].GetString());
+                }
+                if (element.HasMember("replacement")) {
+                    relabels[i].replacement = element["replacement"].GetString();
+                }
+                if (element.HasMember("separator")) {
+                    relabels[i].separator = element["separator"].GetString();
+                }
+                if (element.HasMember("target_label")) {
+                    relabels[i].target_label = element["target_label"].GetString();
+                }
+                if (element.HasMember("regex")) {
+                    relabels[i].expr = element["regex"].GetString();
+                }
             }
-            if (element.HasMember("action")) {
-                relabels[i].action = seastar::metrics::relabel_config_action(element["action"].GetString());
-            }
-            if (element.HasMember("replacement")) {
-                relabels[i].replacement = element["replacement"].GetString();
-            }
-            if (element.HasMember("separator")) {
-                relabels[i].separator = element["separator"].GetString();
-            }
-            if (element.HasMember("target_label")) {
-                relabels[i].target_label = element["target_label"].GetString();
-            }
-            if (element.HasMember("regex")) {
-                relabels[i].expr = element["regex"].GetString();
-            }
+        } catch (const rjson::error&) {
+            throw bad_param_exception("Invalid metrics config: unexpected JSON type");
+        } catch (const std::regex_error& e) {
+            throw bad_param_exception(fmt::format("Invalid metrics config regex: {}", e.what()));
         }
         bool failed = false;
         co_await smp::invoke_on_all([&relabels, &failed] {
