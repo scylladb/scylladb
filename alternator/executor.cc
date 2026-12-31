@@ -639,6 +639,76 @@ static bool add_warm_throughput_tags(std::map<sstring, sstring>& tags, const rjs
     return true;
 }
 
+// Describes a vector index with the parameters that CreateTable would get, and
+// adds the types of its SearchSchema attributes to key_attribute_types.
+static rjson::value describe_vector_index(const index_metadata& im, std::unordered_map<std::string, std::string>& key_attribute_types) {
+    const auto& opts = im.options();
+    rjson::value entry = rjson::empty_object();
+    rjson::add(entry, "IndexName", rjson::from_string(im.name()));
+    rjson::value vector_attribute = rjson::empty_object();
+    auto target_it = opts.find(cql3::statements::index_target::target_option_name);
+    if (target_it != opts.end()) {
+        rjson::add(vector_attribute, "AttributeName", rjson::from_string(get_vector_index_target_column(target_it->second)));
+    }
+    auto dims_it = opts.find("dimensions");
+    if (dims_it != opts.end()) {
+        try {
+            rjson::add(entry, "Dimensions", std::stoi(dims_it->second));
+        } catch (const std::logic_error&) {
+            // This should never happen, because the dimensions option
+            // is validated on index creation
+            on_internal_error(elogger, fmt::format("Unexpected non-integer dimensions value '{}' for vector index '{}'", dims_it->second, im.name()));
+        }
+    }
+    rjson::add(entry, "VectorAttribute", std::move(vector_attribute));
+    // Recover the SearchSchema from the index's options and print it in the
+    // response. If there is no SearchSchema, omit it from the output.
+    search_schema_info ss_info = get_search_schema_info(im);
+    if (ss_info.hash_attribute || !ss_info.inline_filter_attributes.empty()) {
+        rjson::value search_schema = rjson::empty_array();
+        if (ss_info.hash_attribute) {
+            rjson::value elem = rjson::empty_object();
+            rjson::add(elem, "AttributeName", rjson::from_string(*ss_info.hash_attribute));
+            rjson::add(elem, "SearchSchemaElementType", "HASH");
+            rjson::push_back(search_schema, std::move(elem));
+        }
+        for (const std::string& attr : ss_info.inline_filter_attributes) {
+            rjson::value elem = rjson::empty_object();
+            rjson::add(elem, "AttributeName", rjson::from_string(attr));
+            rjson::add(elem, "SearchSchemaElementType", "INLINE_FILTER");
+            rjson::push_back(search_schema, std::move(elem));
+        }
+        rjson::add(entry, "SearchSchema", std::move(search_schema));
+    }
+    // Add SearchSchema attribute types to AttributeDefinitions
+    // just like base-table and GSI/LSI key attribute types above:
+    key_attribute_types.insert(ss_info.attribute_types.begin(), ss_info.attribute_types.end());
+    // Recover exact "Projection" (ProjectionType and NonKeyAttributes)
+    // requested at index creation time, from the index's option
+    // "alternator_non_key_attributes".
+    rjson::value projection = rjson::empty_object();
+    std::optional<std::vector<std::string>> non_key_attributes = get_vector_index_non_key_attributes(im);
+    if (!non_key_attributes) {
+        rjson::add(projection, "ProjectionType", "KEYS_ONLY");
+    } else if (non_key_attributes->empty()) {
+        rjson::add(projection, "ProjectionType", "ALL");
+    } else {
+        rjson::add(projection, "ProjectionType", "INCLUDE");
+        rjson::value non_key_attributes_json = rjson::empty_array();
+        for (const std::string& attr : *non_key_attributes) {
+            rjson::push_back(non_key_attributes_json, rjson::from_string(attr));
+        }
+        rjson::add(projection, "NonKeyAttributes", std::move(non_key_attributes_json));
+    }
+    rjson::add(entry, "Projection", std::move(projection));
+
+    auto sf_it = opts.find("similarity_function");
+    if (sf_it != opts.end()) {
+        rjson::add(entry, "DistanceFunction", rjson::from_string(sf_it->second));
+    }
+    return entry;
+}
+
 // The indexes of a table that is being restored may not exist yet, so they are
 // described as they were defined for the restore.
 static void add_indexes_of_restoring_table(rjson::value& description, const schema& schema, std::unordered_map<std::string, std::string>& key_attribute_types) {
@@ -833,70 +903,8 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
             if (class_it == opts.end() || class_it->second != "vector_index") {
                 continue;
             }
-            rjson::value entry = rjson::empty_object();
-            rjson::add(entry, "IndexName", rjson::from_string(im.name()));
+            rjson::value entry = describe_vector_index(im, key_attribute_types);
             rjson::add(entry, "IndexArn", generate_arn_for_index(*schema, im.name()));
-            rjson::value vector_attribute = rjson::empty_object();
-            auto target_it = opts.find(cql3::statements::index_target::target_option_name);
-            if (target_it != opts.end()) {
-                rjson::add(vector_attribute, "AttributeName", rjson::from_string(get_vector_index_target_column(target_it->second)));
-            }
-            auto dims_it = opts.find("dimensions");
-            if (dims_it != opts.end()) {
-                try {
-                    rjson::add(entry, "Dimensions", std::stoi(dims_it->second));
-                } catch (const std::logic_error&) {
-                    // This should never happen, because the dimensions option
-                    // is validated on index creation
-                    on_internal_error(elogger, fmt::format("Unexpected non-integer dimensions value '{}' for vector index '{}'", dims_it->second, im.name()));
-                }
-            }
-            rjson::add(entry, "VectorAttribute", std::move(vector_attribute));
-            // Recover the SearchSchema from the index's options and print it in the
-            // response. If there is no SearchSchema, omit it from the output.
-            search_schema_info ss_info = get_search_schema_info(im);
-            if (ss_info.hash_attribute || !ss_info.inline_filter_attributes.empty()) {
-                rjson::value search_schema = rjson::empty_array();
-                if (ss_info.hash_attribute) {
-                    rjson::value elem = rjson::empty_object();
-                    rjson::add(elem, "AttributeName", rjson::from_string(*ss_info.hash_attribute));
-                    rjson::add(elem, "SearchSchemaElementType", "HASH");
-                    rjson::push_back(search_schema, std::move(elem));
-                }
-                for (const std::string& attr : ss_info.inline_filter_attributes) {
-                    rjson::value elem = rjson::empty_object();
-                    rjson::add(elem, "AttributeName", rjson::from_string(attr));
-                    rjson::add(elem, "SearchSchemaElementType", "INLINE_FILTER");
-                    rjson::push_back(search_schema, std::move(elem));
-                }
-                rjson::add(entry, "SearchSchema", std::move(search_schema));
-            }
-            // Add SearchSchema attribute types to AttributeDefinitions
-            // just like base-table and GSI/LSI key attribute types above:
-            key_attribute_types.insert(ss_info.attribute_types.begin(), ss_info.attribute_types.end());
-            // Recover exact "Projection" (ProjectionType and NonKeyAttributes)
-            // requested at index creation time, from the index's option
-            // "alternator_non_key_attributes".
-            rjson::value projection = rjson::empty_object();
-            std::optional<std::vector<std::string>> non_key_attributes = get_vector_index_non_key_attributes(im);
-            if (!non_key_attributes) {
-                rjson::add(projection, "ProjectionType", "KEYS_ONLY");
-            } else if (non_key_attributes->empty()) {
-                rjson::add(projection, "ProjectionType", "ALL");
-            } else {
-                rjson::add(projection, "ProjectionType", "INCLUDE");
-                rjson::value non_key_attributes_json = rjson::empty_array();
-                for (const std::string& attr : *non_key_attributes) {
-                    rjson::push_back(non_key_attributes_json, rjson::from_string(attr));
-                }
-                rjson::add(projection, "NonKeyAttributes", std::move(non_key_attributes_json));
-            }
-            rjson::add(entry, "Projection", std::move(projection));
-
-            auto sf_it = opts.find("similarity_function");
-            if (sf_it != opts.end()) {
-                rjson::add(entry, "DistanceFunction", rjson::from_string(sf_it->second));
-            }
             // Report IndexStatus and Backfilling based on the vector store's
             // reported state: SERVING -> ACTIVE, BOOTSTRAPPING -> CREATING+Backfilling,
             // anything else (INITIALIZING, unreachable, etc.) -> CREATING.
