@@ -275,6 +275,10 @@ public:
             snapshot_attempt_committed committed = snapshot_attempt_committed::no,
             snapshot_taken_by_backup taken_by_backup = snapshot_taken_by_backup::no,
             db::consistency_level cl = db::consistency_level::QUORUM);
+    /* Hands the snapshot of an attempt a backup took over to the user, who clears it. A cell
+     * deletion, so it writes no row for an attempt deleted meanwhile.*/
+    future<> delete_snapshot_attempt_taken_by_backup(std::string_view tag, utils::UUID attempt,
+            db::consistency_level cl = db::consistency_level::QUORUM);
     future<std::vector<snapshot_attempt_entry>> get_snapshot_attempts(std::string_view tag,
             db::consistency_level cl = db::consistency_level::QUORUM);
     future<> delete_snapshot_attempt(std::string_view tag, utils::UUID attempt,

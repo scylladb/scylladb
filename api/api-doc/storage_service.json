@@ -3437,7 +3437,7 @@
                       },
                       {
                           "name":"snapshot",
-                          "description":"Name of a snapshot to copy sstables from. If not existing, a new snapshot will be made",
+                          "description":"Name of a snapshot to copy sstables from. If not existing, a new snapshot will be made, and removed once the backup succeeds",
                           "required":true,
                           "allowMultiple":false,
                           "type":"string",

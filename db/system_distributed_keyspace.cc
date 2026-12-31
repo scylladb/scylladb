@@ -920,6 +920,13 @@ future<> snapshot_table_helper::insert_snapshot_attempt(std::string_view tag, ut
             { sstring(tag), attempt, bool(committed) }, cql3::query_processor::cache_internal::yes).discard_result();
 }
 
+future<> snapshot_table_helper::delete_snapshot_attempt_taken_by_backup(std::string_view tag, utils::UUID attempt, db::consistency_level cl) {
+    static const sstring query = format("DELETE taken_by_backup FROM {}.{} WHERE tag = ? AND attempt = ?",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
+    co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
+            { sstring(tag), attempt }, cql3::query_processor::cache_internal::yes).discard_result();
+}
+
 future<std::vector<snapshot_attempt_entry>> snapshot_table_helper::get_snapshot_attempts(std::string_view tag, db::consistency_level cl) {
     static const sstring query = format("SELECT attempt, committed, taken_by_backup FROM {}.{} WHERE tag = ?",
             system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);

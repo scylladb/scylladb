@@ -51,6 +51,12 @@ ScyllaDB nodetool cluster backup command supports the following options:
 
 - ``-s`` ``--snapshot`` sets the name of the snapshot to back up. If the snapshot does not exist, it is taken first, on all nodes in the cluster.
   By default, a new snapshot is taken, named after the current time, in milliseconds since the Unix epoch.
+  A snapshot the backup took itself is removed once a backup of it succeeds, also when that is a retry of a backup that failed;
+  one that existed before the backup stays. A snapshot backed up one datacenter at a time is removed by the backup of its last datacenter.
+  It stays if no backup of it succeeds, if a backup did not cover all of its tables, or if the backup could not remove it
+  (the backup still succeeds, and logs a warning): remove it with ``nodetool cluster clearsnapshot``.
+  When the snapshot does not exist and a backup of it is already in one of the requested locations,
+  the backup fails instead of taking a new snapshot that would replace that backup.
 
   .. caution:: If the snapshot already exists, it is not extended to the selected tables. Select only the keyspaces and tables
      that the snapshot includes. A table named with ``--table`` or ``--tables`` must be in the snapshot, or the backup fails

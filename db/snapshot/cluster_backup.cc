@@ -28,6 +28,7 @@
 #include "db/config.hh"
 #include "db/snapshot-ctl.hh"
 #include "db/system_distributed_keyspace.hh"
+#include "gms/feature_service.hh"
 #include "locator/token_metadata.hh"
 #include "mutation/timestamp.hh"
 #include "repair/incremental.hh"
@@ -199,7 +200,64 @@ future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std
     co_await sth.delete_snapshot_nodes_rows(name, api::new_timestamp());
 }
 
-static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string& snapshot_name, const std::unordered_multimap<sstring, sstring>& ks_tables, const std::set<std::pair<sstring, sstring>>& named_tables, std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations, bool remove_on_uploaded, tasks::task_manager::task::progress& total_progress, abort_source& as) {
+// The attempt of the tag a backup took, if committed_name, "{tag}/{attempt}", is still its
+// committed attempt. A snapshot the user retook under the tag in the meantime is not the backup's.
+static future<std::optional<utils::UUID>> attempt_taken_by_backup(db::snapshot_table_helper& sth, const std::string& tag,
+        std::string_view committed_name) {
+    for (const auto& a : co_await sth.get_snapshot_attempts(tag)) {
+        if (a.committed && a.taken_by_backup && db::make_snapshot_attempt_name(tag, a.attempt) == committed_name) {
+            co_return a.attempt;
+        }
+    }
+    co_return std::nullopt;
+}
+
+// Whether the request names every table of the snapshot under committed_name.
+static future<bool> names_every_table(db::snapshot_table_helper& sth, std::string_view committed_name,
+        const std::unordered_multimap<sstring, sstring>& ks_tables) {
+    for (const auto& [ks, cf] : co_await sth.get_snapshot_schema_rows_for_cleanup(committed_name)) {
+        const auto [first, last] = ks_tables.equal_range(ks);
+        if (std::none_of(first, last, [&] (const auto& p) { return p.second == cf; })) {
+            co_return false;
+        }
+    }
+    co_return true;
+}
+
+// Whether every datacenter that holds the snapshot under committed_name is backed up to a location.
+static future<bool> backed_up_in_every_datacenter(db::snapshot_table_helper& sth, std::string_view committed_name) {
+    const auto locations = co_await sth.get_snapshot_remote_locations(committed_name);
+    for (const auto& node : co_await sth.get_snapshot_nodes(committed_name)) {
+        if (std::ranges::none_of(locations, [&] (const auto& loc) {
+                return loc.datacenter == node.datacenter && loc.state >= db::snapshot_state::remote_and_local; })) {
+            co_return false;
+        }
+    }
+    co_return true;
+}
+
+// Whether a backup of the tag already wrote its manifest to one of the locations. A backup that took
+// its snapshot clears it once it succeeds, so a repeated request would take a new snapshot under the
+// tag and replace the manifest of the backup that is there.
+static future<bool> manifest_exists(replica::database& db, const std::string& snapshot_name,
+        const std::unordered_multimap<sstring, sstring>& ks_tables, const std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations,
+        abort_source& as) {
+    for (const auto& [ks, cf] : ks_tables) {
+        auto& t = db.find_column_family(ks, cf);
+        auto& manager = db.get_sstables_manager(*t.schema());
+        for (const auto& dst : dc_locations | std::views::values) {
+            auto client = manager.get_endpoint_client(dst.endpoint);
+            auto prefix = db::snapshot::snapshot_meta_location(dst.prefix, t, snapshot_name);
+            if (co_await client->object_exists(sstables::object_name(dst.bucket, prefix, "manifest.json"), &as)) {
+                co_return true;
+            }
+        }
+    }
+    co_return false;
+}
+
+// Returns the committed attempt it backed up, "{tag}/{attempt}".
+static future<std::optional<sstring>> back_up_cluster_snapshot(db::snapshot_ctl& snap_ctl, const std::string& snapshot_name, const std::unordered_multimap<sstring, sstring>& ks_tables, const std::set<std::pair<sstring, sstring>>& named_tables, std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations, bool remove_on_uploaded, tasks::task_manager::task::progress& total_progress, abort_source& as) {
     using namespace db::snapshot;
 
     snap_log.info("Begin processing {} {}", snapshot_name, ks_tables);
@@ -207,12 +265,15 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
     db::snapshot_table_helper sth(snap_ctl.qp().local());
     auto snapshot = co_await sth.get_snapshot(snapshot_name);
     if (!snapshot) {
+        if (co_await manifest_exists(snap_ctl.db().local(), snapshot_name, ks_tables, dc_locations, as)) {
+            throw std::invalid_argument(fmt::format("Snapshot '{}' is already backed up to a requested location", snapshot_name));
+        }
         snap_log.info("No snapshot named {} in snapshot table. Creating...", snapshot_name);
-        co_await snap_ctl.sp().local().snapshot_keyspace(ks_tables, snapshot_name, {});
+        co_await snap_ctl.sp().local().snapshot_keyspace(ks_tables, snapshot_name, {.taken_by_backup = true});
         snapshot = co_await sth.get_snapshot(snapshot_name);
         if (!snapshot) {
             snap_log.error("Could not create snapshot {}.", snapshot_name);
-            co_return; // throw?
+            co_return std::nullopt; // throw?
         }
     }
     // The catalog rows of a cluster snapshot live under the committed
@@ -511,10 +572,23 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         loc.state = remove_on_uploaded ? db::snapshot_state::remote : db::snapshot_state::remote_and_local;
     }
 
+    // The location rows below are per tag and datacenter, not per table, so no later backup to
+    // these locations uploads the tables this one did not: a snapshot a backup took is the
+    // user's from now on. Before the rows, so that a crash in between leaves the snapshot to
+    // the user, never to the clear.
+    if (!co_await names_every_table(sth, *committed_name, ks_tables)) {
+        if (const auto attempt = co_await attempt_taken_by_backup(sth, snapshot_name, *committed_name)) {
+            snap_log.warn("Backup of '{}' does not back up every table of the snapshot a backup took, the snapshot stays,"
+                    " clear it with `nodetool cluster clearsnapshot -t {}`", snapshot_name, snapshot_name);
+            co_await sth.delete_snapshot_attempt_taken_by_backup(snapshot_name, *attempt);
+        }
+    }
+
     // See above.
     co_await snap_ctl.run_snapshot_modify_operation([&]() -> future<> {
         co_await sth.insert_snapshot_remote_locations(new_locations, db::consistency_level::QUORUM, 0); // update status
     });
+    co_return *committed_name;
 }
 
 // The only destination of a backup we currently support is the table's own location, so this function checks against that.
@@ -552,6 +626,51 @@ struct backup_clear {
 static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const tasks::task_manager::module& module, const std::string& tag,
         tasks::task_manager::task::progress& total_progress, abort_source& as, std::optional<backup_clear> backup = std::nullopt);
 
+static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const tasks::task_manager::module& module, tasks::task_id self,
+        const std::string& snapshot_name, const std::unordered_multimap<sstring, sstring>& ks_tables, const std::set<std::pair<sstring, sstring>>& named_tables,
+        std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations, bool remove_on_uploaded, tasks::task_manager::task::progress& total_progress,
+        abort_source& as) {
+    const auto backed_up = co_await back_up_cluster_snapshot(snap_ctl, snapshot_name, ks_tables, named_tables, dc_locations, remove_on_uploaded, total_progress, as);
+    if (!backed_up) {
+        co_return;
+    }
+    // A backup took the snapshot, this one or a failed one before it, so nobody else owns it: clear it.
+    // The flag is read again here, so a snapshot the user retook under the tag meanwhile stays.
+    db::snapshot_table_helper sth(snap_ctl.qp().local());
+    // Not flagged any more if this backup did not back up every table, see back_up_cluster_snapshot().
+    if (!co_await attempt_taken_by_backup(sth, snapshot_name, *backed_up)) {
+        co_return;
+    }
+    // A backup of the remaining datacenters clears it.
+    if (!co_await backed_up_in_every_datacenter(sth, *backed_up)) {
+        snap_log.info("Backup of '{}' leaves the snapshot a backup took to the backup of its other datacenters", snapshot_name);
+        co_return;
+    }
+    // Nodes that do not know the clear cannot remove their snapshot directories.
+    if (!snap_ctl.sp().local().features().cluster_clear_snapshot) {
+        snap_log.info("Backup of '{}' leaves the snapshot a backup took: not every node supports the cluster clear yet", snapshot_name);
+        co_return;
+    }
+    // The backup is done by now, so a failed clear leaves the snapshot for the user to clear
+    // and does not fail the backup.
+    if (as.abort_requested()) {
+        snap_log.warn("Backup of '{}' was aborted after it finished, the snapshot it took stays, clear it with `nodetool cluster clearsnapshot -t {}`",
+                snapshot_name, snapshot_name);
+        co_return;
+    }
+    try {
+        // Not the task's abort source: the backup is done, and an abort after the clear
+        // uncommitted the tag would leave it half cleared, with no committed attempt.
+        // An abort during the clear still fails the task once the clear is done.
+        abort_source clear_as;
+        tasks::task_manager::task::progress clear_progress;
+        co_await do_cluster_clear_snapshot(snap_ctl, module, snapshot_name, clear_progress, clear_as, backup_clear{self, *backed_up});
+    } catch (...) {
+        snap_log.warn("Backup of '{}' could not clear the snapshot it took, clear it with `nodetool cluster clearsnapshot -t {}`: {}",
+                snapshot_name, snapshot_name, std::current_exception());
+    }
+}
+
 future<tasks::task_id> 
 db::snapshot::start_global_backup(db::snapshot_ctl& ctl, tasks::task_manager::module_ptr tm, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::set<std::pair<sstring, sstring>> named_tables, std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files) {
     if (ks_tables.empty()) {
@@ -559,7 +678,7 @@ db::snapshot::start_global_backup(db::snapshot_ctl& ctl, tasks::task_manager::mo
     }
     check_in_place_backup_destinations(ctl.db().local(), ks_tables, locations);
     auto progress = make_lw_shared<tasks::task_manager::task::progress>();
-    tasks::task_manager::task_builder task_builder{std::move(tm), cluster_backup_task_type};
+    tasks::task_manager::task_builder task_builder{tm, cluster_backup_task_type};
     task_builder.set_scope("datacenter")
                 .set_keyspace(ks_tables.begin()->first)
                 .set_table(ks_tables.begin()->second)
@@ -570,12 +689,12 @@ db::snapshot::start_global_backup(db::snapshot_ctl& ctl, tasks::task_manager::mo
                 .set_progress_fn([progress] (const tasks::task_manager::task::impl&) {
                     return make_ready_future<tasks::task_manager::task::progress>(*progress);
                 });
-    auto task = co_await std::move(task_builder).build([&ctl, snapshot_name = std::move(snapshot_name), ks_tables = std::move(ks_tables), named_tables = std::move(named_tables), locations = std::move(locations), move_files, progress] (tasks::task_manager::task::impl& self) mutable {
+    auto task = co_await std::move(task_builder).build([&ctl, tm = std::move(tm), snapshot_name = std::move(snapshot_name), ks_tables = std::move(ks_tables), named_tables = std::move(named_tables), locations = std::move(locations), move_files, progress] (tasks::task_manager::task::impl& self) mutable {
         // this is mainly to prevent a drain from stopping us while we are running.
         // however, it will not prevent the nodes doing actual sending from being
         // unalived, but...
-        return ctl.run_snapshot_gate_operation([&ctl, &snapshot_name, &ks_tables, &named_tables, &locations, move_files, progress, &as = self.get_abort_source()] {
-            return do_cluster_backup(ctl, snapshot_name, ks_tables, named_tables, locations, move_files, *progress, as);
+        return ctl.run_snapshot_gate_operation([&ctl, &tm, &snapshot_name, &ks_tables, &named_tables, &locations, move_files, progress, &self] {
+            return do_cluster_backup(ctl, *tm, self.id(), snapshot_name, ks_tables, named_tables, locations, move_files, *progress, self.get_abort_source());
         });
     });
     co_return task->id();
