@@ -13,6 +13,7 @@
 
 #include "db/commitlog/commitlog.hh"
 #include "db/pitr/base_cut.hh"
+#include "db/pitr/base_scheduler.hh"
 #include "db/snapshot_types.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "replica/database.hh"
@@ -142,6 +143,38 @@ SEASTAR_THREAD_TEST_CASE(test_snapshot_cuts_table) {
         sth.delete_snapshot_cut("s", "ks", "t", api::new_timestamp(), cl).get();
         BOOST_REQUIRE(!sth.get_snapshot_cut("s", "ks", "t", cl).get());
     }).get();
+}
+
+// Which tables the next base is of. The interval is 1000 seconds, and the times
+// are in seconds.
+BOOST_AUTO_TEST_CASE(test_choose_tables_for_base) {
+    constexpr api::timestamp_type second = 1'000'000;
+    const auto table = [] (sstring name, api::timestamp_type start, bool starts_empty, std::optional<api::timestamp_type> last_base) {
+        db::pitr::open_period p{.keyspace_name = "ks", .table_name = std::move(name), .period = {.start = start * second, .starts_empty = starts_empty}};
+        if (last_base) {
+            p.period.last_base = *last_base * second;
+        }
+        return p;
+    };
+    const auto choose = [] (utils::chunked_vector<db::pitr::open_period> tables, api::timestamp_type now) {
+        return db::pitr::choose_tables_for_base(std::move(tables), now * second, std::chrono::seconds(1000))
+                | std::views::transform(&db::pitr::open_period::table_name) | std::ranges::to<std::vector<sstring>>();
+    };
+    using names = std::vector<sstring>;
+
+    BOOST_REQUIRE(choose({}, 10000) == names{});
+    // A table that had data when its backup began needs a base immediately, and
+    // doesn't bring forward the bases of others.
+    const auto had_data = table("had_data", 10000, false, std::nullopt);
+    BOOST_REQUIRE(choose({table("a", 0, true, 9100), had_data}, 10000) == names{"had_data"});
+    // A table that was empty needs one only after the interval.
+    const auto was_empty = table("was_empty", 10000, true, std::nullopt);
+    BOOST_REQUIRE(choose({was_empty}, 10999) == names{});
+    BOOST_REQUIRE(choose({was_empty}, 11000) == names{"was_empty"});
+    // When one table needs a base, those that will need it soon are also in it.
+    BOOST_REQUIRE(choose({table("recent", 0, true, 9501), table("half", 0, false, 9500), table("old", 0, false, 9000)}, 10000) == (names{"old", "half"}));
+    BOOST_REQUIRE(choose({table("half", 0, false, 9500), table("old", 0, false, 9001)}, 10000) == names{});
+    BOOST_REQUIRE(choose({table("old", 0, false, 9000), had_data}, 10000) == (names{"had_data", "old"}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

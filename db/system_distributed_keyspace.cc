@@ -959,6 +959,17 @@ future<> snapshot_table_helper::insert_snapshot_attempt(std::string_view tag, ut
             { sstring(tag), attempt, bool(committed) }, cql3::query_processor::cache_internal::yes).discard_result();
 }
 
+future<std::vector<sstring>> snapshot_table_helper::get_snapshot_tags(db::consistency_level cl) {
+    static const sstring query = format("SELECT DISTINCT tag FROM {}.{}",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);
+    std::vector<sstring> res;
+    co_await _qp.query_internal(query, effective_cl(cl), {}, 100, [&] (const cql3::untyped_result_set_row& row) {
+        res.push_back(row.get_as<sstring>("tag"));
+        return make_ready_future<stop_iteration>(stop_iteration::no);
+    });
+    co_return res;
+}
+
 future<std::vector<snapshot_attempt_entry>> snapshot_table_helper::get_snapshot_attempts(std::string_view tag, db::consistency_level cl) {
     static const sstring query = format("SELECT attempt, committed FROM {}.{} WHERE tag = ?",
             system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_ATTEMPTS);

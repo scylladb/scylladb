@@ -24,6 +24,7 @@ narrowest scope that sets an option wins:
 | `continuous_backup_retention_seconds` | integer, 1 to ten years | CLUSTER, KEYSPACE, TABLE | 35 days |
 | `continuous_backup_location` | text (JSON) | CLUSTER | unset |
 | `continuous_backup_sealing_seconds` | integer, 5 to 3600 | CLUSTER | 120 |
+| `continuous_backup_snapshot_interval_seconds` | integer, a minute to a week | CLUSTER | 1800 (30 minutes) |
 | `continuous_backup_max_pending_mb` | integer | CLUSTER | 0: a tenth of each node's disk |
 
 The retention of a keyspace or a table can only be shorter than the cluster's.
@@ -430,6 +431,14 @@ Each shard has these metrics:
   approaches the limit, writes are about to stop.
 * `scylla_pitr_errors`: failed attempts to upload. They are retried.
 * `scylla_pitr_uploaded_objects` and `scylla_pitr_uploaded_bytes`.
+* `scylla_pitr_snapshots` and `scylla_pitr_snapshot_errors`: how many
+  [bases](#base-backups) this node took as the group0 leader, and how many
+  attempts failed. Only shard 0 has these and the next one.
+* `scylla_pitr_oldest_snapshot_age_seconds`: on the group0 leader, how long ago
+  the last base was taken, of the table for which this is the longest. It is 0
+  on the other nodes, so use the maximum over all the nodes. If it is much
+  longer than `continuous_backup_snapshot_interval_seconds`, the bases fail, and
+  the log of the leader says why, for example which nodes are down.
 * `scylla_pitr_restored_writes` and `scylla_pitr_restored_bytes`: what this shard
   replayed to restore tables. A write is counted once for each replica that
   received it. `scylla_pitr_restore_errors`: requests to replay that failed.
@@ -571,9 +580,106 @@ only what was written later. We call this copy a _base_. A base is a [cluster
 backup](object_storage.md) of the table: a cluster snapshot, whose sstables are
 then uploaded. The object storage gets a `manifest.json` that lists them.
 
-Restores don't use bases yet, and nothing takes them automatically. But the
-backups that are taken with `nodetool cluster snapshot` and `nodetool cluster
-backup` already have what a restore will need.
+Restores don't use bases yet, but Scylla already takes them.
+
+### When bases are taken
+
+Shard 0 of the group0 leader takes the bases (`db/pitr/base_scheduler.hh`). A
+table needs a new base:
+
+* Immediately, if there was no base since its current backup period began and the
+  table had data when it began: after PITR was enabled for an existing table,
+  after a `TRUNCATE`, and when a table that was restored becomes ready. A table
+  that was empty when it got PITR doesn't need this, because an empty base would
+  have nothing.
+* When `continuous_backup_snapshot_interval_seconds` passed since its last base.
+  All the tables whose last base is older than half of this time are then
+  included in the same base, so tables that got PITR at different times soon
+  have their bases together. A base is one snapshot, which is a topology
+  operation, for many tables (up to 256 at once).
+
+For each base, the leader does the following:
+
+1. It checks that all the nodes are up, because [the cut](#the-cut) needs all of
+   them.
+2. It takes a cluster snapshot, whose name has the time and 8 random digits, for
+   example `continuous_backup-20261231T130013.482Z-5f0c93e1`. The random digits
+   are because a name must never be used again: a base with the same name would
+   replace the old one in the object storage.
+3. All the nodes upload their part of the snapshot to
+   `continuous_backup_location`, as in a cluster backup. Each file of the
+   snapshot is deleted from the node as soon as it is uploaded, because a file
+   that compaction already replaced takes disk space only for the snapshot. If a
+   table is dropped meanwhile, the others continue.
+4. It writes the time of the base to `system.continuous_backup_periods`, in one
+   group0 command for all the tables.
+5. It deletes the snapshot from the nodes. The backup stays.
+
+If something fails, for example because a node or the object storage is down,
+the leader deletes the snapshot and tries again after 5 seconds, then 10, and so
+on up to 5 minutes. If the failure was after the snapshot was taken, the delay
+can grow up to `continuous_backup_snapshot_interval_seconds`: a snapshot flushes
+the memtables, so it shouldn't be taken more often than usual only because it
+fails. The next attempt is also of fewer tables, half of those that failed, and
+prefers other tables. So if only one table can't be backed up, for example
+because one of its files can't be read, soon only this table has no new bases.
+
+If the leader changes, the new leader doesn't continue the snapshot of the old
+one. It finds it by its name, deletes it, and takes a new one. The result is
+correct, but some of the work is repeated: the tables are flushed again, and
+sstables that compaction created meanwhile need to be uploaded. Files that the
+old leader already uploaded are not uploaded again, so also a long upload makes
+progress when the leader changes. In the future, the new leader should continue
+the old snapshot instead.
+
+The leader also looks for such snapshots every 10 minutes, because a snapshot
+that waited in the queue of topology operations may be taken long after the
+leader that asked for it stopped waiting. So a user's snapshot shouldn't have
+such a name.
+
+The snapshot is a topology operation, so it waits until the previous one ends,
+for example a node that is joining the cluster, and tablets don't migrate during
+the snapshot. But the upload, which takes most of the time, isn't a part of it
+and doesn't delay other operations. If a node dies in the middle of the
+snapshot, the snapshot waits for it, and so do other topology operations, except
+the removal or the replacement of this node: when it begins, nothing waits for
+the node any more.
+
+Unlike [the archiving](#priority), the upload of a base has a low priority: it
+runs in the `backup` scheduling group, and is limited by
+`backup_io_throughput_mb_per_sec` if it is set. Writes never wait for it. But if
+it is too slow, the files of the snapshot take disk space for longer, and if it
+is slower than the interval, there are fewer bases than there should be.
+
+### The cost of bases
+
+As [above](#the-cost-of-requests), the prices are of S3 Standard. A base makes
+these PUT requests (more for a large file, which is uploaded in parts):
+
+* 9 for each new sstable, one for each of its files. The snapshot flushes the
+  memtables, so every tablet replica that was written to since the last base has
+  at least one new sstable.
+* One for each sstable in the snapshot, new or not: a small object that says
+  that this base has it.
+* One for the manifest of each table.
+
+There are also 9 HEAD requests for each sstable in the snapshot, to check which
+of its files were already uploaded. 1000 of them cost $0.0004.
+
+With the default interval of 30 minutes there are 48 bases a day. For example, a
+shard with 100 tablet replicas and 10 sstables in each makes 48,000 PUT requests
+a day for the small objects, about $7.30 a month, and 432,000 HEAD requests,
+about $5.30 a month, even if nothing is written. If all these tablets are
+written to all the time, the new sstables add at least 43,200 PUT requests a
+day, about $6.60 a month. All these are much more than the requests of the
+archived commitlog, up to $0.43 a month for a shard. They are inversely
+proportional to `continuous_backup_snapshot_interval_seconds`, so if a table is
+large or has many tablets, a longer interval is cheaper, but a restore will have
+more of the commitlog to replay.
+
+This matters mostly for tables with few writes. With many writes, storing the
+archived commitlog costs much more than all these requests: each 1 MB/s that is
+archived is 3 TB in 35 days, about $70 a month.
 
 ### The cut
 
@@ -651,7 +757,9 @@ for days, the commitlog to replay keeps growing, and a restore becomes much
 slower. So a node that isn't going to return should be removed or replaced, or
 marked as permanently down with `nodetool excludenode`. An excluded node can
 never return to the cluster, so the snapshot treats it like a node that already
-left.
+left. While there are no new bases, the [metric](#metrics)
+`scylla_pitr_oldest_snapshot_age_seconds` grows, and the group0 leader writes a
+warning to its log, once per interval, with the ids of the nodes that are down.
 
 If a snapshot is taken without a flush (`skip_flush`), it has no cut, and a
 restore can't start from it. The log of the topology coordinator says so.
@@ -725,8 +833,10 @@ never repaired incrementally is stored RF times.
 
 An sstable is uploaded only once, even if it is part of many bases. But when
 incremental repair marks an sstable as repaired it also gives it a new id, so
-data that was uploaded before it was repaired is uploaded once more after it. So
-the best time for a base is right after a repair.
+data that was uploaded before it was repaired is uploaded once more after it,
+and the earlier copies are also kept, as long as the bases that have them. So
+the best time for a base is right after a repair. For now, bases are taken
+without regard to repairs.
 
 ## Restoring a table
 
@@ -810,6 +920,8 @@ is a period in which every write to the table is backed up:
   by their IDs, so restoring the second doesn't bring back the rows of the
   first.
 * `starts_empty`: whether the table had no data when the period began.
+* `first_base_writetime` and `last_base_writetime`: the times of the first and
+  of the last [base](#base-backups) in this period, or null.
 
 Every group0 command that changes whether a table has PITR, in any scope, also
 changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,
@@ -1298,8 +1410,7 @@ have no meaning for a table that no longer exists.
 
 * A restore uses only the archived commitlog, from the time PITR was enabled,
   and not [bases](#base-backups), so a table that had data before that [can't be
-  restored](#which-times-a-table-can-be-restored-to). Bases are not taken
-  automatically.
+  restored](#which-times-a-table-can-be-restored-to).
 * A table can't be restored to a time after it was truncated, or before a column
   was dropped.
 * A backup can be restored only by the cluster that made it, while the original

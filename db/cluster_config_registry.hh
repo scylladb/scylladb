@@ -93,6 +93,7 @@ inline constexpr std::string_view continuous_backup_retention_seconds = "continu
 inline constexpr std::string_view continuous_backup_location = "continuous_backup_location";
 inline constexpr std::string_view continuous_backup_directory = "continuous_backup_directory";
 inline constexpr std::string_view continuous_backup_sealing_seconds = "continuous_backup_sealing_seconds";
+inline constexpr std::string_view continuous_backup_snapshot_interval_seconds = "continuous_backup_snapshot_interval_seconds";
 inline constexpr std::string_view continuous_backup_max_pending_mb = "continuous_backup_max_pending_mb";
 
 }

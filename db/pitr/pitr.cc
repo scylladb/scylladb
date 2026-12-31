@@ -293,6 +293,13 @@ static std::optional<sstring> stored_directory(const std::map<sstring, sstring>&
     return it != cluster_configs.end() ? std::make_optional(it->second) : std::nullopt;
 }
 
+future<std::optional<location>> read_location(cql3::query_processor& qp) {
+    const auto configs = co_await read_cluster_configs(qp);
+    const auto value = stored_location(configs);
+    const auto directory = stored_directory(configs);
+    co_return value && directory ? std::optional(in_directory(parse_location(*value), *directory)) : std::nullopt;
+}
+
 // For example, mycluster-2027-01-02T0412Z-7f3a9c12. The name of the cluster and
 // the time are there for an administrator who needs to find the backup of a lost
 // cluster. The random part is there because clusters that were created together

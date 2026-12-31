@@ -410,6 +410,16 @@ constexpr std::array registry_options = {
         .feature = point_in_time_recovery_feature,
     },
     option{
+        .name = option_name::continuous_backup_snapshot_interval_seconds,
+        .description = "How often, in seconds, a snapshot is taken of the tables with continuous_backup_enabled, and uploaded. A restore starts "
+                "from a snapshot, and then writes again what was written after it. So with a longer interval restores take longer, but "
+                "continuous backup may need less storage. It doesn't change the times that a table can be restored to",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(30 * 60),
+        .valid_range = integer_range{.min = 60, .max = 7 * 24 * 3600},
+        .feature = point_in_time_recovery_feature,
+    },
+    option{
         .name = option_name::continuous_backup_max_pending_mb,
         .description = "How much disk space, in MB, each node may use for old commitlog files that wait to be uploaded, for example "
                 "because the object storage is unreachable. It is divided equally between the node's shards. When a shard's part "

@@ -74,6 +74,7 @@
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/pitr/archiver.hh"
+#include "db/pitr/base_scheduler.hh"
 #include "db/pitr/replay.hh"
 #include "db/pitr/restore.hh"
 #include "db/view/view_builder.hh"
@@ -3055,6 +3056,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 pitr_restorer.stop().get();
             });
             pitr_restorer.invoke_on(0, &db::pitr::restorer::start_coordinator).get();
+
+            static sharded<db::pitr::base_scheduler> pitr_base_scheduler;
+            pitr_base_scheduler.start(std::ref(qp), std::ref(mm), std::ref(group0_service), std::ref(snapshot_ctl), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper)).get();
+            auto stop_pitr_base_scheduler = defer_verbose_shutdown("point-in-time recovery snapshots", [] {
+                pitr_base_scheduler.stop().get();
+            });
+            pitr_base_scheduler.invoke_on(0, &db::pitr::base_scheduler::start_scheduling).get();
 
             api::set_server_authorization_cache(ctx, auth_service).get();
             auto stop_authorization_cache_api = defer_verbose_shutdown("authorization cache api", [&ctx] {

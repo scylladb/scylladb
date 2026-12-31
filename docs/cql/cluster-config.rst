@@ -553,6 +553,15 @@ node's own value on every node it applies to:
        a node with such writes makes at least two uploads in this time, so a smaller value costs
        more.
        Range: 5 to 3600. Default: ``120``.
+   * - ``continuous_backup_snapshot_interval_seconds``
+     - integer
+     - ``CLUSTER``
+     - How often, in seconds, a snapshot is taken of the tables with ``continuous_backup_enabled``, and
+       uploaded. Only data that was not uploaded with an earlier snapshot is uploaded. A restore
+       starts from a snapshot, and then writes again what was written after it. So a longer interval
+       makes restores slower, but may need less storage. It does not change the times that a table can
+       be restored to.
+       Range: 60 to 604800 (a week). Default: ``1800`` (30 minutes).
    * - ``continuous_backup_max_pending_mb``
      - integer
      - ``CLUSTER``

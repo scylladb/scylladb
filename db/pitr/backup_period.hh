@@ -8,12 +8,15 @@
 
 #pragma once
 
+#include <compare>
+#include <map>
 #include <optional>
 #include <span>
 #include <vector>
 
 #include <seastar/core/future.hh>
 
+#include "db/pitr/changed_keyspaces.hh"
 #include "mutation/mutation.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
@@ -48,6 +51,29 @@ struct backup_period {
     std::optional<api::timestamp_type> end;
     // The table had no data when the period began, so the backup has everything.
     bool starts_empty;
+    // The times of the first and of the last base of this period, if there are
+    // any. A base is a snapshot that was uploaded, also with the data from before
+    // the period. It can be used to restore the table to this time or later.
+    std::optional<api::timestamp_type> first_base;
+    std::optional<api::timestamp_type> last_base;
+};
+
+/// A table, also one that was dropped. A table with the same name and ID may have
+/// been created again, and then this is both of them.
+struct table_key {
+    sstring keyspace_name;
+    sstring table_name;
+    table_id table;
+
+    std::strong_ordering operator<=>(const table_key&) const = default;
+};
+
+/// A table with continuous backup, and the period of its backup.
+struct open_period {
+    sstring keyspace_name;
+    sstring table_name;
+    table_id table;
+    backup_period period;
 };
 
 /// The times that a table can be restored to.
@@ -62,6 +88,14 @@ struct restorable_range {
 /// The periods of a table, from the oldest. Doesn't return those of an older
 /// table that had the same name.
 future<std::vector<backup_period>> read_backup_periods(cql3::query_processor& qp, const schema& s);
+
+/// The periods, of all the tables, that didn't end.
+future<utils::chunked_vector<open_period>> read_open_periods(cql3::query_processor& qp);
+/// Updates a map of these periods after changes.
+future<> update_open_periods(cql3::query_processor& qp, const changed_keyspaces::changes& changes, std::map<table_key, backup_period>& periods);
+
+/// Whether this period still didn't end.
+future<bool> is_open(cql3::query_processor& qp, const open_period& p);
 
 /// Returns nullopt if the table can't be restored to any time. `periods` are all
 /// those of a table that has continuous backup now. Only the last time that it
@@ -91,6 +125,9 @@ future<> record_alter_keyspace(cql3::query_processor& qp, const data_dictionary:
 future<> record_alter_cluster(cql3::query_processor& qp, enabled_option cluster_option, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command starts to truncate the table.
 future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+/// There is a new base of the table, of this time. Does nothing if the period
+/// ended.
+future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command drops the table.
 void record_drop_table(const schema& table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 

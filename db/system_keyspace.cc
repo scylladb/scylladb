@@ -1391,6 +1391,8 @@ schema_ptr system_keyspace::continuous_backup_periods() {
                 .with_column("end_writetime", long_type)
                 .with_column("table_id", uuid_type)
                 .with_column("starts_empty", boolean_type)
+                .with_column("first_base_writetime", long_type)
+                .with_column("last_base_writetime", long_type)
                 .set_comment("When each table had continuous backup")
                 .with_hash_version()
                 .build();

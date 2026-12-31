@@ -17,6 +17,7 @@
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <seastar/core/shared_future.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
@@ -490,6 +491,22 @@ future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstr
     snap_log.info("Backup sstables from {}(cluster snapshot {}) to {}", ks_tables, tag, locations);
 
     co_return co_await snapshot::start_global_backup(*this, static_pointer_cast<tasks::task_manager::module>(_task_manager_module), tag, std::move(ks_tables), std::move(named_tables), std::move(locations), move_files);
+}
+
+future<> snapshot_ctl::wait_for_task(tasks::task_id id, abort_source& as) {
+    const auto& tasks = _task_manager_module->get_local_tasks();
+    const auto it = tasks.find(id);
+    if (it == tasks.end()) {
+        throw tasks::task_manager::task_not_found(id);
+    }
+    const auto task = it->second;
+    const auto abort_task = as.subscribe([&] () noexcept { task->abort(); });
+    if (as.abort_requested()) {
+        task->abort();
+    }
+    shared_future<> ended(task->done().handle_exception([] (std::exception_ptr) {}));
+    co_await ended.get_future(as);
+    co_await task->done();
 }
 
 future<std::vector<db::snapshot::backup_location_info>>

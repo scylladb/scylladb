@@ -59,18 +59,21 @@ static bool is_backed_up(cql3::query_processor& qp, const data_dictionary::keysp
     return enabled && !unsupported_reason(ks, s);
 }
 
+static data_value optional_time(std::optional<api::timestamp_type> t) {
+    return t ? data_value(*t) : data_value::make_null(long_type);
+}
+
 // Replaces the period of this table that has the same start, if there is one.
 static future<> add_period_mutation(cql3::query_processor& qp, const schema& s, const backup_period& p, int32_t ttl,
         utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     static thread_local service::client_state cs(service::client_state::internal_tag{});
     service::query_state state(cs, empty_service_permit());
     auto muts = co_await qp.get_mutations_internal(
-            fmt::format("INSERT INTO system.{} (keyspace_name, table_name, start_writetime, end_writetime, table_id, starts_empty) "
-                    "VALUES (?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
+            fmt::format("INSERT INTO system.{} (keyspace_name, table_name, start_writetime, end_writetime, table_id, starts_empty, "
+                    "first_base_writetime, last_base_writetime) VALUES (?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
             state, timestamp, {
-                s.ks_name(), s.cf_name(), p.start,
-                p.end ? data_value(*p.end) : data_value::make_null(long_type),
-                s.id().uuid(), p.starts_empty, ttl,
+                s.ks_name(), s.cf_name(), p.start, optional_time(p.end), s.id().uuid(), p.starts_empty,
+                optional_time(p.first_base), optional_time(p.last_base), ttl,
             });
     for (auto& m : muts) {
         mutations.push_back(std::move(m));
@@ -106,6 +109,16 @@ static future<> record_change(cql3::query_processor& qp, const data_dictionary::
     }
 }
 
+static backup_period parse_period(const cql3::untyped_result_set_row& row) {
+    return {
+        .start = row.get_as<int64_t>("start_writetime"),
+        .end = row.get_opt<int64_t>("end_writetime"),
+        .starts_empty = row.get_as<bool>("starts_empty"),
+        .first_base = row.get_opt<int64_t>("first_base_writetime"),
+        .last_base = row.get_opt<int64_t>("last_base_writetime"),
+    };
+}
+
 future<std::vector<backup_period>> read_backup_periods(cql3::query_processor& qp, const schema& s) {
     const auto rows = co_await qp.execute_internal(
             fmt::format("SELECT * FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
@@ -116,13 +129,83 @@ future<std::vector<backup_period>> read_backup_periods(cql3::query_processor& qp
             // Another table that had the same name.
             continue;
         }
-        ret.push_back({
-            .start = row.get_as<int64_t>("start_writetime"),
-            .end = row.get_opt<int64_t>("end_writetime"),
-            .starts_empty = row.get_as<bool>("starts_empty"),
-        });
+        ret.push_back(parse_period(row));
     }
     co_return ret;
+}
+
+future<> update_open_periods(cql3::query_processor& qp, const changed_keyspaces::changes& changes, std::map<table_key, backup_period>& periods) {
+    if (changes.all) {
+        periods.clear();
+    }
+    for (const auto& keyspace : changes.keyspaces) {
+        auto it = periods.lower_bound({.keyspace_name = keyspace});
+        while (it != periods.end() && it->first.keyspace_name == keyspace) {
+            it = periods.erase(it);
+            co_await coroutine::maybe_yield();
+        }
+    }
+    const auto add = [&] (const cql3::untyped_result_set_row& row) {
+        const table_key table{row.get_as<sstring>("keyspace_name"), row.get_as<sstring>("table_name"), table_id(row.get_as<utils::UUID>("table_id"))};
+        auto period = parse_period(row);
+        if (!period.end && qp.db().try_find_table(table.table)) {
+            periods.insert_or_assign(table, std::move(period));
+        }
+        return make_ready_future<stop_iteration>(stop_iteration::no);
+    };
+    if (changes.all) {
+        co_await qp.query_internal(fmt::format("SELECT * FROM system.{}", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS), add);
+    }
+    for (const auto& keyspace : changes.keyspaces) {
+        co_await qp.query_internal(fmt::format("SELECT * FROM system.{} WHERE keyspace_name = ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
+                db::consistency_level::ONE, {keyspace}, 1000, add);
+    }
+}
+
+future<utils::chunked_vector<open_period>> read_open_periods(cql3::query_processor& qp) {
+    utils::chunked_vector<open_period> ret;
+    // The rows of each table are from the oldest, and only the last period can
+    // be open.
+    std::optional<open_period> last;
+    const auto add_last = [&] {
+        if (last && !last->period.end && qp.db().try_find_table(last->table)) {
+            ret.push_back(std::move(*last));
+        }
+        last.reset();
+    };
+    co_await qp.query_internal(fmt::format("SELECT * FROM system.{}", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
+            [&] (const cql3::untyped_result_set_row& row) {
+        open_period p{
+            .keyspace_name = row.get_as<sstring>("keyspace_name"),
+            .table_name = row.get_as<sstring>("table_name"),
+            .table = table_id(row.get_as<utils::UUID>("table_id")),
+            .period = parse_period(row),
+        };
+        if (last && last->table != p.table) {
+            add_last();
+        }
+        last = std::move(p);
+        return make_ready_future<stop_iteration>(stop_iteration::no);
+    });
+    add_last();
+    co_return ret;
+}
+
+// The current state of the period, or nullopt if it ended.
+static future<std::optional<backup_period>> find_open(cql3::query_processor& qp, const open_period& p) {
+    const auto t = qp.db().try_find_table(p.table);
+    if (!t) {
+        co_return std::nullopt;
+    }
+    const auto periods = co_await read_backup_periods(qp, *t->schema());
+    if (periods.empty() || periods.back().end || periods.back().start != p.period.start) {
+        co_return std::nullopt;
+    }
+    co_return periods.back();
+}
+
+future<bool> is_open(cql3::query_processor& qp, const open_period& p) {
+    co_return (co_await find_open(qp, p)).has_value();
 }
 
 std::optional<restorable_range> find_restorable_range(std::span<const backup_period> periods) {
@@ -206,6 +289,18 @@ future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils:
     if (co_await end_period(qp, *qp.db().find_keyspace(s->ks_name()).metadata(), *s, mutations, timestamp)) {
         co_await begin_period(qp, *s, false, mutations, timestamp);
     }
+}
+
+future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    auto period = co_await find_open(qp, p);
+    if (!period) {
+        co_return;
+    }
+    period->first_base = period->first_base.value_or(time);
+    period->last_base = std::max(period->last_base.value_or(time), time);
+    // It exists, or it wouldn't have a period.
+    const auto s = qp.db().try_find_table(p.table)->schema();
+    co_await add_period_mutation(qp, *s, *period, 0, mutations, timestamp);
 }
 
 void record_drop_table(const schema& table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {

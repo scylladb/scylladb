@@ -1,0 +1,517 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#include "db/pitr/base_scheduler.hh"
+
+#include <algorithm>
+#include <ranges>
+
+#include <fmt/ranges.h>
+#include <seastar/core/coroutine.hh>
+#include <seastar/core/metrics.hh>
+#include <seastar/core/sleep.hh>
+#include <seastar/coroutine/maybe_yield.hh>
+
+#include "cql3/query_processor.hh"
+#include "data_dictionary/data_dictionary.hh"
+#include "db/cluster_config_registry.hh"
+#include "db/pitr/base.hh"
+#include "db/pitr/base_cut.hh"
+#include "db/pitr/pitr.hh"
+#include "db/snapshot-ctl.hh"
+#include "db/snapshot_types.hh"
+#include "db/system_distributed_keyspace.hh"
+#include "db/system_keyspace.hh"
+#include "db_clock.hh"
+#include "gms/feature_service.hh"
+#include "gms/gossiper.hh"
+#include "locator/token_metadata.hh"
+#include "replica/database.hh"
+#include "schema/schema.hh"
+#include "service/migration_manager.hh"
+#include "service/raft/raft_group0.hh"
+#include "service/raft/raft_group0_client.hh"
+#include "service/storage_proxy.hh"
+#include "utils/error_injection.hh"
+#include "utils/log.hh"
+
+namespace db::pitr {
+
+static logging::logger blogger("pitr_base");
+
+namespace reg = db::cluster_config_registry;
+
+// The tables of one base are backed up or fail together, and a base of very
+// many tables takes long. The next base follows immediately.
+static constexpr size_t MAX_TABLES_IN_BASE = 256;
+
+static constexpr auto MIN_RETRY_DELAY = std::chrono::seconds(5);
+static constexpr auto MAX_RETRY_DELAY = std::chrono::minutes(5);
+
+// How often to look for snapshots that were not deleted.
+static constexpr auto CLEANUP_INTERVAL = std::chrono::minutes(10);
+
+static api::timestamp_type to_writetime(db_clock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();
+}
+
+// How often to check if a table needs a base, when nothing tells that it does.
+static lowres_clock::duration check_interval() {
+    const auto ms = utils::get_local_injector().inject_parameter<int64_t>("pitr_base_check_interval_ms");
+    return ms ? std::chrono::milliseconds(*ms) : std::chrono::seconds(10);
+}
+
+static auto table_names(const utils::chunked_vector<open_period>& tables) {
+    return tables | std::views::transform([] (const open_period& t) { return fmt::format("{}.{}", t.keyspace_name, t.table_name); });
+}
+
+// The time that the table was last backed up without the commitlog, or nullopt
+// if it never was in this period.
+static std::optional<api::timestamp_type> base_time(const open_period& t) {
+    if (t.period.last_base) {
+        return t.period.last_base;
+    }
+    // A table that was empty is like one with a base that has nothing.
+    return t.period.starts_empty ? std::make_optional(t.period.start) : std::nullopt;
+}
+
+utils::chunked_vector<open_period> choose_tables_for_base(utils::chunked_vector<open_period> tables, api::timestamp_type now, std::chrono::seconds interval) {
+    const api::timestamp_type interval_us = std::chrono::microseconds(interval).count();
+    const auto age_is_at_least = [&] (const open_period& t, api::timestamp_type age) {
+        const auto time = base_time(t);
+        return !time || now - *time >= age;
+    };
+    const bool interval_passed = std::ranges::any_of(tables, [&] (const open_period& t) { return base_time(t) && age_is_at_least(t, interval_us); });
+    const auto not_chosen = std::ranges::remove_if(tables, [&] (const open_period& t) {
+        // Tables that got their first bases at different times get the next ones
+        // together, because each base is a snapshot, a topology operation.
+        return base_time(t) && !(interval_passed && age_is_at_least(t, interval_us / 2));
+    });
+    tables.erase(not_chosen.begin(), not_chosen.end());
+    // Those without a base first, then the oldest base first.
+    std::ranges::sort(tables, {}, [] (const open_period& t) { return std::pair(base_time(t), t.table); });
+    return tables;
+}
+
+base_scheduler::base_scheduler(cql3::query_processor& qp, service::migration_manager& mm, service::raft_group0& group0, snapshot_ctl& snapshots,
+        cluster_config_manager& ccm, const locator::shared_token_metadata& stm, const gms::gossiper& gossiper)
+    : _qp(qp)
+    , _mm(mm)
+    , _group0(group0)
+    , _snapshots(snapshots)
+    , _ccm(ccm)
+    , _stm(stm)
+    , _gossiper(gossiper)
+    , _changed_periods{db::system_keyspace::continuous_backup_periods()}
+    , _max_tables(MAX_TABLES_IN_BASE)
+{
+}
+
+future<> base_scheduler::start_scheduling() {
+    register_metrics();
+    _mm.get_notifier().register_listener(this);
+    const auto on_option_change = [this] (const reg::option&, const cluster_config_manager::lookup_context&, std::optional<sstring>) {
+        wake_up();
+        return make_ready_future<>();
+    };
+    _enabled_callback = _ccm.register_config_callback(sstring(reg::option_name::continuous_backup_enabled), on_option_change);
+    _interval_callback = _ccm.register_config_callback(sstring(reg::option_name::continuous_backup_snapshot_interval_seconds), on_option_change);
+    // For example, after a TRUNCATE.
+    _changed_periods.start(_group0.client(), [this] { wake_up(); });
+    _leadership_observer.emplace(_group0.observe_leadership([this] (bool is_leader) {
+        _is_leader = is_leader;
+        // The previous leader may have left a snapshot.
+        _next_cleanup = {};
+        if (!is_leader && _round_as) {
+            _round_as->request_abort();
+        }
+        wake_up();
+    }));
+    _fiber = fiber();
+    return make_ready_future<>();
+}
+
+future<> base_scheduler::stop() {
+    if (this_shard_id() != 0) {
+        co_return;
+    }
+    _changed_periods.stop();
+    _leadership_observer.reset();
+    _as.request_abort();
+    if (_round_as) {
+        _round_as->request_abort();
+    }
+    wake_up();
+    co_await std::exchange(_fiber, make_ready_future<>());
+    co_await _enabled_callback.stop();
+    co_await _interval_callback.stop();
+    co_await _mm.get_notifier().unregister_listener(this);
+    _metrics.clear();
+}
+
+void base_scheduler::on_update_column_family(const sstring& ks_name, const sstring& cf_name, bool columns_changed) {
+    wake_up();
+}
+
+void base_scheduler::wake_up() noexcept {
+    _wake_up = true;
+    _changed.broadcast();
+}
+
+future<> base_scheduler::fiber() {
+    while (true) {
+        const auto something_changed = [this] { return _as.abort_requested() || (_is_leader && _wake_up); };
+        if (_is_leader) {
+            auto deadline = lowres_clock::now() + check_interval();
+            if (_next_attempt > lowres_clock::now()) {
+                deadline = std::min(deadline, _next_attempt);
+            }
+            try {
+                co_await _changed.when(deadline, something_changed);
+            } catch (const condition_variable_timed_out&) {
+            }
+        } else {
+            _open_periods.clear();
+            _changed_periods.forget();
+            _oldest_base.reset();
+            co_await _changed.when(something_changed);
+        }
+        if (_as.abort_requested()) {
+            co_return;
+        }
+        if (!_is_leader) {
+            continue;
+        }
+        _wake_up = false;
+        auto& as = _round_as.emplace();
+        std::exception_ptr error;
+        try {
+            co_await round(as);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        if (error && !as.abort_requested()) {
+            on_failure(std::move(error));
+        } else if (error) {
+            // This wasn't because of the tables. This node isn't the leader any
+            // more, and if it is again one day, it begins anew.
+            _failed.clear();
+            _max_tables = MAX_TABLES_IN_BASE;
+        }
+        _snapshot_taken = false;
+        _round_as.reset();
+    }
+}
+
+future<utils::chunked_vector<open_period>> base_scheduler::find_tables() {
+    auto changes = _changed_periods.take();
+    std::exception_ptr error;
+    try {
+        co_await update_open_periods(_qp, changes, _open_periods);
+    } catch (...) {
+        error = std::current_exception();
+        _changed_periods.put_back(std::move(changes));
+    }
+    if (error) {
+        co_await coroutine::return_exception_ptr(std::move(error));
+    }
+    utils::chunked_vector<open_period> tables;
+    for (const auto& [table, period] : _open_periods) {
+        tables.push_back({.keyspace_name = table.keyspace_name, .table_name = table.table_name, .table = table.table, .period = period});
+        co_await coroutine::maybe_yield();
+    }
+    // A table that is being restored doesn't have all its data yet.
+    const auto ready = tables_to_cut(_snapshots.db().local(), _ccm, tables | std::views::transform(&open_period::table) | std::ranges::to<std::unordered_set>())
+            | std::ranges::to<std::unordered_set>();
+    const auto not_ready = std::ranges::remove_if(tables, [&] (const open_period& t) { return !ready.contains(t.table); });
+    tables.erase(not_ready.begin(), not_ready.end());
+    _oldest_base.reset();
+    if (!tables.empty()) {
+        const auto& oldest = *std::ranges::min_element(tables, {}, [] (const open_period& t) { return base_time(t).value_or(t.period.start); });
+        _oldest_base = base_time(oldest).value_or(oldest.period.start);
+    }
+    co_return tables;
+}
+
+future<> base_scheduler::round(abort_source& as) {
+    if (!_qp.db().features().point_in_time_recovery) {
+        co_return;
+    }
+    if (lowres_clock::now() >= _next_cleanup) {
+        try {
+            co_await delete_old_snapshots(as);
+            _next_cleanup = lowres_clock::now() + CLEANUP_INTERVAL;
+        } catch (...) {
+            // This is normal, for example, if the snapshot is still being taken.
+            blogger.debug("Failed to look for old snapshots and delete them, will try again: {}", std::current_exception());
+        }
+        as.check();
+    }
+    auto tables = co_await find_tables();
+    if (std::erase_if(_failed, [&] (const auto& f) { return !std::ranges::contains(tables, f.first, &open_period::table); }) && _failed.empty() && _next_attempt > lowres_clock::now()) {
+        // For example, they were all dropped.
+        blogger.info("The tables whose last snapshot failed don't need it any more. Not waiting before the snapshot of other tables");
+        _next_attempt = {};
+        _next_delay = {};
+    }
+
+    tables = choose_tables_for_base(std::move(tables), to_writetime(db_clock::now()), interval());
+    if (tables.empty() || lowres_clock::now() < _next_attempt) {
+        co_return;
+    }
+    check_nodes();
+    // Tables whose last base failed are after the others.
+    std::ranges::sort(tables, {}, [&] (const open_period& t) {
+        const auto it = _failed.find(t.table);
+        return std::tuple(it == _failed.end() ? 0 : it->second, base_time(t), t.table);
+    });
+    if (tables.size() > _max_tables) {
+        tables.erase(tables.begin() + _max_tables, tables.end());
+    }
+    const auto ids = tables | std::views::transform(&open_period::table) | std::ranges::to<utils::chunked_vector<table_id>>();
+    // If this fails, include fewer tables in the next base, and prefer others. So
+    // if a table fails every time, soon only this table has no bases.
+    _max_tables = std::max<size_t>(1, ids.size() / 2);
+    ++_attempts;
+    for (auto id : ids) {
+        _failed[id] = _attempts;
+    }
+    _snapshot_taken = true;
+    std::exception_ptr error;
+    try {
+        co_await take_base(tables, as);
+    } catch (...) {
+        error = std::current_exception();
+    }
+    if (error) {
+        as.check();
+        // If a table was dropped meanwhile, this is normal, and the others
+        // should not wait. This can't repeat forever, because each time there is
+        // one table less.
+        bool all_open = true;
+        for (const auto& t : tables) {
+            all_open = all_open && co_await is_open(_qp, t);
+        }
+        if (all_open) {
+            std::rethrow_exception(std::move(error));
+        }
+        blogger.info("Failed to take a snapshot of tables with continuous backup, one of which was dropped, truncated or doesn't have continuous "
+                "backup any more. Trying again without it. The error: {}", error);
+    }
+    for (auto id : ids) {
+        _failed.erase(id);
+    }
+    if (error) {
+        _max_tables = MAX_TABLES_IN_BASE;
+        wake_up();
+        co_return;
+    }
+    _max_tables = std::min(MAX_TABLES_IN_BASE, ids.size() * 2);
+    ++_bases;
+    _next_delay = {};
+    _last_warning.reset();
+    // There may be more tables that need a base.
+    wake_up();
+}
+
+void base_scheduler::on_failure(std::exception_ptr error) {
+    ++_errors;
+    // Each snapshot flushes the memtables of its tables, so even if they always
+    // fail, don't take them more often than if they succeed.
+    const auto max_delay = _snapshot_taken ? std::max<lowres_clock::duration>(MAX_RETRY_DELAY, interval()) : MAX_RETRY_DELAY;
+    _next_delay = std::clamp<lowres_clock::duration>(_next_delay * 2, std::min<lowres_clock::duration>(MIN_RETRY_DELAY, check_interval()), max_delay);
+    _next_attempt = lowres_clock::now() + _next_delay;
+    // Don't fill the log with the same warning while a node is down.
+    const bool warn = !_last_warning || lowres_clock::now() - *_last_warning >= interval();
+    if (warn) {
+        _last_warning = lowres_clock::now();
+    }
+    blogger.log(warn ? log_level::warn : log_level::info, "Failed to take a snapshot of the tables with continuous backup, will try again. "
+            "The backup is still complete, but until there is a new snapshot, a restore needs to write again more of the commitlog. The error: {}", error);
+}
+
+void base_scheduler::check_nodes() const {
+    std::vector<sstring> down;
+    _stm.get()->get_topology().for_each_node([&] (const locator::node& node) {
+        if (node.is_member() && !node.is_excluded() && !_gossiper.is_alive(node.host_id())) {
+            down.push_back(fmt::format("{}", node.host_id()));
+        }
+    });
+    if (!down.empty()) {
+        throw std::runtime_error(fmt::format("These nodes are down: {}. A node that will not return should be removed or replaced, "
+                "or marked as permanently down with \"nodetool excludenode\"", fmt::join(down, ", ")));
+    }
+}
+
+future<> base_scheduler::take_base(utils::chunked_vector<open_period> tables, abort_source& as) {
+    const auto tag = make_base_name(db_clock::now());
+    blogger.info("Taking the snapshot {} of {} tables with continuous backup", tag, tables.size());
+    blogger.debug("The snapshot {} is of {}", tag, fmt::join(table_names(tables), ", "));
+    std::unordered_multimap<sstring, sstring> names;
+    for (const auto& t : tables) {
+        names.emplace(t.keyspace_name, t.table_name);
+    }
+    std::exception_ptr error;
+    try {
+        co_await _snapshots.sp().local().snapshot_keyspace(std::move(names), tag, {}, &as);
+        co_await utils::get_local_injector().inject("pitr_base_pause_before_upload", utils::wait_for_message(std::chrono::minutes(5), &as));
+        co_await upload(tag, tables, as);
+        co_await record(tag, tables, as);
+    } catch (...) {
+        error = std::current_exception();
+    }
+    // If this node isn't the leader any more, the new leader does this.
+    as.check();
+    try {
+        co_await delete_snapshot(tag, as);
+    } catch (...) {
+        blogger.warn("Failed to delete the snapshot {}, will try again: {}", tag, std::current_exception());
+        _next_cleanup = {};
+    }
+    if (error) {
+        std::rethrow_exception(std::move(error));
+    }
+    blogger.info("Backed up the snapshot {}", tag);
+}
+
+future<> base_scheduler::upload(const sstring& tag, const utils::chunked_vector<open_period>& tables, abort_source& as) {
+    if (const auto name = utils::get_local_injector().inject_parameter<std::string_view>("pitr_base_fail_table");
+            name && std::ranges::contains(tables, *name, &open_period::table_name)) {
+        throw std::runtime_error("Error injected by pitr_base_fail_table");
+    }
+    const auto location = co_await read_location(_qp);
+    if (!location) {
+        throw std::runtime_error("continuous_backup_location is not set");
+    }
+    std::unordered_map<sstring, snapshot_dc_location> locations;
+    for (const auto& dc : _stm.get()->get_topology().get_datacenters()) {
+        locations.emplace(dc, snapshot_dc_location{.endpoint = location->endpoint, .bucket = location->bucket, .prefix = location->prefix});
+    }
+    // The upload fails if one of the tables is dropped. Trying again continues
+    // from the same place, without that table, so this is better than to begin
+    // with a new snapshot.
+    constexpr int max_attempts = 5;
+    for (int attempt = 1; ; ++attempt) {
+        std::unordered_multimap<sstring, sstring> names;
+        for (const auto& t : tables) {
+            if (_qp.db().try_find_table(t.table)) {
+                names.emplace(t.keyspace_name, t.table_name);
+            }
+        }
+        if (names.empty()) {
+            co_return;
+        }
+        std::exception_ptr error;
+        try {
+            // Delete each file as soon as it is uploaded: a snapshot takes disk
+            // space for files that compaction already replaced.
+            const auto id = co_await _snapshots.start_global_backup(locations, std::move(names), tag, true);
+            co_await _snapshots.wait_for_task(id, as);
+            co_return;
+        } catch (...) {
+            error = std::current_exception();
+        }
+        if (as.abort_requested() || attempt == max_attempts) {
+            std::rethrow_exception(std::move(error));
+        }
+        blogger.info("Failed to back up the snapshot {}, will try again: {}", tag, error);
+        co_await sleep_abortable(std::chrono::milliseconds(500) * (1 << attempt), as);
+    }
+}
+
+future<> base_scheduler::record(const sstring& tag, const utils::chunked_vector<open_period>& tables, abort_source& as) {
+    snapshot_table_helper sth(_qp);
+    const auto name = co_await sth.find_committed_snapshot_name(tag);
+    if (!name) {
+        throw std::runtime_error(fmt::format("The snapshot {} doesn't exist", tag));
+    }
+    std::vector<std::pair<const open_period*, api::timestamp_type>> cuts;
+    std::vector<const open_period*> without_cut;
+    for (const auto& t : tables) {
+        const auto cut = co_await sth.get_snapshot_cut(*name, t.keyspace_name, t.table_name);
+        if (cut && !cut->nodes.empty() && cut->is_complete()) {
+            const auto time = std::ranges::max(cut->nodes | std::views::values | std::views::transform(&snapshot_node_cut::cut_time));
+            // The nodes' clocks may differ, but the base was taken after the
+            // period began.
+            cuts.emplace_back(&t, std::max(to_writetime(time), t.period.start));
+        } else {
+            without_cut.push_back(&t);
+        }
+    }
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            utils::chunked_vector<mutation> mutations;
+            for (const auto& [t, time] : cuts) {
+                co_await record_base(_qp, *t, time, mutations, mc.write_timestamp());
+            }
+            if (mutations.empty()) {
+                break;
+            }
+            mc.add_mutations(std::move(mutations));
+            auto [muts, guard] = co_await std::move(mc).extract();
+            co_await _mm.announce(std::move(muts), std::move(guard), fmt::format("Record the snapshot {} for point-in-time recovery", tag), std::nullopt, &as);
+            break;
+        } catch (const service::group0_concurrent_modification&) {
+            blogger.debug("Concurrent change of group0 while recording the snapshot {}, trying again", tag);
+        }
+    }
+    // This is right if the continuous backup of the table was disabled before
+    // the snapshot. Otherwise, wait before trying again.
+    for (const auto* t : without_cut) {
+        if (co_await is_open(_qp, *t)) {
+            throw std::runtime_error(fmt::format("The snapshot {} of {}.{} doesn't have the positions in the commitlog", tag, t->keyspace_name, t->table_name));
+        }
+    }
+}
+
+future<> base_scheduler::delete_old_snapshots(abort_source& as) {
+    snapshot_table_helper sth(_qp);
+    for (const auto& tag : co_await sth.get_snapshot_tags()) {
+        if (is_base_name(tag)) {
+            blogger.info("Deleting the snapshot {}, which wasn't deleted when it was no longer needed", tag);
+            co_await delete_snapshot(tag, as);
+        }
+    }
+}
+
+future<> base_scheduler::delete_snapshot(const sstring& tag, abort_source& as) {
+    snapshot_table_helper sth(_qp);
+    if ((co_await sth.get_snapshot_attempts(tag)).empty()) {
+        // It failed, and left nothing.
+        co_return;
+    }
+    const auto id = co_await _snapshots.clear_cluster_snapshot(tag);
+    co_await _snapshots.wait_for_task(id, as);
+}
+
+std::chrono::seconds base_scheduler::interval() const {
+    if (const auto seconds = utils::get_local_injector().inject_parameter<int64_t>("pitr_base_interval_seconds")) {
+        return std::chrono::seconds(*seconds);
+    }
+    static const auto& opt = *reg::find(reg::option_name::continuous_backup_snapshot_interval_seconds);
+    return std::chrono::seconds(_ccm.resolve_integer_config(opt, {}));
+}
+
+void base_scheduler::register_metrics() {
+    namespace sm = seastar::metrics;
+    _metrics.add_group("pitr", {
+        sm::make_counter("snapshots", _bases,
+                sm::description("Number of snapshots of tables with continuous backup that this node took, and all the nodes uploaded, because a "
+                        "point-in-time restore starts from a snapshot. Only the group0 leader does this")),
+        sm::make_counter("snapshot_errors", _errors,
+                sm::description("Number of such snapshots that failed. They are retried")),
+        sm::make_gauge("oldest_snapshot_age_seconds", [this] {
+            // The clock of another node may be ahead of ours.
+            return _oldest_base ? std::max(0.0, std::chrono::duration<double>(std::chrono::microseconds(to_writetime(db_clock::now()) - *_oldest_base)).count()) : 0;
+        }, sm::description("On the group0 leader, how long ago the last such snapshot was taken, of the table for which this is the longest. "
+                        "0 on the other nodes")),
+    });
+}
+
+}

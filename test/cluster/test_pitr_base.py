@@ -6,25 +6,32 @@
 
 # Tests for the backups that a point-in-time restore starts from: cluster
 # backups of tables with continuous backup. They check what the manifest of such
-# a backup says about the commitlog, and how much of the data is stored.
+# a backup says about the commitlog, how much of the data is stored, and that
+# Scylla takes these backups on its own.
 
 import asyncio
 import json
+import shutil
 import time
+from pathlib import Path
 
 import pytest
 from cassandra.cluster import ConsistencyLevel
+from cassandra.protocol import InvalidRequest
 
-from test.cluster.util import new_test_keyspace
+from test.cluster.test_pitr_archive import backup_objects
+from test.cluster.util import ensure_group0_leader_on, new_test_keyspace, wait_for_any_log
 from test.pylib.object_storage import Storage
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.util import wait_for, wait_for_first_completed
 
 PREFIX = 'cluster1'
 
 
-async def add_servers(manager: ScyllaClusterManager, storage: Storage, racks: list[str]):
+async def add_servers(manager: ScyllaClusterManager, storage: Storage, racks: list[str], config: dict | None = None):
     """Adds a node in each of these racks, and sets continuous_backup_location"""
-    servers = [await manager.server_add(config={'object_storage_endpoints': storage.create_endpoint_conf(), 'hinted_handoff_enabled': False},
+    config = {'object_storage_endpoints': storage.create_endpoint_conf(), 'hinted_handoff_enabled': False} | (config or {})
+    servers = [await manager.server_add(config=config,
                                         property_file={'dc': 'dc1', 'rack': rack}) for rack in racks]
     location = {'endpoint': storage.address, 'bucket': storage.bucket_name, 'prefix': PREFIX}
     await manager.get_cql().run_async(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(location)}'")
@@ -176,3 +183,283 @@ async def test_repaired_data_is_stored_once(manager: ScyllaClusterManager, objec
         assert set().union(*repaired1.values()) < ids2
         assert ids2 - ids1
         assert not ids2 & set().union(*unrepaired1.values())
+
+
+# Notice soon that a table needs a base, also when nothing tells the scheduler,
+# and try again soon after a failure.
+FAST_SCHEDULER = {'error_injections_at_startup': [{'name': 'pitr_base_check_interval_ms', 'value': '100'}]}
+RF1 = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}"
+RF3 = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1}"
+PITR = 'WITH continuous_backup_enabled = true'
+
+
+async def get_period(manager: ScyllaClusterManager, ks: str, table: str):
+    """The last backup period of the table, as every node knows it"""
+    rows = await manager.get_cql().run_async(
+        f"SELECT * FROM system.continuous_backup_periods WHERE keyspace_name = '{ks}' AND table_name = '{table}'")
+    return rows[-1]
+
+
+async def wait_for_base(manager: ScyllaClusterManager, ks: str, table: str, after: int = 0):
+    """Waits until the table has a base from after this time, returns its backup period"""
+    async def has_base():
+        period = await get_period(manager, ks, table)
+        return period if (period.last_base_writetime or 0) > after else None
+    return await wait_for(has_base, time.time() + 60, period=0.05)
+
+
+def list_bases(storage: Storage, ks: str, table: str) -> dict[str, dict]:
+    """The manifests of the bases of the table, by the names of the snapshots"""
+    return {o.key.split('/')[-2]: json.loads(o.get()['Body'].read()) for o in backup_objects(storage, f'snapshots/{ks}/{table}/')}
+
+
+def latest_base(storage: Storage, ks: str, table: str) -> dict:
+    """Returns the manifest of the last base of the table"""
+    return max(list_bases(storage, ks, table).values(), key=lambda manifest: manifest['continuous_backup']['cut_time'])
+
+
+async def wait_for_no_snapshots(manager: ScyllaClusterManager, servers) -> None:
+    """Checks that the snapshots of the bases are deleted from the nodes"""
+    async def deleted():
+        for s in servers:
+            snapshots = await manager.api.client.get_json('/storage_service/snapshots', host=s.ip_addr)
+            if any(snapshot['key'].startswith('continuous_backup-') for snapshot in snapshots):
+                return None
+        rows = await manager.get_cql().run_async('SELECT tag FROM system_distributed.snapshot_attempts')
+        return True if not rows else None
+    await wait_for(deleted, time.time() + 60, period=0.05)
+
+
+async def get_metric(manager: ScyllaClusterManager, server, name: str) -> float:
+    return (await manager.metrics.query(server.ip_addr, names=[f'scylla_pitr_{name}'])).get(f'scylla_pitr_{name}') or 0
+
+
+async def sum_metric(manager: ScyllaClusterManager, servers, name: str) -> float:
+    """For what only the leader counts: the leader can change"""
+    return sum([await get_metric(manager, s, name) for s in servers])
+
+
+# Check when Scylla takes a base of a table: immediately if the table had data
+# when its continuous backup was enabled, or if it was truncated, but not if it
+# was empty; and then every continuous_backup_snapshot_interval_seconds. Also
+# check that the base has the data, that it is recorded, and that the snapshot
+# doesn't stay on the nodes.
+async def test_scheduled_bases(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.was_empty (p int PRIMARY KEY, v int) {PITR}')
+        await cql.run_async(f'CREATE TABLE {ks}.had_data (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'CREATE TABLE {ks}.without_pitr (p int PRIMARY KEY, v int)')
+        for table in ['was_empty', 'had_data', 'without_pitr']:
+            await asyncio.gather(*[cql.run_async(f'INSERT INTO {ks}.{table} (p, v) VALUES ({i}, 1)') for i in range(10)])
+
+        before = now_us()
+        await cql.run_async(f'ALTER TABLE {ks}.had_data {PITR}')
+        period = await wait_for_base(manager, ks, 'had_data')
+        assert before - 1000 <= period.first_base_writetime == period.last_base_writetime <= now_us()
+        [(first_name, manifest)] = list_bases(object_storage, ks, 'had_data').items()
+        assert manifest['continuous_backup']['cut_time'] == period.first_base_writetime
+        assert len(positions(manifest)) == 3
+        assert len(manifest['sstables']) >= 3
+        await wait_for_no_snapshots(manager, servers)
+
+        # A new period, without a base, begins when the table is truncated.
+        before = now_us()
+        await cql.run_async(f'TRUNCATE {ks}.had_data')
+        period = await wait_for_base(manager, ks, 'had_data', before)
+        assert period.start_writetime >= before - 1000
+        assert len(list_bases(object_storage, ks, 'had_data')) == 2
+        assert 'sstables' not in latest_base(object_storage, ks, 'had_data')
+
+        # The other tables got nothing until now.
+        assert (await get_period(manager, ks, 'was_empty')).last_base_writetime is None
+        assert not list_bases(object_storage, ks, 'was_empty')
+        # The snapshot is counted only after it is deleted from the nodes.
+        async def two_snapshots():
+            return await sum_metric(manager, servers, 'snapshots') == 2 or None
+        await wait_for(two_snapshots, time.time() + 60, period=0.05)
+        # Only the leader shows this.
+        async def one_shows_age():
+            return sum([await get_metric(manager, s, 'oldest_snapshot_age_seconds') > 0 for s in servers]) == 1 or None
+        await wait_for(one_shows_age, time.time() + 60, period=0.05)
+
+        # When the interval passes, the tables should soon be in the same
+        # snapshot.
+        before = now_us()
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, 'pitr_base_interval_seconds', one_shot=False, parameters={'value': '1'}) for s in servers])
+        for table in ['was_empty', 'had_data']:
+            await wait_for_base(manager, ks, table, before)
+
+        # Not always the first one: a table whose last base is less than half
+        # the interval old isn't included.
+        async def same_snapshot():
+            return set(list_bases(object_storage, ks, 'was_empty')) & set(list_bases(object_storage, ks, 'had_data')) or None
+        await wait_for(same_snapshot, time.time() + 60, period=0.05)
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, 'pitr_base_interval_seconds') for s in servers])
+        period = await get_period(manager, ks, 'was_empty')
+        assert period.first_base_writetime >= before - 1000
+        assert not list_bases(object_storage, ks, 'without_pitr')
+        assert await sum_metric(manager, servers, 'snapshot_errors') == 0
+        await wait_for_no_snapshots(manager, servers)
+
+
+# Check that while a node is down there are no new bases, that this is reported,
+# and that a base is taken when it is up again.
+async def test_no_base_while_node_is_down(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (1, 1)')
+        down = await manager.get_host_id(servers[2].server_id)
+        await manager.server_stop_gracefully(servers[2].server_id)
+        await manager.others_not_see_server(servers[2].ip_addr)
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_any_log(manager, servers[:2], f'Failed to take a snapshot .* These nodes are down: {down}')
+        assert await sum_metric(manager, servers[:2], 'snapshot_errors') > 0
+        assert not list_bases(object_storage, ks, 't')
+        await manager.server_start(servers[2].server_id)
+        await wait_for_base(manager, ks, 't')
+        assert len(list_bases(object_storage, ks, 't')) == 1
+
+
+# Check that if the leader dies while it takes a base, the next leader deletes
+# the snapshot and takes another base. Also check that a base of several tables
+# succeeds although one of them was dropped after the snapshot.
+async def test_interrupted_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    await ensure_group0_leader_on(manager, servers[0])
+    pause = 'pitr_base_pause_before_upload'
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'CREATE TABLE {ks}.dropped (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (1, 1)')
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
+        await cql.run_async(f'ALTER KEYSPACE {ks} {PITR}')
+        await manager.api.wait_for_injection_enter(servers[0].ip_addr, pause)
+        await manager.server_stop(servers[0].server_id, convict=True)
+        await ensure_group0_leader_on(manager, servers[1])
+        await manager.server_start(servers[0].server_id, wait_others=2)
+        await manager.api.wait_for_injection_enter(servers[1].ip_addr, pause)
+        assert (await get_period(manager, ks, 't')).last_base_writetime is None
+        await cql.run_async(f'DROP TABLE {ks}.dropped')
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in servers[1:]])
+        await wait_for_base(manager, ks, 't')
+        [manifest] = list_bases(object_storage, ks, 't').values()
+        assert len(manifest['sstables']) >= 3
+        await wait_for_no_snapshots(manager, servers)
+
+
+# Check that if a node dies in the middle of a snapshot for a base, it can be
+# removed. The snapshot is a topology operation, and waits for all the nodes.
+async def test_removenode_during_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3', 'r3'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (1, 1)')
+        pause = 'snapshot_table_wait'
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_first_completed([manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+        await manager.server_stop(servers[3].server_id, convict=True)
+        await manager.others_not_see_server(servers[3].ip_addr)
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in servers[:3]])
+        await manager.remove_node(servers[0].server_id, servers[3].server_id)
+        await wait_for_base(manager, ks, 't')
+        [manifest] = list_bases(object_storage, ks, 't').values()
+        assert len(positions(manifest)) == 3
+
+
+# Check that a new leader deletes a snapshot that the previous leader left, even
+# if no table needs a base. Snapshots with other names must stay.
+async def test_new_leader_deletes_old_snapshot(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    await ensure_group0_leader_on(manager, servers[0])
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        old, other = 'continuous_backup-20260102T030405.678Z-0123abcd', 'continuous_backup-mine'
+        for tag in [old, other]:
+            await manager.api.take_cluster_snapshot(servers[0].ip_addr, ks, tag=tag)
+
+        async def snapshots():
+            return {row.tag for row in await cql.run_async('SELECT tag FROM system_distributed.snapshot_attempts')}
+        assert await snapshots() == {old, other}
+        await ensure_group0_leader_on(manager, servers[1])
+
+        async def deleted():
+            return old not in await snapshots() or None
+        await wait_for(deleted, time.time() + 60, period=0.05)
+        assert await snapshots() == {other}
+
+
+# If the backup of one table fails every time, the other tables must still have
+# bases, although the first bases are of all of them together.
+async def test_base_of_one_table_fails(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        good = [f'good{i}' for i in range(5)]
+        for table in good + ['bad']:
+            await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v int)')
+            await cql.run_async(f'INSERT INTO {ks}.{table} (p, v) VALUES (1, 1)')
+        await manager.api.enable_injection(server.ip_addr, 'pitr_base_fail_table', one_shot=False, parameters={'value': 'bad'})
+        await cql.run_async(f'ALTER KEYSPACE {ks} {PITR}')
+        for table in good:
+            await wait_for_base(manager, ks, table)
+        assert (await get_period(manager, ks, 'bad')).last_base_writetime is None
+        assert await get_metric(manager, server, 'snapshot_errors') > 0
+        await manager.api.disable_injection(server.ip_addr, 'pitr_base_fail_table')
+        await wait_for_base(manager, ks, 'bad')
+
+
+# Check that if a table is dropped while its base is taken, and this base fails,
+# the other tables get a base immediately, and this isn't counted as an error.
+async def test_drop_table_while_taking_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'])
+    cql = manager.get_cql()
+    pause = 'pitr_base_pause_before_upload'
+    async with new_test_keyspace(manager, RF1) as ks:
+        for table in ['dropped', 'other']:
+            await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v int)')
+            await cql.run_async(f'INSERT INTO {ks}.{table} (p, v) VALUES (1, 1)')
+        await manager.api.enable_injection(server.ip_addr, 'pitr_base_fail_table', one_shot=False, parameters={'value': 'dropped'})
+        await manager.api.enable_injection(server.ip_addr, pause, one_shot=True)
+        # Both tables are in the same base.
+        await cql.run_async(f'ALTER KEYSPACE {ks} {PITR}')
+        await manager.api.wait_for_injection_enter(server.ip_addr, pause)
+        await cql.run_async(f'DROP TABLE {ks}.dropped')
+        await manager.api.message_injection(server.ip_addr, pause)
+        await wait_for_base(manager, ks, 'other')
+        assert await get_metric(manager, server, 'snapshot_errors') == 0
+
+
+# Scylla waits before it tries again to take a base that failed. Check that if the
+# tables of this base are dropped, other tables don't need to wait.
+async def test_drop_table_after_failed_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'])
+    log = await manager.server_open_log(server.server_id)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        for table in ['bad', 'other']:
+            await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v int)')
+        await manager.api.enable_injection(server.ip_addr, 'pitr_base_fail_table', one_shot=False, parameters={'value': 'bad'})
+        await cql.run_async(f'ALTER TABLE {ks}.bad {PITR}')
+        await log.wait_for('Failed to take a snapshot of the tables with continuous backup')
+        await cql.run_async(f'DROP TABLE {ks}.bad')
+        await cql.run_async(f'ALTER TABLE {ks}.other {PITR}')
+        await wait_for_base(manager, ks, 'other')
+        assert await log.grep('Not waiting before the snapshot of other tables')
+
+
+async def copy_to_upload_dir(manager: ScyllaClusterManager, server, ks: str, source: str, table: str) -> None:
+    """Copies the sstables of the source to where "nodetool refresh" of the table looks for them"""
+    await manager.api.flush_keyspace(server.ip_addr, ks)
+    data = Path(await manager.server_get_workdir(server.server_id)) / 'data' / ks
+    [source_dir] = data.glob(f'{source}-*')
+    [table_dir] = data.glob(f'{table}-*')
+    for file in source_dir.glob('*-*'):
+        shutil.copy(file, table_dir / 'upload')

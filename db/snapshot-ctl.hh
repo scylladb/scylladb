@@ -161,6 +161,12 @@ public:
     // rows. A backup of the tag stays.
     future<tasks::task_id> clear_cluster_snapshot(sstring tag);
 
+    // Waits until a task that start_global_backup() or clear_cluster_snapshot()
+    // started ends. Fails if the task failed. If `as` is aborted, aborts the
+    // task and fails, without waiting until the task ends. Must be called on
+    // shard 0.
+    future<> wait_for_task(tasks::task_id id, abort_source& as);
+
     future<std::vector<db::snapshot::backup_location_info>>
     list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
 
