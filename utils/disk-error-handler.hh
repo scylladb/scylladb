@@ -29,8 +29,9 @@ extern thread_local disk_error_signal_type logstor_error;
 bool should_stop_on_system_error(const std::system_error& e);
 
 using io_error_handler = std::function<void (std::exception_ptr)>;
-// stores a function that generates a io handler for a given signal.
-using io_error_handler_gen = std::function<io_error_handler (disk_error_signal_type&)>;
+// a function that generates a io handler for a given signal.
+// A plain function pointer, so that sstables with the same generator can share handlers.
+using io_error_handler_gen = io_error_handler (*)(disk_error_signal_type&);
 
 io_error_handler default_io_error_handler(disk_error_signal_type& signal);
 // generates handler that handles exception for a given signal

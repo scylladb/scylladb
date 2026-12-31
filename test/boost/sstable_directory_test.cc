@@ -600,6 +600,15 @@ SEASTAR_TEST_CASE(sstable_open_info_preserves_features) {
         // The rebuilt sstable must keep the source's features. Without the fix
         // _features is zeroed here.
         BOOST_REQUIRE_EQUAL(dst->features().enabled_features, src->features().enabled_features);
+
+        // The stats come from the shared Scylla component, so both must report the same.
+        BOOST_CHECK(!src->get_ext_timestamp_stats().empty());
+        BOOST_CHECK(dst->get_ext_timestamp_stats() == src->get_ext_timestamp_stats());
+        auto src_rows = src->get_large_data_stat(large_data_type::rows_in_partition);
+        auto dst_rows = dst->get_large_data_stat(large_data_type::rows_in_partition);
+        BOOST_REQUIRE(src_rows && dst_rows);
+        BOOST_CHECK_EQUAL(src_rows->max_value, 1);
+        BOOST_CHECK_EQUAL(dst_rows->max_value, src_rows->max_value);
     });
 }
 

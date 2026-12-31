@@ -663,6 +663,14 @@ shared_sstable sstables_manager::make_sstable(schema_ptr schema,
     return shared_sstable(new sstable(std::move(schema), std::move(storage_handle), generation, sid, state, v, f, get_large_data_handler(), get_corrupt_data_handler(), *this, now, std::move(error_handler_gen), buffer_size));
 }
 
+const io_error_handlers& sstables_manager::get_error_handlers(io_error_handler_gen gen) {
+    auto it = _error_handlers.find(gen);
+    if (it == _error_handlers.end()) {
+        it = _error_handlers.emplace(gen, io_error_handlers{gen(sstable_read_error), gen(sstable_write_error)}).first;
+    }
+    return it->second;
+}
+
 sstable_writer_config sstables_manager::configure_writer(sstring origin) const {
     sstable_writer_config cfg;
 
