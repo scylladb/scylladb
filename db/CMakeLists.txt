@@ -55,6 +55,7 @@ target_sources(db
     pitr/base_scheduler.cc
     pitr/base.cc
     pitr/base_cut.cc
+    pitr/base_loader.cc
     pitr/changed_keyspaces.cc
     pitr/pitr.cc
     pitr/repair.cc
