@@ -130,6 +130,9 @@ private:
 
     std::optional<future<>> _waiting_reevaluation;
     condition_variable _postponed_reevaluation;
+    // Set with each signal of _postponed_reevaluation, so that the fiber doesn't miss one
+    // that comes while it isn't waiting.
+    bool _postponed_reevaluation_requested = false;
     // tables that wait for compaction but had its submission postponed due to ongoing compaction.
     std::unordered_set<compaction::compaction_group_view*> _postponed;
     // tracks taken weights of ongoing compactions, only one compaction per weight is allowed.
@@ -371,7 +374,9 @@ public:
 
     // Maybe wait before adding more sstables
     // if there are too many sstables.
-    future<> maybe_wait_for_sstable_count_reduction(compaction::compaction_group_view& t);
+    // before_wait is called before waiting, if it waits, so the caller can
+    // release resources which it shouldn't hold while waiting.
+    future<> maybe_wait_for_sstable_count_reduction(compaction::compaction_group_view& t, noncopyable_function<void()> before_wait);
 
     // Submit a table to be off-strategy compacted.
     // Returns true iff off-strategy compaction was required and performed.

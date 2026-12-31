@@ -1111,7 +1111,7 @@ void compaction_task_executor::finish_compaction(state finish_state) noexcept {
     if (finish_state != state::failed) {
         _compaction_retry.reset();
     }
-    _compaction_state.compaction_done.signal();
+    _compaction_state.notify_compaction_done();
 }
 
 void compaction_task_executor::stop_compaction(sstring reason) noexcept {
@@ -1281,7 +1281,8 @@ std::function<void()> compaction_manager::compaction_submission_callback() {
 
 future<> compaction_manager::postponed_compactions_reevaluation() {
      while (true) {
-        co_await _postponed_reevaluation.when();
+        co_await _postponed_reevaluation.when([this] { return _postponed_reevaluation_requested; });
+        _postponed_reevaluation_requested = false;
         if (is_disabled()) {
             _postponed.clear();
             co_return;
@@ -1308,6 +1309,7 @@ future<> compaction_manager::postponed_compactions_reevaluation() {
 }
 
 void compaction_manager::reevaluate_postponed_compactions() noexcept {
+    _postponed_reevaluation_requested = true;
     _postponed_reevaluation.signal();
 }
 
@@ -1379,6 +1381,13 @@ compaction_manager::do_stop_ongoing_compactions(sstring reason, std::function<bo
         cmlog.log(level, "Stopping {} tasks for {} ongoing compactions{} due to {}", tasks.size(), ongoing_compactions, scope, reason);
     }
     stop_tasks(tasks, std::move(reason));
+    // Stopping compactions, e.g., when auto-compaction is disabled, can end a
+    // wait for compaction even if no compaction completes.
+    for (auto& [view, cstate] : _compaction_state) {
+        if (filter(view)) {
+            cstate.notify_compaction_done();
+        }
+    }
     return tasks;
 }
 
@@ -1720,7 +1729,7 @@ bool compaction_manager::can_perform_regular_compaction(compaction_group_view& t
     return can_proceed(&t) && !t.is_auto_compaction_disabled_by_user();
 }
 
-future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_group_view& t) {
+future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_group_view& t, noncopyable_function<void()> before_wait) {
     auto schema = t.schema();
     if (!can_perform_regular_compaction(t)) {
         cmlog.trace("maybe_wait_for_sstable_count_reduction in {}: cannot perform regular compaction", t);
@@ -1745,12 +1754,19 @@ future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_g
     // Reduce the chances of falling into an endless wait, if compaction
     // wasn't scheduled for the table due to a problem.
     submit(t);
+    before_wait();
     using namespace std::chrono_literals;
     auto start = db_clock::now();
     auto& cstate = get_compaction_state(&t);
     try {
-        while (can_perform_regular_compaction(t) && co_await num_runs_for_compaction() > threshold) {
-            co_await cstate.compaction_done.when();
+        while (true) {
+            // Counting the runs may yield, and a compaction that completes meanwhile
+            // must end the wait below.
+            auto done = cstate.compactions_done;
+            if (!can_perform_regular_compaction(t) || co_await num_runs_for_compaction() <= threshold) {
+                break;
+            }
+            co_await cstate.compaction_done.when([&] { return cstate.compactions_done != done; });
         }
     } catch (const broken_condition_variable&) {
         co_return;
