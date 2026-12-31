@@ -29,6 +29,8 @@ from typing import NamedTuple, Union
 
 import yaml
 
+from scripts.conan_package_arguments import conan_package_arguments
+
 
 configure_args = str.join(' ', [shlex.quote(x) for x in sys.argv[1:] if not x.startswith('--out=') and not x.startswith('--out-final-name=')])
 
@@ -2255,19 +2257,6 @@ def conan_libraries(requirements):
     return scylla_libraries, seastar_libraries, test_libraries
 
 
-def conan_package_arguments(requirements):
-    """Return the "conan install" arguments that set the settings and conf of single packages, from conandata.yml."""
-    arguments = []
-    for requirement in requirements:
-        for key, value in requirement.get('settings', {}).items():
-            arguments.append(f'--settings:host={requirement["name"]}/*:{key}={value}')
-        for key, value in requirement.get('conf', {}).items():
-            # Conan parses a conf value as a Python literal.
-            value = repr(value) if isinstance(value, list) else value
-            arguments.append(f'--conf:host={requirement["name"]}/*:{key}={value}')
-    return arguments
-
-
 def conan_seastar_roots(install_result):
     """Return the directory that Conan installed each of Seastar's packages into, as a dict keyed by Conan name."""
     nodes = install_result['graph']['nodes'].values()
@@ -3798,7 +3787,7 @@ def write_build_file(f,
           command = ./configure.py --out={buildfile_final_name}.new --out-final-name={buildfile_final_name} $configure_args && mv {buildfile_final_name}.new {buildfile_final_name}
           generator = 1
           description = CONFIGURE $configure_args
-        build {buildfile_final_name} {build_ninja_list}: configure | configure.py conanfile.py conandata.yml SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list}
+        build {buildfile_final_name} {build_ninja_list}: configure | configure.py scripts/conan_package_arguments.py conanfile.py conandata.yml SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list}
         rule cscope
             command = find -name '*.[chS]' -o -name "*.cc" -o -name "*.hh" | cscope -bq -i-
             description = CSCOPE
