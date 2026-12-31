@@ -85,7 +85,11 @@ public:
     future<std::unique_ptr<http::reply>> generate_reply(std::unique_ptr<http::reply> rep,
          sstring accept_encoding, std::optional<std::string_view> content_type, std::string&& response_body);
     future<std::unique_ptr<http::reply>> generate_reply(std::unique_ptr<http::reply> rep,
-         sstring accept_encoding, std::optional<std::string_view> content_type, body_writer&& body_writer);
+         sstring accept_encoding, std::optional<std::string_view> content_type, body_writer bw);
+    // Adds the x-amz-crc32 header with the CRC32 of body (the body as it is
+    // sent, after compression), if the alternator_http_response_crc32_header
+    // option is on.
+    void add_crc32_header(http::reply& rep, std::string_view body) const;
 };
 
 }
