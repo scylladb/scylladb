@@ -7342,6 +7342,60 @@ SEASTAR_FIXTURE_TEST_CASE(splitting_compaction_test_gcs, gcs_fixture, *tests::ch
     return test_env::do_with_async([](test_env& env) { splitting_compaction_fn(env); }, test_env_config{.storage = make_test_object_storage_options("GS")});
 }
 
+// The split of a new sstable is stopped by the abort source of the operation which adds it, and
+// leaves the sstable to the caller. Reproduces SCYLLADB-3783.
+SEASTAR_TEST_CASE(split_of_new_sstable_is_stopped_by_abort_source_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "split_of_new_sstable_abort")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type).build();
+        auto sst_gen = env.make_sst_factory(s);
+
+        utils::chunked_vector<mutation> muts;
+        for (auto& key : tests::generate_partition_keys(100, s)) {
+            mutation m(s, key);
+            m.set_clustered_cell(clustering_key::make_empty(), bytes("value"), data_value(int32_t(1)), api::timestamp_type(1));
+            muts.push_back(std::move(m));
+        }
+
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+
+        auto input = make_sstable_containing(sst_gen, std::move(muts)).get();
+        auto classify_fn = [] (dht::token t) -> mutation_writer::token_group_id {
+            return dht::compaction_group_of(1, t);
+        };
+        auto& cm = t->get_compaction_manager();
+        auto& view = t.as_compaction_group_view();
+
+        // Aborted in the middle of the split: on a token other than the first and the last one,
+        // which are the two used for checking whether the sstable needs a split at all.
+        abort_source as;
+        auto aborting_classifier = [&] (dht::token t) -> mutation_writer::token_group_id {
+            if (t != input->get_first_decorated_key().token() && t != input->get_last_decorated_key().token()) {
+                as.request_abort();
+            }
+            return classify_fn(t);
+        };
+        BOOST_REQUIRE_THROW(cm.maybe_split_new_sstable(input, view, compaction::compaction_type_options::split{aborting_classifier}, &as).get(),
+                            compaction::compaction_stopped_exception);
+        BOOST_REQUIRE(as.abort_requested());
+
+        // Aborted before the split starts.
+        auto split_opt = compaction::compaction_type_options::split{classify_fn};
+        BOOST_REQUIRE_THROW(cm.maybe_split_new_sstable(input, view, split_opt, &as).get(), compaction::compaction_stopped_exception);
+
+        // A stopped split doesn't consume its input, so the sstable can still be split.
+        abort_source not_aborted;
+        auto new_ssts = cm.maybe_split_new_sstable(input, view, split_opt, &not_aborted).get();
+        BOOST_REQUIRE_EQUAL(new_ssts.size(), 2u);
+        for (auto& sst : new_ssts) {
+            BOOST_REQUIRE_EQUAL(classify_fn(sst->get_first_decorated_key().token()), classify_fn(sst->get_last_decorated_key().token()));
+        }
+    });
+}
+
 void unsealed_sstable_compaction_fn(test_env& env) {
     BOOST_REQUIRE(this_smp_shard_count() == 1);
     auto s = schema_builder(this_smp_shard_count(), "tests", "unsealed_sstable_compaction_test")

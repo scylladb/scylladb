@@ -50,9 +50,11 @@ mutation_reader_consumer make_streaming_consumer(sstring origin,
             // Data segregation is postponed to happen during off-strategy if latter is enabled, which
             // means partition estimation shouldn't be adjusted.
             const auto adjusted_estimated_partitions = (offstrategy) ? estimated_partitions : cs.adjust_partition_estimate(metadata, estimated_partitions, cf->schema());
+            // Closing the session stops the split of an sstable which is being added. The guard
+            // outlives the consumer, which keeps the abort source valid.
             mutation_reader_consumer consumer =
                     [cf = std::move(cf), adjusted_estimated_partitions, use_view_update_path, &vb, &vbw, origin = std::move(origin),
-                offstrategy, on_sstable_written] (mutation_reader reader) {
+                offstrategy, on_sstable_written, as = &guard.abort_source()] (mutation_reader reader) {
                 sstables::shared_sstable sst;
                 try {
                     sst = use_view_update_path == db::view::sstable_destination_decision::normal_directory ? cf->make_streaming_sstable_for_write() : cf->make_streaming_staging_sstable();
@@ -79,7 +81,7 @@ mutation_reader_consumer make_streaming_consumer(sstring origin,
                     // filesystem right after the operation fails.
                     co_await sst->unlink();
                     std::rethrow_exception(ep);
-                }).then([cf, sst, offstrategy, origin, on_sstable_written, cfg] -> future<std::vector<sstables::shared_sstable>> {
+                }).then([cf, sst, offstrategy, origin, on_sstable_written, cfg, as] -> future<std::vector<sstables::shared_sstable>> {
                     auto on_add = [sst, origin, on_sstable_written, cfg] (sstables::shared_sstable loading_sst) -> future<> {
                         if (on_sstable_written) {
                             on_sstable_written(loading_sst);
@@ -94,7 +96,7 @@ mutation_reader_consumer make_streaming_consumer(sstring origin,
                                 cf->schema()->ks_name(), cf->schema()->cf_name());
                         cf->enable_off_strategy_trigger();
                     }
-                    co_return co_await cf->add_new_sstable_and_update_cache(sst, on_add, offstrategy);
+                    co_return co_await cf->add_new_sstable_and_update_cache(sst, on_add, offstrategy, as);
                 }).then([cf, s, sst, use_view_update_path, &vb, &vbw] (std::vector<sstables::shared_sstable> new_sstables) mutable -> future<> {
                     auto& vb_ = vb;
                     auto new_sstables_ = std::move(new_sstables);

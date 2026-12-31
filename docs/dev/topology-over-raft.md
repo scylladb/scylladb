@@ -493,8 +493,12 @@ What cannot be cancelled is waited for:
   nothing is cancelled.
 - everything, on a cluster which does not support `TABLET_TRANSITION_CANCEL` yet. The call logs a
   warning.
-- on object storage, the copy of the sstable already in flight, and
-  `clone_locally_tablet_storage()` on the intra-node migration path: neither takes an abort source.
+- on object storage, the copy of the sstable already in flight: it takes no abort source.
+
+An sstable which arrives at the pending replica while its table is being split is split before it
+is added, which can take long. That split is not waited for: closing the session stops it, and
+the sstable is dropped. This holds for file streaming, for mutation streaming, and for
+`clone_locally_tablet_storage()` on the intra-node migration path.
 
 `keyspace_rf_change` completes its request once it has created the `rebuild` transitions, so a
 later request can cancel them. `maybe_retry_failed_rf_change_tablet_rebuilds()`, which re-drives

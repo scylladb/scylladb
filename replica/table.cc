@@ -899,7 +899,7 @@ public:
     bool all_storage_groups_split() override { return true; }
     future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) override { return make_ready_future<bool>(false); }
     future<> maybe_split_compaction_group_of(size_t idx) override { return make_ready_future(); }
-    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) override {
+    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst, abort_source*) override {
         return make_ready_future<std::vector<sstables::shared_sstable>>(std::vector<sstables::shared_sstable>{sst});
     }
     dht::token_range get_token_range_after_split(const dht::token&) const noexcept override { return dht::token_range(); }
@@ -1101,7 +1101,7 @@ public:
     bool all_storage_groups_split() override;
     future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) override;
     future<> maybe_split_compaction_group_of(size_t idx) override;
-    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) override;
+    future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst, abort_source* as) override;
     dht::token_range get_token_range_after_split(const dht::token& token) const noexcept override {
         return tablet_map().get_token_range_after_split(token);
     }
@@ -1584,7 +1584,7 @@ future<> tablet_storage_group_manager::maybe_split_compaction_group_of(size_t id
 }
 
 future<std::vector<sstables::shared_sstable>>
-tablet_storage_group_manager::maybe_split_new_sstable(const sstables::shared_sstable& sst) {
+tablet_storage_group_manager::maybe_split_new_sstable(const sstables::shared_sstable& sst, abort_source* as) {
     co_await utils::get_local_injector().inject("maybe_split_new_sstable_wait", utils::wait_for_message(120s));
     if (!tablet_map().needs_split()) {
         co_return std::vector<sstables::shared_sstable>{sst};
@@ -1594,7 +1594,7 @@ tablet_storage_group_manager::maybe_split_new_sstable(const sstables::shared_sst
     auto holder = cg.async_gate().hold();
     auto& view = cg.view_for_sstable(sst);
     auto opt = split_compaction_options(locator::tablet_id(tablet_id_for_token(sst->get_first_decorated_key().token())));
-    co_return co_await _t.get_compaction_manager().maybe_split_new_sstable(sst, view, std::move(opt));
+    co_return co_await _t.get_compaction_manager().maybe_split_new_sstable(sst, view, std::move(opt), as);
 }
 
 future<> table::maybe_split_compaction_group_of(locator::tablet_id tablet_id) {
@@ -1602,9 +1602,9 @@ future<> table::maybe_split_compaction_group_of(locator::tablet_id tablet_id) {
     co_await _sg_manager->maybe_split_compaction_group_of(tablet_id.value());
 }
 
-future<std::vector<sstables::shared_sstable>> table::maybe_split_new_sstable(const sstables::shared_sstable& sst) {
+future<std::vector<sstables::shared_sstable>> table::maybe_split_new_sstable(const sstables::shared_sstable& sst, abort_source* as) {
     auto holder = async_gate().hold();
-    co_return co_await _sg_manager->maybe_split_new_sstable(sst);
+    co_return co_await _sg_manager->maybe_split_new_sstable(sst, as);
 }
 
 dht::token_range table::get_token_range_after_split(const dht::token& token) const noexcept {
@@ -2046,7 +2046,8 @@ table::add_sstables_and_update_cache(const std::vector<sstables::shared_sstable>
 future<std::vector<sstables::shared_sstable>>
 table::add_new_sstable_and_update_cache(sstables::shared_sstable new_sst,
                                         std::function<future<>(sstables::shared_sstable)> on_add,
-                                        sstables::offstrategy offstrategy) {
+                                        sstables::offstrategy offstrategy,
+                                        abort_source* as) {
     std::vector<sstables::shared_sstable> ret, ssts;
     std::exception_ptr ex;
     log_level failure_log_level = log_level::error;
@@ -2057,7 +2058,7 @@ table::add_new_sstable_and_update_cache(sstables::shared_sstable new_sst,
         // Helpful for tablet split, where split is acked for a table when all pre-split groups are empty.
         auto sstable_add_holder = cg.sstable_add_gate().hold();
 
-        ret = ssts = co_await maybe_split_new_sstable(new_sst);
+        ret = ssts = co_await maybe_split_new_sstable(new_sst, as);
         // on successful split, input sstable is unlinked.
         new_sst = nullptr;
         for (auto& sst : ssts) {
@@ -2099,7 +2100,8 @@ table::add_new_sstable_and_update_cache(sstables::shared_sstable new_sst,
 future<std::vector<sstables::shared_sstable>>
 table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> new_ssts,
                                          std::function<future<>(sstables::shared_sstable)> on_add,
-                                         sstables::offstrategy offstrategy) {
+                                         sstables::offstrategy offstrategy,
+                                         abort_source* as) {
     std::exception_ptr ex;
     std::vector<sstables::shared_sstable> ret;
     log_level failure_log_level = log_level::error;
@@ -2108,7 +2110,7 @@ table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> n
     // so the exception handling below will only have to unlink sstables not processed yet.
     try {
         for (auto& sst: new_ssts) {
-            auto ssts = co_await add_new_sstable_and_update_cache(std::exchange(sst, nullptr), on_add, offstrategy);
+            auto ssts = co_await add_new_sstable_and_update_cache(std::exchange(sst, nullptr), on_add, offstrategy, as);
             std::ranges::move(ssts, std::back_inserter(ret));
 
         }
