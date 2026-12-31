@@ -3734,11 +3734,16 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_survives_allocation_failur
         }
     };
 
+    // The cache is created in the main group. Each mutation cleaner of its tracker starts a worker
+    // fiber in the scheduling group that it is created in, and the destruction of the tracker does
+    // not wait for the fibers to end. destroy_scheduling_group() frees the task queue of the group
+    // even when tasks are still queued in it, and the reactor then uses the freed queue.
+    shared_logstor_cache cache;
+
     seastar::async(thread_attributes{.sched_group = sg}, [&] {
         auto schema = make_kv_schema();
         tmpdir dir;
 
-        shared_logstor_cache cache;
         test_table_catalog no_tables;
         logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
         ls.do_recovery().get();
