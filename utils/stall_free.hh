@@ -14,6 +14,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/do_with.hh>
+#include <seastar/core/loop.hh>
 #include "utils/collection-concepts.hh"
 
 using namespace seastar;
@@ -99,6 +100,16 @@ concept TriviallyClearableSequence =
     Sequence<T> && std::is_trivially_destructible_v<typename T::value_type> && !HasClearGentlyMethod<typename T::value_type> && requires (T s) {
         { s.clear() } -> std::same_as<void>;
     };
+
+// A sequence that supports partial clear (e.g. utils::chunked_vector):
+// clear_partial() destroys some of its last elements and frees their memory,
+// and returns true when nothing is left for it to do, so that calling it
+// until it returns true clears the sequence and frees its memory one piece
+// at a time.
+template <typename T>
+concept PartiallyClearableSequence = Sequence<T> && requires (T s) {
+    { s.clear_partial() } noexcept -> std::same_as<bool>;
+};
 
 template <typename T>
 concept Container = Iterable<T> && requires (T x, typename T::iterator it) {
@@ -225,6 +236,18 @@ future<> clear_gently(T& s) noexcept {
     // Note: clear() is pointless in this case since it keeps the allocation
     // and since the values are trivially destructible it achieves nothing.
     // `s = {}` will free the vector/string allocation.
+    if constexpr (PartiallyClearableSequence<T>) {
+        // Freeing all the chunks of a large chunked sequence at once may stall,
+        // so free them one at a time, and yield in between as needed.
+        // repeat allocates only if it needs to yield.
+        return repeat([&s] {
+            return make_ready_future<stop_iteration>(s.clear_partial());
+        }).then([&s] {
+            // Free also what the sequence may still hold on to when it is clear,
+            // like the chunked_vector list of chunks.
+            s = {};
+        });
+    }
     s = {};
     return make_ready_future<>();
 }
@@ -330,6 +353,14 @@ concept gently_reservable = requires(T x) {
 
 };
 
+template <typename T>
+concept gently_clonable = gently_reservable<T> && std::default_initializable<T> && requires(T x, const T& src) {
+    { src.size() } -> std::same_as<size_t>;
+    { src[0] } -> std::same_as<const typename T::value_type&>;
+    { x.clone_partial(src) } -> std::same_as<bool>;
+    { x.emplace_back(src[0]) };
+};
+
 } // namespace internal
 
 // reserve_gently gently reserves memory in containers which support partial reserve.
@@ -337,6 +368,54 @@ future<> reserve_gently(internal::gently_reservable auto& container, size_t size
     return seastar::do_until([&container, size] { return container.capacity() == size; }, [&container, size]() {
         container.reserve_partial(size);
         return seastar::make_ready_future();
+    });
+}
+
+namespace internal {
+
+// Copies the next bit of src into dst: up to the end of the current chunk
+// if the elements are trivially copyable, or a single element otherwise.
+// Returns true when nothing is left to copy.
+template <gently_clonable T>
+bool clone_gently_step(T& dst, const T& src) {
+    if constexpr (std::is_trivially_copyable_v<typename T::value_type>) {
+        return dst.clone_partial(src);
+    } else {
+        const size_t size = src.size();
+        if (dst.size() >= size) {
+            return true;
+        }
+        if (dst.capacity() == dst.size()) {
+            // Allocate the next chunk
+            dst.reserve_partial(size);
+        }
+        dst.emplace_back(src[dst.size()]);
+        return dst.size() >= size;
+    }
+}
+
+} // namespace internal
+
+// clone_gently returns a copy of a container which supports partial clone
+// (e.g. utils::chunked_vector), like its copy constructor does, but without stalling.
+//
+// The memory is allocated a chunk at a time, right before filling it,
+// and the function yields when necessary:
+// between chunks if the elements are trivially copyable, so that each chunk is copied in bulk,
+// or between elements otherwise, since copying each of them may be expensive.
+//
+// The source container must be kept alive and must not be modified
+// until the returned future resolves.
+//
+// If copying an element throws, the elements copied so far are destroyed
+// and the exception is returned in the future.
+//
+// Nothing is allocated for the loop unless the function has to yield,
+// so it is cheap to call also for small containers.
+template <internal::gently_clonable T>
+future<T> clone_gently(const T& src) {
+    return seastar::repeat_until_value([ret = T{}, &src] () mutable {
+        return internal::clone_gently_step(ret, src) ? std::optional<T>(std::move(ret)) : std::nullopt;
     });
 }
 

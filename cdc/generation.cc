@@ -185,16 +185,7 @@ utils::chunked_vector<token_range_description>&& topology_description::entries()
 }
 
 future<topology_description> topology_description::clone_async() const {
-    utils::chunked_vector<token_range_description> vec{};
-
-    co_await utils::reserve_gently(vec, _entries.size());
-
-    for (const auto& entry : _entries) {
-        vec.push_back(entry);
-        co_await coroutine::maybe_yield();
-    }
-
-    co_return topology_description{std::move(vec)};
+    co_return topology_description{co_await utils::clone_gently(_entries)};
 }
 
 static std::vector<stream_id> create_stream_ids(
