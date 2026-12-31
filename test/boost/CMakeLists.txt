@@ -399,6 +399,7 @@ add_scylla_test(combined_tests
     table_streaming_reader_test.cc
     cache_algorithm_test.cc
     cdc_test.cc
+    cluster_config_auth_test.cc
     cluster_config_manager_test.cc
     column_mapping_test.cc
     commitlog_cleanup_test.cc

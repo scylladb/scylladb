@@ -62,5 +62,8 @@ for how scopes are resolved.
     ALTER KEYSPACE ks WITH auto_scrub_period_seconds = 43200;
     ALTER TABLE ks.tbl WITH auto_scrub_period_seconds = 21600;
 
+Setting this option requires the ``CONFIGURE`` permission. See
+:ref:`cluster configuration permissions <cql-cluster-config-permissions>`.
+
 Use ``auto_scrub_period_seconds = 0`` to disable automatic scrub even if a broader scope enabled it.
 Use ``auto_scrub_period_seconds = NULL`` to remove a value and fall back to the broader scope.
