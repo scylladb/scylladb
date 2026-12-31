@@ -123,7 +123,6 @@ fedora_packages=(
     openldap-servers
     openldap-devel
     cyrus-sasl
-    fipscheck
     cpp-jwt-devel
 
     podman
