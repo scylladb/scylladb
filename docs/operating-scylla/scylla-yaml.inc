@@ -44,13 +44,16 @@ scylla.yaml is equivalent to the Apache Cassandra cassandra.yaml configuration f
              # For example: "<IP1>,<IP2>,<IP3>"
              - seeds: "127.0.0.1"
 
-   # Address or interface to bind to and tell other Scylla nodes to connect to.
+   # Address to bind to and tell other Scylla nodes to connect to.
    # You _must_ change this if you want multiple nodes to be able to communicate!
    #
-   # Setting listen_address to 0.0.0.0 is always wrong.
+   # If you leave broadcast_address (below) empty, then setting listen_address
+   # to 0.0.0.0 is wrong as other nodes will not know how to reach this node.
+   # If you set broadcast_address, then you can set listen_address to 0.0.0.0.
    listen_address: localhost
 
-   # Address to broadcast to other Scylla nodes
+   # Address that this node publishes to other Scylla nodes, that is, the
+   # address other nodes use to contact this node.
    # Leaving this blank will set it to the same value as listen_address
    # broadcast_address: 1.2.3.4
 
