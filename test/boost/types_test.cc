@@ -73,6 +73,16 @@ BOOST_AUTO_TEST_CASE(test_null_data_value_to_parsable_string) {
     BOOST_REQUIRE_EQUAL(null_map.to_parsable_string(), "null");
 }
 
+// Single quotes inside a string must be doubled, so that it can be parsed back.
+// Reproduces SCYLLADB-7734.
+BOOST_AUTO_TEST_CASE(test_data_value_with_single_quotes_to_parsable_string) {
+    BOOST_REQUIRE_EQUAL(data_value("it's").to_parsable_string(), "'it''s'");
+    BOOST_REQUIRE_EQUAL(ascii_type->deserialize(ascii_type->from_string("it's")).to_parsable_string(), "'it''s'");
+
+    auto list_type = list_type_impl::get_instance(utf8_type, true);
+    BOOST_REQUIRE_EQUAL(make_list_value(list_type, {data_value("a', 'b")}).to_parsable_string(), "['a'', ''b']");
+}
+
 BOOST_AUTO_TEST_CASE(test_bytes_type_string_conversions) {
     BOOST_REQUIRE(bytes_type->equal(bytes_type->from_string("616263646566"), bytes_type->decompose(data_value(bytes{"abcdef"}))));
 }

@@ -1969,6 +1969,28 @@ def test_mv_where_udt_case_sensitive_field(cql, test_keyspace):
                     time.sleep(0.1)
                 assert rows == expected
 
+# A string with a single quote in a view's WHERE clause. The view's WHERE clause
+# is saved in the schema as text, and parsed again when the view is used, so
+# the single quote must be saved escaped.
+# Reproduces SCYLLADB-7423 (the quote wasn't escaped, so writes to the base
+# table failed).
+def test_mv_where_string_with_single_quote(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p text, c int, v int, PRIMARY KEY (p, c)') as table:
+        cql.execute(f"INSERT INTO {table} (p, c, v) VALUES ('it''s', 3, 4)")
+        cql.execute(f"INSERT INTO {table} (p, c, v) VALUES ('its', 6, 7)")
+        with new_materialized_view(cql, table, '*', 'c, p', "p = 'it''s' AND c IS NOT NULL") as mv:
+            wait_for_view_built(cql, mv)
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES ('it''s', 8, 9)")
+            # The view update may be asynchronous, so wait for it.
+            expected = [(3, 4), (8, 9)]
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                rows = sorted((r.c, r.v) for r in cql.execute(f'SELECT c, v FROM {mv}'))
+                if rows == expected:
+                    break
+                time.sleep(0.1)
+            assert rows == expected
+
 # A call to a function with a case-sensitive name in a view's WHERE clause.
 # The view's WHERE clause is saved in the schema as text, and parsed again
 # when the view is used, so the function name must be saved with its quotes -
