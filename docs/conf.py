@@ -87,6 +87,10 @@ exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', 'lib', 'lib64','**/_comm
 # The name of the Pygments (syntax highlighting) style to use.
 pygments_style = "sphinx"
 
+# Release notes entries are inputs to the release notes page, not pages of
+# their own; see docs/release-notes/README.md on master.
+exclude_patterns += ['release-notes/*/**']
+
 # List of substitutions
 rst_prolog = """
 .. |mon_root| replace::  `Scylla Monitoring Stack <https://monitoring.docs.scylladb.com>`__
