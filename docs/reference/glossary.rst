@@ -53,7 +53,7 @@ Glossary
       A :term:`partition <Partition>` that receives much more read or write traffic than other partitions. All requests for a partition go to the same replica nodes and shards, so a hot partition overloads them while other nodes and shards may have spare capacity. To avoid hot partitions, choose a :term:`partition key <Partition Key>` with many distinct values that spreads requests evenly. If some keys are inherently much more popular than others, split them across several partitions, for example by adding a bucket to the partition key. To find hot partitions, use :doc:`nodetool toppartitions </operating-scylla/nodetool-commands/toppartitions>` or :ref:`tracing <tracing-catching-a-hot-partition>`. To limit their impact, see :ref:`per-partition rate limits <ddl-per-parition-rate-limit>`.
 
     Idempotent   
-      Denoting an element of a set which is unchanged in value when multiplied or otherwise operated on by itself. :doc:`ScyllaDB Counters </features/counters>` are not indepotent because in the case of a write failure, the client cannot safely retry the request.
+      Denoting an element of a set which is unchanged in value when multiplied or otherwise operated on by itself. :doc:`ScyllaDB Counters </features/counters>` are not idempotent because in the case of a write failure, the client cannot safely retry the request.
     
     JBOD
       JBOD or Just another Bunch Of Disks is a non-raid storage system using a server with multiple disks in order to instantiate a separate file system per disk. The benefit is that if a single disk fails, only it needs to be replaced and not the whole disk array. The disadvantage is that free space and load may not be evenly distributed. See the :ref:`FAQ <faq-raid0-required>`.
