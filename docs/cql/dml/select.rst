@@ -951,16 +951,18 @@ A query can find all values containing some text fragment by matching to an appr
 
 **Differences Between ScyllaDB and Cassandra LIKE Operators**
 
-* In Apache Cassandra, you must create a SASI index to use LIKE. ScyllaDB supports LIKE as a regular filter,
+* Apache Cassandra before version 6.0 supports LIKE only on a column with a SASI index; Cassandra 6.0 also
+  supports LIKE as a filter, with ALLOW FILTERING. ScyllaDB supports LIKE as a regular filter,
   and can also serve it from a :ref:`pattern index <create-pattern-index-statement>`.
-* Consequently, a filtered ScyllaDB LIKE will be less performant than Apache Cassandra LIKE for some workloads.
+* A filtered LIKE checks every row it reads, so for some workloads it is slower than a LIKE served by an index,
+  such as a SASI index in Apache Cassandra.
 * ScyllaDB treats underscore (_) as a wildcard; Cassandra doesn't.
 * ScyllaDB treats percent (%) as a wildcard anywhere in the pattern; Cassandra only at the beginning/end
 * ScyllaDB interprets backslash (\\) as an escape character; Cassandra doesn't.
 * Cassandra allows case-insensitive LIKE through an option of the SASI index. A filtered ScyllaDB LIKE is always
   case-sensitive (see `#4911 <https://github.com/scylladb/scylla/issues/4911>`_); case-insensitive matching needs a
   pattern index created with ``'case_sensitive': 'false'``.
-* ScyllaDB allows empty LIKE pattern; Cassandra doesn't.
+* ScyllaDB allows an empty LIKE pattern, and the pattern ``%``, which matches any value; Cassandra rejects both.
 
 **Example A**
  
