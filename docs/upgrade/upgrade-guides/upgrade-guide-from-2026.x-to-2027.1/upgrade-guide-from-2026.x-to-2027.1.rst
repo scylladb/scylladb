@@ -332,10 +332,35 @@ Rollback Steps
 Drain and gracefully stop the node
 ----------------------------------
 
-.. code:: sh
+#. Drain the node:
 
-   nodetool drain
-   sudo service scylla-server stop
+   .. code:: sh
+
+      nodetool drain
+
+#. Verify that the drain completed. The ``Mode`` field in the output of
+   ``nodetool netstats`` should be ``DRAINED``:
+
+   .. code:: sh
+
+      nodetool netstats | grep Mode
+
+   Expected output:
+
+   .. code:: console
+
+      Mode: DRAINED
+
+   If the mode is not ``DRAINED`` (for example, ``DRAINING``, or
+   ``nodetool drain`` returned an error), do not stop the node and do not
+   continue with the rollback. Collect the ScyllaDB logs and contact
+   ScyllaDB Support.
+
+#. Stop the node:
+
+   .. code:: sh
+
+      sudo service scylla-server stop
 
 Restore and install the old release
 ------------------------------------
