@@ -85,6 +85,9 @@ static uint32_t part_index(const replay_request& r) {
     return r.late ? r.parts + r.part : r.part;
 }
 
+// How many problems progress::unreadable can have. The log has all of them.
+static constexpr size_t max_unreadable = 100;
+
 replayer::replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
         const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms)
     : _cfg(cfg), _db(db), _proxy(proxy), _sstm(sstm), _ccm(ccm), _stm(stm), _gossiper(gossiper), _archiver(archiver), _ms(ms)
@@ -418,6 +421,12 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
             try {
                 const auto result = co_await send();
                 progress.writes += result.writes;
+                for (const auto& problem : result.unreadable) {
+                    rlogger.warn("Restoring table {} without a part of the archive: {}", archive.table, problem);
+                    if (progress.unreadable.size() < max_unreadable) {
+                        progress.unreadable.insert(problem);
+                    }
+                }
                 if (!result.error.empty()) {
                     permanent_error = result.error;
                 }
@@ -534,7 +543,7 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
     const auto start = lowres_clock::now();
     const bool stop_early = utils::get_local_injector().is_enabled("pitr_replay_short_requests");
     const auto storage = current_archive_storage(_ccm, _sstm);
-    replay_result result{.done_until = request.from, .done = false, .writes = 0, .error = {}};
+    replay_result result{.done_until = request.from, .done = false, .writes = 0, .error = {}, .unreadable = {}};
     const auto time_passed = [&] {
         return lowres_clock::now() - start >= request_duration || (stop_early && result.done_until != request.from);
     };
@@ -602,9 +611,14 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
                 if (o.error) {
                     try {
                         std::rethrow_exception(o.error);
-                    } catch (const malformed_archive_error& e) {
-                        ++_stats.errors;
+                    } catch (const unknown_archive_version_error& e) {
                         result.error = fmt::format("cannot read the archive object {}: {}", key, e.what());
+                    } catch (const malformed_archive_error& e) {
+                        // It is better to restore the rest than nothing at all.
+                        ++_stats.errors;
+                        result.unreadable.push_back(fmt::format("cannot read the archive object {}: {}", key, e.what()));
+                        result.done_until = o.name.number + 1;
+                        continue;
                     } catch (...) {
                         as.check();
                         rlogger.debug("Failed to replay the archive object {}: {}", key, o.error);

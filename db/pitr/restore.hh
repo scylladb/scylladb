@@ -9,6 +9,7 @@
 #pragma once
 
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -81,6 +82,8 @@ struct restore {
     status state;
     // Why it failed or was aborted.
     sstring error;
+    // What may be wrong with the restored data, one line for each problem.
+    sstring warnings;
     // The restored table.
     sstring keyspace_name;
     sstring table_name;
@@ -150,6 +153,8 @@ private:
     // Runs the restore until it ends, or until `as` is aborted.
     future<> run(restore r, abort_source& as);
     future<> replay(const restore& r, replayer::progress& progress, abort_source& as);
+    // Adds these to what the users see in the state of the restore.
+    future<> add_warnings(const restore& r, const std::set<sstring>& warnings, abort_source& as);
     enum class restore_result {
         success,
         failure,

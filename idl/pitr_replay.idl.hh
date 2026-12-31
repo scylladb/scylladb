@@ -33,6 +33,7 @@ struct replay_result {
     bool done;
     uint64_t writes;
     sstring error;
+    std::vector<sstring> unreadable;
 };
 
 }

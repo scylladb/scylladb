@@ -64,11 +64,18 @@ namespace db::pitr {
 
 inline constexpr uint32_t archive_format_version = 1;
 
-/// Thrown when an object can't be read: it is truncated or corrupted, isn't an
-/// archive object, or was written in an unknown version of the format.
+/// Thrown when an object can't be read: it is truncated or corrupted, or isn't
+/// an archive object.
 class malformed_archive_error : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
+};
+
+/// The object was written by a newer version of Scylla, in a version of the
+/// format that this one doesn't know. The object itself may be good.
+class unknown_archive_version_error : public malformed_archive_error {
+public:
+    using malformed_archive_error::malformed_archive_error;
 };
 
 /// One write in a section.

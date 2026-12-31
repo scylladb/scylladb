@@ -1372,6 +1372,7 @@ schema_ptr system_keyspace::table_restores() {
                 .with_column("source_table_name", utf8_type)
                 .with_column("source_table_id", uuid_type)
                 .with_column("restore_writetime", long_type)
+                .with_column("warnings", utf8_type)
                 .with_column("start_time", timestamp_type)
                 .with_column("end_time", timestamp_type)
                 .set_comment("Restores of tables, one row for each restored table")

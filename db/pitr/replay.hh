@@ -120,6 +120,9 @@ public:
         bool flushed = true;
         // A node restarted, and may have lost what wasn't flushed yet.
         bool lost = false;
+        // The parts of the archive that could not be read, and why. If there
+        // are very many, not all of them.
+        std::set<sstring> unreadable;
     };
 
     replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,

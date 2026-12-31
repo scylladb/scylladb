@@ -1534,7 +1534,7 @@ Without a time, the new table has everything that was written before the stateme
 Until it is complete, the table can't be read, written or changed. To know when it is ready, read its row in
 ``system.table_restores``::
 
-  SELECT status, error FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
+  SELECT status, error, warnings FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
 
 The ``status`` is one of these:
 
@@ -1546,6 +1546,9 @@ The ``status`` is one of these:
   while a node is down. :doc:`Repair </operating-scylla/procedures/maintenance/repair>` the table when the node is back.
 * ``FAILED``: the restore failed, for the reason in ``error``, and the new table was dropped. The statement can be tried again.
 * ``ABORTED``: the restore was aborted.
+
+The column ``warnings`` is null unless something may be wrong with the restored data, because a part of the backup is damaged.
+Then the restore isn't refused, but this column says what the problem is.
 
 The column ``restore_writetime`` is the time that the table is restored to, as a write timestamp in microseconds. The row is
 deleted 7 days after the restore ended. To abort a restore, drop the new table with ``DROP TABLE``.

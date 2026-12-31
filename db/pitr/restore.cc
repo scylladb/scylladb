@@ -60,6 +60,9 @@ static logging::logger rlogger("pitr_restore");
 // How long the result of a restore can still be read after it ended.
 static constexpr std::chrono::seconds ended_restore_ttl = std::chrono::days(7);
 
+// How many problems to list in the state of a restore.
+static constexpr size_t max_warnings = 20;
+
 static sstring status_name(restore::status s) {
     switch (s) {
     case restore::status::restoring: return "RESTORING";
@@ -83,6 +86,7 @@ static restore parse_restore(const cql3::untyped_result_set_row& row) {
     return restore{
         .state = parse_status(row.get_as<sstring>("status")),
         .error = row.get_or<sstring>("error", ""),
+        .warnings = row.get_or<sstring>("warnings", ""),
         .keyspace_name = row.get_as<sstring>("keyspace_name"),
         .table_name = row.get_as<sstring>("table_name"),
         .table = table_id(row.get_as<utils::UUID>("table_id")),
@@ -128,14 +132,14 @@ static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r
     static thread_local service::client_state cs(service::client_state::internal_tag{});
     service::query_state state(cs, empty_service_permit());
     const bool ended = r.state != restore::status::restoring;
-    const data_value null_text = data_value::make_null(utf8_type);
+    const auto text = [] (const sstring& s) { return s.empty() ? data_value::make_null(utf8_type) : data_value(s); };
     auto muts = co_await qp.get_mutations_internal(
-            fmt::format("INSERT INTO system.{} (keyspace_name, table_name, table_id, status, error, "
+            fmt::format("INSERT INTO system.{} (keyspace_name, table_name, table_id, status, error, warnings, "
                     "source_keyspace_name, source_table_name, source_table_id, restore_writetime, "
-                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
+                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
             state, mc.write_timestamp(), {
                 r.keyspace_name, r.table_name, r.table.uuid(), status_name(r.state),
-                r.error.empty() ? null_text : data_value(r.error),
+                text(r.error), text(r.warnings),
                 r.source_keyspace_name, r.source_table_name, r.source_table.uuid(), r.restore_timestamp,
                 r.start_time,
                 ended ? data_value(r.end_time) : data_value::make_null(timestamp_type),
@@ -596,6 +600,9 @@ future<> restorer::replay(const restore& r, replayer::progress& progress, abort_
         co_await repair_restored_table(_ss, r.table, make_ready_schema(table->schema())->tombstone_gc_options().mode(),
                 [&] (locator::host_id host) { return _replayer.has_no_data(progress, host); }, as);
     }
+    if (!progress.unreadable.empty()) {
+        co_await add_warnings(r, progress.unreadable, as);
+    }
 }
 
 future<std::optional<restore>> restorer::find_unended(const restore& r) {
@@ -609,6 +616,42 @@ future<std::optional<restore>> restorer::find_unended(const restore& r) {
 future<> restorer::commit(service::group0_batch mc, const restore& r, std::string_view what, abort_source& as) {
     auto [muts, guard] = co_await std::move(mc).extract();
     co_await _mm.announce(std::move(muts), std::move(guard), fmt::format("{} {}.{}", what, r.keyspace_name, r.table_name), std::nullopt, &as);
+}
+
+future<> restorer::add_warnings(const restore& r, const std::set<sstring>& warnings, abort_source& as) {
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            auto current = co_await find_unended(r);
+            if (!current) {
+                co_return;
+            }
+            // Another leader may have already added some of them.
+            const auto old_lines = std::views::split(std::string_view(current->warnings), '\n')
+                    | std::views::transform([] (auto line) { return std::string_view(line); })
+                    | std::views::filter([] (auto line) { return !line.empty(); }) | std::ranges::to<std::vector<std::string>>();
+            auto lines = old_lines;
+            for (const auto& w : warnings) {
+                if (std::ranges::contains(lines, std::string_view(w))) {
+                    continue;
+                }
+                if (lines.size() >= max_warnings) {
+                    // The log has all of them.
+                    break;
+                }
+                lines.push_back(w);
+            }
+            if (lines.size() == old_lines.size()) {
+                co_return;
+            }
+            current->warnings = fmt::to_string(fmt::join(lines, "\n"));
+            co_await add_restore_mutation(_qp, *current, mc);
+            co_await commit(std::move(mc), r, "Add warnings to the restore of", as);
+            co_return;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while adding warnings to the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
+        }
+    }
 }
 
 future<> restorer::make_table_ready(const restore& r, abort_source& as) {

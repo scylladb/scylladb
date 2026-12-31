@@ -1062,7 +1062,7 @@ Repair also brings old data to a replica late, but it isn't a problem:
 The table `system.table_restores` has one row for each restored table:
 
 ```cql
-SELECT status, error FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
+SELECT status, error, warnings FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
 ```
 
 * `RESTORING`: the table exists, but can't be used yet.
@@ -1070,6 +1070,12 @@ SELECT status, error FROM system.table_restores WHERE keyspace_name = 'ks' AND t
 * `FAILED`: there was an error, and `error` describes it. The table was dropped,
   so the same statement can be tried again.
 * `ABORTED`: a user aborted the restore, so there is no such table.
+
+The column `warnings` says what may be wrong with the restored data, one problem
+in each line. It is null if we know of nothing. If there is only a doubt about
+the restored data, for example because [a part of the archive can't be
+read](#errors-and-leader-changes), a restore doesn't fail, because it may be the
+only way that the user has to get the data back.
 
 The column `restore_writetime` has the time that was chosen, also if the
 statement didn't have it. It is a write timestamp, in microseconds, so it is
@@ -1370,11 +1376,17 @@ more if it is busy. A restore shouldn't open or even list all of them:
 #### Errors and leader changes
 
 If something fails, the leader tries again, after a delay that grows up to 30
-seconds, and continues from where it was. Only a malformed archive object fails
-the restore. The positions that were reached are only in the memory of the
-leader. So for now, if the leader changes, the new one begins from the start,
-also if the previous one had already finished to write the data and was
-repairing the table.
+seconds, and continues from where it was. If an archive object is damaged (for
+example, a checksum is wrong) or missing, it is read once more, and then skipped
+with a [warning](#the-state-of-a-restore), which is also in the
+leader's log. If only its download was cut, it isn't skipped but downloaded
+again. The other replicas usually have the same writes in their own archives.
+Only an object with an unknown version of the format fails the restore: a newer
+version of Scylla can read it.
+
+The positions that were reached are only in the memory of the leader. So for
+now, if the leader changes, the new one begins from the start, also if the
+previous one had already finished to write the data and was repairing the table.
 
 Nothing must be written to the new table by the restore after users can write to
 it. For example, `tombstone_gc` is not `disabled` any more, so an old tombstone

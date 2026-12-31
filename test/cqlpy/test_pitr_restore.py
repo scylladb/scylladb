@@ -226,10 +226,11 @@ def test_restore_table_bad_target(cql, keyspace, location):
                 cql.execute(f'RESTORE TABLE {vnodes}.t FROM TABLE {source}')
 
 
-# Check that a restore fails if the backup is corrupted, that then nothing is
-# left of the table and system.table_restores says why, and that the same
-# statement can be tried again.
-def test_failed_restore(cql, keyspace, s3_server):
+# Check that if a part of the backup is damaged, the rest is restored, with a
+# warning. But if it has a newer format than this version knows, the restore
+# fails: then nothing should be left of the table, system.table_restores should
+# say why, and the same statement can be tried again.
+def test_restore_damaged_backup(cql, keyspace, s3_server):
     with new_s3_location(cql, s3_server) as prefix, new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
         restore_and_wait(cql, target, source)
@@ -239,6 +240,23 @@ def test_failed_restore(cql, keyspace, s3_server):
         good = {o.key: o.get()['Body'].read() for o in objects}
         for key, body in good.items():
             s3_server.put_object(key, bytes(len(body)))
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
+        def check_restored_without_them():
+            row = restore_and_wait(cql, target, source)
+            assert contents(cql, target) == [(2,)]
+            assert len(row.warnings.splitlines()) == len(good)
+            assert all(key in row.warnings for key in good)
+            assert row.error is None
+            cql.execute(f'DROP TABLE {target}')
+        check_restored_without_them()
+        # A truncated object.
+        for key, body in good.items():
+            s3_server.put_object(key, body[:-1])
+        check_restored_without_them()
+        # The version is in the last 16 bytes, before a checksum and 8 constant
+        # characters.
+        for key, body in good.items():
+            s3_server.put_object(key, body[:-16] + (1000).to_bytes(4, 'little') + body[-12:])
         cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
         row = wait_until_ended(cql, target)
         assert row.status == 'FAILED'
@@ -254,7 +272,7 @@ def test_failed_restore(cql, keyspace, s3_server):
         for key, body in good.items():
             s3_server.put_object(key, body)
         assert restore_and_wait(cql, target, source).table_id != row.table_id
-        assert contents(cql, target) == [(1,)]
+        assert contents(cql, target) == [(1,), (2,)]
 
 
 # Check that a table can't be used while it is being restored, except for DROP

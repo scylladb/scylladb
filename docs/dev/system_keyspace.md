@@ -1594,6 +1594,7 @@ CREATE TABLE system.table_restores (
     start_time timestamp,
     status text,
     table_id uuid,
+    warnings text,
     PRIMARY KEY (keyspace_name, table_name)
 );
 ```
@@ -1603,6 +1604,7 @@ CREATE TABLE system.table_restores (
   id of the restore in the task manager
 - `status`: `RESTORING`, `DONE`, `FAILED` or `ABORTED`
 - `error`: Why the restore failed or was aborted
+- `warnings`: What may be wrong with the restored data, one problem in each line
 - `source_keyspace_name`, `source_table_name`, `source_table_id`: The table that
   is restored
 - `restore_writetime`: The time that it is restored to, as a write timestamp in
