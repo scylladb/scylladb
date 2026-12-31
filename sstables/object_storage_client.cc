@@ -193,6 +193,9 @@ public:
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.str(), as);
     }
+    future<uint64_t> get_object_size(object_name name, abort_source* as) override {
+        return _client->get_object_size(name.str(), as);
+    }
     future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as) override {
         auto info = co_await _client->get_object_info(name.str(), as);
         co_return std::move(info.metadata);
@@ -305,6 +308,10 @@ public:
     }
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.bucket(), name.object(), as);
+    }
+    future<uint64_t> get_object_size(object_name name, abort_source* as) override {
+        const auto info = co_await _client->get_object_info(name.bucket(), name.object(), as);
+        co_return info.size;
     }
     future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as) override {
         auto info = co_await _client->get_object_info(name.bucket(), name.object(), as);

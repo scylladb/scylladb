@@ -70,6 +70,10 @@ bool archive_object_name::late() const {
     return min_timestamp < number_to_timestamp(number) - max_usual_delay;
 }
 
+bool archive_object_name::may_have_writes_until(api::timestamp_type until) const {
+    return until >= number_to_timestamp(number) - max_usual_delay;
+}
+
 static constexpr size_t number_size = 20;
 
 std::string archive_objects_from(uint64_t number) {

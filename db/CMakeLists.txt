@@ -48,6 +48,7 @@ target_sources(db
     snapshot/cluster_backup.cc
     pitr/archive_builder.cc
     pitr/archive_format.cc
+    pitr/archive_reader.cc
     pitr/archive_storage.cc
     pitr/archiver.cc
     pitr/backup_period.cc

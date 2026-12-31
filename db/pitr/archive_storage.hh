@@ -18,6 +18,7 @@
 
 #include "db/pitr/pitr.hh"
 #include "locator/host_id.hh"
+#include "mutation/timestamp.hh"
 #include "seastarx.hh"
 
 namespace db {
@@ -83,6 +84,9 @@ struct archive_object_name {
     /// after this time, and doesn't read the names of everything that was written
     /// since then.
     bool late() const;
+    /// If this is false for an object that isn't late(), then this object and
+    /// those after it, except for the late ones, have no writes until this time.
+    bool may_have_writes_until(api::timestamp_type until) const;
 
     std::string to_string() const;
     /// Returns nullopt if this isn't the name of an archive object.

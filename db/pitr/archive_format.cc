@@ -312,22 +312,13 @@ future<archive_footer> write_archive_object(output_stream<char>& out, const std:
     co_return footer;
 }
 
-future<archive_footer> read_archive_footer(file f) {
-    const uint64_t file_size = co_await f.size();
-    if (file_size < trailer_size) {
-        throw malformed_archive_error(fmt::format("archive object is too small: {} bytes", file_size));
+future<archive_footer> read_archive_footer(uint64_t object_size, archive_read_function read) {
+    if (object_size < trailer_size) {
+        throw malformed_archive_error(fmt::format("archive object is too small: {} bytes", object_size));
     }
-    auto read = [&] (uint64_t offset, size_t size) -> future<temporary_buffer<char>> {
-        auto buf = co_await f.dma_read_bulk<char>(offset, size);
-        if (buf.size() < size) {
-            throw malformed_archive_error(fmt::format("archive object is shorter than its size, {} bytes", file_size));
-        }
-        buf.trim(size);
-        co_return buf;
-    };
 
-    const size_t end_size = std::min<uint64_t>(file_size, footer_read_size);
-    auto end = co_await read(file_size - end_size, end_size);
+    const size_t end_size = std::min<uint64_t>(object_size, footer_read_size);
+    auto end = co_await read(object_size - end_size, end_size);
     auto trailer = ser::deserialize_from_buffer(end.share(end_size - trailer_size, trailer_size), std::type_identity<archive_trailer>());
     end.trim(end_size - trailer_size);
     if (trailer.magic != archive_magic) {
@@ -338,13 +329,13 @@ future<archive_footer> read_archive_footer(file f) {
                 trailer.version, archive_format_version));
     }
     const uint64_t footer_size = trailer.footer_size;
-    if (footer_size > file_size - trailer_size) {
+    if (footer_size > object_size - trailer_size) {
         throw malformed_archive_error(fmt::format("wrong size of the archive object's footer: {} bytes", footer_size));
     }
 
     // The footer of an object with many tables can be large, and if the object
     // is damaged, footer_size can be anything. So read it in small pieces.
-    const uint64_t footer_offset = file_size - trailer_size - footer_size;
+    const uint64_t footer_offset = object_size - trailer_size - footer_size;
     std::vector<temporary_buffer<char>> fragments;
     if (footer_size > end.size()) {
         const auto missing = footer_size - end.size();

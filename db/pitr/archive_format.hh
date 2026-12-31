@@ -209,8 +209,12 @@ public:
     future<archive_part> finish(db::replay_position archived_until) &&;
 };
 
-/// Reads the footer of the object in `f`. Reads only the end of the file.
-future<archive_footer> read_archive_footer(file f);
+/// Reads a part of an archive object, and returns exactly `size` bytes.
+using archive_read_function = noncopyable_function<future<temporary_buffer<char>>(uint64_t offset, size_t size)>;
+
+/// Reads the footer of an archive object. Reads only the end of the object, in
+/// small parts, usually one.
+future<archive_footer> read_archive_footer(uint64_t object_size, archive_read_function read);
 
 /// Reads the writes of one section.
 class section_reader {

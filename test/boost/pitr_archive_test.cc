@@ -18,6 +18,7 @@
 #include <seastar/util/file.hh>
 
 #include "db/pitr/archive_format.hh"
+#include "db/pitr/archive_storage.hh"
 #include "db/pitr/trim.hh"
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema_builder.hh"
@@ -71,7 +72,14 @@ future<sstring> write_object(const fs::path& path, const std::vector<test_write>
 future<archive_footer> read_footer(const fs::path& path) {
     auto f = co_await open_file_dma(path.native(), open_flags::ro);
     co_return co_await with_closeable(std::move(f), [] (file& f) {
-        return read_archive_footer(f);
+        return f.size().then([&f] (uint64_t size) {
+            return read_archive_footer(size, [&f] (uint64_t offset, size_t size) {
+                return f.dma_read_bulk<char>(offset, size).then([size] (temporary_buffer<char> buf) {
+                    buf.trim(size);
+                    return buf;
+                });
+            });
+        });
     });
 }
 
@@ -349,6 +357,42 @@ SEASTAR_THREAD_TEST_CASE(test_archive_damaged) {
     BOOST_REQUIRE_EXCEPTION(read_footer(path).get(), malformed_archive_error, [] (const malformed_archive_error& e) {
         return std::string_view(e.what()).contains("unknown version 2");
     });
+}
+
+// The names of archive objects should be parsed back, and sort by the end of
+// what they cover, so that a list can start after a position.
+BOOST_AUTO_TEST_CASE(test_archive_object_names) {
+    const archive_object_name name{.number = 1000, .min_timestamp = -5, .size = 12345};
+    BOOST_REQUIRE(archive_object_name::parse(name.to_string()) == name);
+    for (const uint64_t number : {0, 999, 1000}) {
+        BOOST_REQUIRE_LT(archive_objects_from(number), name.to_string());
+    }
+    for (const uint64_t number : {1001, 2000, 10000}) {
+        BOOST_REQUIRE_GT(archive_objects_from(number), name.to_string());
+    }
+    const auto good = name.to_string();
+    for (const auto& bad : {std::string(), good.substr(1), good + "_1", good + "x", good.substr(0, good.rfind('_')), std::string("_") + good}) {
+        BOOST_REQUIRE(!archive_object_name::parse(bad));
+    }
+}
+
+// Check which objects are late, and which objects a restore to some time may
+// ignore: an object that isn't late can be ignored only if all its writes are
+// later than that time.
+BOOST_AUTO_TEST_CASE(test_archive_late_objects) {
+    const uint64_t number = 1'700'000'000'000;
+    const api::timestamp_type limit = number * 1000 - 600'000'000;
+    for (const auto& [min_timestamp, late] : std::vector<std::pair<api::timestamp_type, bool>>{
+            {number * 1000, false}, {limit, false}, {limit - 1, true}, {0, true}, {-5, true}, {api::min_timestamp, true}, {api::max_timestamp, false}}) {
+        const archive_object_name name{.number = number, .min_timestamp = min_timestamp, .size = 123};
+        BOOST_REQUIRE(archive_object_name::parse(name.to_string()) == name);
+        BOOST_REQUIRE_EQUAL(name.late(), late);
+        if (!late) {
+            BOOST_REQUIRE(name.may_have_writes_until(min_timestamp));
+        }
+        BOOST_REQUIRE(name.may_have_writes_until(limit));
+        BOOST_REQUIRE(!name.may_have_writes_until(limit - 1));
+    }
 }
 
 // Check an object that several shards wrote together: the sections of each table
