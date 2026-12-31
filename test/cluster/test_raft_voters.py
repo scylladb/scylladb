@@ -8,12 +8,14 @@ import asyncio
 import logging
 import random
 import time
+from collections import Counter
 import pytest
 
 from cassandra.policies import WhiteListRoundRobinPolicy
 
 from test import DEBUG_MODES
 from test.pylib.internal_types import ServerInfo
+from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.util import scale_timeout_by_mode, wait_for
@@ -244,3 +246,88 @@ async def test_raft_voters_stop_leader_keeps_quorum(manager: ScyllaClusterManage
     # alive voters count 1". Short timeout so a quorum loss surfaces fast.
     barrier_timeout = scale_timeout_by_mode(build_mode, 5)
     await read_barrier(manager.api, survivor.ip_addr, timeout=barrier_timeout)
+
+
+@pytest.mark.parametrize('scenario', [
+    pytest.param('two_racks', marks=pytest.mark.xfail(reason="SCYLLADB-7300")),
+    'zero_token_rack3',
+    'zero_token_in_lost_rack',
+    pytest.param('zero_token_in_lost_rack_kill_all', marks=pytest.mark.xfail(reason="SCYLLADB-7300")),
+])
+async def test_raft_voters_kill_rack_with_two_voters_keeps_quorum(manager: ScyllaClusterManager, scenario: str):
+    """
+    Test that group 0 keeps the quorum when the 2 voters of a rack are killed at once.
+
+    Arrange:
+        - create a DC with 2 racks of 2 nodes each
+        - two_racks: the voter calculator gives the cluster 3 voters, 2 in one rack and 1 in the other
+        - zero_token_rack3: add a third rack with a single zero-token node, so all 5 nodes are voters (2 + 2 + 1)
+        - zero_token_in_lost_rack(_kill_all): add a zero-token node to the rack with 2 voters, so all 5 nodes are
+          voters (3 + 2)
+    Act:
+        - kill both token-owning nodes of a rack with 2 voters at once
+        - zero_token_in_lost_rack_kill_all: kill the zero-token node of that rack too
+    Assert:
+        - the surviving nodes are running and see each other alive
+        - group 0 didn't lose the quorum: a read barrier succeeds on each surviving node
+        - a new node can join the lost rack by replacing a killed node
+
+    The voter calculator tolerates only the loss of the rack with fewer voters (see group0_voter_calculator.hh),
+    so two_racks fails with "there is no raft quorum". So does zero_token_in_lost_rack_kill_all, as only 2 of 5
+    voters survive (SCYLLADB-7300). In the other zero-token scenarios 3 of 5 voters survive.
+    """
+    zero_token_config = {'join_ring': False}
+    servers = await manager.servers_add(4, property_file=[{'dc': 'dc1', 'rack': f'rack{i // 2 + 1}'} for i in range(4)])
+    if scenario == 'zero_token_rack3':
+        servers.append(await manager.server_add(config=zero_token_config, property_file={'dc': 'dc1', 'rack': 'rack3'}))
+
+    async def count_voters_by_rack() -> Counter:
+        voters = {host_id for host_id, is_voter in await get_current_group0_config(manager, servers[0]) if is_voter}
+        return Counter([srv.rack for srv in servers if str(await manager.get_host_id(srv.server_id)) in voters])
+
+    logging.info('Checking the voters distribution')
+    voters_by_rack = await count_voters_by_rack()
+    expected_voters = [1, 2, 2] if scenario == 'zero_token_rack3' else [1, 2]
+    assert sorted(voters_by_rack.values()) == expected_voters, f"Unexpected voters distribution: {voters_by_rack}"
+    lost_rack = voters_by_rack.most_common(1)[0][0]
+    victims = [srv for srv in servers if srv.rack == lost_rack]
+
+    if scenario.startswith('zero_token_in_lost_rack'):
+        logging.info(f'Adding a zero-token node to {lost_rack}')
+        zero_token_node = await manager.server_add(config=zero_token_config, property_file=victims[0].property_file())
+        servers.append(zero_token_node)
+        voters_by_rack = await count_voters_by_rack()
+        assert voters_by_rack[lost_rack] == 3 and voters_by_rack.total() == 5, f"Unexpected voters distribution: {voters_by_rack}"
+        if scenario == 'zero_token_in_lost_rack_kill_all':
+            victims.append(zero_token_node)
+
+    survivors = [srv for srv in servers if srv not in victims]
+    victim_host_ids = [await manager.get_host_id(srv.server_id) for srv in victims]
+
+    logging.info('Checking the group 0 quorum')
+    await asyncio.gather(*(read_barrier(manager.api, srv.ip_addr) for srv in servers))
+
+    logging.info(f'Killing nodes in {lost_rack}: {victims}')
+    # Kill them at once and without convicting: if the leader saw one victim down while another was still up,
+    # it could move a vote to another rack, which is a different scenario.
+    await asyncio.gather(*(manager.server_stop(srv.server_id, convict=False) for srv in victims))
+
+    logging.info('Checking the alive nodes')
+    assert {srv.server_id for srv in await manager.running_servers()} == {srv.server_id for srv in survivors}
+    for srv in survivors:
+        assert {s.ip_addr for s in survivors} <= set(await manager.api.get_alive_endpoints(srv.ip_addr))
+
+    logging.info('Checking that group 0 kept the quorum')
+    # Fails with "there is no raft quorum" if the killed nodes held the majority of voters.
+    # With the quorum kept the barrier passes in seconds; the timeout only cuts short the 300s default on a loss.
+    for srv in survivors:
+        await read_barrier(manager.api, srv.ip_addr, timeout=60)
+
+    # The topology coordinator cancels a bootstrap while dead nodes are in the cluster, so the new node joins
+    # the lost rack by replacing a killed node, ignoring the other ones. Convict the killed nodes to skip waiting
+    # for the gossiper to notice them.
+    await asyncio.gather(*(manager.convict_on_all(host_id) for host_id in victim_host_ids))
+    logging.info(f'Adding a new node to {lost_rack}')
+    replace_cfg = ReplaceConfig(replaced_id=victims[0].server_id, reuse_ip_addr=False, use_host_id=True,
+                                ignore_dead_nodes=victim_host_ids[1:])
+    await manager.server_add(replace_cfg=replace_cfg, property_file=victims[0].property_file())
