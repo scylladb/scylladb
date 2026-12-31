@@ -107,7 +107,7 @@ public:
     }
 
     future<> read_filter() {
-        return _sst->read_filter();
+        return _sst->load_filter();
     }
 
     future<summary_entry&> read_summary_entry(size_t i) {
@@ -234,8 +234,7 @@ public:
     }
 
     void create_bloom_filter(uint64_t estimated_partitions, double max_false_pos_prob = 0.1) {
-        _sst->_components->filter = utils::i_filter::get_filter(estimated_partitions, max_false_pos_prob, utils::filter_format::m_format);
-        _sst->_total_reclaimable_memory.reset();
+        _sst->set_filter(utils::i_filter::get_filter(estimated_partitions, max_false_pos_prob, utils::filter_format::m_format));
     }
 
     void write_filter() {
@@ -243,20 +242,24 @@ public:
         _sst->write_filter();
     }
 
-    size_t total_reclaimable_memory_size() const {
-        return _sst->total_reclaimable_memory_size();
+    const cached_file* get_cached_partitions_file() const {
+        return _sst->_cached_partitions_file->cache.get();
     }
 
-    size_t reclaim_memory_from_components() {
-        return _sst->reclaim_memory_from_components();
+    const cached_file* get_cached_rows_file() const {
+        return _sst->_cached_rows_file->cache.get();
     }
 
-    void reload_reclaimed_components() {
-        _sst->reload_reclaimed_components().get();
+    size_t reclaim_filter() {
+        return _sst->_bloom_filter.get()->reclaim();
     }
 
-    const utils::filter_ptr& get_filter() const {
-        return _sst->_components->filter;
+    void reload_filter() {
+        _sst->_bloom_filter.get()->set_reloaded(_sst->read_filter().get());
+    }
+
+    utils::i_filter* get_filter() const {
+        return _sst->_bloom_filter.get() ? &_sst->_bloom_filter.get()->filter() : nullptr;
     }
 
     void set_digest(std::optional<uint32_t> digest) {

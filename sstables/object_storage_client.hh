@@ -89,6 +89,16 @@ public:
     // parameters, matching the order the backend clients use.
     virtual future<> put_object(object_name, ::memory_data_sink_buffers bufs, object_storage_attributes, abort_source* = nullptr) = 0;
     virtual future<> copy_object(object_name src, object_name dst, object_storage_attributes, abort_source* = nullptr) = 0;
+    // Whether copy_object_range() is supported.
+    virtual bool can_copy_object_range() const {
+        return false;
+    }
+    // Copies the bytes [offset, offset + len) of `src` to the new object `dst`, on the
+    // server, without passing them through this node. `len` must not be 0. Only if
+    // can_copy_object_range().
+    virtual future<> copy_object_range(object_name src, object_name dst, uint64_t offset, uint64_t len, object_storage_attributes, abort_source* = nullptr) {
+        return make_exception_future<>(std::logic_error("copy_object_range() is not supported by this object storage"));
+    }
     virtual future<> delete_object(object_name, abort_source* = nullptr) = 0;
     // Deletes the objects (named relative to the bucket) with as few requests as the backend
     // allows. Not atomic: all objects are attempted, and if some fail, so does the call.

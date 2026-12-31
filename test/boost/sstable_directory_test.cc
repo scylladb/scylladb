@@ -603,6 +603,24 @@ SEASTAR_TEST_CASE(sstable_open_info_preserves_features) {
     });
 }
 
+// The Bloom filter isn't in foreign_sstable_open_info, so load(open_info) has to read
+// it, and make the sstables manager account for it.
+SEASTAR_TEST_CASE(sstable_open_info_load_reads_filter) {
+    return sstables::test_env::do_with_async([] (test_env& env) {
+        auto src = make_sstable_for_this_shard(std::bind(new_sstable, std::ref(env), generation_type(1)));
+        const auto filter_size = src->filter_memory_size();
+        BOOST_REQUIRE_GT(filter_size, 0);
+        const auto reclaimable_memory = env.manager().get_total_reclaimable_memory();
+
+        auto info = src->get_open_info().get();
+        auto dst = env.make_sstable(test_table_schema(), src->generation());
+        dst->load(std::move(info)).get();
+
+        BOOST_REQUIRE_EQUAL(dst->filter_memory_size(), filter_size);
+        BOOST_REQUIRE_EQUAL(env.manager().get_total_reclaimable_memory(), reclaimable_memory + filter_size);
+    });
+}
+
 SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_correctly) {
     if (this_smp_shard_count() == 1) {
         fmt::print("Skipping sstable_directory_shared_sstables_reshard_correctly, smp == 1\n");

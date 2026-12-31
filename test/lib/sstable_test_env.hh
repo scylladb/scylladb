@@ -57,7 +57,7 @@ public:
     }
 
     void increment_total_reclaimable_memory_and_maybe_reclaim(sstable *sst) {
-        sstables_manager::increment_total_reclaimable_memory(sst);
+        sstables_manager::add_bloom_filter_to_pool(sst);
     }
 
     size_t get_total_memory_reclaimed() {
@@ -66,10 +66,6 @@ public:
 
     size_t get_total_reclaimable_memory() {
         return _total_reclaimable_memory;
-    }
-
-    void remove_sst_from_reclaimed(sstable* sst) {
-        sstables_manager::erase_from_reclaimed(sst);
     }
 
     auto& get_active_list() {

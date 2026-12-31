@@ -35,6 +35,7 @@
 #include "column_translation.hh"
 #include "stats.hh"
 #include "utils/observable.hh"
+#include "sstables/pooled_bloom_filter.hh"
 #include "sstables/shareable_components.hh"
 #include "sstables/storage.hh"
 #include "sstables/table_storage_handle.hh"
@@ -220,7 +221,6 @@ public:
     using version_types = sstable_version_types;
     using format_types = sstable_format_types;
     using manager_list_link_type = bi::list_member_hook<bi::link_mode<bi::auto_unlink>>;
-    using manager_set_link_type = bi::set_member_hook<bi::link_mode<bi::auto_unlink>>;
 public:
     sstable(schema_ptr schema,
             table_storage_handle_ptr storage_handle,
@@ -353,6 +353,9 @@ public:
     }
 
     uint64_t get_estimated_key_count() const {
+        if (_data_subrange) {
+            return _data_subrange->estimated_partition_count;
+        }
         return get_stats_metadata().estimated_partition_size.count();
     }
 
@@ -391,10 +394,28 @@ public:
         return _data_file;
     }
 
-    // Returns uncompressed size of data component.
+    // Returns uncompressed size of data component. For an sstable which was
+    // split off a larger one, the size of the data that it owns.
     uint64_t data_size() const;
+    // The logical position (see sstable_position) after the end of the data
+    // component. Equals data_size(), unless the sstable was split off a larger one.
+    uint64_t logical_data_end() const;
     // Returns on-disk size of data component.
     uint64_t ondisk_data_size() const;
+    // The end of the data component, in the positions of the data component.
+    // It differs from ondisk_data_size() when the sstable was split off a larger
+    // one, and its data component lost its beginning (see data_subrange_type).
+    uint64_t data_file_end() const;
+    // The number of bytes that were removed from the beginning of the data
+    // component. Position p of the data component is at offset
+    // p - data_file_base() of the file. 0, unless the sstable was split off
+    // a larger one.
+    uint64_t data_file_base() const;
+    // Whether this sstable owns only a part of the data of its components,
+    // because it was split off a larger sstable without rewriting it.
+    bool has_data_subrange() const {
+        return _data_subrange.has_value();
+    }
     // Whether positions in this sstable's data component are physical, i.e.
     // chunk coordinates in the compressed file. Only compressed `mu` sstables
     // use physical positions. All other sstables, including uncompressed `mu`
@@ -421,6 +442,8 @@ public:
     // so pass them sorted.
     future<std::vector<uint64_t>> read_sampled_offsets(std::vector<uint64_t> indices) const;
     // Start/end positions of the data component, expressed as sstable_positions.
+    // For an sstable which was split off a larger one, the positions of its
+    // first partition and after its last partition.
     sstable_position start_position() const;
     sstable_position end_position() const;
 
@@ -443,7 +466,7 @@ public:
     }
 
     uint64_t filter_memory_size() const {
-        return _components->filter->memory_size();
+        return _bloom_filter.get() ? _bloom_filter.get()->memory_size() : 0;
     }
 
     version_types get_version() const {
@@ -602,6 +625,17 @@ private:
     std::unordered_set<component_type, enum_hash<component_type>> _recognized_components;
     std::vector<sstring> _unrecognized_components;
 
+    // An open index file (Index.db, Partitions.db or Rows.db) and its page cache.
+    // Sstables on the same shard whose index files are the same file can share it.
+    struct shared_index_file {
+        seastar::shared_ptr<cached_file> cache;
+        // The open file refers to the error handler of the sstable that opened it,
+        // but may outlive that sstable.
+        lw_shared_ptr<const io_error_handler> error_handler;
+        // The number of sstables that use the file. The last one closes it.
+        unsigned users = 1;
+    };
+
     foreign_ptr<lw_shared_ptr<shareable_components>> _components = make_foreign(make_lw_shared<shareable_components>());
     column_translation _column_translation;
     std::optional<open_flags> _open_mode;
@@ -609,13 +643,13 @@ private:
     // it is then used to generate the ancestors metadata in the statistics or scylla components.
     std::set<generation_type> _compaction_ancestors;
     file _index_file;
-    seastar::shared_ptr<cached_file> _cached_index_file;
+    lw_shared_ptr<shared_index_file> _cached_index_file;
     file _data_file;
     file _partitions_file;
-    seastar::shared_ptr<cached_file> _cached_partitions_file;
+    lw_shared_ptr<shared_index_file> _cached_partitions_file;
     std::optional<trie::bti_partitions_db_footer> _partitions_db_footer;
     file _rows_file;
-    seastar::shared_ptr<cached_file> _cached_rows_file;
+    lw_shared_ptr<shared_index_file> _cached_rows_file;
     uint64_t _data_file_size;
     uint64_t _index_file_size = 0;
     uint64_t _partitions_file_size = 0;
@@ -629,6 +663,16 @@ private:
     std::vector<unsigned> _shards;
     std::optional<dht::decorated_key> _first;
     std::optional<dht::decorated_key> _last;
+    // Set if the sstable was split off a larger sstable without rewriting it.
+    // See data_subrange_type.
+    struct data_subrange {
+        sstable_position start;
+        sstable_position end;
+        uint64_t data_file_base;
+        uint64_t data_size;
+        uint64_t estimated_partition_count;
+    };
+    std::optional<data_subrange> _data_subrange;
     run_id _run_identifier;
     utils::observable<sstable&> _on_closed;
     utils::observable<sstable&> _on_delete;
@@ -690,7 +734,7 @@ private:
 
     db_clock::time_point _now;
 
-    io_error_handler _read_error_handler;
+    lw_shared_ptr<const io_error_handler> _read_error_handler;
     io_error_handler _write_error_handler;
 
     db::large_data_handler& _large_data_handler;
@@ -700,8 +744,7 @@ private:
     sstables_stats _stats;
     // link used by the _active list of sstables manager
     manager_list_link_type _manager_list_link;
-    // link used by the _reclaimed set of sstables manager
-    manager_set_link_type _manager_set_link;
+    bloom_filter_user _bloom_filter{*this};
 
 
     // The _large_data_stats map stores e.g. largest partitions, rows, cells sizes,
@@ -715,12 +758,6 @@ private:
     std::optional<scylla_metadata::ext_timestamp_stats> _ext_timestamp_stats;
     optimized_optional<sstable_id> _sstable_identifier;
 
-    // Total reclaimable memory from all the components of the SSTable.
-    // It is initialized to 0 to prevent the sstables manager from reclaiming memory
-    // from the components before the SSTable has been fully loaded.
-    mutable std::optional<size_t> _total_reclaimable_memory{0};
-    // Total memory reclaimed so far from this sstable
-    size_t _total_memory_reclaimed{0};
     std::optional<db_clock::time_point> _unlinked_at;
     const bool _ignore_component_digest_mismatch;
 
@@ -816,7 +853,10 @@ private:
     // agrees with the one this sstable is known by, when both are known.
     void validate_sstable_identifier() const;
 
-    future<> read_filter(sstable_open_config cfg = {});
+    future<> load_filter(sstable_open_config cfg = {});
+    future<utils::filter_ptr> read_filter();
+    // Starts using a filter that only this sstable uses.
+    void set_filter(utils::filter_ptr filter);
 
     void write_filter();
     // Rebuild a bloom filter from the index with the given number of
@@ -871,6 +911,8 @@ private:
 
     // Loads first and last partition keys from appropriate components into `_first` and `_last`.
     void set_first_and_last_keys();
+    // Loads _data_subrange from Scylla.db.
+    void load_data_subrange();
 
     // Create a position range based on the min/max_column_names metadata of this sstable.
     // It does nothing if schema defines no clustering key, and it's supposed
@@ -883,17 +925,13 @@ private:
 
     future<> create_data() noexcept;
 
-    // Note that only bloom filters are reclaimable by the following methods.
-    // Return the total reclaimable memory in this SSTable
-    size_t total_reclaimable_memory_size() const;
-    // Reclaim memory from the components back to the system.
-    size_t reclaim_memory_from_components();
-    // Return memory reclaimed so far from this sstable
-    size_t total_memory_reclaimed() const;
-    // Reload components from which memory was previously reclaimed
-    future<> reload_reclaimed_components();
-    // Disable reload of components for this sstable
-    void disable_component_memory_reload();
+    // Adds a page cache to an open index file.
+    future<> cache_index_file(component_type type, file& f, uint64_t& size, lw_shared_ptr<shared_index_file>& cached);
+    // Uses the Bloom filter, and if possible the open index files, of an sstable on
+    // the same shard which has the same components.
+    void share_filter_and_index_files(const sstable& other);
+    // Closes an index file, unless another sstable uses it.
+    future<> close_index_file(component_type type, file& f, const lw_shared_ptr<shared_index_file>& cached);
 
     static bool is_component_rewrite_supported(component_type type);
     // Must be called in a seastar thread
@@ -935,9 +973,11 @@ public:
         integrity_error_handler error_handler = throwing_integrity_error_handler);
 
     // Returns the sstable data file streamed as-is, without decompressing
-    // (if compressed) and without integrity checking.
+    // (if compressed) and without integrity checking. Starts at `start`, by
+    // default at the beginning of the file (see data_file_base()).
     future<input_stream<char>> data_stream_raw(
-            reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history);
+            reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+            std::optional<uint64_t> start = std::nullopt);
 
     // Returns the sstable data file as a stream of raw compressed chunks
     // (without decompression) with checksum verification and digest
@@ -1088,7 +1128,7 @@ public:
     }
 
     bool filter_has_key(const key& key) const {
-        return _components->filter->is_present(bytes_view(key));
+        return _bloom_filter.is_present(bytes_view(key));
     }
 
     /*!
@@ -1100,7 +1140,7 @@ public:
     future<bool> has_partition_key(const utils::hashed_key& hk, const dht::decorated_key& dk);
 
     bool filter_has_key(utils::hashed_key key) const {
-        return _components->filter->is_present(key);
+        return _bloom_filter.is_present(key);
     }
 
     bool filter_has_key(const schema& s, partition_key_view key) const {
@@ -1331,18 +1371,23 @@ public:
     // Implementation is underlying storage specific.
     future<entry_descriptor> clone(generation_type new_generation, bool leave_unsealed = false, bool may_use_reference_sharing = false);
 
-    struct lesser_reclaimed_memory {
-        // comparator class to be used by the _reclaimed set in sstables manager
-        bool operator()(const sstable& sst1, const sstable& sst2) const {
-            return sst1.total_memory_reclaimed() < sst2.total_memory_reclaimed();
-        }
-    };
-
+    // For an sstable which was split off a larger sstable without rewriting it
+    // (see has_data_subrange()), the reader stays within the partitions that the
+    // sstable owns.
     std::unique_ptr<abstract_index_reader> make_index_reader(
         reader_permit permit,
         tracing::trace_state_ptr trace_state = {},
         use_caching caching = use_caching::yes,
         bool single_partition_read = false);
+private:
+    // Like make_index_reader(), but the reader may return partitions which the sstable
+    // doesn't own.
+    std::unique_ptr<abstract_index_reader> make_unrestricted_index_reader(
+        reader_permit permit,
+        tracing::trace_state_ptr trace_state,
+        use_caching caching,
+        bool single_partition_read);
+public:
 
     // Allow the test cases from sstable_test.cc to test private methods. We use
     // a placeholder to avoid cluttering this class too much. The sstable_test class
@@ -1396,7 +1441,41 @@ public:
             update_sstable_id);
     // Must be called in a seastar thread
     void write_component_with_metadata_and_modifier(component_type type, std::function<void(sstable&)> modifier);
+
+    // For an uncompressed sstable split off a larger one (see has_data_subrange()),
+    // the positions of the whole checksummed chunks (see CRC.db) with its data.
+    // Its digest covers them.
+    std::pair<uint64_t, uint64_t> checksummed_data_window() const;
+    // Whether split_in_place() can split this sstable.
+    bool can_split_in_place() const noexcept;
+    // Splits this sstable without rewriting it. Each new sstable holds the partitions
+    // of this sstable whose tokens are in one range, as returned by `token_range_of`
+    // for the tokens of the partitions. It shares the components of this sstable,
+    // except for Data.db, which holds the part of the Data.db of this sstable with
+    // its partitions, and Scylla.db, which describes the part (see data_subrange_type).
+    // The new sstables are created by `sstable_creator`, and returned sealed and open.
+    //
+    // Returns no sstables if all the partitions are in one range.
+    //
+    // Tombstones aren't garbage-collected, and the Statistics.db of the new sstables
+    // is that of this sstable, so it describes a superset of their data.
+    //
+    // Only if can_split_in_place().
+    future<std::vector<shared_sstable>> split_in_place(std::function<shared_sstable(shared_sstable)> sstable_creator,
+            std::function<dht::token_range(dht::token)> token_range_of,
+            reader_permit permit,
+            seastar::abort_source& as);
 private:
+    // Reads the key of the partition that starts at `pos` in Data.db.
+    future<dht::decorated_key> read_partition_key_at(sstable_position pos, reader_permit permit);
+    // The end, in Data.db, of the part of the Data.db with the partitions before `pos`
+    // (a position of the start of a partition, or end_position()).
+    future<uint64_t> data_file_end_of_partitions_before(sstable_position pos);
+    // Creates the new sstable of split_in_place() with the part [start, end) of
+    // this sstable, at the file positions [file_start, file_end).
+    future<shared_sstable> split_off_part(std::function<shared_sstable(shared_sstable)>& sstable_creator,
+            const dht::decorated_key& first, const dht::decorated_key& last, sstable_position start, sstable_position end,
+            uint64_t file_start, uint64_t file_end, uint64_t alignment, double compression_ratio, seastar::abort_source& as);
     future<uint64_t> component_filesize(component_type type) const noexcept;
 };
 
@@ -1462,6 +1541,12 @@ struct index_sampling_state {
 };
 
 future<> init_metrics();
+
+// Presents the data component of an sstable split off a larger one, which begins
+// at the position `base` of the data component of the larger one (see
+// data_subrange_type), at the positions of the larger one. The storage puts it
+// right above the file, below the layers of the file_io_extensions.
+file make_shifted_data_file(file underlying, uint64_t base);
 
 class file_io_extension {
 public:

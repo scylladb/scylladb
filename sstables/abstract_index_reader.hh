@@ -109,6 +109,16 @@ public:
     // Advances upper bound to the first PK greater than lower bound.
     // (Or to EOF if lower bound is EOF).
     virtual future<> advance_reverse_to_next_partition() = 0;
+    // Moves lower bound back to the greatest PK smaller than lower bound
+    // (or to the last PK, if lower bound is EOF). Returns false if there's no
+    // such PK; lower bound is then unspecified.
+    //
+    // Precondition: lower bound is exactly at a PK, or at EOF.
+    //
+    // Only some index formats support it. The others throw.
+    virtual future<bool> advance_lower_to_previous_partition() {
+        return make_exception_future<bool>(std::logic_error("advance_lower_to_previous_partition() is not supported by this index"));
+    }
 
     // Partially advances some internals in order to warm up some caches.
     //

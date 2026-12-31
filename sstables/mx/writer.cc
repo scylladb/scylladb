@@ -1011,7 +1011,7 @@ public:
 
         _cfg.monitor->on_write_started(_data_writer->offset_tracker());
         if (!_delayed_filter) {
-            _sst._components->filter = utils::i_filter::get_filter(estimated_partitions, _sst._schema->bloom_filter_fp_chance(), utils::filter_format::m_format);
+            _sst.set_filter(utils::i_filter::get_filter(estimated_partitions, _sst._schema->bloom_filter_fp_chance(), utils::filter_format::m_format));
         }
         _pi_write_m.promoted_index_block_size = cfg.promoted_index_block_size;
         _pi_write_m.promoted_index_auto_scale_threshold = cfg.promoted_index_auto_scale_threshold;
@@ -1299,7 +1299,7 @@ void writer::consume_new_partition(const dht::decorated_key& dk) {
         };
         _hashes_writer->write(reinterpret_cast<const char*>(hash.data()), sizeof(hash));
     } else {
-        _sst._components->filter->add(_current_murmur_hash);
+        _sst._bloom_filter.get()->filter().add(_current_murmur_hash);
     }
     _collector.add_key(bytes_view(*_partition_key));
     _num_partitions_consumed++;

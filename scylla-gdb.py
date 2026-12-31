@@ -5138,6 +5138,7 @@ class scylla_sstables(gdb.Command):
         total_size = 0 # in memory
         total_on_disk_size = 0
         count = 0
+        seen_filters = set()
 
         sstable_generator = find_sstables_attached_to_tables if args.tables else find_sstables
         sstable_histogram = histogram(print_indicators=False)
@@ -5157,7 +5158,14 @@ class scylla_sstables(gdb.Command):
             local = sst['_components']['_cpu'] == cpu_id
             size += sc.dereference().type.sizeof
 
-            bf_ptr = std_unique_ptr(sc['filter']).get()
+            try:
+                pooled_filter = sst['_bloom_filter']['_filter']
+                bf_ptr = std_unique_ptr(pooled_filter['_filter']).get() if int(pooled_filter) != 0 else pooled_filter
+                bf_is_shared = int(pooled_filter) in seen_filters
+                seen_filters.add(int(pooled_filter))
+            except gdb.error: # the filter used to be in shareable_components
+                bf_ptr = std_unique_ptr(sc['filter']).get()
+                bf_is_shared = False
             bf_size = 0
             # An sstable might its bloom filter initialization delayed until the Data component is finished.
             if int(bf_ptr) != 0:
@@ -5202,7 +5210,8 @@ class scylla_sstables(gdb.Command):
                           % (int(sst), local, data_file_size, size, bf_size, summary_size, sm_size, schema.table_name(), scylla_sstables.filename(sst)))
 
             if local:
-                total_size += size
+                # Count a filter that several sstables use once.
+                total_size += size - (bf_size if bf_is_shared else 0)
                 total_on_disk_size += data_file_size
 
         if args.histogram:

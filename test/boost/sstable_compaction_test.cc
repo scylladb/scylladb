@@ -7161,11 +7161,11 @@ void produces_optimal_filter_by_estimating_correctly_partitions_per_sstable_fn(t
     uint64_t partitions_per_sstable = keys / ret.new_sstables.size();
     auto filter = utils::i_filter::get_filter(partitions_per_sstable, s->bloom_filter_fp_chance(), utils::filter_format::m_format);
 
-    auto comp = ret.new_sstables.front()->get_open_info().get();
+    auto actual_filter_size = ret.new_sstables.front()->filter_memory_size();
 
     // Filter for SSTable generated cannot be lower than the one expected
-    testlog.info("filter size: actual={}, expected>={}", comp.components->filter->memory_size(), filter->memory_size());
-    BOOST_REQUIRE(comp.components->filter->memory_size() >= filter->memory_size());
+    testlog.info("filter size: actual={}, expected>={}", actual_filter_size, filter->memory_size());
+    BOOST_REQUIRE(actual_filter_size >= filter->memory_size());
 }
 
 SEASTAR_TEST_CASE(produces_optimal_filter_by_estimating_correctly_partitions_per_sstable) {

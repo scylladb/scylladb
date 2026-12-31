@@ -549,6 +549,9 @@ public:
     // Moves the partition cursor to the next position (next partition or eof).
     // Resets the row cursor.
     future<> next_partition();
+    // Moves the partition cursor to the previous partition. If the cursor is at
+    // the first partition, it stays there. Resets the row cursor.
+    future<> prev_partition();
     // Sets the row cursor to *some* position (within the current partition)
     // smaller-or-equal to all present entries greater-or-equal to K.
     future<> set_before_row(lazy_comparable_bytes_from_clustering_position& K);
@@ -654,6 +657,7 @@ public:
     virtual future<> advance_reverse(position_in_partition_view pos) override;
     virtual future<> advance_to(const dht::partition_range& range) override;
     virtual future<> advance_reverse_to_next_partition() override;
+    virtual future<bool> advance_lower_to_previous_partition() override;
     virtual future<> advance_upper_past(position_in_partition_view pos) override;
     virtual std::optional<sstables::open_rt_marker> end_open_marker() const override;
     virtual std::optional<sstables::open_rt_marker> reverse_end_open_marker() const override;
@@ -1080,6 +1084,12 @@ future<> index_cursor::next_partition() {
         return maybe_read_metadata();
     });
 }
+future<> index_cursor::prev_partition() {
+    _row_cursor.reset();
+    _partition_metadata.reset();
+    co_await _partition_cursor.step_back(_permit, _trace_state);
+    co_await maybe_read_metadata();
+}
 future<> index_cursor::set_before_row(lazy_comparable_bytes_from_clustering_position& key) {
     if (!_partition_metadata) {
         co_return;
@@ -1284,6 +1294,14 @@ future<> bti_index_reader::advance_reverse_to_next_partition() {
     co_await maybe_init_lower_bound();
     _upper = _lower;
     co_await _upper.next_partition();
+}
+future<bool> bti_index_reader::advance_lower_to_previous_partition() {
+    trie_logger.debug("bti_index_reader::advance_lower_to_previous_partition() this={}", fmt::ptr(this));
+    co_await maybe_init_lower_bound();
+    auto before = _lower.data_file_pos(_end_position);
+    co_await _lower.prev_partition();
+    // At the first partition, step_back() stays in place.
+    co_return _lower.data_file_pos(_end_position) < before;
 }
 future<> bti_index_reader::advance_upper_past(position_in_partition_view pos) {
     trie_logger.debug("bti_index_reader::advance_upper_past() this={} pos={}", fmt::ptr(this), pos);

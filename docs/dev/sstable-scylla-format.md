@@ -36,6 +36,7 @@ in individual sections
         | large_data_records
         | scrub_time
         | incompatible_features
+        | data_subrange
 
 `sharding_metadata` (tag 1): describes what token sub-ranges are included in this
 sstable. This is used, when loading the sstable, to determine which shard(s)
@@ -95,11 +96,67 @@ to decide automatic scrub eligibility.
 `incompatible_features` (tag 15): an `array<uint64_t>` of bit masks. Feature
 `f` is bit `f % 64` of element `f / 64`. A set bit means that the sstable uses
 a feature that changes how it must be read. A reader must refuse to open an
-sstable with a set bit that it doesn't know. No such features are defined yet.
+sstable with a set bit that it doesn't know. The following features are defined:
+
+    0: data_subrange - the sstable has a `data_subrange` subcomponent.
+
 Scylla versions that don't know this subcomponent skip it, so a writer may set
 bits only in sstable formats that every reader checks this subcomponent for:
 `mu` and later. Writers of these formats always write this subcomponent, even
 when it has no set bits.
+
+`data_subrange` (tag 16): present in an sstable that was split off another
+sstable without rewriting it. Such an sstable owns only some of the partitions
+of its components. Its Data.db keeps only the part of the original Data.db that
+holds these partitions, rounded out to whole chunks and to whole 4096-byte blocks,
+so it can hold data outside them. All other components except Scylla.db, TOC.txt
+and Digest.db are those of the original sstable. So they describe partitions
+that the sstable doesn't own, and their Data.db positions are positions in
+the original Data.db. Requires incompatible feature 0 (`data_subrange`).
+
+    data_subrange = first_key last_key start end data_file_base data_size estimated_partition_count
+    first_key = string32
+    last_key = string32
+    start = position
+    end = position
+    data_file_base = uint64
+    data_size = uint64
+    estimated_partition_count = uint64
+    position = chunk_position offset_within_chunk
+    chunk_position = uint64
+    offset_within_chunk = uint32
+
+`first_key` and `last_key` are the first and last partition keys that the
+sstable owns. They override the keys in the footer of Partitions.db, which is
+shared with the original sstable. `start` is the position of the first partition, and `end` is the
+position after the last partition, in the original Data.db. They use the
+position type of the sstable: a physical position of a compressed `mu` sstable
+is a chunk position and an offset within the uncompressed chunk, a logical
+position is `chunk_position`, with an `offset_within_chunk` of 0. A reader must
+not read Data.db outside `[start, end)`, and must ignore index entries of
+partitions outside `[first_key, last_key]`.
+
+`data_file_base` is the number of bytes that were removed from the beginning of
+the original Data.db. Position `p` of the original Data.db is at offset
+`p - data_file_base` of this Data.db. It is a multiple of 4096. In a compressed
+sstable it is at most the position of the chunk that holds `start`. In an
+uncompressed sstable it is a multiple of the CRC.db chunk size, so that the
+checksums of CRC.db still apply. The offsets are those of the file as stored. A
+transformation of the file by an extension, such as encryption in 4096-byte blocks,
+sees the positions of the original Data.db, so the stored bytes are those of the
+original Data.db.
+
+`data_size` is the uncompressed size of the data that the sstable owns, and
+`estimated_partition_count` is an estimate of the number of its partitions.
+They replace the uncompressed size of Data.db, and the partition count of
+Statistics.db, which describe the original sstable. `data_size` is exact for an
+uncompressed sstable, and estimated for a compressed one.
+
+Digest.db and the Data.db entry of `components_digests` are optional. If present,
+they cover the chunks that hold the data of the sstable: in a compressed sstable,
+from the chunk at `start` to the chunk that holds the end of the data before `end`;
+in an uncompressed sstable, the CRC.db chunks that hold `[start, end)`. The digest
+of the original Data.db is never kept.
 
 The [scylla sstable dump-scylla-metadata](https://github.com/scylladb/scylladb/blob/master/docs/operating-scylla/admin-tools/scylla-sstable.rst#dump-scylla-metadata) tool
 can be used to dump the scylla metadata in JSON format.

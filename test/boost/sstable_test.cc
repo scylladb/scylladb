@@ -26,6 +26,8 @@
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_schema.hh"
+#include "test/lib/eventually.hh"
+#include "db/config.hh"
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -36,6 +38,11 @@
 #include "replica/database.hh"
 #include "test/boost/sstable_test.hh"
 #include "test/lib/tmpdir.hh"
+#include "test/lib/mutation_reader_assertions.hh"
+#include "test/lib/s3_fixture.hh"
+#include "test/lib/gcs_fixture.hh"
+#include "test/lib/error_injection.hh"
+#include <seastar/testing/test_fixture.hh>
 #include "partition_slice_builder.hh"
 #include "sstables/sstable_mutation_reader.hh"
 #include "sstables/binary_search.hh"
@@ -1515,4 +1522,297 @@ SEASTAR_TEST_CASE(test_mu_index_page_checksums) {
             BOOST_REQUIRE_EXCEPTION(sst_reopened->load(s->get_sharder()).get(), sstables::malformed_sstable_exception, bad_partitions_page);
         }
     });
+}
+
+// Reads all of `sst` in `range`, and checks that it holds `expected`.
+static void check_split_sstable_contents(test_env& env, shared_sstable sst, const dht::partition_range& range, const std::vector<mutation>& expected) {
+    auto s = sst->get_schema();
+    auto reader = sst->make_reader(s, env.make_reader_permit(), range, s->full_slice());
+    auto assertions = assert_that(std::move(reader));
+    for (const auto& m : expected) {
+        if (range.contains(m.decorated_key(), dht::ring_position_comparator(*s))) {
+            assertions.produces(m);
+        }
+    }
+    assertions.produces_end_of_stream();
+}
+
+// Checks that `sst`, split off a larger sstable, holds exactly `expected`, by
+// scans, single-partition reads and checksum validation, also after reloading it.
+static void check_split_sstable(test_env& env, shared_sstable sst, const std::vector<mutation>& all, const std::vector<mutation>& expected) {
+    auto s = sst->get_schema();
+    BOOST_REQUIRE(sst->has_data_subrange());
+    BOOST_REQUIRE(sst->get_first_decorated_key().equal(*s, expected.front().decorated_key()));
+    BOOST_REQUIRE(sst->get_last_decorated_key().equal(*s, expected.back().decorated_key()));
+    for (auto sst_to_check : {sst, env.reusable_sst(sst).get()}) {
+        check_split_sstable_contents(env, sst_to_check, query::full_partition_range, expected);
+        for (const auto& m : all) {
+            auto in_sst = std::ranges::any_of(expected, [&] (const mutation& e) { return e.decorated_key().equal(*s, m.decorated_key()); });
+            auto pr = dht::partition_range::make_singular(m.decorated_key());
+            check_split_sstable_contents(env, sst_to_check, pr, in_sst ? std::vector<mutation>{m} : std::vector<mutation>{});
+            BOOST_REQUIRE_EQUAL(sst_to_check->has_partition_key(utils::make_hashed_key(key::from_partition_key(*s, m.key()).get_bytes()), m.decorated_key()).get(), in_sst);
+        }
+        auto res = sstables::validate_checksums_and_digests(sst_to_check, env.make_reader_permit()).get();
+        BOOST_REQUIRE(res.status == validate_checksums_status::valid);
+        BOOST_REQUIRE_EQUAL(res.has_digest, sst_to_check->has_component(component_type::Digest));
+    }
+}
+
+// An sstable can be split without rewriting it (see sstable::split_in_place()).
+// Its parts are readable, have valid checksums, and can be split again.
+//
+// The data of a part is shared with the original sstable where the storage can
+// (reflink, server-side copy), and copied through the node otherwise; only then
+// the part has a Digest.db. `expect_digest` tells which way it should go, if known.
+static void test_split_in_place(test_env& env, std::optional<bool> expect_digest) {
+    for (auto compression : {compression_parameters::no_compression(), compression_parameters(compression_parameters::algorithm::lz4)}) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("v", bytes_type)
+            .set_compressor_params(compression)
+            .build();
+        // Values which compress somewhat, so there are many chunks.
+        uint32_t seed = 12345;
+        auto next_value = [&] {
+            bytes b(bytes::initialized_later(), 200);
+            for (auto& c : b) {
+                seed = seed * 1103515245 + 12345;
+                c = int8_t((seed >> 16) & 0x0f);
+            }
+            return b;
+        };
+        std::vector<mutation> muts;
+        for (int32_t i = 0; i < 300; ++i) {
+            mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(i)));
+            // Some partitions are large, so they have a row index.
+            for (int32_t ck = 0; ck < (i % 50 == 0 ? 500 : 3); ++ck) {
+                m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(ck)), "v",
+                    data_value(next_value()), api::timestamp_type(1));
+            }
+            muts.push_back(std::move(m));
+        }
+        std::ranges::sort(muts, mutation_decorated_key_less_comparator());
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable_version_types::mu), utils::chunked_vector<mutation>(muts.begin(), muts.end())).get();
+        BOOST_REQUIRE(sst->can_split_in_place());
+
+        auto creator = [&] (shared_sstable sst) {
+            return env.make_sstable(sst->get_schema(), sst->get_version());
+        };
+        // Splits at the tokens of the partitions at `split_points`.
+        auto split = [&] (shared_sstable sst, std::vector<size_t> split_points) {
+            std::vector<dht::token> bounds;
+            for (auto i : split_points) {
+                bounds.push_back(muts[i].token());
+            }
+            abort_source as;
+            return sst->split_in_place(creator, [&] (dht::token t) {
+                auto it = std::ranges::lower_bound(bounds, t);
+                std::optional<dht::token_range::bound> start;
+                std::optional<dht::token_range::bound> end;
+                if (it != bounds.begin()) {
+                    start.emplace(*std::prev(it), false);
+                }
+                if (it != bounds.end()) {
+                    end.emplace(*it, true);
+                }
+                return dht::token_range(std::move(start), std::move(end));
+            }, env.make_reader_permit(), as).get();
+        };
+        auto part = [&] (size_t from, size_t to) {
+            return std::vector<mutation>(muts.begin() + from, muts.begin() + to);
+        };
+
+        // One range: nothing to split.
+        BOOST_REQUIRE(split(sst, {}).empty());
+
+        auto children = split(sst, {99, 199});
+        BOOST_REQUIRE_EQUAL(children.size(), 3);
+        if (expect_digest) {
+            for (const auto& child : children) {
+                BOOST_REQUIRE_EQUAL(child->has_component(component_type::Digest), *expect_digest);
+            }
+        }
+        check_split_sstable(env, children[0], muts, part(0, 100));
+        check_split_sstable(env, children[1], muts, part(100, 200));
+        check_split_sstable(env, children[2], muts, part(200, 300));
+
+        // The parts of a part.
+        auto grandchildren = split(children[1], {149});
+        BOOST_REQUIRE_EQUAL(grandchildren.size(), 2);
+        check_split_sstable(env, grandchildren[0], muts, part(100, 150));
+        check_split_sstable(env, grandchildren[1], muts, part(150, 200));
+
+        // The parts don't depend on the original sstable.
+        sst->unlink().get();
+        children[1]->unlink().get();
+        check_split_sstable(env, children[0], muts, part(0, 100));
+        check_split_sstable(env, grandchildren[1], muts, part(150, 200));
+    }
+}
+
+// Shares the data if the filesystem of the test directory can (reflink), copies it otherwise.
+SEASTAR_TEST_CASE(test_split_in_place_local) {
+    return test_env::do_with_async([] (test_env& env) {
+        test_split_in_place(env, std::nullopt);
+    });
+}
+
+SEASTAR_TEST_CASE(test_split_in_place_local_copy) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_error_injection copy{"clone_data_range_copy"};
+        test_split_in_place(env, true);
+    });
+}
+
+// An sstable which is split in place, and the sstables split off it, share the Bloom
+// filter in memory and the page cache of the index files. The sstables manager counts
+// the filter once, and reclaims and reloads it for all of them.
+SEASTAR_TEST_CASE(test_split_in_place_shares_components_in_memory) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("v", int32_type)
+            .build();
+        std::vector<mutation> muts;
+        for (int32_t i = 0; i < 300; ++i) {
+            mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(i)));
+            m.set_clustered_cell(clustering_key::make_empty(), "v", data_value(i), api::timestamp_type(1));
+            muts.push_back(std::move(m));
+        }
+        std::ranges::sort(muts, mutation_decorated_key_less_comparator());
+        auto split_at = [&] (shared_sstable sst, size_t split_point) {
+            auto bound = muts[split_point].token();
+            abort_source as;
+            auto children = sst->split_in_place([&] (shared_sstable sst) {
+                return env.make_sstable(sst->get_schema(), sst->get_version());
+            }, [&] (dht::token t) {
+                return t < bound ? dht::token_range::make_ending_with({bound, false}) : dht::token_range::make_starting_with({bound, true});
+            }, env.make_reader_permit(), as).get();
+            BOOST_REQUIRE_EQUAL(children.size(), 2);
+            return children;
+        };
+        auto check_contents = [&] (shared_sstable sst, size_t from, size_t to) {
+            // Read the index from the file, not from the cache.
+            sst->drop_caches().get();
+            check_split_sstable_contents(env, sst, query::full_partition_range, std::vector<mutation>(muts.begin() + from, muts.begin() + to));
+            check_split_sstable_contents(env, sst, dht::partition_range::make_singular(muts[from].decorated_key()), {muts[from]});
+        };
+
+        auto& manager = env.manager();
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable_version_types::mu), utils::chunked_vector<mutation>(muts.begin(), muts.end())).get();
+        const auto filter_size = sst->filter_memory_size();
+        BOOST_REQUIRE_GT(filter_size, 0);
+        BOOST_REQUIRE_EQUAL(manager.get_total_reclaimable_memory(), filter_size);
+
+        auto check_shared = [&] (const std::vector<shared_sstable>& ssts) {
+            for (const auto& sst : ssts) {
+                BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), filter_size);
+                BOOST_REQUIRE(sstables::test(sst).get_cached_partitions_file() == sstables::test(ssts[0]).get_cached_partitions_file());
+                BOOST_REQUIRE(sstables::test(sst).get_cached_rows_file() == sstables::test(ssts[0]).get_cached_rows_file());
+            }
+            BOOST_REQUIRE_EQUAL(manager.get_total_reclaimable_memory(), filter_size);
+        };
+
+        auto children = split_at(sst, 100);
+        check_shared({sst, children[0], children[1]});
+        auto grandchildren = split_at(children[1], 200);
+        check_shared({sst, children[0], children[1], grandchildren[0], grandchildren[1]});
+
+        // The shared components outlive the sstable that loaded them.
+        sst->unlink().get();
+        sst = nullptr;
+        children[1]->unlink().get();
+        children.pop_back();
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_active_list().size(); }, 3);
+        check_shared({children[0], grandchildren[0], grandchildren[1]});
+        check_contents(children[0], 0, 100);
+        check_contents(grandchildren[0], 100, 200);
+        check_contents(grandchildren[1], 200, 300);
+
+        // The filter is reclaimed from all the sstables, and reloaded for them once,
+        // though the sstable that loaded it first is gone.
+        env.db_config().components_memory_reclaim_threshold.set(0);
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_total_memory_reclaimed(); }, filter_size);
+        for (const auto& sst : {children[0], grandchildren[0], grandchildren[1]}) {
+            BOOST_REQUIRE_EQUAL(sst->filter_memory_size(), 0);
+        }
+        BOOST_REQUIRE_EQUAL(manager.get_total_reclaimable_memory(), 0);
+        BOOST_REQUIRE_EQUAL(manager.get_reclaimed_set().size(), 1);
+        env.db_config().components_memory_reclaim_threshold.set(0.2);
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_total_memory_reclaimed(); }, 0);
+        check_shared({children[0], grandchildren[0], grandchildren[1]});
+
+        children.clear();
+        grandchildren.clear();
+        REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return manager.get_total_reclaimable_memory(); }, 0);
+    });
+}
+
+// The bounds of the token ranges are those of tablets, so usually no partition has
+// their tokens. The index has only the shortest prefixes of the keys which tell the
+// partitions apart, so it can't always tell on which side of a bound a partition is.
+SEASTAR_TEST_CASE(test_split_in_place_between_partitions) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("v", int32_type)
+            .build();
+        std::vector<mutation> muts;
+        for (int32_t i = 0; i < 20; ++i) {
+            mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(i)));
+            m.set_clustered_cell(clustering_key::make_empty(), "v", data_value(i), api::timestamp_type(1));
+            muts.push_back(std::move(m));
+        }
+        std::ranges::sort(muts, mutation_decorated_key_less_comparator());
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable_version_types::mu), utils::chunked_vector<mutation>(muts.begin(), muts.end())).get();
+        for (size_t split_point = 1; split_point < muts.size(); ++split_point) {
+            auto before = muts[split_point - 1].token().raw();
+            auto after = muts[split_point].token().raw();
+            // Next to either partition, and between them.
+            for (auto raw_bound : {before, before + 1, std::midpoint(before, after), after - 1}) {
+                auto bound = dht::token(raw_bound);
+                abort_source as;
+                auto children = sst->split_in_place([&] (shared_sstable sst) {
+                    return env.make_sstable(sst->get_schema(), sst->get_version());
+                }, [&] (dht::token t) {
+                    return t <= bound ? dht::token_range::make_ending_with({bound, true}) : dht::token_range::make_starting_with({bound, false});
+                }, env.make_reader_permit(), as).get();
+                BOOST_REQUIRE_EQUAL(children.size(), 2);
+                check_split_sstable(env, children[0], muts, std::vector<mutation>(muts.begin(), muts.begin() + split_point));
+                check_split_sstable(env, children[1], muts, std::vector<mutation>(muts.begin() + split_point, muts.end()));
+            }
+        }
+    });
+}
+
+// Copies the data on the server.
+SEASTAR_TEST_CASE(test_split_in_place_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)
+        *seastar::testing::async_fixture<s3_fixture>()) {
+    return test_env::do_with_async([] (test_env& env) {
+        test_split_in_place(env, false);
+    }, test_env_config{ .storage = make_test_object_storage_options("S3") });
+}
+
+SEASTAR_TEST_CASE(test_split_in_place_s3_copy, *boost::unit_test::precondition(tests::has_scylla_test_env)
+        *seastar::testing::async_fixture<s3_fixture>()) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return test_env::do_with_async([] (test_env& env) {
+        scoped_error_injection copy{"clone_data_range_copy"};
+        test_split_in_place(env, true);
+    }, test_env_config{ .storage = make_test_object_storage_options("S3") });
+}
+
+// GCS can't copy a range on the server, so the data is copied through the node.
+SEASTAR_FIXTURE_TEST_CASE(test_split_in_place_gs, gcs_fixture, *tests::check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
+    return test_env::do_with_async([] (test_env& env) {
+        test_split_in_place(env, true);
+    }, test_env_config{ .storage = make_test_object_storage_options("GS") });
 }
