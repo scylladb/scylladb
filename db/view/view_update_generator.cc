@@ -273,15 +273,15 @@ future<> view_update_generator::process_staging_sstables(lw_shared_ptr<replica::
 }
 
 // The .do_abort() just kicks the v.u.g. background fiber to wrap up and it
-// normally happens when scylla stops upon SIGINT. Doing it that early is safe,
-// once the fiber is kicked, no new work can be added to it, see _as check in
-// register_staging_sstable().
+// normally happens when scylla stops upon SIGINT, or when the node is drained.
+// Doing it that early is safe, once the fiber is kicked, no new work can be
+// added to it, see _as check in register_staging_sstable().
 //
 // The .stop() really stops the sharded<v.u.g.> service by waiting for the fiber
 // to stop using 'this' and thus releasing any resources owned by it. It also
-// calls do_abort() to handle the case when subscription didn't shoot which, in
-// turn, can happen when main() throws in the middle and doesn't request abort
-// via the stop-signal.
+// calls do_abort(), via drain(), to handle the case when subscription didn't
+// shoot which, in turn, can happen when main() throws in the middle and doesn't
+// request abort via the stop-signal.
 
 void view_update_generator::do_abort() noexcept {
     if (_as.abort_requested()) {
@@ -298,6 +298,8 @@ void view_update_generator::do_abort() noexcept {
 }
 
 future<> view_update_generator::drain() {
+    // View updates fail from here on, so staging sstables processed later would lose theirs.
+    do_abort();
     co_await _proxy.local().abort_view_writes();
     if (!_gate.is_closed()) {
         co_await _gate.close();
@@ -306,7 +308,6 @@ future<> view_update_generator::drain() {
 
 future<> view_update_generator::stop() {
     _db.unplug_view_update_generator();
-    do_abort();
     co_await drain();
     co_await std::exchange(_started, make_ready_future<>());
     _progress_tracker = {};
