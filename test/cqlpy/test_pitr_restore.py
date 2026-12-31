@@ -941,6 +941,21 @@ def test_restore_to_another_keyspace(cql, keyspace, s3_location):
             assert contents(cql, target) == [(1,)]
 
 
+# Check that a table can't be restored to a keyspace that keeps no replicas. A
+# table can be created there, but nothing can be written to it.
+@pytest.mark.parametrize('with_snapshot', [False, True])
+def test_restore_to_keyspace_without_replicas(cql, keyspace, s3_location, with_snapshot):
+    dc = cql.execute('SELECT data_center FROM system.local').one().data_center
+    with new_test_keyspace(cql, f"WITH replication = {{'class': 'NetworkTopologyStrategy', '{dc}': 0}}") as other:
+        with new_test_table(cql, keyspace, 'p int PRIMARY KEY', '' if with_snapshot else PITR) as source:
+            if with_snapshot:
+                cql.execute(f'ALTER TABLE {source} {PITR}')
+                wait_for_snapshot(cql, source)
+            with pytest.raises(InvalidRequest, match=f'the keyspace {other} has no replicas'):
+                cql.execute(f'RESTORE TABLE {other}.t FROM TABLE {source}')
+            assert restore_row(cql, f'{other}.t') is None
+
+
 # Check that names without a keyspace are in the current keyspace.
 def test_restore_table_current_keyspace(cql, keyspace, location):
     with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:

@@ -570,6 +570,10 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     if (db.has_schema(keyspace_name, table_name)) {
         throw exceptions::already_exists_exception(keyspace_name, table_name);
     }
+    if (existing_ks && existing_ks->get_replication_strategy().get_replication_factor(*qp.proxy().get_token_metadata_ptr()) == 0) {
+        // Such a table can be created, but not written to.
+        throw cannot_restore(fmt::format("the keyspace {} has no replicas", keyspace_name));
+    }
     // The other direction is refused by ALTER KEYSPACE.
     if (co_await qp.ongoing_rf_change(mc.guard(), keyspace_name)) {
         throw cannot_restore(fmt::format("the replication of the keyspace {} is being changed, try again when this ends", keyspace_name));

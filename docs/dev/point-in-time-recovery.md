@@ -929,7 +929,10 @@ dropped](#dropped-tables), when it was dropped. After that it isn't needed: the
 restore continues even if the source is dropped.
 
 The new table can be in another keyspace, unless the table uses user-defined
-types. The keyspace must support PITR: for example, it must use tablets.
+types. The keyspace must support PITR: for example, it must use tablets. It can
+have another replication, also with more replicas than the source had. It must
+have at least one: a table can be created in a keyspace with no replicas, but
+nothing can be written to it.
 
 ### Which times a table can be restored to
 

@@ -21,8 +21,9 @@ from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
 from test.cluster.test_pitr_archive import backup_objects
-from test.cluster.util import ensure_group0_leader_on, get_coordinator_host, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
+from test.cluster.util import disable_schema_agreement_wait, ensure_group0_leader_on, get_coordinator_host, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
 from test.pylib.object_storage import Storage
+from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_all_tablet_replicas, get_tablet_count
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_first_completed
@@ -742,6 +743,38 @@ async def test_restore_base_to_other_racks(manager: ScyllaClusterManager, object
         await restore(cql, ks, 't', 't', target_ks=target_ks)
         for host in hosts:
             assert await contents(cql, f'{target_ks}.t', host, ConsistencyLevel.ONE) == sorted(expected.items())
+
+
+# Check that a table can be restored with more replicas than it had, also with
+# two in each rack, from a base and without one, and that each of them gets all
+# the data.
+async def test_restore_to_more_replicas(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r1', 'r2'],
+                                FAST_SCHEDULER | {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False})
+    cql, hosts = await manager.get_ready_cql(servers)
+    rf4 = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 4} AND tablets = {'initial': 2}"
+
+    # The driver waits about 2 seconds after each change of the schema, until it
+    # sees the same schema version on all the nodes. A read barrier is faster.
+    async def change_schema(statement: str) -> None:
+        await cql.run_async(statement)
+        await asyncio.gather(*[read_barrier(manager.api, server.ip_addr) for server in servers])
+    with disable_schema_agreement_wait(cql):
+        ks, target_ks = 'source', 'target'
+        await change_schema(f'CREATE KEYSPACE {ks} {RF1}')
+        await change_schema(f'CREATE KEYSPACE {target_ks} {rf4}')
+        for table, pitr in [('without_base', PITR), ('with_base', '')]:
+            await change_schema(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v int) {pitr}')
+            rows = {p: p for p in range(100)}
+            await write(cql, f'{ks}.{table}', rows)
+            if not pitr:
+                await cql.run_async(f'ALTER TABLE {ks}.{table} {PITR}')
+                await wait_for_base(manager, ks, table)
+            row = await restore(cql, ks, table, table, target_ks=target_ks)
+            assert is_base(row.snapshot_name) == (not pitr)
+            assert {len(tablet.replicas) for tablet in await get_all_tablet_replicas(manager, servers[0], target_ks, table)} == {4}
+            for host in hosts:
+                assert await contents(cql, f'{target_ks}.{table}', host, ConsistencyLevel.ONE) == list(rows.items())
 
 
 # Check that tablets that split, merged and moved between the bases, and after
