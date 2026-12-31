@@ -125,6 +125,10 @@ fedora_packages=(
     cyrus-sasl
     fipscheck
     cpp-jwt-devel
+    boost-devel
+    cmake
+    ninja-build
+    openssl
 
     podman
     buildah
@@ -145,15 +149,11 @@ fedora_packages=(
 
     # Seastar's dependencies, in place of seastar/install-dependencies.sh, which also
     # pulls in doxygen and lttng; fmt is a submodule, c-ares comes from Conan.
-    boost-devel
-    cmake
     gnutls-devel
     hwloc-devel
     libatomic
     liburing-devel
     lksctp-tools-devel
-    ninja-build
-    openssl
     protobuf-compiler
     protobuf-devel
     ragel
