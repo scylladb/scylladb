@@ -15,6 +15,7 @@
 #include <seastar/core/metrics_api.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/core/sharded.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/testing/test_fixture.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -28,6 +29,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/object_storage_client.hh"
 #include "utils/error_injection.hh"
+#include "utils/memory_data_sink.hh"
 #include "sstables/storage.hh"
 #include "sstables/sstable_version.hh"
 #include "utils/upload_progress.hh"
@@ -236,6 +238,63 @@ future<> test_ranged_download(test_env_config cfg, sstring type) {
         // Check that an empty range sends no request.
         check_range(5000, 0);
     }, std::move(cfg));
+}
+
+// make_object_lister() with start_after lists only the objects after this name,
+// also when there are several pages.
+future<> test_list_start_after(test_env_config cfg) {
+    auto bucket = cfg.storage.to_map()["bucket"];
+
+    return test_env::do_with_async([bucket] (test_env& env) {
+        auto ep = env.db_config().object_storage_endpoints().front().key();
+        auto client = env.manager().get_endpoint_client(ep);
+        const auto prefix = fmt::format("list-start-after-{}/", tests::random::get_int(0, 1000000));
+        std::vector<sstring> names;
+        // More than an S3 page, which has 100 names.
+        for (int i = 0; i < 130; i++) {
+            names.push_back(fmt::format("{:03}", i));
+        }
+        const auto objects = names | std::views::transform([&] (const sstring& name) { return sstring(prefix + name); }) | std::ranges::to<std::vector>();
+        auto delete_objects = defer([&] () noexcept {
+            try {
+                client->delete_objects(bucket, objects).get();
+            } catch (...) {
+                testlog.warn("Failed to delete the objects in {}: {}", prefix, std::current_exception());
+            }
+        });
+        max_concurrent_for_each(objects, 10, [&] (const sstring& object) {
+            memory_data_sink_buffers data;
+            data.push_back(temporary_buffer<char>("x", 1));
+            return client->put_object(object_name(bucket, object), std::move(data), {});
+        }).get();
+
+        auto check = [&] (std::string start_after, size_t first) {
+            std::vector<sstring> found;
+            auto lister = client->make_object_lister(bucket, prefix, [] (const std::filesystem::path&, const directory_entry&) { return true; },
+                    nullptr, std::move(start_after));
+            auto close = seastar::deferred_close(lister);
+            while (auto entry = lister.get().get()) {
+                found.push_back(entry->name);
+            }
+            BOOST_REQUIRE_EQUAL(found, std::vector<sstring>(names.begin() + first, names.end()));
+        };
+        check("", 0);
+        // After an existing name, which isn't listed itself.
+        check(prefix + "009", 10);
+        check(prefix + "0999", 100);
+        check(prefix + "129", 130);
+        // Before the prefix.
+        check("a", 0);
+    }, std::move(cfg));
+}
+
+SEASTAR_TEST_CASE(test_list_start_after_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)
+        *seastar::testing::async_fixture<s3_fixture>()) {
+    return test_list_start_after(test_env_config{ .storage = make_test_object_storage_options("S3") });
+}
+
+SEASTAR_FIXTURE_TEST_CASE(test_list_start_after_gs, gcs_fixture, *check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
+    return test_list_start_after(test_env_config{ .storage = make_test_object_storage_options("GS") });
 }
 
 SEASTAR_TEST_CASE(test_ranged_download_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)

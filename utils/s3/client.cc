@@ -2666,11 +2666,12 @@ client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, 
             objects_per_page, entries_batch)
 {}
 
-client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page, size_t entries_batch, seastar::abort_source* as)
+client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page, size_t entries_batch, seastar::abort_source* as, sstring start_after)
     : _client(std::move(client))
     , _bucket(std::move(bucket))
     , _prefix(std::move(prefix))
     , _max_keys(format("{}", objects_per_page))
+    , _start_after(std::move(start_after))
     , _filter(std::move(filter))
     , _queue(entries_batch)
     , _as(as)
@@ -2726,6 +2727,8 @@ future<> client::bucket_lister::start_listing() {
         req.set_query_param("max-keys", _max_keys);
         if (!continuation_token.empty()) {
             req.set_query_param("continuation-token", std::exchange(continuation_token, ""));
+        } else if (!_start_after.empty()) {
+            req.set_query_param("start-after", _start_after);
         }
         if (!_prefix.empty()) {
             req.set_query_param("prefix", _prefix);

@@ -108,7 +108,9 @@ public:
     virtual future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as = nullptr) = 0;
 
     // Unlike the other operations, the lister keeps the abort source: it must outlive the lister, until close() resolves.
-    virtual abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type, abort_source* = nullptr) = 0;
+    // The names are listed in their alphabetical order. If start_after is given, only those after it are listed. Like the prefix, it
+    // is relative to the bucket. The object storage finds the first one without going over those before it.
+    virtual abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type, abort_source* = nullptr, std::string start_after = "") = 0;
 
     virtual future<> upload_file(std::filesystem::path path, object_name, utils::upload_progress& up, seastar::abort_source* = nullptr) = 0;
 

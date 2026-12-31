@@ -60,12 +60,19 @@ namespace utils::gcp::storage {
     struct bucket_paging {
     private:
         uint32_t max_results;
+        std::string start_offset;
         std::string token;
         bool done;
         friend class client;
     public:
-        bucket_paging(uint64_t max = 1000)
+        // Despite its name in the API of Google Cloud Storage, `start_offset`
+        // is not a number but a name: if it isn't empty, the list starts at
+        // the first object whose name is equal to it or after it. So the object
+        // with exactly this name is included if it exists, unlike in S3's
+        // start-after.
+        bucket_paging(uint64_t max = 1000, std::string start_offset = {})
             : max_results(max)
+            , start_offset(std::move(start_offset))
             , done(false)
         {}
         bucket_paging(const bucket_paging&) = delete;
