@@ -25,14 +25,22 @@ A test supplies its own *disruptor* — a coroutine that misbehaves in some
 interesting way while the workload runs (random schema changes, ALTER TYPE,
 node kills, tablet migrations, leader stepdowns, ...) — and an
 :data:`~test.cluster.strong_consistency.outcomes.ExceptionPolicy` saying
-which failures that disruption may legitimately cause.  The harness itself
-knows only about the register model and about one disruption primitive that
-changes the model: a *reset*, i.e. an operation that returns every register to
-0 (DROP+CREATE of the table or of the whole keyspace).  Use
+which failures that disruption may legitimately cause.  Without one the
+workload excuses nothing: what a disruption may cause is the test's claim, not
+the harness's.
+
+The harness knows only about the register model, and so about the one kind of
+disruption that changes the model: a *reset*, i.e. an operation that returns
+every register to 0 (DROP+CREATE of the table or of the whole keyspace,
+TRUNCATE).  Use
 :meth:`RegisterWorkload.reset_window` around such an operation; it emits a
 synthetic ``write(0)`` per key spanning the whole window, so Porcupine accepts
-the reset happening at any instant inside it, and it marks the window so the
-policy can tell a legitimate table-absence error from a real bug.
+the reset happening at any instant inside it.  Which errors a reset may cause
+is up to the test, as for any other disruption:
+:func:`~test.cluster.strong_consistency.outcomes.tolerate_resets` knows the
+ones of a DROP+CREATE.  A reset that leaves the table in place, a TRUNCATE,
+takes a window name of its own (``reset_window("truncate")``), so that the
+errors of an absent table are not excused in it.
 
 Every other disruption leaves the model alone: a node that restarts must come
 back with every register it had, so the harness has nothing to put into the
@@ -58,7 +66,8 @@ the same error on a whole cluster still fails the test.
 
 Typical usage::
 
-    workload = RegisterWorkload(ks=ks, num_keys=100)
+    workload = RegisterWorkload(ks=ks, num_keys=100,
+                                exception_policy=tolerate_resets)
     await workload.create_table(cql)
 
     errors = await run_workload(
@@ -93,10 +102,11 @@ from cassandra.query import PreparedStatement
 
 from test.cluster.tools.porcupine import run_porcupine_checker
 from test.cluster.strong_consistency.outcomes import (
+    RESET,
     ExceptionPolicy,
     FailureContext,
     Outcome,
-    tolerate_resets,
+    strict,
 )
 
 logger = logging.getLogger(__name__)
@@ -218,10 +228,10 @@ class HistoryRecorder:
                      t_call_ns: int, t_return_ns: int) -> tuple[int, int]:
         """Emit synthetic write(0) call/return pairs for every key.
 
-        Models a DROP+RECREATE as resetting all registers to their initial
-        value (0).  Each key gets its own operation with a unique op_id but
-        shares the same call/return timestamps so that Porcupine sees the
-        reset window identically for every key.
+        Models a DROP+RECREATE or a TRUNCATE as resetting all registers to
+        their initial value (0).  Each key gets its own operation with a
+        unique op_id but shares the same call/return timestamps so that
+        Porcupine sees the reset window identically for every key.
 
         Returns the (first, last) op_id of the emitted operations, so that the
         caller can point at them from its log line.
@@ -233,6 +243,14 @@ class HistoryRecorder:
                                t_return_ns)
 
         return first_op_id, self._next_id - 1
+
+    def ok_reads(self, key: int, value: int) -> list[tuple[int, int]]:
+        """``(op_id, t_call_ns)`` of every ``ok`` read of ``key`` that returned
+        ``value``, in the order they returned."""
+        calls = {e["id"]: e for e in self._events if e["kind"] == "call"}
+        return [(e["id"], calls[e["id"]]["time_ns"]) for e in self._events
+                if e["kind"] == "return" and e["op"] == "read" and e["key"] == key
+                and e["value"] == value and e["status"] == Outcome.OK]
 
     def to_jsonl(self) -> str:
         """Serialize all recorded events to a JSON-lines string."""
@@ -250,6 +268,7 @@ class HistoryRecorder:
         return self._next_id
 
     def stats(self, *, reset_client_id: int,
+              final_read_client_id: Optional[int] = None,
               client_id: Optional[int] = None,
               within_ns: Optional[tuple[int, int]] = None) -> "Stats":
         """Count what the clients did, from the events recorded so far.
@@ -265,6 +284,11 @@ class HistoryRecorder:
         let a single reset of a 100-key table satisfy
         ``assert_progress(min_writes=100)`` while no write ever succeeded.
 
+        ``final_read_client_id`` is excluded for the same reason: the reads of
+        :meth:`RegisterWorkload.read_every_key` check what the run left behind,
+        they are not part of the run, and one read per key would satisfy
+        ``assert_progress(min_reads=100)`` on its own.
+
         ``client_id`` narrows the count to one client, for its own log line.
 
         ``within_ns=(start, end)`` narrows it to the operations that happened
@@ -278,7 +302,7 @@ class HistoryRecorder:
         counts = {f.name: 0 for f in fields(Stats)}
 
         def is_counted(call: dict, ret: Optional[dict]) -> bool:
-            if call["client_id"] == reset_client_id:
+            if call["client_id"] in (reset_client_id, final_read_client_id):
                 return False
             if client_id is not None and call["client_id"] != client_id:
                 return False
@@ -330,11 +354,6 @@ class ResetWindow:
         return f"#{self.first_op_id}-#{self.last_op_id}"
 
 
-#: Name of the window :meth:`RegisterWorkload.reset_window` opens.  A test's
-#: own windows may take any other name.
-RESET = "reset"
-
-
 @dataclass
 class DisruptionWindow:
     """One stretch of ``time.monotonic_ns()`` during which the cluster was broken.
@@ -359,6 +378,21 @@ class DisruptionWindow:
         if self.end_ns is None:
             return t_return_ns >= self.start_ns
         return intervals_overlap(t_call_ns, t_return_ns, self.start_ns, self.end_ns)
+
+
+@dataclass(frozen=True)
+class IndeterminateOp:
+    """An operation the policy called ``unknown``, with the error that made it so.
+
+    The history keeps such an operation as a call without a return, which is
+    all the checker needs.  A check that knows more about some error than
+    "it may or may not have happened" needs the error too, and the value.
+    """
+
+    ctx: FailureContext
+    op_id: int
+    value: int
+    exc: BaseException
 
 
 #: The table every :class:`RegisterWorkload` runs against; ``c`` is the register.
@@ -388,8 +422,9 @@ class RegisterWorkload:
     # Pause between two consecutive DML operations of a single client.
     dml_pause_s: tuple[float, float] = (0.005, 0.02)
     # Decides how a failed operation is recorded; see the outcomes module.
-    # The default tolerates only the harness's own disruption primitive.
-    exception_policy: ExceptionPolicy = tolerate_resets
+    # The default excuses nothing: a test that disrupts the cluster names the
+    # failures its disruption may cause.
+    exception_policy: ExceptionPolicy = strict
 
     # Master seed for every RNG in the run: each task derives its own stream
     # from it via rng_for(), so adding or removing a task leaves the others
@@ -406,13 +441,10 @@ class RegisterWorkload:
     write_stmt: Optional[PreparedStatement] = field(default=None, repr=False)
     read_stmt: Optional[PreparedStatement] = field(default=None, repr=False)
 
-    # Completed resets.  Not a per-operation counter: it counts the disruptor's
-    # windows, one per DROP+CREATE sequence, and nothing in the history says
-    # where one window ends and the next begins.
-    reset_count: int = 0
-
     # stats() of the whole run, counted once when run_workload() finishes.
     totals: Optional[Stats] = field(default=None, init=False)
+    # Every operation recorded as indeterminate, in the order it failed.
+    indeterminate: list[IndeterminateOp] = field(default_factory=list, init=False)
 
     _next_value: int = field(default=1, init=False)
     # Every window opened so far by name, resets included, open ones too.
@@ -432,6 +464,11 @@ class RegisterWorkload:
         already has one in flight.
         """
         return self.num_writers + self.num_readers + 1
+
+    @property
+    def final_read_client_id(self) -> int:
+        """Client id used by :meth:`read_every_key`, distinct from all the others."""
+        return self.reset_client_id + 1
 
     def rng_for(self, stream: str) -> random.Random:
         """A generator for one task, derived from the run's master seed."""
@@ -458,6 +495,11 @@ class RegisterWorkload:
     def overlaps_reset(self, t_call_ns: int, t_return_ns: int) -> bool:
         """True if [t_call_ns, t_return_ns] intersects any reset window."""
         return self.overlaps_window(RESET, t_call_ns, t_return_ns)
+
+    def overlapped_windows(self, t_call_ns: int, t_return_ns: int) -> list[str]:
+        """Names of the windows [t_call_ns, t_return_ns] intersects, each once."""
+        return [name for name, windows in self._windows.items()
+                if any(w.overlaps(t_call_ns, t_return_ns) for w in windows)]
 
     @contextlib.asynccontextmanager
     async def disruption_window(self, name: str) -> AsyncIterator[DisruptionWindow]:
@@ -506,16 +548,24 @@ class RegisterWorkload:
         logger.debug("Prepared read/write statements for %s", self.fqtn)
 
     @contextlib.asynccontextmanager
-    async def reset_window(self) -> AsyncIterator[ResetWindow]:
+    async def reset_window(self, name: str = RESET) -> AsyncIterator[ResetWindow]:
         """Wrap an operation that resets every register to 0.
 
         Opens the window *before* any DDL is issued, so that DML errors caused
         by the table being absent can be recognised from the very first moment.
         On success, emits a synthetic write(0) per key whose [call, return]
         interval spans the whole window, so Porcupine knows the reset could
-        have taken effect at any point inside it.
+        have taken effect at any point inside it.  If the body raises, nothing
+        is emitted: whether the reset happened is then unknown, and the test
+        must not go on to check the history.
 
-        The body is responsible for recreating the table, with
+        ``name`` is the name of the window.  The default is the one
+        :func:`~test.cluster.strong_consistency.outcomes.tolerate_resets`
+        goes by: a reset that drops the table.  A reset that leaves the table
+        in place, a TRUNCATE, takes another name, and the errors of an absent
+        table stay a finding inside it.
+
+        A body that drops the table is responsible for recreating it, with
         :meth:`create_table`::
 
             async with workload.reset_window() as reset:
@@ -526,13 +576,44 @@ class RegisterWorkload:
         Not re-entrant: one reset at a time per workload.
         """
         window = ResetWindow()
-        async with self.disruption_window(RESET) as span:
+        async with self.disruption_window(name) as span:
             yield window
 
         window.first_op_id, window.last_op_id = self.history.record_reset(
             self.reset_client_id, range(self.num_keys), *span.span_ns)
 
-        self.reset_count += 1
+    async def read_every_key(self, cql) -> None:
+        """Read every key once, after the run, into the history.
+
+        Porcupine sees a lost write only through a later read that misses it.
+        The readers pick keys at random and stop together with the writers, so
+        the last write of a key often has no read after it, and the writes of
+        the last moments of a run almost never do: such a write can vanish --
+        a raft log tail lost in a crash, a replica rolled back -- and the
+        history stays linearizable.  One read per key after the run gives
+        every last write a read the checker must explain.
+
+        Call it once the workload stopped and every disruption ended, before
+        :func:`check_linearizable`.  No error is excused here: the cluster is
+        whole, and a key left without a read is the hole this closes.  A read
+        that raises stays in the history without a return, like any other
+        failed operation.
+        """
+        open_windows = [name for name, windows in self._windows.items()
+                        if any(w.end_ns is None for w in windows)]
+        assert not open_windows, f"read_every_key() called with open windows: {open_windows}"
+
+        client_id = self.final_read_client_id
+        for pk in range(self.num_keys):
+            op_id, _ = self.history.record_call(client_id, "read", pk)
+            try:
+                rows = await cql.run_async(self.read_stmt.bind([pk]))
+            except Exception as exc:
+                raise AssertionError(
+                    f"final read of pk={pk} failed (seed={self.seed}): {exc!r}") from exc
+            self.history.record_return(
+                op_id, client_id, "read", pk, register_value(rows), Outcome.OK)
+        logger.info("Read every key once after the run: %d reads", self.num_keys)
 
     def _classify(self, exc: BaseException, ctx: FailureContext) -> Outcome:
         """Ask the policy how to record a failed operation.
@@ -546,8 +627,9 @@ class RegisterWorkload:
             raise AssertionError(
                 f"{ctx.op} by client {ctx.client_id} for pk={ctx.key}: "
                 f"unexpected {type(exc).__name__}, not accepted by the "
-                f"exception policy (overlaps_reset="
-                f"{self.overlaps_reset(ctx.t_call_ns, ctx.t_return_ns)}): {exc!r}"
+                f"exception policy (overlapped windows: "
+                f"{self.overlapped_windows(ctx.t_call_ns, ctx.t_return_ns) or 'none'}"
+                f"): {exc!r}"
             ) from exc
         return outcome
 
@@ -598,24 +680,28 @@ class RegisterWorkload:
             t_call_ns=t_call_ns, t_return_ns=time.monotonic_ns(),
         )
         outcome = self._classify(exc, ctx)  # raises if the policy says no
-        if outcome is not Outcome.UNKNOWN:
+        if outcome is Outcome.UNKNOWN:
+            self.indeterminate.append(IndeterminateOp(ctx, op_id, value, exc))
+        else:
             self.history.record_return(
                 op_id, client_id, op, key, value, outcome, ctx.t_return_ns)
 
     def stats(self, client_id: Optional[int] = None,
               within_ns: Optional[tuple[int, int]] = None) -> Stats:
-        """Like :meth:`HistoryRecorder.stats`, supplying the reset client id."""
+        """Like :meth:`HistoryRecorder.stats`, supplying the client ids it leaves out."""
         return self.history.stats(
-            reset_client_id=self.reset_client_id, client_id=client_id,
-            within_ns=within_ns)
+            reset_client_id=self.reset_client_id,
+            final_read_client_id=self.final_read_client_id,
+            client_id=client_id, within_ns=within_ns)
 
     def _totals(self) -> Stats:
         assert self.totals is not None, "run_workload() has not finished yet"
         return self.totals
 
     def stats_line(self) -> str:
+        windows = " ".join(f"{name}={len(ws)}" for name, ws in self._windows.items())
         return (
-            f"{self._totals()} | resets={self.reset_count} | "
+            f"{self._totals()} | windows: {windows or 'none'} | "
             f"ops={self.history.op_count} events={self.history.event_count}"
         )
 
@@ -660,6 +746,19 @@ async def writer_task(workload: RegisterWorkload, cql, writer_id: int) -> None:
     logger.info("Writer %d finished: %s", writer_id, workload.stats(writer_id))
 
 
+def register_value(rows) -> int:
+    """The register value a read returned.
+
+    An empty result means the register holds its default value 0 -- correct
+    both for a never-written key and after a reset, which emits the synthetic
+    write(0).  A row can also exist with c = NULL: a disruptor that writes some
+    other column of the table -- an ADD COLUMN followed by a write to the new
+    column, say -- creates the row without touching c.  Nothing was written to
+    the register in that case either, so it means the same thing.
+    """
+    return 0 if not rows or rows[0].c is None else rows[0].c
+
+
 async def reader_task(workload: RegisterWorkload, cql, reader_id: int) -> None:
     rng = workload.rng_for(f"reader/{reader_id}")
     client_id = workload.num_writers + reader_id
@@ -673,18 +772,8 @@ async def reader_task(workload: RegisterWorkload, cql, reader_id: int) -> None:
         try:
             bound = workload.read_stmt.bind([pk])
             rows = await cql.run_async(bound)
-
-            # An empty result means the register holds its default value 0 —
-            # correct both for a never-written key and after a reset, which
-            # emits the synthetic write(0).  A row can also exist with
-            # c = NULL: a disruptor that writes some other column of the table
-            # — an ADD COLUMN followed by a write to the new column, say —
-            # creates the row without touching c.  Nothing was written to the
-            # register in that case either, so it means the same thing.
-            value = 0 if not rows or rows[0].c is None else rows[0].c
-
             workload.history.record_return(
-                op_id, client_id, "read", pk, value, Outcome.OK)
+                op_id, client_id, "read", pk, register_value(rows), Outcome.OK)
         except Exception as exc:
             workload.record_failure(
                 exc, op_id=op_id, client_id=client_id, op="read", key=pk,
