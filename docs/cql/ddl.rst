@@ -1561,7 +1561,8 @@ any time since it was created. In this version, there are these exceptions:
 * If ``continuous_backup_enabled`` was set after the table was created, or was disabled for some time, the table can't be
   restored.
 * If the table was created with an explicit ID (``WITH id = ...``), it can't be restored.
-* If the table was truncated, it can be restored only to a time before that.
+* If the table was truncated, or SSTables were loaded into it (for example with ``nodetool refresh``), it can be restored
+  only to a time before that.
 * If a column was dropped, the table can be restored only to a time after that.
 
 The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the

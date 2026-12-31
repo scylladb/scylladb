@@ -46,8 +46,9 @@ namespace db::pitr {
 struct backup_period {
     // The timestamp of the group0 command that began the period.
     api::timestamp_type start;
-    // The timestamp of the command that ended it. If the period ended with a
-    // TRUNCATE, another one begins at the same time.
+    // The timestamp of the command that ended it. If the period ended because
+    // the table was truncated, or because sstables were loaded into it, another
+    // one begins at the same time.
     std::optional<api::timestamp_type> end;
     // The table had no data when the period began, so the backup has everything.
     bool starts_empty;
@@ -79,10 +80,11 @@ struct open_period {
 /// The times that a table can be restored to.
 struct restorable_range {
     api::timestamp_type earliest;
-    // The table was truncated at this time, and can't be restored to this time
-    // or to a later one: the backup still has the data that was deleted, and
-    // nothing in it says that it was.
-    std::optional<api::timestamp_type> truncated_at;
+    // At this time the table was truncated, or sstables were loaded into it. It
+    // can't be restored to this time or to a later one: the archived commitlog
+    // still has the data that TRUNCATE deleted, and doesn't have the data of the
+    // sstables, and nothing in it says so.
+    std::optional<api::timestamp_type> incomplete_since;
 };
 
 /// The periods of a table, from the oldest. Doesn't return those of an older
@@ -125,6 +127,11 @@ future<> record_alter_keyspace(cql3::query_processor& qp, const data_dictionary:
 future<> record_alter_cluster(cql3::query_processor& qp, enabled_option cluster_option, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command starts to truncate the table.
 future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+/// Data is added to the table as sstables, for example by "nodetool refresh", so
+/// it isn't in the commitlog. This is called twice: before any of it is added, so
+/// that it can't be forgotten, and after all of it was added, because an earlier
+/// base has only a part of it.
+future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// There is a new base of the table, of this time. Does nothing if the period
 /// ended.
 future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);

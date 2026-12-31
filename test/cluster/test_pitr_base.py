@@ -463,3 +463,87 @@ async def copy_to_upload_dir(manager: ScyllaClusterManager, server, ks: str, sou
     [table_dir] = data.glob(f'{table}-*')
     for file in source_dir.glob('*-*'):
         shutil.copy(file, table_dir / 'upload')
+
+
+# Data that is loaded into a table as sstables isn't written to the commitlog, so
+# only a base can have it. Check that a base is taken after "nodetool refresh",
+# and that until restores use bases, a restore that would miss this data is
+# refused. Loading nothing changes nothing.
+async def test_base_after_loading_sstables(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
+    # The sstables should not move while the test copies them.
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.source (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int) {PITR}')
+        await cql.run_async(f'INSERT INTO {ks}.source (p, v) VALUES (1, 1)')
+        await manager.api.load_new_sstables(server.ip_addr, ks, 't')
+        period = await get_period(manager, ks, 't')
+        assert period.starts_empty and period.end_writetime is None
+
+        await copy_to_upload_dir(manager, server, ks, 'source', 't')
+        before = now_us()
+        await manager.api.load_new_sstables(server.ip_addr, ks, 't')
+        assert await cql.run_async(f'SELECT * FROM {ks}.t') == [(1, 1)]
+        await wait_for_base(manager, ks, 't', before)
+        # There may also be a base that was taken just before the load.
+        assert latest_base(object_storage, ks, 't')['sstables']
+
+        with pytest.raises(InvalidRequest, match='sstables were loaded into it'):
+            await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+        await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t USING TIMESTAMP {before}')
+        await cql.run_async(f'DROP TABLE {ks}.restored')
+
+
+# If the node crashes in the middle of loading sstables, a restore must be
+# refused as if the load ended, because some of the data may have been loaded.
+async def test_crash_while_loading_sstables(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
+    # The sstables should not move while the test copies them.
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    pause = 'load_and_stream_before_streaming_batch'
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.source (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int) {PITR}')
+        await cql.run_async(f'INSERT INTO {ks}.source (p, v) VALUES (1, 1)')
+        await copy_to_upload_dir(manager, server, ks, 'source', 't')
+        await manager.api.enable_injection(server.ip_addr, pause, one_shot=False)
+        load = asyncio.create_task(manager.api.load_new_sstables(server.ip_addr, ks, 't'))
+        await manager.api.wait_for_injection_enter(server.ip_addr, pause)
+        await manager.server_stop(server.server_id, convict=False)
+        with pytest.raises(Exception):
+            await load
+        await manager.server_start(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        with pytest.raises(InvalidRequest, match='sstables were loaded into it'):
+            await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+
+
+# A restore of a backup into an existing table also loads sstables into it. Check
+# that then too a base is taken, and that a restore that would miss this data is
+# refused.
+@pytest.mark.parametrize('tablet_aware', [False, True])
+async def test_base_after_restoring_backup(manager: ScyllaClusterManager, object_storage: Storage, tablet_aware: bool) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.source (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'INSERT INTO {ks}.source (p, v) VALUES (1, 1)')
+        [manifest] = (await back_up(manager, object_storage, server, ks, 'backup')).values()
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int) {PITR}')
+        before = now_us()
+        if tablet_aware:
+            task = await manager.api.restore_tablets(server.ip_addr, ks, 't', 'backup', 'dc1', object_storage.address, object_storage.bucket_name,
+                                                     [f'snapshots/{ks}/source/backup/manifest.json'], PREFIX)
+        else:
+            [sstable] = manifest['sstables']
+            task = await manager.api.restore(server.ip_addr, ks, 't', object_storage.address, object_storage.bucket_name,
+                                             f'{PREFIX}/sstables/{sstable["id"]}', [sstable['toc_name']])
+        status = await manager.api.wait_task(server.ip_addr, task)
+        assert status['state'] == 'done', status
+        assert await cql.run_async(f'SELECT * FROM {ks}.t') == [(1, 1)]
+        await wait_for_base(manager, ks, 't', before)
+        with pytest.raises(InvalidRequest, match='sstables were loaded into it'):
+            await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')

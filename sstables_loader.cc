@@ -40,6 +40,10 @@
 #include "sstables_loader_helpers.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/snapshot/cluster_backup.hh"
+#include "db/pitr/backup_period.hh"
+#include "cql3/query_processor.hh"
+#include "service/migration_manager.hh"
+#include "service/raft/raft_group0_client.hh"
 #include "idl/sstables_loader.dist.hh"
 
 #include "sstables/object_storage_client.hh"
@@ -669,6 +673,57 @@ future<> sstables_loader::load_and_stream(::table_id table_id,
 // For more details, see distributed_loader::process_upload_dir().
 // All the global operations are going to happen here, and just the reloading happens
 // in there.
+future<> sstables_loader::record_load(::table_id table_id) {
+    return container().invoke_on(0, [table_id] (sstables_loader& loader) -> future<> {
+        auto& mm = loader._mm.local();
+        while (true) {
+            try {
+                service::group0_batch mc(co_await mm.start_group0_operation());
+                utils::chunked_vector<mutation> mutations;
+                co_await db::pitr::record_loaded_sstables(loader._sys_dist_ks.qp(), table_id, mutations, mc.write_timestamp());
+                if (!mutations.empty()) {
+                    mc.add_mutations(std::move(mutations));
+                    auto [muts, guard] = co_await std::move(mc).extract();
+                    co_await mm.announce(std::move(muts), std::move(guard),
+                            fmt::format("Record for point-in-time recovery that sstables are loaded into table {}", table_id));
+                }
+                co_return;
+            } catch (const service::group0_concurrent_modification&) {
+                llog.debug("Concurrent change of group0 while recording that sstables are loaded into table {}, trying again", table_id);
+            }
+        }
+    });
+}
+
+future<> sstables_loader::load_and_record(::table_id table_id, noncopyable_function<future<>()> load) {
+    // Only tables that use tablets can have continuous backup.
+    if (!_db.local().features().point_in_time_recovery || !_db.local().find_column_family(table_id).uses_tablets()) {
+        co_return co_await load();
+    }
+    // Do it before the load, so that a restore never silently misses the new
+    // data, even if this node crashes in the middle.
+    co_await record_load(table_id);
+    std::exception_ptr error;
+    try {
+        co_await load();
+    } catch (...) {
+        // It may have loaded a part of the data.
+        error = std::current_exception();
+    }
+    try {
+        co_await record_load(table_id);
+    } catch (...) {
+        llog.error("Loaded sstables into table {}, but failed to record that this ended. If the table has continuous backup, disable and enable it, "
+                "or the backup may not have all the new data: {}", table_id, std::current_exception());
+        if (!error) {
+            error = std::current_exception();
+        }
+    }
+    if (error) {
+        std::rethrow_exception(std::move(error));
+    }
+}
+
 future<> sstables_loader::load_new_sstables(::table_id table_id,
     bool load_and_stream, bool primary, bool skip_cleanup, bool skip_reshape, stream_scope scope) {
     const auto s = _db.local().find_schema(table_id);
@@ -707,9 +762,13 @@ future<> sstables_loader::load_new_sstables(::table_id table_id,
                 .load_bloom_filter = false,
             };
             auto sstables_on_shards = co_await replica::distributed_loader::get_sstables_from_upload_dir(_db, table_id, cfg);
-            co_await container().invoke_on_all([&sstables_on_shards, table_id, primary, scope] (sstables_loader& loader) mutable -> future<> {
-                co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica_only(primary), true, scope, {});
-            });
+            if (!std::ranges::all_of(sstables_on_shards, &std::vector<sstables::shared_sstable>::empty)) {
+                co_await load_and_record(table_id, [&] {
+                    return container().invoke_on_all([&sstables_on_shards, table_id, primary, scope] (sstables_loader& loader) mutable -> future<> {
+                        co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica_only(primary), true, scope, {});
+                    });
+                });
+            }
         } else {
             co_await replica::distributed_loader::process_upload_dir(_db, _view_builder, _view_building_worker, table_id, skip_cleanup, skip_reshape);
         }
@@ -821,9 +880,11 @@ future<> sstables_loader::download_and_stream(download_progress& progress, const
             }
         });
         co_await progress.start();
-        co_await container().invoke_on_all([&, table_id] (sstables_loader& loader) mutable -> future<> {
-            co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica, false, scope,
-                                            progress.local());
+        co_await load_and_record(table_id, [&] {
+            return container().invoke_on_all([&, table_id] (sstables_loader& loader) mutable -> future<> {
+                co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica, false, scope,
+                                                progress.local());
+            });
         });
     } catch (...) {
         ex = std::current_exception();
@@ -847,6 +908,7 @@ future<> sstables_loader::download_and_stream(download_progress& progress, const
 
 sstables_loader::sstables_loader(sharded<replica::database>& db,
         sharded<service::storage_service>& ss,
+        sharded<service::migration_manager>& mm,
         netw::messaging_service& messaging,
         sharded<db::view::view_builder>& vb,
         sharded<db::view::view_building_worker>& vbw,
@@ -856,6 +918,7 @@ sstables_loader::sstables_loader(sharded<replica::database>& db,
         seastar::scheduling_group sg)
     : _db(db)
     , _ss(ss)
+    , _mm(mm)
     , _messaging(messaging)
     , _view_builder(vb)
     , _view_building_worker(vbw)
@@ -1424,7 +1487,7 @@ future<> sstables_loader::do_restore_tablets(tablet_restore_progress& progress, 
         co_await _ss.local().alter_table_with_tablet_hints(tid, tablet_count, tablet_count);
 
         try {
-            co_await _ss.local().restore_tablets(tid, snap_name, repair);
+            co_await load_and_record(tid, [&] { return _ss.local().restore_tablets(tid, snap_name, repair); });
         } catch (...) {
             llog.error("Failed to restore tablets for table_id {}. Error: {:t}", tid, std::current_exception());
             eptr = std::current_exception();

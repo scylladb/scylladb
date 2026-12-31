@@ -217,9 +217,10 @@ static future<> check_restorable(cql3::query_processor& qp, const schema& source
         throw cannot_restore(fmt::format("the earliest time that {} can be restored to is {}. The requested time is {}{}",
                 name, format_time(range->earliest), format_time(until), wrong_unit ? ". USING TIMESTAMP should have the number of microseconds since 1970" : ""));
     }
-    if (range->truncated_at && until >= *range->truncated_at) {
-        throw cannot_restore(fmt::format("{} was truncated, and can only be restored to a time before that, {}. The requested time is {}",
-                name, format_time(*range->truncated_at), format_time(until)));
+    if (range->incomplete_since && until >= *range->incomplete_since) {
+        throw cannot_restore(fmt::format("{} was truncated, or sstables were loaded into it (for example by nodetool refresh), at {}, "
+                "and can only be restored to a time before that. The requested time is {}",
+                name, format_time(*range->incomplete_since), format_time(until)));
     }
     for (const auto& [column, dropped] : source.dropped_columns()) {
         if (dropped.timestamp > until) {

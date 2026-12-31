@@ -212,7 +212,7 @@ std::optional<restorable_range> find_restorable_range(std::span<const backup_per
     if (periods.empty() || periods.back().end) {
         return std::nullopt;
     }
-    // Skip the periods that began with a TRUNCATE.
+    // Skip the periods that began when an earlier one ended.
     auto p = periods.rbegin();
     while (!p->starts_empty) {
         const auto start = p->start;
@@ -220,7 +220,7 @@ std::optional<restorable_range> find_restorable_range(std::span<const backup_per
             return std::nullopt;
         }
     }
-    return restorable_range{.earliest = p->start, .truncated_at = p->end};
+    return restorable_range{.earliest = p->start, .incomplete_since = p->end};
 }
 
 future<> record_create_table(cql3::query_processor& qp, const data_dictionary::keyspace_metadata& ks, const schema& s, enabled_option table_option,
@@ -277,7 +277,8 @@ future<> record_alter_cluster(cql3::query_processor& qp, enabled_option cluster_
     }
 }
 
-future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+// Ends the period of the table, if it has one, and begins another.
+static future<> begin_another_period(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     if (!qp.db().features().point_in_time_recovery) {
         co_return;
     }
@@ -289,6 +290,14 @@ future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils:
     if (co_await end_period(qp, *qp.db().find_keyspace(s->ks_name()).metadata(), *s, mutations, timestamp)) {
         co_await begin_period(qp, *s, false, mutations, timestamp);
     }
+}
+
+future<> record_truncate_table(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    return begin_another_period(qp, table, mutations, timestamp);
+}
+
+future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    return begin_another_period(qp, table, mutations, timestamp);
 }
 
 future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {

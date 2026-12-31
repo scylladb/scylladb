@@ -587,11 +587,12 @@ Restores don't use bases yet, but Scylla already takes them.
 Shard 0 of the group0 leader takes the bases (`db/pitr/base_scheduler.hh`). A
 table needs a new base:
 
-* Immediately, if there was no base since its current backup period began and the
-  table had data when it began: after PITR was enabled for an existing table,
-  after a `TRUNCATE`, and when a table that was restored becomes ready. A table
-  that was empty when it got PITR doesn't need this, because an empty base would
-  have nothing.
+* Immediately, if there was no base since its current backup period began and
+  the table had data when it began: after PITR was enabled for an existing
+  table, after a `TRUNCATE`, after sstables were loaded into the table (for
+  example by `nodetool refresh`), and when a table that was restored becomes
+  ready. A table that was empty when it got PITR doesn't need this, because an
+  empty base would have nothing.
 * When `continuous_backup_snapshot_interval_seconds` passed since its last base.
   All the tables whose last base is older than half of this time are then
   included in the same base, so tables that got PITR at different times soon
@@ -899,6 +900,10 @@ PITR **since it was created**, without a break:
 * A table that was truncated can be restored only to a time before the first
   `TRUNCATE`. The writes that `TRUNCATE` deleted are still in the backup, and
   nothing in the backup says that they were deleted.
+* The same is true for a table that sstables were loaded into, by `nodetool
+  refresh`, `nodetool restore` or the tablet-aware restore: it can be restored
+  only to a time before that. This data isn't written to the commitlog, so it is
+  only in the next [base](#base-backups), which restores don't use yet.
 * If a column was dropped, the table can't be restored to a time before that,
   because the new table gets the current schema, without the column.
 
@@ -925,12 +930,17 @@ is a period in which every write to the table is backed up:
 
 Every group0 command that changes whether a table has PITR, in any scope, also
 changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,
-`ALTER KEYSPACE`, `ALTER CLUSTER` and `UpdateContinuousBackups`. `TRUNCATE` ends
-a period and begins another one. `DROP TABLE` deletes the rows. A table can be
-restored if its last period, or the one before a `TRUNCATE`, began when it was
-empty. If some command changed the setting without recording it, there would be
-no such row, and the restore would be refused. So a mistake there can't become a
-table that silently lacks data.
+`ALTER KEYSPACE`, `ALTER CLUSTER` and `UpdateContinuousBackups`. `DROP TABLE`
+deletes the rows. `TRUNCATE` ends a period and begins another one. Loading
+sstables into the table does this twice (`sstables_loader::load_and_record()`):
+before the load, so that a restore can't silently miss the new data even if the
+node crashes in the middle, and after it, because only a base that is taken
+after the load has all the new data.
+
+A table can be restored if its last period, or the one before a `TRUNCATE` or a
+load, began when it was empty. If some command changed the setting without
+recording it, there would be no such row, and the restore would be refused. So a
+mistake there can't become a table that silently lacks data.
 
 This table is only in the cluster, and not in the object storage. The same is
 true for the schemas of the tables. So if the whole cluster is lost, its backups
@@ -1411,16 +1421,14 @@ have no meaning for a table that no longer exists.
 * A restore uses only the archived commitlog, from the time PITR was enabled,
   and not [bases](#base-backups), so a table that had data before that [can't be
   restored](#which-times-a-table-can-be-restored-to).
-* A table can't be restored to a time after it was truncated, or before a column
-  was dropped.
+* A table can't be restored to a time after it was truncated or after sstables
+  were loaded into it, or before a column was dropped.
 * A backup can be restored only by the cluster that made it, while the original
   table exists. If the table is dropped or the whole cluster is lost, the data
   is still in the object storage, but not [what else is needed to restore
   it](#which-times-a-table-can-be-restored-to).
-* Data that was added to a table as sstables, for example by `nodetool refresh`,
-  isn't written to the commitlog, so it is not in the backup, and a restored
-  table doesn't have it. The same is true for the writes of a node whose
-  commitlog is disabled. There is no warning about either.
+* The writes of a node whose commitlog is disabled aren't in the backup, and
+  there is no warning about it.
 * There is no `RestoreTableToPointInTime`, and `DescribeContinuousBackups`
   doesn't return `EarliestRestorableDateTime` and `LatestRestorableDateTime`.
 * When the files that wait to be uploaded reach
