@@ -614,7 +614,8 @@ large_collection_elements_fail_threshold: 20000
 #   - "syslog": send audited events via syslog (depends on OS, but usually to /dev/log)
 audit: "table"
 #
-# List of statement categories that should be audited.
+# List of statement categories that should be audited
+# (QUERY, DML, DDL, DCL, AUTH, ADMIN, CLUSTER_CONFIG). DDL includes CLUSTER_CONFIG.
 audit_categories: "DCL,DDL,AUTH,ADMIN"
 #
 # List of tables that should be audited.
@@ -627,15 +628,15 @@ audit_categories: "DCL,DDL,AUTH,ADMIN"
 # Granular audit rules for fine-grained, role-aware auditing.
 # Each rule is an object with four required fields:
 #   sinks: list of output targets ("table", "syslog")
-#   categories: list of statement categories to audit (QUERY, DML, DDL, DCL, AUTH, ADMIN)
+#   categories: list of statement categories to audit (QUERY, DML, DDL, DCL, AUTH, ADMIN, CLUSTER_CONFIG)
 #   qualified_table_names: list of "keyspace.table" glob patterns (fnmatch with extended globs)
 #   roles: list of role name glob patterns (fnmatch with extended globs)
 # Note: an empty 'categories' or 'roles' list means the rule will never match
 # (it matches nothing, not everything).  An empty 'qualified_table_names' list
 # prevents matching for table-scoped categories (DML, DDL, QUERY), but has no
-# effect on table-independent categories (AUTH, ADMIN, DCL) — those bypass the
-# table filter entirely because they represent operations with no meaningful
-# keyspace/table context.
+# effect on table-independent categories (AUTH, ADMIN, DCL, CLUSTER_CONFIG) — those bypass the
+# table filter entirely.  DDL includes CLUSTER_CONFIG, so a rule for DDL also matches
+# cluster config changes made on tables outside its 'qualified_table_names'.
 # Rules can extend an audit configuration based on audit_categories,
 # audit_tables, or audit_keyspaces. They do not override those settings:
 # both mechanisms are evaluated independently, and the event is audited
@@ -654,7 +655,7 @@ audit_categories: "DCL,DDL,AUTH,ADMIN"
 #     roles: ["admin_*"]
 #   - sinks: [syslog]
 #     categories: [AUTH]
-#     qualified_table_names: []  # ignored for AUTH/ADMIN/DCL (table-independent)
+#     qualified_table_names: []  # ignored for AUTH/ADMIN/DCL/CLUSTER_CONFIG (table-independent)
 #     roles: ["*"]
 #
 # Overrides the Unix socket path used to connect to syslog. If left unset, it'll
