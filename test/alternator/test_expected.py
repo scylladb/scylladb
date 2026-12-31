@@ -1185,3 +1185,20 @@ def test_update_expected_unsigned_bytes(test_table_s):
                         'AttributeValueList': [bytearray([127])]}}
     )
     assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']['z'] == 5
+
+# The old-style Expected parameter can't be used in the same request as the
+# new-style ConditionExpression, even if both conditions are true, or if the
+# Expected is empty. Reproduces SCYLLADB-7477.
+def test_expected_and_condition_expression(test_table_s):
+    p = random_string()
+    item = {'p': p, 'a': 1}
+    test_table_s.put_item(Item=item)
+    for expected in [{'a': {'Value': 1}}, {}]:
+        args = {'Expected': expected, 'ConditionExpression': 'a = :one', 'ExpressionAttributeValues': {':one': 1}}
+        with pytest.raises(ClientError, match='ValidationException.*Expected.*ConditionExpression'):
+            test_table_s.put_item(Item={'p': p, 'a': 2}, **args)
+        with pytest.raises(ClientError, match='ValidationException.*Expected.*ConditionExpression'):
+            test_table_s.update_item(Key={'p': p}, **args)
+        with pytest.raises(ClientError, match='ValidationException.*Expected.*ConditionExpression'):
+            test_table_s.delete_item(Key={'p': p}, **args)
+    assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == item

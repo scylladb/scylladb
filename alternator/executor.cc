@@ -1314,6 +1314,7 @@ static bool tag_key_is_internal(std::string_view tag_key) {
 enum class update_tags_action { add_tags, delete_tags };
 static void update_tags_map(const rjson::value& tags, std::map<sstring, sstring>& tags_map, update_tags_action action) {
     if (action == update_tags_action::add_tags) {
+        std::unordered_set<std::string_view> seen_keys;
         for (auto it = tags.Begin(); it != tags.End(); ++it) {
             if (!it->IsObject()) {
                 throw api_error::validation("invalid tag object");
@@ -1337,6 +1338,9 @@ static void update_tags_map(const rjson::value& tags, std::map<sstring, sstring>
             }
             if (tag_key_is_internal(tag_key)) {
                 throw api_error::validation(fmt::format("Tag key '{}' is reserved for internal use", tag_key));
+            }
+            if (!seen_keys.insert(tag_key).second) {
+                throw api_error::validation(fmt::format("Duplicate Tag Key: {}", tag_key));
             }
             // Note tag values are limited similarly to tag keys, but have a
             // longer length limit, and *can* be empty.
@@ -4229,6 +4233,11 @@ static parsed::condition_expression get_parsed_condition_expression(parsed::expr
     if (!condition_expression) {
         // Returning an empty() condition_expression means no condition.
         return parsed::condition_expression{};
+    }
+    // The old-style Expected and the new-style ConditionExpression can't be
+    // used together.
+    if (rjson::find(request, "Expected")) {
+        throw api_error::validation("Expected and ConditionExpression cannot be used in the same request");
     }
     if (!condition_expression->IsString()) {
         throw api_error::validation("ConditionExpression must be a string");

@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError
 from test.pylib.skip_types import skip_env
 from packaging.version import Version
 
-from test.alternator.util import multiset, create_test_table, get_table_arn, unique_table_name, random_string
+from test.alternator.util import multiset, create_test_table, new_test_table, get_table_arn, unique_table_name, random_string
 
 # Until August 2024, TagResource was a synchronous operation in DynamoDB -
 # when it returned, the new tags were readable by ListTagsOfResource.
@@ -513,3 +513,20 @@ def test_tag_reassign(dynamodb, test_table):
     tags = client.list_tags_of_resource(ResourceArn=arn)['Tags']
     assert {'Key': tag, 'Value': value2} in tags
     untag_resource(test_table, arn, [tag])
+
+# The same key can't appear twice in one TagResource request, or in the Tags
+# of CreateTable, not even with the same value. Reproduces SCYLLADB-7480.
+def test_duplicate_tag_key(dynamodb, test_table):
+    arn = test_table.meta.client.describe_table(TableName=test_table.name)['Table']['TableArn']
+    tags_before = multiset(test_table.meta.client.list_tags_of_resource(ResourceArn=arn)['Tags'])
+    for value1, value2 in [('cat', 'dog'), ('cat', 'cat')]:
+        tags = [{'Key': 'animal', 'Value': value1}, {'Key': 'color', 'Value': 'red'}, {'Key': 'animal', 'Value': value2}]
+        with pytest.raises(ClientError, match='ValidationException.*Duplicate'):
+            test_table.meta.client.tag_resource(ResourceArn=arn, Tags=tags)
+        with pytest.raises(ClientError, match='ValidationException.*Duplicate'):
+            with new_test_table(dynamodb, Tags=tags,
+                    KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                    AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]):
+                pass
+    # Check that the refused requests didn't add any tag
+    assert multiset(test_table.meta.client.list_tags_of_resource(ResourceArn=arn)['Tags']) == tags_before
