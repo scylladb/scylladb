@@ -924,9 +924,9 @@ async def test_removenode_while_loading_base(manager: ScyllaClusterManager, obje
             assert await contents(cql, f'{ks}.restored', host, ConsistencyLevel.ONE) == sorted(rows.items())
 
 
-# Check that a column that was dropped after the base doesn't disturb a restore,
-# and that there is a warning only if this was after the requested time. If the
-# column was added again, it must not get its old data.
+# Check that the columns that the table had at the requested time are restored
+# from a base and from the writes after it, also if a column was dropped later.
+# If it was added again, it must not get its old data.
 async def test_restore_dropped_column_from_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
     await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER)
     cql = manager.get_cql()
@@ -939,14 +939,37 @@ async def test_restore_dropped_column_from_base(manager: ScyllaClusterManager, o
         before = now_us()
         await cql.run_async(f'ALTER TABLE {ks}.t DROP w')
         await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (3, 3)')
-        row = await restore(cql, ks, 't', 'before', before)
-        assert 'column w was dropped after the requested time' in row.warnings
-        assert await contents(cql, f'{ks}.before') == [(1, 1), (2, 2)]
-        assert (await restore(cql, ks, 't', 'after')).warnings is None
-        assert await contents(cql, f'{ks}.after') == [(1, 1), (2, 2), (3, 3)]
+        dropped = now_us()
         await cql.run_async(f'ALTER TABLE {ks}.t ADD w int')
-        await restore(cql, ks, 't', 'added')
+        expected = [(1, 1, 1), (2, 2, 2)]
+        for name, time in [('before', before), ('dropped', dropped), ('added', None)]:
+            row = await restore(cql, ks, 't', name, time)
+            assert is_base(row.snapshot_name) and row.warnings is None
+        assert sorted(await cql.run_async(f'SELECT p, v, w FROM {ks}.before')) == expected
+        assert sorted(await cql.run_async(f'SELECT * FROM {ks}.dropped')) == [(1, 1), (2, 2), (3, 3)]
         assert sorted(await cql.run_async(f'SELECT p, v, w FROM {ks}.added')) == [(1, 1, None), (2, 2, None), (3, 3, None)]
+
+
+# Check that a table that was dropped is restored from its bases, also after a
+# new table with the same name got bases of its own.
+async def test_restore_dropped_table_from_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF3) as ks:
+        history = []
+        for version in range(2):
+            await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+            await write(cql, f'{ks}.t', {p: version for p in range(version * 50, 100)})
+            await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+            period = await wait_for_base(manager, ks, 't')
+            await write(cql, f'{ks}.t', {p: version for p in range(100, 120)})
+            history.append((now_us(), period.table_id, await contents(cql, f'{ks}.t')))
+            await cql.run_async(f'DROP TABLE {ks}.t')
+        for i, (time, table_id, expected) in enumerate(history):
+            row = await restore(cql, ks, 't', f'restored{i}', time)
+            assert row.source_table_id == table_id
+            assert is_base(row.snapshot_name) and row.warnings is None
+            assert await contents(cql, f'{ks}.restored{i}') == expected
 
 
 # A restore should read only the part of the archived commitlog that is after

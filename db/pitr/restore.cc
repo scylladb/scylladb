@@ -270,8 +270,8 @@ static invalid_restore_time_exception invalid_restore_time(std::string_view reas
 
 // The one of these ranges that has this time. Throws if the table can't be
 // restored to this time.
-static const restorable_range& find_range(const schema& source, std::span<const restorable_range> ranges, api::timestamp_type until) {
-    const auto name = fmt::format("{}.{}", source.ks_name(), source.cf_name());
+static const restorable_range& find_range(const backup_history& source, std::span<const restorable_range> ranges, api::timestamp_type until) {
+    const auto name = fmt::format("{}.{}", source.keyspace_name, source.table_name);
     if (until < ranges.front().earliest) {
         // In 2001 or earlier. In a mistaken unit, such as milliseconds, the
         // present is much earlier than that.
@@ -285,7 +285,7 @@ static const restorable_range& find_range(const schema& source, std::span<const 
         throw invalid_restore_time(fmt::format("sstables were loaded into {} (for example by nodetool refresh) at {}. "
                 "It can be restored to a time before that{}. The requested time is {}",
                 name, format_time(*range.latest + 1),
-                next == ranges.end() ? ", or to a later time after the next snapshot of the table is backed up" : fmt::format(", or not before {}", format_time(next->earliest)),
+                next == ranges.end() ? (source.dropped() ? "" : ", or to a later time after the next snapshot of the table is backed up") : fmt::format(", or not before {}", format_time(next->earliest)),
                 format_time(until)));
     }
     return range;
@@ -309,17 +309,130 @@ future<std::optional<restorable_times>> find_restorable_times(cql3::query_proces
     co_return times;
 }
 
-static data_dictionary::table find_source(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
-    const auto table = qp.db().try_find_table(keyspace_name, table_name);
-    if (!table) {
-        throw cannot_restore(fmt::format("the table {}.{} doesn't exist", keyspace_name, table_name));
-    }
-    check_not_being_restored(*table->schema());
-    return *table;
+namespace {
+
+// A table that a restore may be asked to restore.
+struct restore_source {
+    // If the table has no continuous backup, only its name and ID.
+    backup_history history;
+    // Null if it was dropped.
+    schema_ptr current;
+
+    sstring name() const { return fmt::format("{}.{}", history.keyspace_name, history.table_name); }
+};
+
 }
 
-static future<> check_source_settings(cql3::query_processor& qp, const schema& source) {
-    if (!(co_await read_table_settings(qp, *qp.db().find_keyspace(source.ks_name()).metadata(), source)).enabled) {
+// The tables that have or had this name, from the oldest: all those that were
+// dropped and can still be restored, and then the one that exists. There is at
+// least one.
+static future<std::vector<restore_source>> find_sources(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
+    auto histories = co_await read_backup_histories(qp, keyspace_name, table_name);
+    std::vector<restore_source> ret;
+    for (const auto& h : histories) {
+        if (h.dropped() && !find_restorable_ranges(h.periods).empty()) {
+            ret.push_back({.history = h});
+        }
+    }
+    if (const auto table = qp.db().try_find_table(keyspace_name, table_name)) {
+        const auto s = table->schema();
+        backup_history h{.keyspace_name = keyspace_name, .table_name = table_name, .table = s->id()};
+        if (!histories.empty() && histories.back().table == h.table && !histories.back().dropped()) {
+            h = std::move(histories.back());
+        }
+        ret.push_back({.history = std::move(h), .current = s});
+    }
+    if (ret.empty()) {
+        throw cannot_restore(fmt::format("the table {}.{} doesn't exist", keyspace_name, table_name));
+    }
+    co_return ret;
+}
+
+// The one of find_sources() that had the name at this time. Without a time, the
+// last one.
+static const restore_source& choose_source(const std::vector<restore_source>& sources, std::optional<api::timestamp_type> t) {
+    if (!t) {
+        return sources.back();
+    }
+    const auto it = std::ranges::find_if(sources, [&] (const restore_source& s) { return s.current || *t < *s.history.periods.back().end; });
+    if (it == sources.end()) {
+        throw invalid_restore_time(fmt::format("{} was dropped at {}, before the requested time, {}",
+                sources.back().name(), format_time(*sources.back().history.periods.back().end), format_time(*t)));
+    }
+    if (it != sources.begin() && !it->history.periods.empty() && *t < it->history.periods.front().start) {
+        throw invalid_restore_time(fmt::format("{} was dropped at {}, and the backup of the next table with this name begins at {}. The requested time is {}",
+                it->name(), format_time(*std::prev(it)->history.periods.back().end), format_time(it->history.periods.front().start), format_time(*t)));
+    }
+    return *it;
+}
+
+// The one of find_sources() that this plan restores.
+static const restore_source& choose_source(const std::vector<restore_source>& sources, const restore_plan& plan) {
+    const auto it = std::ranges::find_if(sources, [&] (const restore_source& s) {
+        return s.history.table == plan.source_table && std::ranges::any_of(s.history.periods, [&] (const backup_period& p) {
+            return p.start == plan.period_start && (!p.end || plan.until < *p.end);
+        });
+    });
+    if (it == sources.end()) {
+        throw restore_plan_needed();
+    }
+    return *it;
+}
+
+// A time when the table surely had this schema: a second after it got it.
+//
+// Every change of the schema of a table with continuous backup is saved, but only
+// for the retention period, and then an older time finds a schema that is too
+// new. The version of a schema has the time when it was created, which isn't
+// exactly the time of the group0 command.
+static api::timestamp_type known_since(const schema& s) {
+    const auto version = s.version().uuid();
+    return version.is_timestamp() ? utils::UUID_gen::micros_timestamp(version) - 1'000'000 : api::min_timestamp;
+}
+
+// The definition of the table at the time `t`.
+static future<table_definition> find_definition(cql3::query_processor& qp, const restore_source& source, api::timestamp_type t) {
+    static thread_local const data_dictionary::user_types_metadata no_types;
+    const auto ks = qp.db().try_find_keyspace(source.history.keyspace_name);
+    try {
+        auto definition = co_await read_table_definition(qp, source.history.keyspace_name, source.history.table_name, source.history.table, t,
+                ks ? ks->metadata()->user_types() : no_types);
+        if (definition) {
+            co_return std::move(*definition);
+        }
+    } catch (const exceptions::invalid_request_exception& e) {
+        throw cannot_restore(fmt::format("the definition that {} had at {} can't be used now, probably because a user-defined type was dropped. "
+                "If so, create it again in the keyspace {}. The error is: {}", source.name(), format_time(t), source.history.keyspace_name, e.what()));
+    }
+    if (!source.current) {
+        throw cannot_restore(fmt::format("the definition of the dropped table {} is not kept any more", source.name()));
+    }
+    co_return table_definition{
+        .schema = source.current,
+        .views = qp.db().find_column_family(source.current).views(),
+        .replication = ks->metadata()->strategy_options(),
+    };
+}
+
+static future<table_definition> find_last_definition(cql3::query_processor& qp, const restore_source& source) {
+    return find_definition(qp, source, source.current ? api::max_timestamp : *source.history.periods.back().end - 1);
+}
+
+future<table_definition> find_last_definition(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
+        const restore_plan& plan) {
+    const auto sources = co_await find_sources(qp, source_keyspace_name, source_table_name);
+    co_return co_await find_last_definition(qp, choose_source(sources, plan));
+}
+
+// Checks a source that exists. A source that was dropped had no such problem
+// when it was dropped.
+static future<> check_current_source(cql3::query_processor& qp, const schema& source) {
+    check_not_being_restored(source);
+    const auto ks = qp.db().find_keyspace(source.ks_name()).metadata();
+    if (auto reason = unsupported_reason(*ks, source)) {
+        throw cannot_restore(fmt::format("{}.{} can't have a continuous backup: {}", source.ks_name(), source.cf_name(), *reason));
+    }
+    if (!(co_await read_table_settings(qp, *ks, source)).enabled) {
         throw backup_unavailable(fmt::format("continuous backup is not enabled for {}.{}", source.ks_name(), source.cf_name()));
     }
 }
@@ -334,20 +447,34 @@ static future<archive_storage> open_storage(cql3::query_processor& qp) {
     co_return archive_storage{.loc = std::move(*loc), .client = std::move(client)};
 }
 
+// The backup of a period can be read only while continuous_backup_location is
+// what it was then.
+static future<> check_location(cql3::query_processor& qp, const restore_source& source, const backup_period& period) {
+    const auto location = co_await read_location_text(qp);
+    if (period.location && location != period.location) {
+        throw backup_unavailable(fmt::format("the backup of {} is in {}, but continuous_backup_location is now {}. Set it to that location again for the restore",
+                source.name(), location_option_of(*period.location), location ? location_option_of(*location) : "not set"));
+    }
+}
+
 future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
         std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name) {
     if (!qp.db().features().point_in_time_recovery) {
         throw cannot_restore("not all the nodes in the cluster support it yet");
     }
-    const auto source = find_source(qp, source_keyspace_name, source_table_name).schema();
-    co_await check_source_settings(qp, *source);
-    const auto periods = co_await read_backup_periods(qp, *source);
-
-    // This node's clock may be behind that of the node that began the backup.
-    const auto now = std::max(api::new_timestamp(), periods.empty() ? api::min_timestamp : periods.back().start);
+    const auto sources = co_await find_sources(qp, source_keyspace_name, source_table_name);
+    // This node's clock may be behind that of the node that began the backup, or
+    // dropped the table.
+    const auto& last_periods = sources.back().history.periods;
+    const auto now = std::max(api::new_timestamp(), last_periods.empty() ? api::min_timestamp : last_periods.back().end.value_or(last_periods.back().start));
     if (restore_timestamp && *restore_timestamp > now) {
         throw invalid_restore_time("the time to restore to is in the future");
     }
+    const auto& source = choose_source(sources, restore_timestamp);
+    if (source.current) {
+        co_await check_current_source(qp, *source.current);
+    }
+    const auto& periods = source.history.periods;
     const auto ranges = find_restorable_ranges(periods);
     if (ranges.empty()) {
         throw backup_unavailable(fmt::format("continuous backup was enabled for {}.{} after it was created, and no snapshot of the table "
@@ -355,16 +482,17 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
     }
     const auto latest = std::min(now, ranges.back().latest.value_or(now));
     const auto until = restore_timestamp.value_or(latest);
-    const auto& range = find_range(*source, ranges, until);
+    const auto& range = find_range(source.history, ranges, until);
+    co_await check_location(qp, source, range.period);
     restore_plan plan{
-        .source_table = source->id(),
+        .source_table = source.history.table,
         .until = until,
         .period_start = range.period.start,
         .after = std::nullopt,
         .from_base = std::nullopt,
         .warnings = {},
     };
-    if (!restore_timestamp && ranges.back().latest) {
+    if (!restore_timestamp && ranges.back().period.start != periods.back().start) {
         plan.warnings.push_back(fmt::format("sstables were loaded into the table (for example by nodetool refresh) at {}, "
                 "and no snapshot of the table was backed up since then. Restoring the table to its state before that", format_time(latest + 1)));
     }
@@ -375,12 +503,12 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
     if (base_name) {
         const auto storage = co_await open_storage(qp);
         try {
-            plan.from_base = co_await find_requested_base(storage, *source, range.period, until, *base_name, as);
+            plan.from_base = co_await find_requested_base(storage, source.history, range.period, until, *base_name, as);
         } catch (const std::invalid_argument& e) {
             throw cannot_restore(e.what());
         }
     } else if (range.period.first_base && *range.period.first_base <= until) {
-        plan.from_base = co_await find_base(co_await open_storage(qp), *source, range.period, until, as);
+        plan.from_base = co_await find_base(co_await open_storage(qp), source.history, range.period, until, as);
         if (!plan.from_base) {
             if (!range.period.starts_empty) {
                 throw cannot_restore(fmt::format("the object storage has no snapshot of {}.{} from {} or earlier that can be read",
@@ -410,12 +538,6 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
                 "was written to the table later, it is not restored, and writes that were made during the TRUNCATE are restored even if it deleted them",
                 format_time(range.period.start), format_time(*plan.after)));
     }
-    for (const auto& [column, dropped] : source->dropped_columns()) {
-        if (dropped.timestamp > until) {
-            plan.warnings.push_back(fmt::format("the column {} was dropped after the requested time, at {}. The restored table will not have it",
-                    column, format_time(dropped.timestamp)));
-        }
-    }
     co_return plan;
 }
 
@@ -432,13 +554,11 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         throw cannot_restore("an Alternator table can only be restored with RestoreTableToPointInTime, into another Alternator table");
     }
 
-    // The source.
-    const auto source = find_source(qp, source_keyspace_name, source_table_name).schema();
-    const auto source_ks = db.find_keyspace(source_keyspace_name);
-    if (auto reason = unsupported_reason(*source_ks.metadata(), *source)) {
-        throw cannot_restore(fmt::format("{}.{} can't have a continuous backup: {}", source_keyspace_name, source_table_name, *reason));
+    // The source. If there may be several, only the plan can tell which one it is.
+    const auto sources = co_await find_sources(qp, source_keyspace_name, source_table_name);
+    if (const auto& source = plan ? choose_source(sources, *plan) : sources.front(); source.current) {
+        co_await check_current_source(qp, *source.current);
     }
-    co_await check_source_settings(qp, *source);
 
     // The new table.
     const auto existing_ks = db.try_find_keyspace(keyspace_name);
@@ -454,23 +574,21 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     if (co_await qp.ongoing_rf_change(mc.guard(), keyspace_name)) {
         throw cannot_restore(fmt::format("the replication of the keyspace {} is being changed, try again when this ends", keyspace_name));
     }
-    if (source_keyspace_name != keyspace_name) {
-        for (const auto& [name, type] : source_ks.metadata()->user_types().get_all_types()) {
-            if (std::ranges::any_of(source->all_columns(), [&] (const column_definition& c) {
+    if (!plan) {
+        throw restore_plan_needed();
+    }
+    const auto& source = choose_source(sources, *plan);
+    co_await check_location(qp, source, *std::ranges::find(source.history.periods, plan->period_start, &backup_period::start));
+    const auto definition = alternator ? co_await find_last_definition(qp, source) : co_await find_definition(qp, source, plan->until);
+    if (const auto source_ks = db.try_find_keyspace(source_keyspace_name); source_ks && source_keyspace_name != keyspace_name) {
+        for (const auto& [name, type] : source_ks->metadata()->user_types().get_all_types()) {
+            if (std::ranges::any_of(definition.schema->all_columns(), [&] (const column_definition& c) {
                 return c.type->references_user_type(source_keyspace_name, name);
             })) {
                 throw cannot_restore(fmt::format("{}.{} uses the type {}, so it can only be restored to the same keyspace",
                         source_keyspace_name, source_table_name, type->get_name_as_string()));
             }
         }
-    }
-
-    if (!plan || source->id() != plan->source_table) {
-        throw restore_plan_needed();
-    }
-    const auto periods = co_await read_backup_periods(qp, *source);
-    if (std::ranges::none_of(periods, [&] (const backup_period& p) { return p.start == plan->period_start && (!p.end || plan->until < *p.end); })) {
-        throw restore_plan_needed();
     }
 
     restore r{
@@ -480,14 +598,21 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         .table = table_id(utils::UUID_gen::get_time_UUID()),
         .source_keyspace_name = source_keyspace_name,
         .source_table_name = source_table_name,
-        .source_table = source->id(),
+        .source_table = source.history.table,
         .restore_timestamp = plan->until,
         .restore_after = plan->after,
         .base_name = plan->from_base ? plan->from_base->name : sstring(),
         .start_time = db_clock::now(),
     };
-    r.warnings = fmt::to_string(fmt::join(plan->warnings, "\n"));
-    const auto s = make_restored_schema(source, r, plan->from_base, alternator);
+    auto warnings = plan->warnings;
+    if (!alternator) {
+        if (const auto since = known_since(*definition.schema); since > plan->until) {
+            warnings.push_back(fmt::format("the columns and options that the table had at the requested time are not known any more, because they were "
+                    "changed later, and the retention period passed since then. The new table gets those that the table had at {}", format_time(since)));
+        }
+    }
+    r.warnings = fmt::to_string(fmt::join(warnings, "\n"));
+    const auto s = make_restored_schema(definition.schema, r, plan->from_base, alternator);
     if (auto reason = unsupported_reason(*ks, *s)) {
         throw cannot_restore(fmt::format("the new table can't have a continuous backup: {}", *reason));
     }
@@ -655,22 +780,19 @@ void restorer::on_drop_column_family(const sstring& ks_name, const sstring& cf_n
     wake_up();
 }
 
-// This is called in a seastar thread.
+// These are called in a seastar thread.
 void restorer::on_before_update_column_family(const schema& new_schema, const schema& old_schema, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     record_schema_change(_qp, old_schema, mutations, timestamp).get();
 }
 
 void restorer::on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
-    if (_qp.db().features().point_in_time_recovery) {
-        record_drop_table(s, mutations, timestamp);
-    }
+    record_drop_table(_qp, s, mutations, timestamp).get();
 }
 
 void restorer::on_before_drop_keyspace(const sstring& ks_name, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
-    if (_qp.db().features().point_in_time_recovery) {
-        for (const auto& [name, s] : _qp.db().find_keyspace(ks_name).metadata()->cf_meta_data()) {
-            record_drop_table(*s, mutations, timestamp);
-        }
+    const auto ks = _qp.db().find_keyspace(ks_name).metadata();
+    for (const auto& [name, s] : ks->cf_meta_data()) {
+        record_drop_table(_qp, *s, mutations, timestamp).get();
     }
 }
 

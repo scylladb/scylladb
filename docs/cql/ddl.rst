@@ -1557,7 +1557,7 @@ deleted 7 days after the restore ended. To abort a restore, drop the new table w
 If ``ks.new`` already exists, also if it is still being restored, the statement returns an error and changes nothing. So it is
 safe to send it again if you don't know whether it succeeded.
 
-**Which times can be used.** The table must exist and have the option ``continuous_backup_enabled`` (see :doc:`configuring a
+**Which times can be used.** The table must have the option ``continuous_backup_enabled`` (see :doc:`configuring a
 cluster with CQL </cql/cluster-config>`). If it had this option since it was created, it can be restored to any time since then.
 If the option was set later, or was disabled for some time, the table can be restored to any time since its first snapshot was
 backed up after that, usually a few seconds later. In this version, there are these exceptions:
@@ -1565,8 +1565,14 @@ backed up after that, usually a few seconds later. In this version, there are th
 * A backup can be restored only in the cluster that made it. If the whole cluster is destroyed, the backup can't be restored.
 * If SSTables were loaded into the table (for example with ``nodetool refresh``), it can't be restored to a time after that and
   before its next snapshot, which is usually backed up a few seconds later.
-* A column that was dropped after the given time is not restored. The statement returns a warning about this.
 
+**Dropped tables.** A table that was dropped while it had ``continuous_backup_enabled`` can be restored too, also under its old
+name, until ``continuous_backup_retention_seconds`` passed since it was dropped::
+
+  RESTORE TABLE ks.t FROM TABLE ks.t;
+
+Without a time, it is restored to its state just before it was dropped. If several tables had this name, one after the other, the
+given time decides which of them is restored. If the keyspace was dropped too, create it again first, with its user-defined types.
 The restore finds the writes that were made until the given time by their timestamps. So the clocks of the nodes and of the
 clients must be synchronized, and if you write with ``USING TIMESTAMP``, the timestamps must be the real times of the writes. Don't
 use continuous backup for a table whose timestamps have another meaning, such as version numbers. A single write is always
@@ -1590,8 +1596,8 @@ These are usually the writes of the last ``continuous_backup_sealing_seconds``, 
   can't be read after its original expiration time, and in a table with :ref:`per-row TTL <cql-per-row-ttl>` the
   expired rows are deleted after the restore ends.
 
-The new table has the current columns and options of the source table, also if they were changed after the given time. It can be in
-another keyspace if the table doesn't use user-defined types.
+The new table has the columns and options that the source table had at the given time, also if they were changed later. It can be
+in another keyspace, also with a different replication, if the table doesn't use user-defined types.
 
 **Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
 STORAGE``. The user gets all the permissions on the new table.

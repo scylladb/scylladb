@@ -27,6 +27,7 @@
 #include "db/pitr/base.hh"
 #include "db/pitr/pitr.hh"
 #include "db/pitr/replay.hh"
+#include "db/pitr/schema_history.hh"
 #include "db_clock.hh"
 #include "exceptions/exceptions.hh"
 #include "mutation/timestamp.hh"
@@ -151,6 +152,11 @@ struct restore_plan_needed : public std::runtime_error {
 /// Decides how to restore this table to this time, or to the latest possible
 /// time if it is nullopt. Throws if it can't be restored to this time.
 ///
+/// If several tables had this name, each after the previous was dropped, the one
+/// that existed at this time is restored. Without a time, it is the one that
+/// exists now, or if there is none, the last one, as it was just before it was
+/// dropped.
+///
 /// This is separate from start_restore() because it reads the object storage,
 /// which may take long, so it must not be done with a group0 guard. The caller
 /// should first call start_restore() without a plan, to check everything else.
@@ -160,6 +166,12 @@ struct restore_plan_needed : public std::runtime_error {
 /// `base_name` is the base to begin with, if the user chose it.
 future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
         std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name = {});
+
+/// The last definition of the table that this plan restores: the current one, or
+/// if it was dropped, from just before that. Throws restore_plan_needed if it
+/// can't be found, because something changed since the plan was made.
+future<table_definition> find_last_definition(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
+        const restore_plan& plan);
 
 /// What start_restore() needs to know to restore an Alternator table.
 struct alternator_target {
@@ -181,6 +193,9 @@ struct alternator_target {
 /// restorer). Throws if there can be no such restore, for example if the new
 /// table exists, and restore_plan_needed as explained above. `alternator` is
 /// needed if the tables are Alternator's, and must be nullptr if they are not.
+///
+/// The new table gets the schema that the source had at the time to restore to.
+/// But an Alternator table gets its last schema, as in DynamoDB.
 ///
 /// Doesn't check permissions.
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
@@ -257,8 +272,8 @@ private:
     void on_create_column_family(const sstring& ks_name, const sstring& cf_name) override;
     void on_update_column_family(const sstring& ks_name, const sstring& cf_name, bool columns_changed) override;
     void on_drop_column_family(const sstring& ks_name, const sstring& cf_name) override;
-    // A command that changes the schema of a table also saves the old one, and a
-    // command that drops the table deletes its backup periods.
+    // A command that changes or drops a table also records what a restore will
+    // need to know about the table as it was before that.
     void on_before_update_column_family(const schema& new_schema, const schema& old_schema, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
     void on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
     void on_before_drop_keyspace(const sstring& ks_name, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;

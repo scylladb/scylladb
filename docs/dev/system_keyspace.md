@@ -584,11 +584,13 @@ CREATE TABLE system.continuous_backup_periods (
     start_writetime bigint,
     end_writetime bigint,
     table_id uuid,
+    location text,
     starts_empty boolean,
     first_base_writetime bigint,
     last_base_writetime bigint,
     loading boolean,
     older_writes_until bigint,
+    dropped boolean,
     PRIMARY KEY (keyspace_name, table_name, start_writetime)
 );
 ```
@@ -598,6 +600,8 @@ CREATE TABLE system.continuous_backup_periods (
 - `start_writetime`, `end_writetime`: When the period began and ended, as write
   timestamps in microseconds. `end_writetime` is null if it didn't end
 - `table_id`: The ID of the table that had this name in this period
+- `location`: Where the backup of this period is: `continuous_backup_location`,
+  with the directory of the cluster added to its `prefix`
 - `starts_empty`: Whether the table had no data when the period began
 - `first_base_writetime`, `last_base_writetime`: The times of the first and of
   the last snapshot of the table that was backed up in this period
@@ -606,8 +610,10 @@ CREATE TABLE system.continuous_backup_periods (
 - `older_writes_until`: If not null, the backup may have older writes that aren't
   a part of this period, although `starts_empty` is true: those with this write
   timestamp or an earlier one
+- `dropped`: Whether the period ended because the table was dropped
 
-**Note:** This table is replicated through group0.
+**Note:** This table is replicated through group0. The row of a period that
+ended expires after the table's `continuous_backup_retention_seconds`.
 
 ---
 

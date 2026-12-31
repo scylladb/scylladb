@@ -255,11 +255,11 @@ future<base> read_base(const archive_storage& storage, std::string_view keyspace
 
 // The names of the bases with a time in this range, by their names, from the
 // oldest.
-static future<utils::chunked_vector<sstring>> list_bases(const archive_storage& storage, const schema& s, api::timestamp_type from, api::timestamp_type to, abort_source& as) {
+static future<utils::chunked_vector<sstring>> list_bases(const archive_storage& storage, const backup_history& source, api::timestamp_type from, api::timestamp_type to, abort_source& as) {
     const auto to_name = [] (api::timestamp_type t) {
         return name_time(db_clock::time_point(std::chrono::duration_cast<db_clock::duration>(std::chrono::microseconds(t))));
     };
-    const auto parent = snapshot::snapshot_meta_location(storage.loc.prefix, s.ks_name(), s.cf_name(), "");
+    const auto parent = snapshot::snapshot_meta_location(storage.loc.prefix, source.keyspace_name, source.table_name, "");
     // It compares as larger than any base from the same millisecond.
     const auto last = to_name(to) + "~";
     utils::chunked_vector<sstring> ret;
@@ -288,12 +288,12 @@ static bool has_writes_after(const base_summary& b, api::timestamp_type t) {
 // Whether a restore to the time `until`, which is in this period, can use this
 // base, regardless of later writes in it. A base that the period doesn't have
 // yet may be of a snapshot that is still being taken.
-static bool can_use(const parsed_base& b, const schema& s, const backup_period& period, api::timestamp_type until) {
-    return b.table == s.id() && b.period_start == period.start && period.last_base && b.summary.time <= std::min(until, *period.last_base);
+static bool can_use(const parsed_base& b, const backup_history& source, const backup_period& period, api::timestamp_type until) {
+    return b.table == source.table && b.period_start == period.start && period.last_base && b.summary.time <= std::min(until, *period.last_base);
 }
 
 // find_base(), but only from these bases.
-static future<std::optional<base_summary>> choose_base(const archive_storage& storage, const schema& s, const backup_period& period, api::timestamp_type until,
+static future<std::optional<base_summary>> choose_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
         const utils::chunked_vector<sstring>& names, abort_source& as) {
     if (!period.last_base) {
         co_return std::nullopt;
@@ -304,12 +304,12 @@ static future<std::optional<base_summary>> choose_base(const archive_storage& st
     const auto read_last = [&] (size_t& n) -> future<std::optional<base_summary>> {
         for (; n > 0; --n) {
             try {
-                const auto b = co_await read_manifest(storage, s.ks_name(), s.cf_name(), names[n - 1], as);
-                if (can_use(b, s, period, until)) {
+                const auto b = co_await read_manifest(storage, source.keyspace_name, source.table_name, names[n - 1], as);
+                if (can_use(b, source, period, until)) {
                     co_return b.summary;
                 }
             } catch (const bad_manifest_error& e) {
-                blogger.warn("Ignoring a base of {}.{}: {}", s.ks_name(), s.cf_name(), e.what());
+                blogger.warn("Ignoring a base of {}.{}: {}", source.keyspace_name, source.table_name, e.what());
             } catch (const storage_io_error& e) {
                 if (e.code().value() != ENOENT) {
                     throw;
@@ -344,7 +344,7 @@ static future<std::optional<base_summary>> choose_base(const archive_storage& st
     co_return best ? best : latest;
 }
 
-future<std::optional<base_summary>> find_base(const archive_storage& storage, const schema& s, const backup_period& period, api::timestamp_type until,
+future<std::optional<base_summary>> find_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
         abort_source& as) {
     const auto first = period.start - max_clock_difference;
     const auto last = until + max_clock_difference;
@@ -355,7 +355,7 @@ future<std::optional<base_summary>> find_base(const archive_storage& storage, co
     constexpr api::timestamp_type hour = 3600'000'000;
     const std::array starts{last - 2 * hour, last - 48 * hour, first};
     for (const auto from : starts) {
-        const auto b = co_await choose_base(storage, s, period, until, co_await list_bases(storage, s, std::max(from, first), last, as), as);
+        const auto b = co_await choose_base(storage, source, period, until, co_await list_bases(storage, source, std::max(from, first), last, as), as);
         if (from <= first || (b && !has_writes_after(*b, until))) {
             co_return b;
         }
@@ -363,15 +363,15 @@ future<std::optional<base_summary>> find_base(const archive_storage& storage, co
     co_return std::nullopt;
 }
 
-future<base_summary> find_requested_base(const archive_storage& storage, const schema& s, const backup_period& period, api::timestamp_type until,
+future<base_summary> find_requested_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
         const sstring& base_name, abort_source& as) {
-    const auto name = fmt::format("the snapshot {} of {}.{}", base_name, s.ks_name(), s.cf_name());
+    const auto name = fmt::format("the snapshot {} of {}.{}", base_name, source.keyspace_name, source.table_name);
     if (!is_base_name(base_name)) {
         throw std::invalid_argument(fmt::format("{} is not one of the snapshots that continuous backup takes automatically", name));
     }
     parsed_base b;
     try {
-        b = co_await read_manifest(storage, s.ks_name(), s.cf_name(), base_name, as);
+        b = co_await read_manifest(storage, source.keyspace_name, source.table_name, base_name, as);
     } catch (const bad_manifest_error& e) {
         throw std::invalid_argument(fmt::format("{} is damaged: {}", name, e.what()));
     } catch (const storage_io_error& e) {
@@ -380,7 +380,7 @@ future<base_summary> find_requested_base(const archive_storage& storage, const s
         }
         throw std::invalid_argument(fmt::format("{} doesn't exist", name));
     }
-    if (!can_use(b, s, period, until)) {
+    if (!can_use(b, source, period, until)) {
         throw std::invalid_argument(fmt::format("{} can't be used for the requested time. It should be from before this time, and the table should "
                 "not have been dropped or truncated between them, and its continuous backup should not have been disabled", name));
     }

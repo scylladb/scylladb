@@ -914,10 +914,12 @@ It is an error if `ks.new` exists, also if it is being restored. So when a
 client doesn't know whether the statement succeeded, it can safely send it
 again: a table is never restored twice.
 
-The source must exist and have PITR enabled when the restore starts. After that
-it isn't needed: the restore continues even if the source is dropped. The new
-table can be in another keyspace, unless the table uses user-defined types. The
-keyspace must support PITR: for example, it must use tablets.
+The source must have PITR enabled when the restore starts, or, if it [was
+dropped](#dropped-tables), when it was dropped. After that it isn't needed: the
+restore continues even if the source is dropped.
+
+The new table can be in another keyspace, unless the table uses user-defined
+types. The keyspace must support PITR: for example, it must use tablets.
 
 ### Which times a table can be restored to
 
@@ -951,6 +953,7 @@ the present:
   or after the next base, but not to a time between them. This data isn't
   written to the commitlog, so it is only in the next base. Again, it is taken
   immediately.
+* A table that was dropped can be restored to these times until it was dropped.
 
 A restore to any other time is refused, with an error that says which times are
 possible. Without a requested time, the latest possible one is used.
@@ -963,10 +966,10 @@ warning. `RESTORE TABLE` returns it, and it is also in the column `warnings` of
 
 * The best base that can be used has [writes that are later than the requested
   time](#finding-the-base).
-* A column was dropped after the requested time. The new table gets the current
-  schema, without the column.
 * The requested time is after the table was truncated, or created `WITH id`, and
   there is no base from between the two.
+* The schema that the table had at the requested time is [not known any
+  more](#which-schema-is-restored).
 * Sstables were loaded into the table, and there is no base yet from after that,
   and the statement asked for the latest possible time. The result has nothing
   that was written since then.
@@ -988,6 +991,13 @@ is a period in which every write to the table is backed up:
   is created with the same name, the backup keeps the data of the two separate,
   by their IDs, so restoring the second doesn't bring back the rows of the
   first.
+* `location`: the `continuous_backup_location` that has the backup of this
+  period. It can change only when no table has PITR. Then the backup of a
+  dropped table remains in the old location, and restoring it is refused, with
+  an error that names this location, until the option is set to it again.
+  Otherwise, the restore would find nothing, and seem to succeed. For the same
+  reason, the location can't change while a table is being restored.
+* `dropped`: whether the period ended because the table was dropped.
 * `starts_empty`: whether the table had no data when the period began.
 * `older_writes_until`: if it isn't null, then although the table had no data,
   the archived commitlog may have writes to a table with this ID from before the
@@ -1001,10 +1011,12 @@ is a period in which every write to the table is backed up:
 
 Every group0 command that changes whether a table has PITR, in any scope, also
 changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,
-`ALTER KEYSPACE`, `ALTER CLUSTER` and `UpdateContinuousBackups`. `DROP TABLE`
-deletes the rows. `TRUNCATE` ends a period and begins another one when it
-completes. Loading sstables into the table does this twice
-(`sstables_loader::load_and_record()`): before the load, so that a restore can't silently miss the new data even if the
+`ALTER KEYSPACE`, `ALTER CLUSTER`, `UpdateContinuousBackups` and `DROP TABLE`.
+When a period ends, its row gets a TTL of the retention period, because after
+that the table can't be restored to a time in this period. `TRUNCATE` ends a
+period and begins another one when it completes. Loading sstables into the table
+does this twice (`sstables_loader::load_and_record()`):
+before the load, so that a restore can't silently miss the new data even if the
 node crashes in the middle, and after it, because only a base that is taken
 after the load has all the new data.
 
@@ -1018,6 +1030,51 @@ This table is only in the cluster, and not in the object storage. The same is
 true for the schemas of the tables. So if the whole cluster is lost, its backups
 can't be restored, although they have all the data. To allow this, both will
 also have to be uploaded.
+
+### Dropped tables
+
+A table that was dropped while it had PITR can be restored in the same way until
+its retention period passes: to any time in the last
+`continuous_backup_retention_seconds` before it was dropped. Without a requested
+time, the table is restored to its state just before it was dropped. The new
+table can have the same name:
+
+```cql
+RESTORE TABLE ks.t FROM TABLE ks.t;
+```
+
+If its keyspace was dropped too, the keyspace must be created again, or the
+table restored into another one. If PITR was disabled before the table was
+dropped, the table can't be restored.
+
+Several tables may have had the same name, one after the other. The requested
+time decides which one is restored: the one that existed then. A time between
+them, when no table had this name, is refused. Without a time, it is the table
+that exists now, or the last one if none exists.
+
+### Which schema is restored
+
+The new table gets the schema that the source had at the requested time: its
+columns, with the data that they had then, and its options. So a column that was
+dropped later is restored, and one that was added later isn't there. (An
+[Alternator table](#restoring-an-alternator-table) is different.)
+
+For this, the group0 table `system.continuous_backup_schemas` has the old
+schemas (`db/pitr/schema_history.hh`). Each group0 command that changes the
+schema of a table with PITR, or drops the table, also writes a row with the
+schema from before the command, together with the definitions of the table's
+views and the replication of its keyspace. The primary key of the row is the
+name of the table and the timestamp of the command. So the schema at some time
+is in the first row after this time, and if there is no such row, it is the
+current schema of the table. The row is also kept for the retention period.
+
+A restore isn't limited to the retention period, if the backup still has older
+data. But then the schema of that time may be forgotten. In this case the new
+table gets the next schema that is known, and there is a warning.
+
+The user-defined types aren't saved. They are found by their names in the
+keyspace of the source. If a type was dropped, the restore is refused until it
+is created again.
 
 ### How recent a restore can be
 
@@ -1204,7 +1261,8 @@ if the restore began by [loading a base](#loading-the-base). They are kept there
 and not read from the source at that time, because the source may be altered or
 dropped before that.
 
-The new table has the source's current schema, except for these:
+The new table has [the source's schema](#which-schema-is-restored), except for
+these:
 
 * It has no CDC, even if the source has. This is also what DynamoDB (for its
   streams) and Amazon Keyspaces do. CDC can be enabled after the restore. (But an
@@ -1751,14 +1809,11 @@ have no meaning for a table that no longer exists.
 
 ## Not implemented yet
 
-* A restored table gets the current schema of the source and not its schema at
-  the requested time, so it doesn't have columns that were dropped since then.
 * A table can't be restored to a time between a load of sstables and the next
   base.
-* A backup can be restored only by the cluster that made it, while the original
-  table exists. If the table is dropped or the whole cluster is lost, the data
-  is still in the object storage, but not [what else is needed to restore
-  it](#which-times-a-table-can-be-restored-to).
+* A backup can be restored only by the cluster that made it. If the whole
+  cluster is lost, the data is still in the object storage, but not [what else
+  is needed to restore it](#which-times-a-table-can-be-restored-to).
 * The writes of a node whose commitlog is disabled aren't in the backup, and
   there is no warning about it.
 * When the files that wait to be uploaded reach

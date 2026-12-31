@@ -300,6 +300,17 @@ future<std::optional<location>> read_location(cql3::query_processor& qp) {
     co_return value && directory ? std::optional(in_directory(parse_location(*value), *directory)) : std::nullopt;
 }
 
+future<std::optional<sstring>> read_location_text(cql3::query_processor& qp) {
+    co_return (co_await read_location(qp)).transform([] (const location& loc) { return sstring(to_json(loc)); });
+}
+
+sstring location_option_of(std::string_view location_text) {
+    auto loc = parse_location(location_text);
+    const auto end = loc.prefix.rfind('/');
+    loc.prefix.resize(end == loc.prefix.npos ? 0 : end);
+    return to_json(loc);
+}
+
 future<std::optional<location>> read_location_option(cql3::query_processor& qp) {
     co_return stored_location(co_await read_cluster_configs(qp)).transform([] (const sstring& value) { return parse_location(value); });
 }

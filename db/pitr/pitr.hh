@@ -110,6 +110,10 @@ location in_directory(location loc, std::string_view directory);
 // Where the backup of this cluster is written now: its directory in
 // continuous_backup_location, as both are stored now. nullopt if it isn't set.
 future<std::optional<location>> read_location(cql3::query_processor& qp);
+// The same, as JSON text, which is always the same for the same place.
+future<std::optional<sstring>> read_location_text(cql3::query_processor& qp);
+// What continuous_backup_location was when read_location_text() returned this.
+sstring location_option_of(std::string_view location_text);
 // The value of continuous_backup_location itself.
 future<std::optional<location>> read_location_option(cql3::query_processor& qp);
 

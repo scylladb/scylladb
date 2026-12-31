@@ -98,18 +98,18 @@ struct base {
     base_positions positions;
 };
 
-/// Finds the base to use for restoring the table to its state at the time
+/// Finds the base to use for restoring this table to its state at the time
 /// `until`, which is in this period of its backup: the latest one from before
 /// this time that doesn't have later writes. If they all have later writes,
 /// because the clocks or the timestamps that clients chose were wrong, returns
 /// the latest one from before this time. Returns nullopt if there is none.
-future<std::optional<base_summary>> find_base(const archive_storage& storage, const schema& s, const backup_period& period, api::timestamp_type until,
+future<std::optional<base_summary>> find_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
         abort_source& as);
 
 /// Like find_base(), but returns the base with this name, which the user chose,
 /// also if it has later writes. Throws std::invalid_argument if a restore can't
 /// use it.
-future<base_summary> find_requested_base(const archive_storage& storage, const schema& s, const backup_period& period, api::timestamp_type until,
+future<base_summary> find_requested_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
         const sstring& base_name, abort_source& as);
 
 /// Reads the base with this name of a table that had this name.

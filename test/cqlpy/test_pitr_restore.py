@@ -78,6 +78,16 @@ def new_name(cql, ks):
         cql.execute(f'DROP TABLE IF EXISTS {name}')
 
 
+# Like new_test_table(), but no other table had this name before.
+# new_test_table() uses the names of dropped tables again, and these tables can
+# be restored too. The test may drop the table itself.
+@contextmanager
+def new_source_table(cql, ks, schema, extra=''):
+    with new_name(cql, ks) as table:
+        cql.execute(f'CREATE TABLE {table} ({schema}) {extra}')
+        yield table
+
+
 def restore_row(cql, table):
     ks, cf = table.split('.')
     return cql.execute(f"SELECT * FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = '{cf}'").one()
@@ -87,6 +97,12 @@ def restore_row(cql, table):
 def backup_periods(cql, table):
     ks, cf = table.split('.')
     return list(cql.execute(f"SELECT * FROM system.continuous_backup_periods WHERE keyspace_name = '{ks}' AND table_name = '{cf}'"))
+
+
+# The columns of the table, with their types.
+def columns(cql, table):
+    ks, cf = table.split('.')
+    return {row.column_name: row.type for row in cql.execute(f"SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = '{ks}' AND table_name = '{cf}'")}
 
 
 # Waits until a snapshot of the table, from its current period, can be used.
@@ -520,49 +536,78 @@ def test_restore_to_different_times(cql, keyspace, s3_location):
         cql.execute(f"INSERT INTO {source} (p, c, v, w) VALUES (1, 3, 4, 'x') USING TIMESTAMP {t + 4}")
         cql.execute(f'DELETE FROM {source} USING TIMESTAMP {t + 5} WHERE p = 1')
         cql.execute(f'INSERT INTO {source} (p, c, v) VALUES (1, 4, 5) USING TIMESTAMP {t + 6}')
-        # The new table always has the columns that the source has now.
+        # All these timestamps are from before the column w was added.
         for until, expected in [(t, []),
-                                (t + 1, [(1, 1, 1, None)]),
-                                (t + 2, [(1, 1, 1, None), (1, 2, 2, None)]),
-                                (t + 3, [(1, 1, 3, None), (1, 2, 2, None)]),
-                                (t + 4, [(1, 1, 3, None), (1, 2, 2, None), (1, 3, 4, 'x')]),
+                                (t + 1, [(1, 1, 1)]),
+                                (t + 2, [(1, 1, 1), (1, 2, 2)]),
+                                (t + 3, [(1, 1, 3), (1, 2, 2)]),
+                                (t + 4, [(1, 1, 3), (1, 2, 2), (1, 3, 4)]),
                                 (t + 5, []),
-                                (t + 6, [(1, 4, 5, None)])]:
+                                (t + 6, [(1, 4, 5)])]:
             restore_and_wait(cql, target, source, f' USING TIMESTAMP {until}')
-            assert contents(cql, target, 'p, c, v, w') == expected
+            assert contents(cql, target, '*') == expected
             cql.execute(f'DROP TABLE {target}')
 
 
-# Check that after a column was dropped, a table can be restored to an earlier
-# time only without this column, so there is a warning. A later time has none.
-def test_restore_dropped_column(cql, keyspace, s3_location):
-    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int', PITR) as source, new_name(cql, keyspace) as target:
+# Check that the new table has the columns that the source had at the requested
+# time, with their data, and not those that it has now.
+def test_restore_schema_changes(cql, keyspace, s3_location):
+    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int', PITR + " AND comment = 'first'") as source, new_name(cql, keyspace) as target:
+        # At each of these times: the time, and then what the table had.
+        history = []
+
+        def remember():
+            comment = cql.execute(f"SELECT comment FROM system_schema.tables WHERE keyspace_name = '{keyspace}' AND table_name = '{source.split('.')[1]}'").one().comment
+            history.append((now_micros(), columns(cql, source), comment, contents(cql, source)))
+
         cql.execute(f'INSERT INTO {source} (p, v, w) VALUES (1, 2, 3)')
-        before = now_micros()
+        remember()
+        cql.execute(f"ALTER TABLE {source} WITH comment = 'second'")
+        remember()
         cql.execute(f'ALTER TABLE {source} DROP w')
-        future = cql.execute_async(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
-        future.result()
-        [warning] = future.warnings
-        assert re.search('column w was dropped', warning)
-        row = wait_until_ended(cql, target)
-        assert (row.status, row.warnings) == ('DONE', warning)
-        assert contents(cql, target) == [(1, 2)]
-        cql.execute(f'DROP TABLE {target}')
-        assert restore_and_wait(cql, target, source).warnings is None
-        assert contents(cql, target) == [(1, 2)]
-        # Check that if the column is added again, it doesn't get its old data.
-        cql.execute(f'DROP TABLE {target}')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 3)')
+        remember()
+        # If the column is added again, it doesn't get its old data.
         cql.execute(f'ALTER TABLE {source} ADD w int')
-        cql.execute(f'INSERT INTO {source} (p, w) VALUES (4, 5)')
-        restore_and_wait(cql, target, source)
-        assert contents(cql, target, 'p, v, w') == [(1, 2, None), (4, None, 5)]
+        cql.execute(f'ALTER TABLE {source} ADD x text')
+        cql.execute(f"INSERT INTO {source} (p, w, x) VALUES (4, 5, 'x')")
+        remember()
+        cql.execute(f'ALTER TABLE {source} DROP v')
+        cql.execute(f'ALTER TABLE {source} RENAME p TO q')
+        remember()
+        assert len({(str(c), comment) for _, c, comment, _ in history}) == len(history)
+        for time, expected_columns, comment, expected in history:
+            assert restore_and_wait(cql, target, source, f' USING TIMESTAMP {time}').warnings is None
+            assert columns(cql, target) == expected_columns
+            assert contents(cql, target) == expected
+            assert f"comment = '{comment}'" in cql.execute(f'DESC TABLE {target}').one().create_statement
+            cql.execute(f'DROP TABLE {target}')
+
+
+# Check that when the old schema isn't known any more, because the retention
+# period passed since it was changed, the table is still restored, with the next
+# schema that is known, and a warning.
+def test_restore_forgotten_schema(cql, keyspace, s3_location, clock):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int', PITR + ' AND continuous_backup_retention_seconds = 1') as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p, v, w) VALUES (1, 2, 3)')
+        time.sleep(0.01)
+        before = now_micros()
+        # Differences of less than a second are ignored.
+        time.sleep(1.1)
+        cql.execute(f'ALTER TABLE {source} DROP w')
+        clock.jump(3)
+        ks, cf = source.split('.')
+        while cql.execute(f"SELECT * FROM system.continuous_backup_schemas WHERE keyspace_name = '{ks}' AND table_name = '{cf}'").one():
+            time.sleep(0.05)
+        assert 'columns and options that the table had at the requested time are not known' in restore_and_wait(cql, target, source, f' USING TIMESTAMP {before}').warnings
+        assert contents(cql, target) == [(1, 2)]
 
 
 # Check that a time before the table was created is refused, and that the error
 # says what is wrong if the number isn't in microseconds.
 def test_restore_too_early(cql, keyspace, location):
     before = now_micros()
-    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         restore = f'RESTORE TABLE {target} FROM TABLE {source}'
         with pytest.raises(InvalidRequest, match='earliest time') as e:
             cql.execute(restore + f' USING TIMESTAMP {before}')
@@ -616,44 +661,88 @@ def test_restore_incomplete_backup(cql, keyspace, s3_server):
                 cql.execute(f'ALTER {scope} {name} WITH continuous_backup_enabled = null')
 
 
-# Check that if a table is dropped and another one is created with the same ID,
-# restoring the second doesn't bring back the data of the first, although the
-# archived commitlog has the writes of both under the same ID.
-def test_restore_table_with_reused_id(cql, keyspace, s3_location):
-    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_name(cql, keyspace) as target:
+# Check that a table that was dropped can be restored to any time before that,
+# also under its own name. Without a time, it is restored to its state just
+# before it was dropped.
+def test_restore_dropped_table(cql, keyspace, s3_location):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_name(cql, keyspace) as target:
         cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 1)')
-        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 1)')
-        table_id = backup_periods(cql, source)[-1].table_id
+        before = now_micros()
+        cql.execute(f'ALTER TABLE {source} ADD w int')
+        cql.execute(f'INSERT INTO {source} (p, w) VALUES (2, 2)')
         cql.execute(f'DROP TABLE {source}')
-        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY, v int) {PITR} AND id = {table_id}')
-        created = backup_periods(cql, source)[-1].start_writetime
-        cql.execute(f'INSERT INTO {source} (p) VALUES (2) USING TIMESTAMP {created + 1}')
-        # Before the first snapshot, and after it.
-        row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {created + 1}')
-        assert 'the ID of an older table' in row.warnings
-        assert contents(cql, target) == [(2, None)]
-        cql.execute(f'DROP TABLE {target}')
-        wait_for_snapshot(cql, source)
-        assert restore_and_wait(cql, target, source).warnings is None
-        assert contents(cql, target) == [(2, None)]
+        [period] = backup_periods(cql, source)
+        with pytest.raises(InvalidRequest, match=f'{source} was dropped at .*, before the requested time'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {now_micros()}')
+        last = [(1, 1, None), (2, None, 2)]
+        for new, time, expected in [(target, '', last), (source, f' USING TIMESTAMP {before}', [(1, 1)]), (source, '', last)]:
+            row = restore_and_wait(cql, new, source, time)
+            assert (row.source_table_id, row.warnings) == (period.table_id, None)
+            assert time or row.restore_writetime == period.end_writetime - 1
+            assert contents(cql, new) == expected
+            cql.execute(f'DROP TABLE {new}')
 
 
 # Check that if a table is dropped and another one is created with the same
-# name, restoring the second doesn't bring back the data of the first.
-def test_restore_recreated_table(cql, keyspace, s3_location):
-    with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_name(cql, keyspace) as target:
-        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 1)')
-        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 1)')
-        before = now_micros()
+# name, each of them can be restored, by the requested time, and gets nothing
+# from the other. Also when the second table was dropped too, and also if both
+# have the same ID, so the archived commitlog doesn't tell them apart.
+@pytest.mark.parametrize('same_id', [False, True])
+def test_restore_recreated_table(cql, keyspace, s3_location, same_id):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int', PITR) as source, new_name(cql, keyspace) as target:
+        cql.execute(f'INSERT INTO {source} (p, v, w) VALUES (1, 1, 1)')
+        cql.execute(f'INSERT INTO {source} (p, v, w) VALUES (2, 1, 1)')
+        first = now_micros()
+        table_id = backup_periods(cql, source)[-1].table_id
         cql.execute(f'DROP TABLE {source}')
-        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY, v int) {PITR}')
-        cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
-        cql.execute(f'INSERT INTO {source} (p, v) VALUES (3, 2)')
-        # Check that a time when the first table existed is refused.
-        with pytest.raises(InvalidRequest, match='earliest time'):
-            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
-        restore_and_wait(cql, target, source)
-        assert contents(cql, target) == [(2, None), (3, 2)]
+        between = now_micros()
+        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY, v int, x text) {PITR}' + (f' AND id = {table_id}' if same_id else ''))
+        created = backup_periods(cql, source)[-1].start_writetime
+        assert (backup_periods(cql, source)[-1].table_id == table_id) == same_id
+        cql.execute(f'INSERT INTO {source} (p) VALUES (2) USING TIMESTAMP {created + 1}')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (3, 2) USING TIMESTAMP {created + 3}')
+        old = [(1, 1, 1), (2, 1, 1)]
+        new = [(2, None, None), (3, 2, None)]
+        if same_id:
+            # Until there is a snapshot of the second table, only the timestamps
+            # tell which writes are of the first one.
+            row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {created + 1}')
+            assert 'the ID of an older table' in row.warnings
+            assert contents(cql, target) == [(2, None, None)]
+            cql.execute(f'DROP TABLE {target}')
+            wait_for_snapshot(cql, source)
+        second = now_micros()
+
+        def check_both():
+            for time, expected, expected_columns in [(f' USING TIMESTAMP {first}', old, 'pvw'), (f' USING TIMESTAMP {second}', new, 'pvx'), ('', new, 'pvx')]:
+                assert restore_and_wait(cql, target, source, time).warnings is None
+                assert contents(cql, target, ', '.join(expected_columns)) == expected
+                assert columns(cql, target).keys() == set(expected_columns)
+                cql.execute(f'DROP TABLE {target}')
+            with pytest.raises(InvalidRequest, match='was dropped at .*, and the backup of the next table with this name begins at'):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {between}')
+        check_both()
+        cql.execute(f'DROP TABLE {source}')
+        check_both()
+        # Check that a third table with this name, without continuous backup,
+        # doesn't hide the older ones.
+        cql.execute(f'CREATE TABLE {source} (p int PRIMARY KEY)')
+        restore_and_wait(cql, target, source, f' USING TIMESTAMP {first}')
+        assert contents(cql, target) == old
+        with pytest.raises(InvalidRequest, match='continuous backup is not enabled'):
+            cql.execute(f'RESTORE TABLE {source}2 FROM TABLE {source}')
+
+
+# Check that a table that didn't have continuous backup when it was dropped
+# can't be restored, also if it had it before.
+def test_restore_dropped_table_without_backup(cql, keyspace, location):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+        before = now_micros()
+        cql.execute(f'ALTER TABLE {source} WITH continuous_backup_enabled = false')
+        cql.execute(f'DROP TABLE {source}')
+        for time in ['', f' USING TIMESTAMP {before}']:
+            with pytest.raises(InvalidRequest, match="doesn't exist"):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}')
 
 
 # Check that a table that was truncated can be restored to a time before the
@@ -928,7 +1017,7 @@ def test_rest_restore_errors(cql, keyspace, location):
 # damaged. We damage the last snapshot, so only a restore that doesn't use it
 # can end.
 def test_rest_restore_from_snapshot(cql, keyspace, s3_server):
-    with new_s3_location(cql, s3_server) as prefix, new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int') as source, new_name(cql, keyspace) as target:
+    with new_s3_location(cql, s3_server) as prefix, new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int') as source, new_name(cql, keyspace) as target:
         bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
         directory = f"{prefix}/snapshots/{source.replace('.', '/')}/"
 
@@ -1000,7 +1089,7 @@ def test_rest_restore_with_location(cql, keyspace, s3_location, s3_server):
 # doesn't look at those that began to be written long after the requested time:
 # here one of these is damaged, and there is no warning.
 def test_restore_late_writes(cql, keyspace, s3_server, s3_location):
-    with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
 
         def objects():

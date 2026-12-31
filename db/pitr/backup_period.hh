@@ -49,6 +49,9 @@ struct backup_period {
     // the table was truncated, or because sstables were loaded into it, another
     // one begins at the same time.
     std::optional<api::timestamp_type> end;
+    // The value of continuous_backup_location. It can't change while any table
+    // has continuous backup, so the whole period is in one place.
+    std::optional<sstring> location;
     // The table had no data when the period began, so the backup has everything.
     bool starts_empty;
     // Although the table had no data, the archived commitlog also has writes
@@ -73,6 +76,11 @@ struct backup_period {
     // load, and if there are two loads together, the end of the first one ends
     // it.
     bool loading = false;
+    // The period ended because the table was dropped.
+    bool dropped = false;
+    // For a period that ended, how many seconds are left until it is forgotten:
+    // the retention period, less the time that passed since then.
+    std::optional<int32_t> ttl;
 };
 
 /// A table, also one that was dropped. A table with the same name and ID may have
@@ -83,6 +91,17 @@ struct table_key {
     table_id table;
 
     std::strong_ordering operator<=>(const table_key&) const = default;
+};
+
+/// All the periods, from the oldest, of one table: one that exists, or one that
+/// was dropped. There may have been several tables with the same name.
+struct backup_history {
+    sstring keyspace_name;
+    sstring table_name;
+    table_id table;
+    std::vector<backup_period> periods;
+
+    bool dropped() const { return !periods.empty() && periods.back().dropped; }
 };
 
 /// A table with continuous backup, and the period of its backup.
@@ -104,6 +123,15 @@ struct restorable_range {
     std::optional<api::timestamp_type> latest;
 };
 
+/// The histories of all the tables that had this name, from the oldest. Only the
+/// last one can be of a table that exists.
+future<std::vector<backup_history>> read_backup_histories(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name);
+
+/// The histories of all the tables that were dropped while they had continuous
+/// backup, and may still be restored.
+future<utils::chunked_vector<backup_history>> read_dropped_tables(cql3::query_processor& qp);
+
+
 /// The periods of a table, from the oldest. Doesn't return those of an older
 /// table that had the same name.
 future<std::vector<backup_period>> read_backup_periods(cql3::query_processor& qp, const schema& s);
@@ -118,8 +146,8 @@ future<bool> is_open(cql3::query_processor& qp, const open_period& p);
 
 /// The times that the table can be restored to, from the oldest. There are none
 /// if there was no base yet and the table had data. `periods` are all those of
-/// a table that has continuous backup now. Only the last time that it was
-/// enabled counts.
+/// a table that has continuous backup, or had it when it was dropped. Only the
+/// last time that it was enabled counts.
 std::vector<restorable_range> find_restorable_ranges(std::span<const backup_period> periods);
 
 /// The value of continuous_backup_enabled in one scope, or nullopt if it isn't
@@ -162,10 +190,9 @@ future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, bool 
 /// There is a new base of the table, of this time. Does nothing if the period
 /// ended.
 future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
-/// The command drops the table.
-void record_drop_table(const schema& table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
-
 /// The command changes the schema of the table, whose current schema is `s`.
 future<> record_schema_change(cql3::query_processor& qp, const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+/// The command drops the table.
+future<> record_drop_table(cql3::query_processor& qp, const schema& table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 
 }
