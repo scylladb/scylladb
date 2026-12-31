@@ -15,6 +15,7 @@
 #include <queue>
 #include <vector>
 #include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/when_all.hh>
 #include "mutation/mutation_fragment.hh"
 #include "query/query-request.hh"
@@ -411,10 +412,10 @@ class logstor_range_reader : public logstor_reader_base {
 
     // An entry is valid only inside the visit of the scan. So the visit builds the slot of each
     // entry and reads the cached partition there, because the entry holds the link to the partition.
-    std::optional<partition_batch> collect_batch(size_t max_entries) {
+    future<std::optional<partition_batch>> collect_batch(size_t max_entries) {
         std::vector<batch_slot> slots;
         slots.reserve(max_entries);
-        auto index_batch = _scan.next_batch(max_entries, [&] (const primary_index::scanned_entry& entry) {
+        auto visit = [&] (const primary_index::scanned_entry& entry) {
             batch_slot slot{.location = entry.entry().location};
             if (_use_cache) {
                 if (auto cached = entry.read_cached(*_table_schema)) {
@@ -422,12 +423,30 @@ class logstor_range_reader : public logstor_reader_base {
                 }
             }
             slots.push_back(std::move(slot));
-        });
+        };
+        auto index_batch = _scan.next_batch(max_entries, visit);
         if (!index_batch) {
-            return std::nullopt;
+            co_return std::nullopt;
+        }
+        // The reader sorts each token run as a whole, so it takes the rest of a run that the batch
+        // ends inside, with a yield before each batch, so that a long run does not stall the
+        // reactor.
+        // The guard of the first batch keeps the locations of the later batches readable too,
+        // because compaction and the separator free a segment only after the index points away
+        // from its records and all the guards that existed then end, and the first guard exists
+        // before the scan takes any location.
+        // The rest of the run can be gone after a yield, and then the scan can end.
+        while (index_batch->ends_inside_run) {
+            co_await coroutine::maybe_yield();
+            auto rest = _scan.next_batch(max_entries, visit);
+            if (!rest) {
+                break;
+            }
+            index_batch->last_token = rest->last_token;
+            index_batch->ends_inside_run = rest->ends_inside_run;
         }
 
-        return partition_batch{
+        co_return partition_batch{
             .slots = std::move(slots),
             .guard = std::move(index_batch->guard),
             .first_token = index_batch->first_token,
@@ -442,7 +461,7 @@ class logstor_range_reader : public logstor_reader_base {
         // concurrently: a scan holds at most this many partitions ahead of its buffer.
         static constexpr size_t read_ahead_entries = 10;
 
-        auto batch = collect_batch(read_ahead_entries);
+        auto batch = co_await collect_batch(read_ahead_entries);
         if (!batch) {
             co_return false;
         }
