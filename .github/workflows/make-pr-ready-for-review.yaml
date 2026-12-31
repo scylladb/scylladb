@@ -18,9 +18,20 @@ jobs:
     permissions: {}
 
     steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BACKPORT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
+          # "gh pr ready" fails without contents: write, see
+          # https://github.com/cli/cli/issues/8910
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Mark pull request as ready for review
-        # Backport token, not GITHUB_TOKEN, so ready_for_review still triggers workflows.
+        # App token, not GITHUB_TOKEN, so ready_for_review still triggers workflows.
         run: gh pr ready "$PR_NUMBER" --repo "$GITHUB_REPOSITORY"
         env:
-          GH_TOKEN: ${{ secrets.AUTO_BACKPORT_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
