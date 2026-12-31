@@ -10,8 +10,8 @@
 
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
 #include "cql3/statements/eventual_consistency/batch_executor.hh"
+#include "cql3/statements/eventual_consistency/routing_info.hh"
 
-#include "transport/cql_protocol_extension.hh"
 #include "transport/messages/result_message.hh"
 #include "cql3/attributes.hh"
 #include "cql3/query_processor.hh"
@@ -151,37 +151,19 @@ execute_with_condition(const modification_statement& stmt, query_processor& qp, 
             );
     }
 
-    std::optional<locator::tablet_routing_info> tablet_info;
-    std::optional<locator::tablet_routing_info_v2> tablet_info_v2;
-
-    auto&& table = stmt.s->table();
-    if (stmt.may_use_token_aware_routing()) {
-        if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
-            // Only EXECUTE requests carry a tablet version block.
-            if (options.get_tablet_version_block().has_value()) {
-                tablet_info_v2 = table.tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
-            }
-        } else if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
-            tablet_info = table.tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
-        }
-    }
-
     return qp.proxy().cas(stmt.s, std::move(cas_shard), *request_ptr, request->read_command(qp), request->key(),
             {read_timeout, qs.get_permit(), qs.get_client_state(), qs.get_trace_state()},
             std::move(cl_for_paxos).assume_value(), cl_for_learn, statement_timeout, cas_timeout, true, {},
-            stmt.attrs->is_bypass_large_data_guardrails()).then([&stmt, request = std::move(request), tablet_info = std::move(tablet_info),
-                    tablet_info_v2 = std::move(tablet_info_v2)] (service::storage_proxy::cas_result cas_result) mutable {
+            stmt.attrs->is_bypass_large_data_guardrails()).then([&stmt, &qs, &options, request = std::move(request),
+                    token] (service::storage_proxy::cas_result cas_result) mutable {
         auto result = request->build_cas_result_set(stmt.cas_result_metadata(), stmt.columns_of_cas_result_set(), cas_result.is_applied);
-        if (tablet_info) {
-            result->add_tablet_info(std::move(*tablet_info));
-        }
-        if (tablet_info_v2) {
-            result->add_tablet_info_v2(std::move(*tablet_info_v2));
-        }
         // Surface any coordinator-side large data guardrail soft limit violations
         // detected during the LWT to the client as a CQL warning.
         if (auto warning = db::large_data_soft_violation_warning(cas_result.large_data_violations); !warning.empty()) [[unlikely]] {
             result->add_warning(std::move(warning));
+        }
+        if (stmt.may_use_token_aware_routing()) {
+            add_routing_info(*result, *stmt.s, token, qs, options);
         }
         return result;
     });
@@ -292,26 +274,8 @@ modification_executor::commit(const modification_statement& stmt, query_processo
         co_await utils::get_local_injector().inject("modification_statement_before_routing_info", utils::wait_for_message(std::chrono::minutes(5)));
     }
 
-    // The table may have been dropped during the write.
-    const replica::table* table = stmt.s->maybe_table();
-
-    if (table && keys_size_one && stmt.may_use_token_aware_routing()) {
-        if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
-            // We only return routing information for EXECUTE requests.
-            // They will carry a tablet version block; QUERY requests
-            // will not.
-            if (options.get_tablet_version_block().has_value()) {
-                auto tablet_info_v2 = table->tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
-                if (tablet_info_v2) {
-                    result->add_tablet_info_v2(std::move(*tablet_info_v2));
-                }
-            }
-        } else if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
-            auto tablet_info = table->tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
-            if (tablet_info.has_value()) {
-                result->add_tablet_info(std::move(*tablet_info));
-            }
-        }
+    if (keys_size_one && stmt.may_use_token_aware_routing()) {
+        add_routing_info(*result, *stmt.s, token, qs, options);
     }
 
     co_return std::move(result);
