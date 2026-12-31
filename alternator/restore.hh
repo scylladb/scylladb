@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <seastar/core/future.hh>
@@ -21,6 +22,7 @@
 #include "schema/schema_fwd.hh"
 #include "utils/rjson.hh"
 
+class index_metadata;
 class view_ptr;
 
 namespace gms {
@@ -51,7 +53,7 @@ future<db::pitr::restore_plan> plan_restore(service::storage_proxy& proxy, cql3:
 /// `source_name` into the new table `target_name`, with its own keyspace and
 /// its indexes. See db::pitr::start_restore(), which this uses. `overrides` is an
 /// object that may have GlobalSecondaryIndexOverride,
-/// LocalSecondaryIndexOverride, BillingModeOverride and
+/// LocalSecondaryIndexOverride, VectorIndexOverride, BillingModeOverride and
 /// ProvisionedThroughputOverride, as in the request RestoreTableToPointInTime.
 /// Whatever is missing is the same as in the source.
 ///
@@ -63,10 +65,16 @@ future<started_restore> start_restore(service::storage_proxy& proxy, gms::gossip
 
 // The following functions are used by the implementation of restores.
 
-/// Describes the GSIs and LSIs of a table, given their views, as an object with
-/// the members AttributeDefinitions, GlobalSecondaryIndexes and
-/// LocalSecondaryIndexes, with the same format as in CreateTable.
-rjson::value describe_indexes(const std::vector<view_ptr>& views);
+/// Describes the indexes of a table, given its views, as an object. The members
+/// AttributeDefinitions, GlobalSecondaryIndexes and LocalSecondaryIndexes have
+/// the same format as in CreateTable. VectorIndexes has the IndexName and the
+/// Options of each vector index, as they are in the schema.
+rjson::value describe_indexes(const schema& base, const std::vector<view_ptr>& views);
+/// The vector indexes in such a description.
+std::vector<index_metadata> make_vector_indexes(const rjson::value& indexes);
+/// Describes a vector index with the parameters that CreateTable would get, and
+/// adds the types of its SearchSchema attributes to key_attribute_types.
+rjson::value describe_vector_index(const index_metadata& im, std::unordered_map<std::string, std::string>& key_attribute_types);
 /// Creates the schemas of the views for such a description of indexes.
 std::vector<view_ptr> make_index_views(const schema_ptr& base, const rjson::value& indexes, const gms::feature_service& features);
 /// The names of these views.

@@ -1167,7 +1167,8 @@ dropped before that.
 The new table has the source's current schema, except for these:
 
 * It has no CDC, even if the source has. This is also what DynamoDB (for its
-  streams) and Amazon Keyspaces do. CDC can be enabled after the restore.
+  streams) and Amazon Keyspaces do. CDC can be enabled after the restore. (But an
+  Alternator table with a vector index gets the CDC log that the index needs.)
 * It has no materialized views and no indexes. (But [Alternator's
   indexes](#restoring-an-alternator-table) are restored.)
 * PITR isn't enabled for it, as in DynamoDB, and unlike in Amazon Keyspaces. If
@@ -1583,11 +1584,18 @@ down delays the end until it is up or removed, and a node that is joining the
 cluster delays it until it has joined. Until then CQL can't read, alter or drop
 the views of these indexes either.
 
+Vector indexes are restored too, but `VectorIndexOverride` can choose only some
+of them. As in DynamoDB, it can't rename them. They are a part of the schema of
+the base table, so they are kept in the same tag, with their options in the
+schema, and added to the schema when the table becomes ready. This also creates
+the CDC log that the vector store reads. Then the vector store sees a new index
+and builds it from the data of the table. The restore doesn't wait for this,
+because the vector store is a separate service, which may not be running.
+
 **Settings.** Tags whose names begin with `system:` are Scylla's own settings of
 the table, such as `system:write_isolation`, so they are copied. As in DynamoDB,
 the user's tags, the TTL setting, the stream and PITR are not. The table never
-starts with PITR, whatever is set for the cluster. Vector indexes are not
-restored yet, although DynamoDB restores them.
+starts with PITR, whatever is set for the cluster.
 
 The billing mode and the provisioned throughput of a table and of its GSIs are
 also stored in such tags, so they are copied too. `BillingModeOverride`,

@@ -22,6 +22,7 @@ from cassandra.protocol import InvalidRequest
 from packaging.version import Version
 
 from test.pylib.skip_types import skip_env
+from .test_vector import vector_store_configured, wait_for_vector_index_active
 from .util import (full_query, full_scan, get_table_arn, is_aws, list_tables,
                    multiset, new_test_table, scylla_inject_error, unique_table_name)
 
@@ -858,19 +859,97 @@ def test_restore_bad_parameters(dynamodb, pitr_location):
             with pytest.raises(ClientError, match=error):
                 client.restore_table_to_point_in_time(**request)
 
-# Test that VectorIndexOverride isn't silently ignored. Alternator doesn't
-# restore vector indexes yet, so it refuses to restore any. DynamoDB should
-# refuse this one because the source table doesn't have it.
-def test_restore_vector_index_override(dynamodb, pitr_location):
-    with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table, new_table_name(dynamodb) as target:
+# Vector indexes, and VectorIndexOverride, are new in the DynamoDB API.
+@pytest.fixture(scope='module')
+def need_vector_index_override(dynamodb):
+    operation = dynamodb.meta.client.meta.service_model.operation_model('RestoreTableToPointInTime')
+    if 'VectorIndexOverride' not in operation.input_shape.members:
+        skip_env('this version of botocore does not know VectorIndexOverride')
+
+def vector_index(name, attribute, dimensions, **kwargs):
+    return {'IndexName': name, 'VectorAttribute': {'AttributeName': attribute}, 'Dimensions': dimensions,
+        'DistanceFunction': 'COSINE', 'Projection': {'ProjectionType': 'KEYS_ONLY'}} | kwargs
+
+VIND = vector_index('vind', 'v', 3)
+WIND = vector_index('wind', 'w', 2, DistanceFunction='EUCLIDEAN',
+    Projection={'ProjectionType': 'INCLUDE', 'NonKeyAttributes': ['a', 'b']},
+    SearchSchema=[{'AttributeName': 'x', 'SearchSchemaElementType': 'INLINE_FILTER'}])
+VECTOR_SCHEMA = {
+    'KeySchema': key_schema('p'),
+    'AttributeDefinitions': [{'AttributeName': name, 'AttributeType': 'S'} for name in ['p', 'x']],
+    'VectorIndexes': [VIND, WIND],
+    'Tags': [{'Key': 'system:initial_tablets', 'Value': '0'}],
+}
+
+# The definitions of the vector indexes in the output of DescribeTable, by name,
+# with the same format as in CreateTable.
+def vector_indexes(description):
+    return {i['IndexName']: {k: i[k] for k in WIND if k in i} for i in description.get('VectorIndexes', [])}
+
+# Test that the vector indexes of a table are restored, and that
+# VectorIndexOverride can choose which of them to restore.
+# This test only checks the definitions of the indexes, so it doesn't need a
+# vector store.
+@pytest.mark.parametrize('overrides,expected', [
+    ({}, [VIND, WIND]),
+    ({'VectorIndexOverride': [WIND]}, [WIND]),
+    ({'VectorIndexOverride': []}, []),
+], ids=['all', 'one', 'none'])
+def test_restore_vector_indexes(dynamodb, need_vector_index_override, restorable_location, overrides, expected):
+    expected = {i['IndexName']: i for i in expected}
+    with new_pitr_table(dynamodb, **VECTOR_SCHEMA) as table:
+        item = {'p': 'p', 'v': [1, 2, 3], 'w': [4, 5], 'x': 'x'}
+        table.put_item(Item=item)
+        wait_until_restorable(table, time_between_writes(dynamodb))
+        with new_table_name(dynamodb) as restored:
+            for description in [restore(table, restored.name, UseLatestRestorableTime=True, **overrides), wait_for_restore(restored)]:
+                assert vector_indexes(description) == expected
+                attributes = {d['AttributeName'] for d in description['AttributeDefinitions']}
+                assert attributes == ({'p', 'x'} if any('SearchSchema' in i for i in expected.values()) else {'p'})
+            assert full_scan(restored) == [item]
+
+# Test that VectorIndexOverride can't add an index that the source doesn't have,
+# or rename one, unlike the overrides of the other indexes, or have two indexes
+# with the same name.
+def test_restore_bad_vector_index_override(dynamodb, need_vector_index_override, pitr_location):
+    with new_test_table(dynamodb, **VECTOR_SCHEMA) as table, new_table_name(dynamodb) as target:
         update_pitr(table, PointInTimeRecoveryEnabled=True)
-        operation = table.meta.client.meta.service_model.operation_model('RestoreTableToPointInTime')
-        if 'VectorIndexOverride' not in operation.input_shape.members:
-            skip_env('this version of botocore does not know VectorIndexOverride')
-        vector_index = {'IndexName': 'ind', 'VectorAttribute': {'AttributeName': 'v'}, 'Dimensions': 3,
-            'DistanceFunction': 'COSINE', 'Projection': {'ProjectionType': 'KEYS_ONLY'}}
-        with pytest.raises(ClientError, match='ValidationException'):
-            restore(table, target.name, UseLatestRestorableTime=True, VectorIndexOverride=[vector_index])
+        for override in [[VIND | {'IndexName': 'other'}],
+                         [vector_index('vind', 'other', 3)],
+                         [vector_index('vind', 'v', 4)],
+                         [VIND | {'DistanceFunction': 'EUCLIDEAN'}],
+                         [VIND | {'Projection': {'ProjectionType': 'ALL'}}],
+                         [WIND | {'Projection': {'ProjectionType': 'INCLUDE', 'NonKeyAttributes': ['a']}}],
+                         [{k: v for k, v in WIND.items() if k != 'SearchSchema'}],
+                         [VIND, VIND],
+                         [VIND, WIND | {'IndexName': 'vind'}],
+                         [VIND | {'IndexName': 'bad name!'}]]:
+            with pytest.raises(ClientError, match='ValidationException'):
+                restore(table, target.name, UseLatestRestorableTime=True, VectorIndexOverride=override)
+
+# Test that a restored vector index can be searched: it finds both the restored
+# items, as they were at the requested time, and items written after the restore.
+# Run with "--vs" to have a vector store.
+def test_search_restored_vector_index(dynamodb, need_vector_index_override, restorable_location):
+    with new_pitr_table(dynamodb, **VECTOR_SCHEMA) as table:
+        if not vector_store_configured(table):
+            skip_env('Vector Store is not configured (run with --vs)')
+        table.put_item(Item={'p': 'old', 'v': [1, 0, 0]})
+        t = time_between_writes(dynamodb)
+        table.put_item(Item={'p': 'old', 'v': [0, 0, 1]})
+        table.put_item(Item={'p': 'later', 'v': [1, 0, 0]})
+        wait_until_restorable(table, t)
+        with restored_table(dynamodb, table, RestoreDateTime=t) as restored:
+            wait_for_vector_index_active(restored, 'vind')
+            def search(vector):
+                result = restored.meta.client.search_vectors(TableName=restored.name, IndexName='vind', SearchVector=vector, TopK=10)
+                return [r['Item']['p'] for r in result['SearchResults']]
+            assert search([1, 0, 0]) == ['old']
+            restored.put_item(Item={'p': 'new', 'v': [0, 1, 0]})
+            deadline = time.monotonic() + 60
+            while search([0, 1, 0]) != ['new', 'old']:
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
 
 # Test that a table that doesn't have PITR can't be restored.
 def test_restore_without_pitr(test_table_s):

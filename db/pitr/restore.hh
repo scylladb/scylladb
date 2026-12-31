@@ -164,7 +164,7 @@ struct alternator_target {
     // The indexes that the new table will have, in the format of
     // alternator::describe_indexes(). They are created and built after the data
     // is restored: until then, each write that is restored would also need to
-    // update them.
+    // update them. Vector indexes are added to the table when it becomes ready.
     rjson::value indexes;
 };
 

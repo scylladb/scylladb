@@ -256,13 +256,13 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
 * As in DynamoDB, the tags, the TTL setting, the stream and the PITR setting are
   not restored. But tags whose names begin with `system:`, which are settings of
   Alternator, such as `system:write_isolation`, are.
+* The restore ends when the global and local secondary indexes are built, but
+  the vector indexes are only built after that. Until then, their IndexStatus is
+  `CREATING`. In DynamoDB, all of them are ready when the restore ends.
 * The administrator can limit how long backups are kept, with the CQL cluster
   option `continuous_backup_retention_seconds`. Then a RecoveryPeriodInDays that
   is longer than that fails with a ValidationException, also if it is less than
   the 35 days that DynamoDB allows.
-* Vector indexes are not restored yet. DynamoDB restores them, unless
-  VectorIndexOverride chooses only some of them. In Alternator,
-  VectorIndexOverride can only be an empty list.
 * The new table has the same replication as the source table, also if it was
   changed with the CQL command `ALTER KEYSPACE`.
 * As in CreateTable, the billing mode and the provisioned throughput, which are

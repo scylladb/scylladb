@@ -639,9 +639,7 @@ static bool add_warm_throughput_tags(std::map<sstring, sstring>& tags, const rjs
     return true;
 }
 
-// Describes a vector index with the parameters that CreateTable would get, and
-// adds the types of its SearchSchema attributes to key_attribute_types.
-static rjson::value describe_vector_index(const index_metadata& im, std::unordered_map<std::string, std::string>& key_attribute_types) {
+rjson::value describe_vector_index(const index_metadata& im, std::unordered_map<std::string, std::string>& key_attribute_types) {
     const auto& opts = im.options();
     rjson::value entry = rjson::empty_object();
     rjson::add(entry, "IndexName", rjson::from_string(im.name()));
@@ -744,6 +742,16 @@ static void add_indexes_of_restoring_table(rjson::value& description, const sche
             }
         }
         rjson::add_with_string_name(description, kind, std::move(*array));
+    }
+    rjson::value vector_indexes = rjson::empty_array();
+    for (const index_metadata& im : make_vector_indexes(indexes)) {
+        rjson::value index = describe_vector_index(im, key_attribute_types);
+        rjson::add(index, "IndexArn", generate_arn_for_index(schema, im.name()));
+        rjson::add(index, "IndexStatus", "CREATING");
+        rjson::push_back(vector_indexes, std::move(index));
+    }
+    if (!vector_indexes.Empty()) {
+        rjson::add(description, "VectorIndexes", std::move(vector_indexes));
     }
 }
 
@@ -2026,7 +2034,7 @@ static void add_index_throughput(rjson::value& index, const std::map<sstring, ss
     }
 }
 
-rjson::value describe_indexes(const std::vector<view_ptr>& views) {
+rjson::value describe_indexes(const schema& base, const std::vector<view_ptr>& views) {
     rjson::value gsis = rjson::empty_array();
     rjson::value lsis = rjson::empty_array();
     std::unordered_map<std::string, std::string> attribute_types;
@@ -2063,6 +2071,18 @@ rjson::value describe_indexes(const std::vector<view_ptr>& views) {
     rjson::add(ret, "AttributeDefinitions", std::move(attribute_definitions));
     rjson::add(ret, "GlobalSecondaryIndexes", std::move(gsis));
     rjson::add(ret, "LocalSecondaryIndexes", std::move(lsis));
+    rjson::value vector_indexes = rjson::empty_array();
+    for (const index_metadata& im : base.indices()) {
+        const auto& options = im.options();
+        const auto class_name = options.find(db::index::secondary_index::custom_class_option_name);
+        if (class_name != options.end() && class_name->second == "vector_index") {
+            rjson::value index = rjson::empty_object();
+            rjson::add(index, "IndexName", rjson::from_string(im.name()));
+            rjson::add(index, "Options", rjson::from_string_map(std::map<sstring, sstring>(options.begin(), options.end())));
+            rjson::push_back(vector_indexes, std::move(index));
+        }
+    }
+    rjson::add(ret, "VectorIndexes", std::move(vector_indexes));
     return ret;
 }
 

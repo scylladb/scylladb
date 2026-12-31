@@ -236,6 +236,10 @@ static schema_ptr make_ready_schema(const schema_ptr& restoring) {
     if (const auto tablets = final_options.find(sstring(TABLET_OPTIONS)); tablets != final_options.end()) {
         builder.set_tablet_options(rjson::parse_to_map<string_map>(tablets->second));
     }
+    // This also creates the CDC log that the vector store reads.
+    for (const index_metadata& index : alternator::make_vector_indexes(indexes_after_restore(*restoring))) {
+        builder.with_index(index);
+    }
     return builder.build();
 }
 

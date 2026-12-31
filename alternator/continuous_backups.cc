@@ -284,6 +284,20 @@ static std::optional<api::timestamp_type> get_restore_timestamp(const rjson::val
     return std::llround(seconds * 1e6);
 }
 
+std::vector<index_metadata> make_vector_indexes(const rjson::value& indexes) {
+    std::vector<index_metadata> ret;
+    if (const auto* vector_indexes = rjson::find(indexes, "VectorIndexes")) {
+        for (const rjson::value& index : vector_indexes->GetArray()) {
+            index_options_map options;
+            for (const auto& option : index["Options"].GetObject()) {
+                options.emplace(rjson::to_sstring(option.name), rjson::to_sstring(option.value));
+            }
+            ret.emplace_back(rjson::to_sstring(index["IndexName"]), options, index_metadata_kind::custom, index_metadata::is_local_index(false));
+        }
+    }
+    return ret;
+}
+
 std::vector<sstring> index_view_names(std::string_view table_name, const rjson::value& indexes) {
     std::vector<sstring> names;
     if (const auto* gsis = rjson::find(indexes, "GlobalSecondaryIndexes")) {
@@ -362,19 +376,83 @@ static void override_indexes(const rjson::value& request, const char* parameter,
     rjson::replace_with_string_name(indexes, kind, std::move(restored));
 }
 
+// Whether two optional JSON lists have the same elements, in any order.
+static bool same_elements(const rjson::value* a, const rjson::value* b) {
+    if (!a || !b) {
+        const rjson::value* list = a ? a : b;
+        return !list || (list->IsArray() && list->Empty());
+    }
+    return a->IsArray() && b->IsArray() && a->Size() == b->Size() && std::is_permutation(a->Begin(), a->End(), b->Begin());
+}
+
+// Whether the two descriptions, as CreateTable gets them, are of the same vector
+// index. Any new parameter of a vector index should be compared here too.
+static bool same_vector_index(const rjson::value& a, const rjson::value& b) {
+    for (const char* member : {"IndexName", "VectorAttribute", "Dimensions", "DistanceFunction"}) {
+        const rjson::value* x = rjson::find(a, member);
+        const rjson::value* y = rjson::find(b, member);
+        if (!x || !y || *x != *y) {
+            return false;
+        }
+    }
+    const rjson::value* x = rjson::find(a, "Projection");
+    const rjson::value* y = rjson::find(b, "Projection");
+    if (!x || !y || !x->IsObject() || !y->IsObject()) {
+        return false;
+    }
+    const rjson::value* x_type = rjson::find(*x, "ProjectionType");
+    const rjson::value* y_type = rjson::find(*y, "ProjectionType");
+    return x_type && y_type && *x_type == *y_type
+            && same_elements(rjson::find(*x, "NonKeyAttributes"), rjson::find(*y, "NonKeyAttributes"))
+            && same_elements(rjson::find(a, "SearchSchema"), rjson::find(b, "SearchSchema"));
+}
+
+// Like override_indexes(), but for VectorIndexOverride. As in DynamoDB, vector
+// indexes can't be renamed.
+static void override_vector_indexes(const rjson::value& overrides, rjson::value& indexes) {
+    const rjson::value* vector_overrides = rjson::find(overrides, "VectorIndexOverride");
+    if (!vector_overrides) {
+        return;
+    }
+    if (!vector_overrides->IsArray()) {
+        throw api_error::serialization("VectorIndexOverride must be an array");
+    }
+    const auto existing = make_vector_indexes(indexes);
+    rjson::value restored = rjson::empty_array();
+    for (const rjson::value& index : vector_overrides->GetArray()) {
+        if (!index.IsObject()) {
+            throw api_error::serialization("VectorIndexOverride must have only objects");
+        }
+        const auto name = get_string_attribute(index, "IndexName");
+        const auto match = std::ranges::find_if(existing, [&] (const index_metadata& im) {
+            std::unordered_map<std::string, std::string> attribute_types;
+            return same_vector_index(describe_vector_index(im, attribute_types), index);
+        });
+        if (match == existing.end()) {
+            throw api_error::validation(fmt::format("VectorIndexOverride: index {} does not match an index of the source table", name));
+        }
+        rjson::push_back(restored, rjson::copy(indexes["VectorIndexes"][std::distance(existing.begin(), match)]));
+    }
+    rjson::replace_with_string_name(indexes, "VectorIndexes", std::move(restored));
+}
+
 // Verifies the names of the indexes that the new table will have, as CreateTable
 // does.
 static void validate_index_names(std::string_view table_name, const rjson::value& indexes) {
     // Checks the length and the characters of each name.
     index_view_names(table_name, indexes);
     std::set<std::string_view> names;
-    for (const char* kind : {"GlobalSecondaryIndexes", "LocalSecondaryIndexes"}) {
+    for (const char* kind : {"GlobalSecondaryIndexes", "LocalSecondaryIndexes", "VectorIndexes"}) {
         for (const rjson::value& index : indexes[kind].GetArray()) {
             const auto name = rjson::to_string_view(index["IndexName"]);
             if (!names.insert(name).second) {
                 throw api_error::validation(fmt::format("Duplicate IndexName '{}'", name));
             }
         }
+    }
+    if (!indexes["VectorIndexes"].Empty()) {
+        // Vector indexes use the table's CDC log.
+        validate_cdc_log_name_length(table_name);
     }
 }
 
@@ -419,11 +497,12 @@ future<started_restore> start_restore(service::storage_proxy& proxy, gms::gossip
         }
         throw api_error::table_already_exists(fmt::format("Table already exists: {}", target_name));
     }
-    auto indexes = describe_indexes(db.find_column_family(source).views());
+    auto indexes = describe_indexes(*source, db.find_column_family(source).views());
     auto tags = tags_for_restored_table(*source);
     override_billing_mode(overrides, tags, indexes);
     override_indexes(overrides, "GlobalSecondaryIndexOverride", indexes, "GlobalSecondaryIndexes");
     override_indexes(overrides, "LocalSecondaryIndexOverride", indexes, "LocalSecondaryIndexes");
+    override_vector_indexes(overrides, indexes);
     validate_index_names(target_name, indexes);
     normalize_index_throughput(tags, indexes);
     auto view_names = index_view_names(target_name, indexes);
@@ -432,7 +511,7 @@ future<started_restore> start_restore(service::storage_proxy& proxy, gms::gossip
     // source's, which ALTER KEYSPACE may have changed.
     const db::pitr::alternator_target target{
         .keyspace = make_keyspace_for_new_table(proxy, gossiper, ks_name, target_name, tags, db::tablets_mode_t::mode::enabled,
-                !view_names.empty(), false, mc.write_timestamp(), db.find_keyspace(source->ks_name()).metadata().get()),
+                !view_names.empty(), !indexes["VectorIndexes"].Empty(), mc.write_timestamp(), db.find_keyspace(source->ks_name()).metadata().get()),
         .tags = std::move(tags),
         .indexes = std::move(indexes),
     };
@@ -459,9 +538,6 @@ future<executor::request_return_type> executor::restore_table_to_point_in_time(c
     const auto restore_timestamp = get_restore_timestamp(request);
     if (const rjson::value* sse = rjson::find(request, "SSESpecificationOverride"); sse && sse->IsObject() && get_bool_attribute(*sse, "Enabled", false)) {
         co_return api_error::validation("SSESpecificationOverride: configuring encryption-at-rest is not yet supported.");
-    }
-    if (const rjson::value* vector_indexes = rjson::find(request, "VectorIndexOverride"); vector_indexes && !(vector_indexes->IsArray() && vector_indexes->Empty())) {
-        co_return api_error::validation("VectorIndexOverride: restoring vector indexes is not yet supported.");
     }
 
     co_await verify_create_permission(_enforce_authorization, _warn_authorization, client_state, _stats);
