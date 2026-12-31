@@ -94,21 +94,6 @@ auto parse_service_uri(std::string_view uri_) -> std::optional<uri> {
     return {{schema, host, *port}};
 }
 
-auto decode_error_message(const reply_content& content) -> sstring {
-    auto body = vector_search::response_content_to_sstring(content);
-    auto json = rjson::try_parse(body);
-    if (json) {
-        if (json->IsString()) {
-            return sstring(rjson::to_string_view(*json));
-        }
-        auto message = rjson::find(*json, "message");
-        if (message && message->IsString()) {
-            return sstring(rjson::to_string_view(*message));
-        }
-    }
-    return body;
-}
-
 auto get_key_column_value(const rjson::value& item, std::size_t idx, const column_definition& column) -> std::expected<bytes, ann_error> {
     auto const& column_name = column.name_as_text();
     auto const* keys_obj = rjson::find(item, column_name);
@@ -484,6 +469,16 @@ std::vector<sstring> get_hosts(const std::vector<uri>& primary_uris, const std::
     return ret;
 }
 
+void warn_rate_limited(const ann_error& err) {
+    std::visit(
+            [](const auto& e) {
+                // One limit per error type, so a frequent error does not hide the other ones.
+                static thread_local logger::rate_limit rate_limit(std::chrono::seconds(10));
+                vslogger.log(log_level::warn, rate_limit, "{}", vector_search::error_visitor{}(e));
+            },
+            err);
+}
+
 } // namespace
 
 namespace vector_search {
@@ -612,17 +607,19 @@ struct vector_store_client::impl {
 
         auto resp = co_await request(operation_type::POST, std::move(path), std::move(content), as);
         if (!resp) {
-            co_return std::unexpected{std::visit(
+            auto err = std::visit(
                     [](auto&& err) {
                         return ann_error{err};
                     },
-                    resp.error())};
+                    resp.error());
+            warn_rate_limited(err);
+            co_return std::unexpected{std::move(err)};
         }
 
         if (resp->status != status_type::ok) {
-            auto error_content = decode_error_message(resp->content);
-            vslogger.error("Vector Store returned error: HTTP status {}: {}", resp->status, error_content);
-            co_return std::unexpected{service_error{resp->status, std::move(error_content)}};
+            ann_error err = service_error{resp->status, decode_error_message(resp->content)};
+            warn_rate_limited(err);
+            co_return std::unexpected{std::move(err)};
         }
 
         co_return std::move(resp->content);
@@ -701,6 +698,14 @@ struct vector_store_client::impl {
             auto result = co_await _primary_clients.request(method, path, content, as);
             if (success_or_aborted(result) || _secondary_uris.empty()) {
                 co_return result;
+            }
+            if (std::holds_alternative<index_building_error>(result.error())) {
+                // Secondary is tried anyway; this if only picks the returned error. Unless secondary
+                // serves the request, return the primary error, as it tells the index is still building.
+                auto secondary_result = co_await _secondary_clients.request(method, path, content, as);
+                auto served_or_aborted = secondary_result ? secondary_result->status == status_type::ok
+                                                          : std::holds_alternative<vector_store_client::aborted>(secondary_result.error());
+                co_return served_or_aborted ? std::move(secondary_result) : std::move(result);
             }
         }
 
