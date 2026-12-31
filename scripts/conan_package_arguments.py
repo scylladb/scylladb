@@ -3,6 +3,12 @@
 
 """Conan arguments for the packages in conandata.yml, for configure.py and the scripts that run Conan."""
 
+# The C++ standard to resolve the packages for, whatever the compiler's default.
+# Recipes may choose options by it: Boost includes Cobalt only from C++20 on. The
+# binary of such a package, and of all that depend on it, would otherwise fit
+# only compilers with the same default.
+CONAN_CPPSTD_ARGUMENT = '--settings:host=compiler.cppstd=gnu20'
+
 
 def conan_package_arguments(requirements: list[dict]) -> list[str]:
     """Return the Conan arguments that set the settings and conf of single packages, from conandata.yml."""

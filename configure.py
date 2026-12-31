@@ -29,7 +29,7 @@ from typing import NamedTuple, Union
 
 import yaml
 
-from scripts.conan_package_arguments import conan_package_arguments
+from scripts.conan_package_arguments import CONAN_CPPSTD_ARGUMENT, conan_package_arguments
 
 
 configure_args = str.join(' ', [shlex.quote(x) for x in sys.argv[1:] if not x.startswith('--out=') and not x.startswith('--out-final-name=')])
@@ -2384,6 +2384,7 @@ def install_conan_dependencies() -> ConanDependencies:
                 f'--profile:all={conan_profile}',
                 f'--settings:host=build_type={build_type}',
                 f'--conf:host=user.scylla:generator={generator}',
+                CONAN_CPPSTD_ARGUMENT,
                 *conan_package_arguments(conan_data_requirements),
                 '--build=missing',
                 f'--output-folder={output_folder}',
