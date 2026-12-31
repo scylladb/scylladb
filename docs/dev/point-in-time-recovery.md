@@ -99,6 +99,9 @@ commitlog, and that a restore can recreate on its own, can have it.
 * A table of a keyspace with `durable_writes = false`: its writes are not in
   the commitlog.
 * A table of a strongly consistent keyspace.
+* A table of a keyspace whose sstables are in object storage. A cluster backup
+  of such a table leaves its sstables where they are, so they can't be in
+  `continuous_backup_location` with the rest of the backup.
 * A counter table.
 * A table with the `logstor` storage engine.
 * A materialized view or a secondary index. A restore rebuilds them from the

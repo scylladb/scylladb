@@ -20,7 +20,7 @@ import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException, Unauthorized
 
 from .test_permissions import eventually_authorized, grant
-from .util import new_materialized_view, new_session, new_test_keyspace, new_test_table, new_user, unique_name
+from .util import config_value_context, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_user, unique_name
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -308,6 +308,12 @@ def test_unsupported_tables_refused(cql, location):
         with new_test_table(cql, ks, 'p int PRIMARY KEY') as table:
             with pytest.raises(ConfigurationException, match='durable_writes'):
                 cql.execute(f'ALTER TABLE {table} WITH continuous_backup_enabled = true')
+    # A keyspace whose sstables are in object storage. By default it can't be
+    # created while other tests have keyspaces in local storage.
+    with config_value_context(cql, 'restrict_mixed_storage_clusters', 'false'):
+        with new_tablets_keyspace(cql, f" AND storage = {{'type': 'GS', 'bucket': 'b', 'endpoint': '{ENDPOINT}'}}") as ks:
+            with pytest.raises(ConfigurationException, match='object storage'):
+                cql.execute(f'CREATE TABLE {ks}.t (p int PRIMARY KEY) WITH continuous_backup_enabled = true')
     with new_tablets_keyspace(cql) as ks:
         # A counter table.
         with new_test_table(cql, ks, 'p int PRIMARY KEY, c counter') as table:

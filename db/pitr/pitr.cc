@@ -126,6 +126,9 @@ static std::optional<sstring> keyspace_unsupported_reason(const data_dictionary:
     if (data_dictionary::is_strongly_consistent(ks.consistency_option())) {
         return "it is strongly consistent";
     }
+    if (ks.get_storage_options().is_object_storage_type()) {
+        return "its sstables are in object storage, so they can only be backed up in place";
+    }
     return std::nullopt;
 }
 

@@ -503,7 +503,8 @@ node's own value on every node it applies to:
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
      - Back up the table continuously, so that it can be restored to any point in time within
        ``continuous_backup_retention_seconds`` (point-in-time recovery). Only a table of a keyspace
-       that uses tablets, has ``durable_writes = true`` and is not strongly consistent can have it, and
+       that uses tablets, has ``durable_writes = true``, is not strongly consistent and does not keep its
+       SSTables in object storage can have it, and
        not a counter table, a table with the ``logstor`` storage engine, a materialized view, an index, a
        CDC log table or a ``$paxos`` table of lightweight transactions. Setting ``true`` at ``TABLE``
        scope for any other table is rejected; a ``KEYSPACE`` or ``CLUSTER`` value skips such tables.
