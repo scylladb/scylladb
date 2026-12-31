@@ -117,6 +117,15 @@ public:
     std::unordered_set<compaction::compaction_group_view*>& get_awaiting_automatic_scrub() {
         return _cm._awaiting_automatic_scrub;
     }
+
+    // The sstables of the view that regular compaction may pick: all but those being compacted.
+    future<std::vector<shared_sstable>> get_candidates(compaction::compaction_group_view& t) {
+        return _cm.get_candidates(t);
+    }
+
+    named_semaphore& maintenance_ops_semaphore() {
+        return _cm._maintenance_ops_sem;
+    }
 };
 
 struct test_env_config {
