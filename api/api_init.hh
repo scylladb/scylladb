@@ -67,6 +67,7 @@ class config;
 class sstables_format_selector;
 namespace pitr {
 class archiver;
+class replayer;
 class restorer;
 }
 namespace view {
@@ -188,7 +189,7 @@ future<> unset_server_cql_server_test(http_context& ctx);
 future<> set_server_service_levels(http_context& ctx, cql_transport::controller& ctl, sharded<cql3::query_processor>& qp);
 future<> set_server_commitlog(http_context& ctx, sharded<replica::database>&);
 future<> unset_server_commitlog(http_context& ctx);
-future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::archiver>& archiver);
+future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::archiver>& archiver, sharded<db::pitr::replayer>& replayer);
 future<> unset_server_continuous_backup(http_context& ctx);
 
 }

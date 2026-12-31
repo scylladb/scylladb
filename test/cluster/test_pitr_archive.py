@@ -11,6 +11,7 @@
 
 import asyncio
 import contextlib
+import datetime
 import glob
 import json
 import os
@@ -333,6 +334,82 @@ async def test_archive_after_restart(manager: ScyllaClusterManager, s3_storage: 
         # before it.
         earliest = [int(o.split('_')[1]) for o in objects]
         assert earliest[0] < earliest[1] < earliest[2]
+
+
+async def test_status(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    """Check that continuous_backup/status shows the state of all the live nodes,
+    whichever node is asked, and the last error when an upload fails.
+    """
+    async def get_status(server) -> dict:
+        return await manager.api.client.get_json('/storage_service/continuous_backup/status', host=server.ip_addr)
+
+    def ms(iso: str) -> int:
+        return int(datetime.datetime.fromisoformat(iso).timestamp() * 1000)
+
+    servers = [await add_server(manager, s3_storage) for _ in range(2)]
+    hosts = [await manager.get_host_id(s.server_id) for s in servers]
+    cql = manager.get_cql()
+
+    # Nothing is backed up yet.
+    status = await get_status(servers[0])
+    assert 'latest_restorable_time' not in status
+    assert {n['host_id'] for n in status['nodes']} == set(hosts)
+    for node in status['nodes']:
+        assert not node['active'] and node['pending_bytes'] == 0
+        assert 'archived_until' not in node and 'lag_seconds' not in node and 'last_error' not in node
+
+    async with new_test_keyspace(manager, TABLETS) as ks:
+        # The second node fails to upload, and the first one shows it. A missing
+        # bucket makes the upload fail at once. When the object storage is
+        # unreachable, the client retries for a long time.
+        location = {'endpoint': s3_storage.address, 'bucket': s3_storage.bucket_name, 'prefix': PREFIX}
+        wrong_location = location | {'bucket': 'no-such-bucket'}
+        await cql.run_async(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(wrong_location)}'")
+        async with new_test_table(manager, ks, 'p int PRIMARY KEY, v blob', PITR) as table:
+            await write(cql, table, range(100))
+            before = int(time.time() * 1000)
+            with pytest.raises(HTTPError):
+                await sync(manager, servers[1])
+
+            async def find_pending() -> dict | None:
+                node = {n['host_id']: n for n in (await get_status(servers[0]))['nodes']}[hosts[1]]
+                return node if node['pending_bytes'] > 0 else None
+            # Only what is already on the disk is counted, and the upload may have
+            # failed before the writes were.
+            node = await wait_for(find_pending, time.time() + 60)
+            assert node['active']
+            assert 'bucket' in node['last_error'].lower()
+            assert before <= ms(node['last_error_time']) <= time.time() * 1000
+
+        await cql.run_async(f"ALTER CLUSTER WITH continuous_backup_location = '{json.dumps(location)}'")
+        async with new_test_table(manager, ks, 'p int PRIMARY KEY, v blob', PITR) as table:
+            await write(cql, table, range(100))
+            before = int(time.time() * 1000)
+            await asyncio.gather(*(sync(manager, s) for s in servers))
+            for server in servers:
+                status = await get_status(server)
+                assert {n['host_id'] for n in status['nodes']} == set(hosts)
+                for node in status['nodes']:
+                    assert node['active']
+                    assert before <= ms(node['archived_until']) <= time.time() * 1000
+                    assert 0 <= node['lag_seconds'] <= time.time() - before / 1000
+                    # The last error isn't forgotten, but it is older.
+                    if node['host_id'] == hosts[1]:
+                        assert ms(node['last_error_time']) < ms(node['archived_until'])
+                # A write may arrive a few seconds after its timestamp.
+                least = min(ms(n['archived_until']) for n in status['nodes'])
+                # The directory of this cluster is added to the prefix, and the
+                # backup is really there.
+                assert status['location'] | {'prefix': PREFIX} == location
+                assert backup_objects(s3_storage, 'commitlog/')[0].key.startswith(status['location']['prefix'] + '/commitlog/')
+                assert least - 10_000 <= ms(status['latest_restorable_time']) < least
+
+            # A node that is down isn't listed.
+            await manager.server_stop_gracefully(servers[1].server_id)
+            await manager.server_not_sees_other_server(servers[0].ip_addr, servers[1].ip_addr)
+            assert [n['host_id'] for n in (await get_status(servers[0]))['nodes']] == [hosts[0]]
+            await manager.server_start(servers[1].server_id)
+            await manager.servers_see_each_other(servers)
 
 
 # A small commitlog, so that a test can fill it. A node with two shards doesn't

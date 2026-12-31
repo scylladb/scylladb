@@ -231,8 +231,9 @@ enum class messaging_verb : int32_t {
     PITR_REPLAY = 100,
     PITR_STOP_REPLAY = 101,
     PITR_FLUSH = 102,
+    PITR_ARCHIVE_STATUS = 103,
 
-    LAST = 103,
+    LAST = 104,
 };
 
 } // namespace netw

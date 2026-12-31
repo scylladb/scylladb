@@ -537,8 +537,9 @@ node's own value on every node it applies to:
        name of an entry of ``object_storage_endpoints``; ``prefix`` is optional. Several clusters can
        have the same location, because each writes to a directory of its own in it. The name of the
        directory has the cluster's name, the time when the cluster first set a location, and a random
-       number, for example ``mycluster-2027-01-02T0412Z-7f3a9c12``. Still, a different ``prefix`` for
-       each cluster makes it easier to find the backup of a cluster that was lost. A location whose
+       number, for example ``mycluster-2027-01-02T0412Z-7f3a9c12``. To see it, use the REST API call
+       ``GET /storage_service/continuous_backup/status``. Still, a different ``prefix`` for each
+       cluster makes it easier to find the backup of a cluster that was lost. A location whose
        endpoint is not in that list is rejected, and while the location is set, so is removing its
        endpoint from the list. While ``continuous_backup_enabled`` is ``true`` at any scope, the location
        cannot be changed or removed. The location is stored in a compact form, with the members in this

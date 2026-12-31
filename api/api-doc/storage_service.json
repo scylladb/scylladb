@@ -1916,6 +1916,22 @@
          ]
       },
       {
+         "path":"/storage_service/continuous_backup/status",
+         "operations":[
+            {
+               "method":"GET",
+               "summary":"Shows how far the backup of the commitlog is behind in each live node, for tables with continuous backup (point-in-time recovery). The metrics scylla_pitr_* have the same numbers",
+               "type":"continuous_backup_status",
+               "nickname":"get_continuous_backup_status",
+               "produces":[
+                  "application/json"
+               ],
+               "parameters":[
+               ]
+            }
+         ]
+      },
+      {
          "path":"/storage_service/continuous_backup/sync",
          "operations":[
             {
@@ -4322,6 +4338,61 @@
             "latest":{
                "type":"string",
                "description":"The latest time, in the same format"
+            }
+         }
+      },
+      "continuous_backup_node_status":{
+         "id":"continuous_backup_node_status",
+         "description":"The state of the continuous backup of one node",
+         "properties":{
+            "host_id":{
+               "type":"string",
+               "description":"The host ID"
+            },
+            "active":{
+               "type":"boolean",
+               "description":"Whether there is anything to back up"
+            },
+            "archived_until":{
+               "type":"string",
+               "description":"Everything that was written to the node before this time was uploaded. An ISO 8601 date and time. Missing if the node is not active, or did not upload anything since it started"
+            },
+            "lag_seconds":{
+               "type":"double",
+               "description":"How long ago archived_until was. Missing if archived_until is"
+            },
+            "pending_bytes":{
+               "type":"long",
+               "description":"How much of the commitlog waits to be uploaded"
+            },
+            "last_error":{
+               "type":"string",
+               "description":"The last error in uploading since the node started, also if a later attempt succeeded. Missing if there was none"
+            },
+            "last_error_time":{
+               "type":"string",
+               "description":"When last_error happened, as an ISO 8601 date and time"
+            }
+         }
+      },
+      "continuous_backup_status":{
+         "id":"continuous_backup_status",
+         "description":"The state of the continuous backup of the live nodes",
+         "properties":{
+            "latest_restorable_time":{
+               "type":"string",
+               "description":"The latest time that tables could be restored to if all the live nodes were lost now, as an ISO 8601 date and time. While they are up, a table can be restored to the present. Missing if nothing is backed up yet"
+            },
+            "location":{
+               "type":"backup_location",
+               "description":"Where this cluster is backed up. The prefix includes the directory that this cluster chose for itself, so this is what is needed to find the backup if the cluster is lost. Missing if continuous_backup_location is not set"
+            },
+            "nodes":{
+               "type":"array",
+               "items":{
+                  "type":"continuous_backup_node_status"
+               },
+               "description":"The live nodes"
             }
          }
       },

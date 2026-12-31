@@ -23,6 +23,7 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/pitr/archiver.hh"
 #include "db/pitr/pitr.hh"
+#include "db/pitr/replay.hh"
 #include "db/pitr/restore.hh"
 #include "db/pitr/restore_mark.hh"
 #include "exceptions/exceptions.hh"
@@ -38,10 +39,46 @@ namespace ss = httpd::storage_service_json;
 using namespace json;
 using namespace seastar::httpd;
 
-void set_continuous_backup(routes& r, sharded<db::pitr::archiver>& archiver) {
+static sstring format_time(db_clock::time_point t) {
+    return fmt::format("{:%Y-%m-%dT%H:%M:%S}Z", std::chrono::sys_time<std::chrono::milliseconds>(t.time_since_epoch()));
+}
+
+void set_continuous_backup(routes& r, sharded<db::pitr::archiver>& archiver, sharded<db::pitr::replayer>& replayer) {
     ss::continuous_backup_sync.set(r, [&archiver] (std::unique_ptr<http::request>) -> future<json_return_type> {
         co_await archiver.local().sync_node();
         co_return json_void();
+    });
+    ss::get_continuous_backup_status.set(r, [&replayer] (std::unique_ptr<http::request>) -> future<json_return_type> {
+        const auto status = co_await replayer.local().archive_status_in_cluster();
+        const auto now = db_clock::now();
+        ss::continuous_backup_status ret;
+        if (status.latest_restorable_time) {
+            ret.latest_restorable_time = format_time(*status.latest_restorable_time);
+        }
+        if (status.backup_location) {
+            ss::backup_location loc;
+            loc.endpoint = status.backup_location->endpoint;
+            loc.bucket = status.backup_location->bucket;
+            loc.prefix = status.backup_location->prefix;
+            ret.location = loc;
+        }
+        ret.nodes._set = true;
+        for (const auto& [host, node] : status.nodes) {
+            ss::continuous_backup_node_status n;
+            n.host_id = fmt::to_string(host);
+            n.active = node.active;
+            if (node.active && node.archived_until) {
+                n.archived_until = format_time(*node.archived_until);
+                n.lag_seconds = std::chrono::duration<double>(now - *node.archived_until).count();
+            }
+            n.pending_bytes = node.pending_bytes;
+            if (node.last_error_time) {
+                n.last_error = node.last_error;
+                n.last_error_time = format_time(*node.last_error_time);
+            }
+            ret.nodes.push(n);
+        }
+        co_return ret;
     });
 }
 
@@ -198,6 +235,7 @@ void unset_restorable_range(routes& r) {
 
 void unset_continuous_backup(routes& r) {
     ss::continuous_backup_sync.unset(r);
+    ss::get_continuous_backup_status.unset(r);
 }
 
 }

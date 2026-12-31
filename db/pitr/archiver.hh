@@ -21,6 +21,7 @@
 #include "db/cluster_config_manager.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/pitr/archive_builder.hh"
+#include "db/pitr/archive_status.hh"
 #include "db/pitr/archive_storage.hh"
 #include "db/pitr/pitr.hh"
 #include "db_clock.hh"
@@ -85,17 +86,10 @@ public:
     /// storage doesn't prevent the decommission.
     future<> archive_before_leaving();
 
-private:
-    // The state of all the shards.
-    struct status {
-        // Every write before this was archived. Unset if no archiving was done
-        // since the node started.
-        std::optional<db_clock::time_point> archived_until;
-        // Whether any table may have continuous backup.
-        bool active = false;
-    };
-    future<status> node_status();
+    /// The state of the archiving on all the shards of this node.
+    future<archive_status> node_status();
 
+private:
     // A commitlog segment whose file exists.
     struct tracked_segment {
         // How much of it was archived, and how much there is.
@@ -238,6 +232,7 @@ private:
     condition_variable _round_done;
     // The last failure on any shard. Used only by shard 0.
     std::exception_ptr _last_error;
+    std::optional<db_clock::time_point> _last_error_time;
     uint64_t _last_failed_sync_call = 0;
     // How many times sync_node() was called. Each shard has it, so that
     // sync_node() can ignore the failure of an attempt that began before it was

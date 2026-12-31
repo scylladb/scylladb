@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include "db/pitr/archive_status.hh"
 #include "db/pitr/base_cut.hh"
 #include "db/pitr/replay_request.hh"
 
@@ -44,6 +45,14 @@ struct replay_result {
     std::vector<sstring> unreadable;
 };
 
+struct archive_status {
+    bool active;
+    std::optional<db_clock::time_point> archived_until;
+    uint64_t pending_bytes;
+    sstring last_error;
+    std::optional<db_clock::time_point> last_error_time;
+};
+
 }
 }
 
@@ -53,6 +62,9 @@ struct replay_result {
 
 // Upload to the archive everything that is now in the node's commitlog.
 verb [[cancellable]] pitr_archive_commitlog ();
+// The state of the archiving of the node's commitlog. Not used by restores, only
+// by the REST API.
+verb [[cancellable]] pitr_archive_status () -> db::pitr::archive_status;
 // Write again a part of what one node wrote to its commitlog.
 verb [[cancellable]] pitr_replay (db::pitr::replay_request request) -> db::pitr::replay_result;
 // Flush the table on all the shards. Returns the node's gossip generation.

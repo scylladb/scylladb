@@ -352,8 +352,8 @@ future<> unset_server_commitlog(http_context& ctx) {
     return ctx.http_server.set_routes([&ctx] (routes& r) { unset_commitlog(ctx, r); });
 }
 
-future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::archiver>& archiver) {
-    return ctx.http_server.set_routes([&archiver] (routes& r) { set_continuous_backup(r, archiver); });
+future<> set_server_continuous_backup(http_context& ctx, sharded<db::pitr::archiver>& archiver, sharded<db::pitr::replayer>& replayer) {
+    return ctx.http_server.set_routes([&archiver, &replayer] (routes& r) { set_continuous_backup(r, archiver, replayer); });
 }
 
 future<> unset_server_continuous_backup(http_context& ctx) {

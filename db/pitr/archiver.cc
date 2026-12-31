@@ -265,6 +265,7 @@ future<> archiver::report_failure(uint64_t sync_calls, std::exception_ptr error)
     return container().invoke_on(0, [sync_calls, error = std::move(error)] (archiver& a) {
         a._last_failed_sync_call = std::max(a._last_failed_sync_call, sync_calls);
         a._last_error = error;
+        a._last_error_time = db_clock::now();
         a._round_done.broadcast();
     });
 }
@@ -790,12 +791,19 @@ std::chrono::seconds archiver::interval() const {
     return std::chrono::seconds(_ccm.resolve_integer_config(opt, {}));
 }
 
-future<archiver::status> archiver::node_status() {
+future<archive_status> archiver::node_status() {
     const auto holder = _gate.hold();
-    co_return status{
-        .archived_until = co_await container().invoke_on(0, [] (archiver& a) { return a._archived_until; }),
-        .active = co_await container().map_reduce0([] (archiver& a) { return a._active; }, false, std::logical_or<bool>()),
-    };
+    auto ret = co_await container().invoke_on(0, [] (archiver& a) {
+        return archive_status{
+            .archived_until = a._archived_until,
+            .last_error = a._last_error ? sstring(fmt::to_string(a._last_error)) : sstring(),
+            .last_error_time = a._last_error_time,
+        };
+    });
+    std::tie(ret.active, ret.pending_bytes) = co_await container().map_reduce0([] (archiver& a) {
+        return std::pair(a._active, a._active ? a.pending_bytes() : 0);
+    }, std::pair(false, uint64_t(0)), [] (auto a, auto b) { return std::pair(a.first || b.first, a.second + b.second); });
+    co_return ret;
 }
 
 future<> archiver::store_node_object() {

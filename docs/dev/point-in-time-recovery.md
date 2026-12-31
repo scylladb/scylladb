@@ -54,7 +54,8 @@ never changes, so a cluster that removes its location and sets it again
 continues in the same directory. It is stored in the cluster config as
 `continuous_backup_directory`. This option is internal: users can't set it, and
 `DESCRIBE` doesn't show it, because if its output is replayed in another
-cluster, that cluster needs a directory of its own.
+cluster, that cluster needs a directory of its own. The [status
+call](#the-status-call) shows it.
 
 Why not refuse a location that another cluster uses, and let the administrator
 choose another prefix? Because a cluster that replaces a lost one is usually
@@ -452,6 +453,28 @@ Each shard has these metrics:
 * `scylla_pitr_restored_writes` and `scylla_pitr_restored_bytes`: what this shard
   replayed to restore tables. A write is counted once for each replica that
   received it. `scylla_pitr_restore_errors`: requests to replay that failed.
+
+### The status call
+
+`GET /storage_service/continuous_backup/status` returns some of this for all the
+live nodes at once, whichever node is asked. It fails if one of them doesn't
+answer. For each node it has:
+
+* `archived_until`, and `lag_seconds`, how long ago it was.
+* `pending_bytes`, the sum of the metric over the shards.
+* `last_error` and `last_error_time`. The metrics only count the errors. The
+  error is also in the log. It is not cleared when a later attempt succeeds, so
+  look at its time and at `lag_seconds` to see if there is still a problem.
+
+It also has one `latest_restorable_time` for the cluster, which is a few seconds
+before the lowest `archived_until`. This is the latest time that a table could be
+restored to if all these nodes were lost now. While they are up, a table can be
+restored to the present: see [How recent a restore can
+be](#how-recent-a-restore-can-be).
+
+`location` is where the cluster is backed up: the endpoint, the bucket, and the
+prefix together with the [directory of the cluster](#settings). Write it down
+while the cluster is alive: this is where its backup is if the cluster is lost.
 
 ### Uploading now
 

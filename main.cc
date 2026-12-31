@@ -2938,10 +2938,6 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             }
 
             archiver.invoke_on(0, &db::pitr::archiver::start_archiving).get();
-            api::set_server_continuous_backup(ctx, archiver).get();
-            auto stop_continuous_backup_api = defer_verbose_shutdown("continuous backup API", [&ctx] {
-                api::unset_server_continuous_backup(ctx).get();
-            });
 
             // Semantic validation of sstable compression parameters from config.
             // Adding here (i.e., after `join_cluster`) to ensure that the
@@ -3048,6 +3044,11 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper), std::ref(archiver), std::ref(messaging)).get();
             auto stop_pitr_replayer = defer_verbose_shutdown("point-in-time replay", [] {
                 pitr_replayer.stop().get();
+            });
+
+            api::set_server_continuous_backup(ctx, archiver, pitr_replayer).get();
+            auto stop_continuous_backup_api = defer_verbose_shutdown("continuous backup API", [&ctx] {
+                api::unset_server_continuous_backup(ctx).get();
             });
 
             static sharded<db::pitr::restorer> pitr_restorer;

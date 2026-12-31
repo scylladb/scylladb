@@ -28,6 +28,7 @@
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/shared_ptr.hh>
 
+#include "db/pitr/archive_status.hh"
 #include "db/pitr/archive_storage.hh"
 #include "db/pitr/base.hh"
 #include "db/pitr/replay_request.hh"
@@ -157,6 +158,21 @@ public:
     /// after replay_in_cluster() was aborted or failed, also in another node
     /// that ran it earlier.
     future<> stop_in_cluster(table_id table, abort_source& as);
+
+    struct cluster_status {
+        // The live nodes.
+        std::map<locator::host_id, archive_status> nodes;
+        // Every write from before this time that reached any of these nodes is
+        // in the archive, so if they are all lost now, this is the latest time
+        // that a table can be restored to. Unset if there is no such time.
+        std::optional<db_clock::time_point> latest_restorable_time;
+        // Where this cluster is backed up, with its directory in the prefix.
+        // Unset if continuous_backup_location is.
+        std::optional<location> backup_location;
+    };
+    /// The state of the archiving in the live nodes. Fails if any of them
+    /// doesn't answer.
+    future<cluster_status> archive_status_in_cluster();
 
 private:
     // The replays into one table on this shard. Exists only while there are any.

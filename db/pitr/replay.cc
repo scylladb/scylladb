@@ -32,6 +32,7 @@
 #include "db/pitr/archiver.hh"
 #include "db/pitr/restore_mark.hh"
 #include "db/pitr/trim.hh"
+#include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
 #include "idl/pitr_replay.dist.hh"
 #include "locator/token_metadata.hh"
@@ -63,6 +64,8 @@ static constexpr size_t max_write_bytes = 256 << 10;
 static constexpr std::chrono::seconds request_duration{10};
 
 static constexpr std::chrono::seconds write_timeout{30};
+
+static constexpr std::chrono::seconds status_timeout{10};
 
 // How often to check if any node restarted.
 static constexpr std::chrono::seconds check_nodes_interval{1};
@@ -104,6 +107,9 @@ replayer::replayer(config cfg, replica::database& db, service::storage_proxy& pr
     ser::pitr_replay_rpc_verbs::register_pitr_archive_commitlog(&_ms, [this] () -> future<> {
         const auto holder = _gate.hold();
         co_await _archiver.sync_node();
+    });
+    ser::pitr_replay_rpc_verbs::register_pitr_archive_status(&_ms, [this] {
+        return _archiver.node_status();
     });
     ser::pitr_replay_rpc_verbs::register_pitr_replay(&_ms, [this] (replay_request request) {
         return container().invoke_on(request.shard % this_smp_shard_count(), &replayer::replay, request);
@@ -218,6 +224,36 @@ future<std::vector<locator::host_id>> replayer::archive_in_cluster(const progres
         }
     }
     co_return hosts;
+}
+
+future<replayer::cluster_status> replayer::archive_status_in_cluster() {
+    const auto holder = _gate.hold();
+    cluster_status ret;
+    if (!_db.features().point_in_time_recovery) {
+        // Older nodes don't know this verb, and nothing is archived.
+        co_return ret;
+    }
+    ret.backup_location = current_location(_ccm);
+    abort_on_expiry<lowres_clock> timeout(lowres_clock::now() + status_timeout);
+    co_await coroutine::parallel_for_each(live_nodes(), [&] (locator::host_id host) -> future<> {
+        ret.nodes[host] = co_await ser::pitr_replay_rpc_verbs::send_pitr_archive_status(&_ms, host, timeout.abort_source());
+    });
+    auto until = db_clock::time_point::max();
+    bool active = false;
+    for (const auto& [host, status] : ret.nodes) {
+        if (!status.active) {
+            continue;
+        }
+        if (!status.archived_until) {
+            co_return ret;
+        }
+        active = true;
+        until = std::min(until, *status.archived_until);
+    }
+    if (active) {
+        ret.latest_restorable_time = until - max_write_delay;
+    }
+    co_return ret;
 }
 
 void replayer::check_all_archived(const progress& progress) const {

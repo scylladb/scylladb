@@ -27,12 +27,14 @@ class query_processor;
 
 namespace db::pitr {
 class archiver;
+class replayer;
 class restorer;
 }
 
 namespace api {
 
-void set_continuous_backup(seastar::httpd::routes& r, seastar::sharded<db::pitr::archiver>& archiver);
+/// /storage_service/continuous_backup/...
+void set_continuous_backup(seastar::httpd::routes& r, seastar::sharded<db::pitr::archiver>& archiver, seastar::sharded<db::pitr::replayer>& replayer);
 void unset_continuous_backup(seastar::httpd::routes& r);
 
 /// /storage_service/tablets/restorable_range.
