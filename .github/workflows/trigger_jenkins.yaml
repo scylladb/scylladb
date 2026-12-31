@@ -87,7 +87,7 @@ jobs:
             -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
             --data "$(jq -n \
               --arg channel '#releng-team' \
-              --arg text "🚨 @here '${JOB_NAME}' failed to be triggered (${REASON}), please check https://github.com/${REPO}/actions/runs/${RUN_ID} for more details" \
+              --arg text "🚨 <!here> '${JOB_NAME}' failed to be triggered (${REASON}), please check https://github.com/${REPO}/actions/runs/${RUN_ID} for more details" \
               --arg icon ':warning:' \
               '{channel: $channel, text: $text, icon_emoji: $icon}')" \
             https://slack.com/api/chat.postMessage
