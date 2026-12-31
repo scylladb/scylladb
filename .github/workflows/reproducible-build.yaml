@@ -4,8 +4,10 @@ on:
   schedule:
     # 5AM every friday
     - cron: '0 5 * * FRI'
+  workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read # read-toolchain.yaml asks for it
 
 env:
   BUILD_MODE: release

@@ -210,6 +210,32 @@ jobs:
             echo "valid=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # An optional commit after the command, as in '/trigger-ci <sha>': run CI
+          # only if that is still the PR's head. Text we can't read as a commit
+          # becomes 'unreadable', which matches no head, so CI is refused.
+          # The old form takes no commit: only refuse one, other text is allowed.
+          EXPECTED_SHA=""
+          # An issue or PR reference such as #12345 is not a commit.
+          NO_REFS=$(echo "$CLEAN_BODY" | tr -d '\r' | sed -E 's/#[0-9]+([^[:alnum:]]|$)/#ref\1/g')
+          if [ "$LEGACY" = "true" ]; then
+            if echo "$NO_REFS" | grep -iE "${COMMAND}|run-for-draft" | grep -qiE "[0-9a-f]{7}|(${COMMAND}|run-for-draft)[^[:alnum:]]+[0-9a-f]{4,}([^[:alnum:]]|\$)"; then
+              EXPECTED_SHA=unreadable
+            fi
+          else
+            ARG=$(echo "$CLEAN_BODY" | tr -d '\r' | grep -iE "${SLASH}${COMMAND}[[:space:]]" | awk 'NF > 1 { print tolower($2); exit }' || true)
+            if [ -n "$ARG" ]; then
+              # Drop what may surround a pasted SHA: `<sha>`, **<sha>**, <sha>.
+              EXPECTED_SHA=$(echo "$ARG" | sed -E 's/^[^[:alnum:]]+//; s/[^[:alnum:]]+$//' | grep -xE '[0-9a-f]{7,40}' || echo unreadable)
+            fi
+          fi
+          # A commit on a line of its own, or after another trigger command, names
+          # what was reviewed too: refuse it rather than run CI on the current head.
+          # Not one inside other text: that is often just a link.
+          if [ -z "$EXPECTED_SHA" ] && echo "$NO_REFS" \
+            | grep -iE "^[[:space:]]*(/trigger-[a-z-]+[[:space:]]+)?[^[:alnum:]]*[0-9a-f]{4,}[^[:alnum:]]*\$" >/dev/null; then
+            EXPECTED_SHA=unreadable
+          fi
+          echo "expected_sha=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
           echo "command=$COMMAND" >> "$GITHUB_OUTPUT"
           echo "legacy=$LEGACY" >> "$GITHUB_OUTPUT"
           if [ "$COMMAND" = "help" ]; then
@@ -268,6 +294,8 @@ jobs:
           | `/review-check` | Have scylladb-releng-agent check its open review comments against the latest commit: it resolves the fixed ones (citing the commit), says why the others still apply, and approves when none is left. |
           | `/help` | Show this message. |
 
+          For a PR from an external contributor, add the full SHA of the commit you reviewed, as in `/trigger-ci <sha>`: CI runs only if it is still the head of the PR.
+
           The old `@scylladbbot <command>` form still works for now, but is deprecated.
           HELP_EOF
           )
@@ -296,6 +324,7 @@ jobs:
           # Comment event context
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           COMMENT_COMMAND: ${{ steps.comment-check.outputs.command }}
+          EXPECTED_SHA: ${{ steps.comment-check.outputs.expected_sha }}
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
           # Replies to comment commands and the CI skip comment on
           # commit-message-only pushes; the token is only created for those events
@@ -341,6 +370,20 @@ jobs:
           # until a person or conflict_reminder.yaml removes it.
           if [ "$EVENT_ACTION" = "ready_for_review" ] && [ "$EVENT_SENDER" = "scylladb-releng-agent[bot]" ] && [ "$HAD_CONFLICTS_LABEL" = "true" ]; then
             echo "PR #$PR_NUMBER still had the 'conflicts' label when it was marked ready, CI starts when the label is removed"
+            echo "should_continue=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The commenter named the commit they reviewed: don't run anything else.
+          # Only the full SHA counts, another commit can be made to match a short one.
+          if [ -n "$EXPECTED_SHA" ] && [ "$PR_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::warning::PR #$PR_NUMBER head is $PR_SHA, not the requested $EXPECTED_SHA; not triggering CI"
+            if [ "${#EXPECTED_SHA}" -lt 40 ]; then
+              REPLY="please give the full 40-digit SHA of the commit you reviewed right after the command on the same line, as in \`/${COMMENT_COMMAND} <sha>\`. To run on the current head, leave out any text after the command and any commit on a line of its own."
+            else
+              REPLY="the head of this PR is now ${PR_SHA}, not ${EXPECTED_SHA}. Please review the new commits first."
+            fi
+            post_bot_reply "$PR_REPO" "$PR_NUMBER" "@${COMMENT_ACTOR} CI was not triggered: ${REPLY}"
             echo "should_continue=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -513,10 +556,11 @@ jobs:
           TRIGGER_DOCS_CI=false
           HAS_DOC_FILES=false
 
-          # Fetch all pages of PR files
+          # Fetch all pages of PR files. A renamed file counts with its old path
+          # too: moving a source file into docs/ is not a docs-only change.
           PAGE=1
           while true; do
-            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[].filename')
+            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[] | .filename, (.previous_filename // empty)')
             if [ -z "$FILES" ]; then
               break
             fi
@@ -600,6 +644,7 @@ jobs:
           IS_DOCS_ONLY: ${{ steps.docs-check.outputs.is_docs_only }}
           TRIGGER_DOCS_CI: ${{ steps.docs-check.outputs.trigger_docs_ci }}
           EVENT_SENDER: ${{ github.event.sender.login }}
+          TARGET_FOLDER: ${{ steps.target-folder.outputs.folder }}
         run: |
           TRUSTED=false
           # The backport automation's GitHub App. An App's bot account can't be
@@ -658,11 +703,10 @@ jobs:
 
           if [ "$TRUSTED" = "false" ]; then
             echo "::warning::PR by $PR_USER is not trusted (checked: ${TRUST_USER:-nobody}), CI will not trigger automatically"
-            TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
             BODY="@scylladb/scylla-maint please review and trigger CI for this pull request"
             # The scylla-ci link below does not start docs-CI, '/trigger-ci' does
             if [ "$TRIGGER_DOCS_CI" = "true" ]; then
-              BODY+=" by commenting \`/trigger-ci\`, which includes the docs build"
+              BODY+=" by commenting \`/trigger-ci <sha>\` with the full SHA of the commit you reviewed, which includes the docs build"
             fi
             if [ "$IS_DOCS_ONLY" != "true" ]; then
               BODY+=$'\n'"**CI Build:** ${JENKINS_URL}/job/${TARGET_FOLDER}/job/scylla-ci/parambuild/?PR_NUMBER=${PR_NUMBER}"
@@ -782,9 +826,15 @@ jobs:
 
           # Collect ci/consider-as-closed/<issue> labels
           CONSIDER_CLOSED=$(echo "$PR_JSON" | jq -r '[.labels[].name | select(startswith("ci/consider-as-closed/")) | ltrimstr("ci/consider-as-closed/")] | .[]')
-          for ISSUE in $CONSIDER_CLOSED; do
+          while IFS= read -r ISSUE; do
+            [ -z "$ISSUE" ] && continue
+            # 123, repo#123, user/repo#123 or jira:KEY-123
+            if [[ ! "$ISSUE" =~ ^(([A-Za-z0-9][A-Za-z0-9_.-]*/)?[A-Za-z0-9][A-Za-z0-9_.-]*#)?[0-9]+$ && ! "$ISSUE" =~ ^jira:[A-Za-z][A-Za-z0-9_]*-[0-9]+$ ]]; then
+              echo "::warning::Ignoring a ci/consider-as-closed/ label that does not name an issue"
+              continue
+            fi
             PYTEST_EXTRA_OPTIONS="$PYTEST_EXTRA_OPTIONS --consider-as-closed $ISSUE"
-          done
+          done <<< "$CONSIDER_CLOSED"
           PYTEST_EXTRA_OPTIONS=$(echo "$PYTEST_EXTRA_OPTIONS" | sed 's/^ //')
 
           # Map the PR's priority label to the scylla-ci BUILD_PRIORITY (1 is the
@@ -813,9 +863,8 @@ jobs:
           # automation (scylladbbot) adds it when a cherry-pick conflicted and the PR
           # was opened with the conflict markers committed, which GitHub reports as
           # mergeable, and a person may add it by hand. Those labels are cleared by a
-          # person (make-pr-ready-for-review.yaml then marks the PR ready, and
-          # mergify.yml drafts mergify backports while it is set), so they keep
-          # blocking CI whatever GitHub reports.
+          # person (make-pr-ready-for-review.yaml then marks the PR ready), so they
+          # keep blocking CI whatever GitHub reports.
           # LABELER is empty when the label is absent, the lookup failed
           # (LABELER_LOOKUP_FAILED=true) or no event records who added it.
           LABELER=""
@@ -954,12 +1003,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
+          LABEL_RUN_ARTIFACTS: ${{ steps.pr-details.outputs.run_artifacts }}
+          THIN_CI: ${{ steps.resolve-pr.outputs.thin_ci }}
         run: |
-          # Fetch all PR files for pattern matching
+          # Fetch all PR files for pattern matching, renamed ones with both paths
           ALL_FILES=""
           PAGE=1
           while true; do
-            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[].filename')
+            FILES=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100&page=$PAGE" --jq '.[] | .filename, (.previous_filename // empty)')
             if [ -z "$FILES" ]; then
               break
             fi
@@ -1018,7 +1069,7 @@ jobs:
           done <<< "$ALL_FILES"
 
           # Artifacts label override
-          if [ "${{ steps.pr-details.outputs.run_artifacts }}" = "true" ]; then
+          if [ "$LABEL_RUN_ARTIFACTS" = "true" ]; then
             ARTIFACTS_REQUIRED=true
           fi
 
@@ -1047,7 +1098,7 @@ jobs:
 
           # Thin CI for draft PRs: dev-mode build + unit tests only,
           # never dtest or artifact tests.
-          if [ "${{ steps.resolve-pr.outputs.thin_ci }}" = "true" ]; then
+          if [ "$THIN_CI" = "true" ]; then
             DTEST_REQUIRED=false
             ARTIFACTS_REQUIRED=false
           fi
@@ -1075,23 +1126,22 @@ jobs:
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
           PR_SHA: ${{ steps.resolve-pr.outputs.pr_sha }}
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
+          TARGET_FOLDER: ${{ steps.target-folder.outputs.folder }}
+          RUN_DTEST: ${{ steps.required-checks.outputs.dtest_required }}
+          RUN_UNITTEST: ${{ steps.required-checks.outputs.unittest_required }}
+          RUN_ARTIFACTS: ${{ steps.required-checks.outputs.artifacts_required }}
+          SKIP_UNITTEST_CUSTOM: ${{ steps.pr-details.outputs.skip_unittest_custom }}
+          FORCE_ON_CLOUD: ${{ steps.pr-details.outputs.force_on_cloud }}
+          RUN_GDB_ONLY: ${{ steps.required-checks.outputs.gdb_required }}
+          THIN_CI: ${{ steps.resolve-pr.outputs.thin_ci }}
+          BUILD_PRIORITY: ${{ steps.pr-details.outputs.build_priority }}
+          RERUN_FAILED: ${{ steps.resolve-pr.outputs.rerun_failed }}
           # From label names, so never paste it into the script
           PYTEST_EXTRA_OPTIONS: ${{ steps.pr-details.outputs.pytest_extra_options }}
           # Only a 'trigger-failed' comment replies here, so don't expose the
           # token to other events
           APP_TOKEN: ${{ github.event_name == 'issue_comment' && steps.app-token.outputs.token || '' }}
         run: |
-          TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
-          RUN_DTEST="${{ steps.required-checks.outputs.dtest_required }}"
-          RUN_UNITTEST="${{ steps.required-checks.outputs.unittest_required }}"
-          RUN_ARTIFACTS="${{ steps.required-checks.outputs.artifacts_required }}"
-          SKIP_UNITTEST_CUSTOM="${{ steps.pr-details.outputs.skip_unittest_custom }}"
-          FORCE_ON_CLOUD="${{ steps.pr-details.outputs.force_on_cloud }}"
-          RUN_GDB_ONLY="${{ steps.required-checks.outputs.gdb_required }}"
-          THIN_CI="${{ steps.resolve-pr.outputs.thin_ci }}"
-          BUILD_PRIORITY="${{ steps.pr-details.outputs.build_priority }}"
-          RERUN_FAILED="${{ steps.resolve-pr.outputs.rerun_failed }}"
-
           echo "Routing to $TARGET_FOLDER/scylla-ci with:"
           echo "  PR_NUMBER=$PR_NUMBER"
           echo "  RUN_DTEST=$RUN_DTEST"

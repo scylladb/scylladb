@@ -11,12 +11,12 @@ permissions:
 jobs:
   jira-sync-milestone-set:
     if: github.event.action == 'milestoned'
-    uses: scylladb/github-automation/.github/workflows/main_jira_sync_pr_milestone_set.yml@main
+    uses: scylladb/github-automation/.github/workflows/main_jira_sync_pr_milestone_set.yml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
     secrets:
       caller_jira_auth: ${{ secrets.USER_AND_KEY_FOR_JIRA_AUTOMATION }}
 
   jira-sync-milestone-removed:
     if: github.event.action == 'demilestoned'
-    uses: scylladb/github-automation/.github/workflows/main_jira_sync_pr_milestone_removed.yml@main
+    uses: scylladb/github-automation/.github/workflows/main_jira_sync_pr_milestone_removed.yml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
     secrets:
       caller_jira_auth: ${{ secrets.USER_AND_KEY_FOR_JIRA_AUTOMATION }}

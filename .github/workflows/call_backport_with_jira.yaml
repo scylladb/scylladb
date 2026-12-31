@@ -22,7 +22,7 @@ permissions:
 jobs:
   backport-on-push:
     if: github.event_name == 'push'
-    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@main
+    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
     with:
       event_type: 'push'
       # Backport branches live in the scylladb-backports fork, where developers can push
@@ -33,7 +33,6 @@ jobs:
       app_client_id: ${{ secrets.BACKPORT_APP_CLIENT_ID }}
       app_private_key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
       jira_auth: ${{ secrets.USER_AND_KEY_FOR_JIRA_AUTOMATION }}
-      copilot_token: ${{ secrets.COPILOT_TOKEN }}
       dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
       dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
       anthropic_base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
@@ -41,7 +40,7 @@ jobs:
 
   backport-on-label:
     if: github.event_name == 'pull_request_target' && github.event.action == 'labeled'
-    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@main
+    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
     with:
       event_type: 'labeled'
       # Backport branches live in the scylladb-backports fork, where developers can push
@@ -55,7 +54,6 @@ jobs:
       app_client_id: ${{ secrets.BACKPORT_APP_CLIENT_ID }}
       app_private_key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
       jira_auth: ${{ secrets.USER_AND_KEY_FOR_JIRA_AUTOMATION }}
-      copilot_token: ${{ secrets.COPILOT_TOKEN }}
       dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
       dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
       anthropic_base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
@@ -63,7 +61,7 @@ jobs:
 
   backport-chain:
     if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.merged == true
-    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@main
+    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
     with:
       event_type: 'chain'
       # Backport branches live in the scylladb-backports fork, where developers can push
@@ -75,7 +73,6 @@ jobs:
       app_client_id: ${{ secrets.BACKPORT_APP_CLIENT_ID }}
       app_private_key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
       jira_auth: ${{ secrets.USER_AND_KEY_FOR_JIRA_AUTOMATION }}
-      copilot_token: ${{ secrets.COPILOT_TOKEN }}
       dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
       dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
       anthropic_base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
@@ -85,7 +82,7 @@ jobs:
   # auto-delete on merge does not cover fork branches, nor PRs closed without merging.
   backport-cleanup:
     if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == 'scylladb/scylladb-backports' && startsWith(github.event.pull_request.head.ref, 'backport/')
-    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@main
+    uses: scylladb/github-automation/.github/workflows/backport-with-jira.yaml@293768ad7cccdcf7db0e4d0cd58795abc2e2c3c4 # main
     with:
       event_type: 'closed'
       branch_repo: scylladb-backports
