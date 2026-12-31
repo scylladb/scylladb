@@ -99,7 +99,7 @@ public:
     
     virtual std::unique_ptr<prepared_statement> prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) override;
 
-    virtual audit::statement_category category() const override { return audit::statement_category::DDL; }
+    virtual audit::statement_category category() const override;
 };
 
 }

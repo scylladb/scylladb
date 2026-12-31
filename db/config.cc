@@ -1887,7 +1887,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "\tnone   : No auditing enabled.\n"
         "\tsyslog : Audit messages sent to Syslog.\n"
         "\ttable  : Audit messages written to column family named audit.audit_log.\n")
-    , audit_categories(this, "audit_categories", liveness::LiveUpdate, value_status::Used, "DCL,DDL,AUTH,ADMIN", "Comma separated list of operation categories that should be audited.")
+    , audit_categories(this, "audit_categories", liveness::LiveUpdate, value_status::Used, "DCL,DDL,AUTH,ADMIN", "Comma separated list of operation categories that should be audited: QUERY, DML, DDL, DCL, AUTH, ADMIN, CLUSTER_CONFIG. DDL includes CLUSTER_CONFIG.")
     , audit_tables(this, "audit_tables", liveness::LiveUpdate, value_status::Used, "", "Comma separated list of table names (<keyspace>.<table>) that will be audited.")
     , audit_keyspaces(this, "audit_keyspaces", liveness::LiveUpdate, value_status::Used, "", "Comma separated list of keyspaces that will be audited. All tables in those keyspaces will be audited")
     , audit_unix_socket_path(this, "audit_unix_socket_path", value_status::Used, "/dev/log", "The path to the unix socket used for writing to syslog. Only applicable when audit is set to syslog.")
@@ -1898,7 +1898,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "events are audited if matched by either mechanism. Prefer audit_rules for new configurations. "
         "Empty categories or roles lists mean 'match nothing'. "
         "Empty qualified_table_names prevents matching for table-scoped categories (DML, DDL, QUERY) "
-        "but has no effect on table-independent categories (AUTH, ADMIN, DCL). "
+        "but has no effect on table-independent categories (AUTH, ADMIN, DCL, CLUSTER_CONFIG). "
         "Rule sinks must be a subset of the global 'audit' config. "
         "In YAML, use a list of maps. In CQL, use a JSON array of objects.")
     , ldap_url_template(this, "ldap_url_template", value_status::Used, "", "LDAP URL template used by LDAPRoleManager for crafting queries.")

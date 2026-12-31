@@ -1767,6 +1767,101 @@ class CQLAuditTester(AuditTester):
             for query in query_sequence:
                 session.execute(query)
 
+    async def _test_cluster_config_statements(self):
+        """
+        Test auditing of statements that change the cluster configuration.
+
+        They are in the CLUSTER_CONFIG category and are audited whichever
+        keyspaces and tables are audited, whether they succeed, fail validation
+        or are refused for lack of permission. Auditing DDL audits them too,
+        in the same category.
+        """
+        option = "tablet_repair_max_shards_percent"
+        session = await self.prepare(user="cassandra", password="cassandra",
+                                     audit_settings={"audit": "table", "audit_categories": "CLUSTER_CONFIG"})
+        # prepare() recreates the keyspace ks, so the table is created after each call.
+        create_table = "CREATE TABLE ks.cfg_tbl (pk int PRIMARY KEY)"
+        session.execute(create_table)
+        session.execute("DROP KEYSPACE IF EXISTS cfg_ks")
+        local = session.execute("SELECT data_center, rack, host_id FROM system.local").one()
+        scopes = [
+            "ALTER CLUSTER",
+            f'ALTER DATACENTER "{local.data_center}"',
+            f'ALTER RACK "{local.data_center}" "{local.rack}"',
+            f"ALTER NODE {local.host_id}",
+        ]
+        set_statements = [f"{scope} WITH {option} = 50" for scope in scopes]
+        remove_statements = [f"{scope} WITH {option} = NULL" for scope in scopes]
+        alter_table = "ALTER TABLE ks.cfg_tbl WITH auto_repair_enabled = false"
+        alter_table_mixed = "ALTER TABLE ks.cfg_tbl WITH auto_repair_enabled = NULL AND comment = 'mixed'"
+        alter_table_plain = "ALTER TABLE ks.cfg_tbl WITH comment = 'plain'"
+        alter_other_table = "ALTER TABLE cfg_ks.cfg_tbl WITH auto_repair_enabled = false"
+
+        def validate(query, category, ks="", table=""):
+            self.execute_and_validate_new_audit_entry(session, query, category=category, ks=ks, table=table, user="cassandra")
+
+        for query in set_statements + remove_statements:
+            validate(query, "CLUSTER_CONFIG")
+
+        # Keyspace and table statements keep their keyspace and table in the record.
+        validate(alter_table, "CLUSTER_CONFIG", ks="ks", table="cfg_tbl")
+        validate(alter_table_mixed, "CLUSTER_CONFIG", ks="ks", table="cfg_tbl")
+        validate("ALTER KEYSPACE ks WITH auto_repair_enabled = false", "CLUSTER_CONFIG", ks="ks")
+        validate("ALTER KEYSPACE ks WITH auto_repair_enabled = NULL", "CLUSTER_CONFIG", ks="ks")
+        validate("CREATE KEYSPACE cfg_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                 " AND auto_repair_enabled = false", "CLUSTER_CONFIG", ks="cfg_ks")
+        validate("CREATE TABLE cfg_ks.cfg_tbl (pk int PRIMARY KEY) WITH auto_repair_enabled = true",
+                 "CLUSTER_CONFIG", ks="cfg_ks", table="cfg_tbl")
+        with self.assert_no_audit_entries_were_added(session):
+            session.execute(alter_table_plain)
+
+        rejected_statements = [
+            ("ALTER CLUSTER WITH no_such_option = 1", "", ""),
+            (f"ALTER CLUSTER WITH {option} = 0", "", ""),
+            (f'ALTER DATACENTER "no_such_dc" WITH {option} = 50', "", ""),
+            ("ALTER TABLE ks.no_such_tbl WITH auto_repair_enabled = false", "ks", "no_such_tbl"),
+        ]
+        for query, ks, table in rejected_statements:
+            expected_entry = AuditEntry(category="CLUSTER_CONFIG", table=table, ks=ks, user="cassandra", cl="ONE", error=True, statement=query)
+            with self.assert_entries_were_added(session, [expected_entry]):
+                assert_invalid(session, query, expected=InvalidRequest)
+
+        session.execute("CREATE ROLE config_test_role WITH PASSWORD = 'config_test_role' AND LOGIN = true")
+        servers = await self.manager.running_servers()
+        for srv in servers:
+            await read_barrier(self.manager.api, srv.ip_addr)
+        role_session = await self.manager.get_cql_exclusive(
+            servers[0], auth_provider=PlainTextAuthProvider(username="config_test_role", password="config_test_role"))
+        role_session.get_execution_profile(EXEC_PROFILE_DEFAULT).consistency_level = ConsistencyLevel.ONE
+        for query, ks, table in [(query, "", "") for query in set_statements] + [(alter_table, "ks", "cfg_tbl")]:
+            expected_entry = AuditEntry(category="CLUSTER_CONFIG", table=table, ks=ks, user="config_test_role", cl="ONE", error=True, statement=query)
+            with self.assert_entries_were_added(session, [expected_entry]):
+                assert_invalid(role_session, query, expected=Unauthorized)
+        session.execute("DROP ROLE config_test_role")
+
+        # DDL includes CLUSTER_CONFIG. Only the other schema changes depend on the audited keyspaces.
+        session = await self.prepare(user="cassandra", password="cassandra",
+                                     audit_settings={"audit": "table", "audit_categories": "DDL", "audit_keyspaces": "ks"})
+        session.execute(create_table)
+        for query in set_statements + remove_statements:
+            validate(query, "CLUSTER_CONFIG")
+        validate(alter_table, "CLUSTER_CONFIG", ks="ks", table="cfg_tbl")
+        validate(alter_table_mixed, "CLUSTER_CONFIG", ks="ks", table="cfg_tbl")
+        validate(alter_other_table, "CLUSTER_CONFIG", ks="cfg_ks", table="cfg_tbl")
+        validate(alter_table_plain, "DDL", ks="ks", table="cfg_tbl")
+        with self.assert_no_audit_entries_were_added(session):
+            session.execute("ALTER TABLE cfg_ks.cfg_tbl WITH comment = 'plain'")
+
+        # The other categories do not include it.
+        session = await self.prepare(user="cassandra", password="cassandra",
+                                     audit_settings={"audit": "table", "audit_categories": "DML", "audit_keyspaces": "ks"})
+        session.execute(create_table)
+        with self.assert_no_audit_entries_were_added(session):
+            for query in set_statements + remove_statements + [alter_table]:
+                session.execute(query)
+
+        session.execute("DROP KEYSPACE cfg_ks")
+
     async def _test_empty_keyspace_ddl(self, helper_class):
         """Verify CREATE/DROP FUNCTION and CREATE/DROP AGGREGATE are audited
         with ks="" regardless of whether the target keyspace exists.
@@ -2276,6 +2371,49 @@ class CQLAuditTester(AuditTester):
             with self.assert_audit_entry_counts_by_mode_were_added(session, {"table": 0, "syslog": 0}):
                 session.execute("INSERT INTO route_ks.no_sink (id, v) VALUES (1, 'none')")
 
+    async def _test_audit_rules_cluster_config(self):
+        """Verify that a statement that sets a config option is written once to each sink, as
+        CLUSTER_CONFIG, whether a rule selects CLUSTER_CONFIG, or DDL on another table, or both do."""
+        rules = [
+            {
+                "sinks": ["table"],
+                "categories": ["CLUSTER_CONFIG"],
+                "qualified_table_names": [],
+                "roles": ["*"],
+            },
+            {
+                "sinks": ["table", "syslog"],
+                "categories": ["DDL"],
+                "qualified_table_names": ["cfg_route_ks.other"],
+                "roles": ["*"],
+            },
+        ]
+        audit_settings = {
+            "audit": "table,syslog",
+            "audit_categories": "",
+            "audit_keyspaces": "",
+            "audit_tables": "",
+            "audit_rules": rules,
+        }
+        with AuditBackendComposite(socket_path=syslog_socket_path) as helper:
+            session = await self.prepare(helper=helper, audit_settings=audit_settings, create_keyspace=False)
+            session.execute("DROP KEYSPACE IF EXISTS cfg_route_ks")
+            session.execute("CREATE KEYSPACE cfg_route_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+            session.execute("CREATE TABLE cfg_route_ks.tbl (pk int PRIMARY KEY)")
+            self.helper.clear_audit_logs(session)
+
+            stmt = "ALTER TABLE cfg_route_ks.tbl WITH auto_repair_enabled = false AND comment = 'routed'"
+            with self.assert_audit_entry_counts_by_mode_were_added(session, {"table": 1, "syslog": 1}):
+                session.execute(stmt)
+            categories = {mode: [row.category for row in rows if row.operation == stmt]
+                          for mode, rows in self.get_audit_log_dict(session).items()}
+            assert categories == {"table": ["CLUSTER_CONFIG"], "syslog": ["CLUSTER_CONFIG"]}
+
+            with self.assert_audit_entry_counts_by_mode_were_added(session, {"table": 0, "syslog": 0}):
+                session.execute("ALTER TABLE cfg_route_ks.tbl WITH comment = 'plain'")
+
+            session.execute("DROP KEYSPACE cfg_route_ks")
+
     async def _test_audit_rules_role_filtering(self):
         """Verify that audit_rules use the authenticated role for matching."""
         rules = [
@@ -2531,6 +2669,7 @@ async def test_audit_table_auth(manager: ScyllaClusterManager, rules_mode: bool)
     await t._test_login()
     await t._test_cassandra_login()
     await t._test_permissions(AuditBackendTable)
+    await t._test_cluster_config_statements()
 
 
 # AuditBackendTable, auth (cassandra), rf=3
@@ -2792,6 +2931,7 @@ async def test_audit_rules(manager: ScyllaClusterManager):
     await CQLAuditTester(manager)._test_audit_rules_matching()
     await CQLAuditTester(manager)._test_audit_rules_liveupdate()
     await CQLAuditTester(manager)._test_audit_rules_sink_routing()
+    await CQLAuditTester(manager)._test_audit_rules_cluster_config()
     await CQLAuditTester(manager)._test_audit_rules_sink_mismatch_warning()
 
 

@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <vector>
 #include "alter_keyspace_statement.hh"
+#include "cql3/statements/cluster_config_props.hh"
 #include "cql3/statements/property_definitions.hh"
 #include "locator/tablets.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -346,6 +347,10 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
                 exceptions::invalid_request_exception("Unknown keyspace " + _name));
     }
     std::unreachable();
+}
+
+audit::statement_category cql3::statements::alter_keyspace_statement::category() const {
+    return cluster_config_props::audit_category(db::cluster_config_registry::scope::keyspace, _attrs.get());
 }
 
 std::unique_ptr<cql3::statements::prepared_statement>

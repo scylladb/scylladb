@@ -92,7 +92,7 @@ BOOST_AUTO_TEST_CASE(test_parse_audit_rules_json) {
 
 BOOST_AUTO_TEST_CASE(test_validate_audit_rule) {
     BOOST_CHECK_NO_THROW(audit::validate_audit_rule(
-        make_rule({"table", "syslog"}, {"QUERY", "DML", "DDL", "DCL", "AUTH", "ADMIN"},
+        make_rule({"table", "syslog"}, {"QUERY", "DML", "DDL", "DCL", "AUTH", "ADMIN", "CLUSTER_CONFIG"},
                   {"ks.table", "ks.*", "!(system).*", "ks.table.extra", "", "table_only"},
                   {"admin", "admin_*", "user?", "user[0-9]", "admin\\*", "role\\?", "@(reader|writer)", "admin\\"})));
     BOOST_CHECK_NO_THROW(audit::validate_audit_rule(make_rule({"table"})));
@@ -286,6 +286,14 @@ BOOST_AUTO_TEST_CASE(test_rule_matching_and_sinks) {
 
     BOOST_CHECK(audit::matches_rule(make_rule({"table"}, {"ADMIN"}, {"ks.t1"}, {"ops"}), audit::statement_category::ADMIN, "any", "table", "ops"));
     BOOST_CHECK(audit::matches_rule(make_rule({"table"}, {"DCL"}, {"ks.t1"}, {"admin"}), audit::statement_category::DCL, "", "", "admin"));
+    // CLUSTER_CONFIG ignores table fields, also for a statement that names a table.
+    BOOST_CHECK(audit::matches_rule(make_rule({"table"}, {"CLUSTER_CONFIG"}, {}, {"ops"}), audit::statement_category::CLUSTER_CONFIG, "", "", "ops"));
+    BOOST_CHECK(audit::matches_rule(make_rule({"table"}, {"CLUSTER_CONFIG"}, {"ks.t1"}, {"ops"}), audit::statement_category::CLUSTER_CONFIG, "other", "table", "ops"));
+    // DDL includes CLUSTER_CONFIG, not the other way round.
+    BOOST_CHECK(audit::matches_rule(make_rule({"table"}, {"DDL"}, {"ks.t1"}, {"ops"}), audit::statement_category::CLUSTER_CONFIG, "other", "table", "ops"));
+    BOOST_CHECK(!audit::matches_rule(make_rule({"table"}, {"DDL"}, {"ks.t1"}, {"ops"}), audit::statement_category::CLUSTER_CONFIG, "ks", "t1", "viewer"));
+    BOOST_CHECK(!audit::matches_rule(make_rule({"table"}, {"CLUSTER_CONFIG"}, {"ks.t1"}, {"ops"}), audit::statement_category::DDL, "ks", "t1", "ops"));
+    BOOST_CHECK(!audit::matches_rule(make_rule({"table"}, {"DML", "DCL", "AUTH", "ADMIN", "QUERY"}, {"*"}, {"ops"}), audit::statement_category::CLUSTER_CONFIG, "", "", "ops"));
     // No filters means the rule matches nothing.
     BOOST_CHECK(!audit::matches_rule(make_rule({"table"}), audit::statement_category::DML, "ks", "t", "admin"));
 
@@ -320,6 +328,14 @@ SEASTAR_THREAD_TEST_CASE(test_preprocessed_rules_match_fast_and_slow_paths) {
     auto ddl_sinks = rules.matching_sinks(audit::statement_category::DDL, "ks", "t2", "admin_read");
     BOOST_CHECK(ddl_sinks.contains(audit::audit_sink::syslog));
     BOOST_CHECK(!ddl_sinks.contains(audit::audit_sink::table));
+
+    // The DDL rule selects CLUSTER_CONFIG on any table, for a known and an unknown role.
+    for (auto role : {"admin_read", "admin_new"}) {
+        auto config_sinks = rules.matching_sinks(audit::statement_category::CLUSTER_CONFIG, "ks", "t1", role);
+        BOOST_CHECK(config_sinks.contains(audit::audit_sink::syslog));
+        BOOST_CHECK(!config_sinks.contains(audit::audit_sink::table));
+    }
+    BOOST_CHECK(!rules.matching_sinks(audit::statement_category::CLUSTER_CONFIG, "ks", "t2", "viewer"));
 
     // DML with empty keyspace bypasses table matching.
     // Known role (fast path):

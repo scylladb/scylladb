@@ -21,7 +21,7 @@
 namespace audit {
 
 enum class statement_category {
-    QUERY, DML, DDL, DCL, AUTH, ADMIN
+    QUERY, DML, DDL, DCL, AUTH, ADMIN, CLUSTER_CONFIG
 };
 
 using category_set = enum_set<super_enum<statement_category, statement_category::QUERY,
@@ -29,9 +29,18 @@ using category_set = enum_set<super_enum<statement_category, statement_category:
                                                              statement_category::DDL,
                                                              statement_category::DCL,
                                                              statement_category::AUTH,
-                                                             statement_category::ADMIN>>;
+                                                             statement_category::ADMIN,
+                                                             statement_category::CLUSTER_CONFIG>>;
 
 sstring category_to_string(statement_category category);
+
+/// Returns true if a configuration that lists the categories `selected` audits `category`.
+/// DDL includes CLUSTER_CONFIG, so a configuration that audits DDL needs no change to keep
+/// auditing the statements that change the cluster configuration.
+inline bool selects_category(const category_set& selected, statement_category category) {
+    return selected.contains(category)
+        || (category == statement_category::CLUSTER_CONFIG && selected.contains(statement_category::DDL));
+}
 
 /// Required field names for an audit rule (used by both JSON and YAML parsers).
 inline constexpr std::array<const char*, 4> audit_rule_required_fields = {
@@ -78,15 +87,17 @@ enum class audit_sink {
 using audit_sink_set = enum_set<super_enum<audit_sink, audit_sink::table, audit_sink::syslog>>;
 
 /// Returns true if the category is table-scoped (DML, DDL, QUERY).
-/// Table-independent categories (AUTH, ADMIN, DCL) bypass the table filter
-/// because they represent operations that have no meaningful keyspace/table.
+/// Table-independent categories (AUTH, ADMIN, DCL, CLUSTER_CONFIG) bypass the
+/// table filter. AUTH, ADMIN and DCL operations have no meaningful
+/// keyspace/table; a CLUSTER_CONFIG operation may name one, but a configuration
+/// change is audited wherever it is made.
 inline bool is_table_scoped_category(statement_category category) {
     return category == statement_category::DML
         || category == statement_category::DDL
         || category == statement_category::QUERY;
 }
 
-/// Returns true if the given category matches any of the rule's categories (bitmask check).
+/// Returns true if the rule's categories select the given category, see selects_category().
 /// Empty categories set matches nothing.
 bool matches_category(const audit_rule& rule, statement_category category);
 
@@ -108,8 +119,8 @@ audit_sink_set rule_sinks(const audit_rule& rule);
 
 /// Returns true if a statement with the given attributes matches this rule.
 /// A rule matches when all three filters (categories, tables, roles) match.
-/// For table-independent categories (AUTH, ADMIN, DCL), the table filter is
-/// bypassed — these operations have no meaningful keyspace/table context.
+/// For table-independent categories (AUTH, ADMIN, DCL, CLUSTER_CONFIG), the table filter is
+/// bypassed, see is_table_scoped_category().
 /// Sink filtering is handled separately via rule_sinks().
 bool matches_rule(const audit_rule& rule, statement_category category,
                   std::string_view keyspace, std::string_view table,

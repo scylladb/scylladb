@@ -53,28 +53,32 @@ Configuring keyspaces and tables
 
 To audit all the tables in a keyspace, set the ``audit_keyspaces`` with the keyspace you want to audit and leave ``audit_tables`` empty.
 
-You can use DCL, AUTH, and ADMIN audit categories without including any keyspace or table.
+You can use DCL, AUTH, ADMIN, and CLUSTER_CONFIG audit categories without including any keyspace or table.
 
 audit_categories parameter description
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-=========  =========================================================================================  ====================
-Parameter  Logs Description                                                                           Applies To
-=========  =========================================================================================  ====================
-AUTH       Logs login events                                                                           CQL
----------  -----------------------------------------------------------------------------------------  --------------------
-DML        Logs insert, update, delete, and other data manipulation language (DML) events              CQL, Alternator
----------  -----------------------------------------------------------------------------------------  --------------------
-DDL        Logs object and role create, alter, drop, and other data definition language (DDL) events   CQL, Alternator
----------  -----------------------------------------------------------------------------------------  --------------------
-DCL        Logs grant, revoke, create role, drop role, and list roles events                           CQL
----------  -----------------------------------------------------------------------------------------  --------------------
-QUERY      Logs all queries                                                                            CQL, Alternator
----------  -----------------------------------------------------------------------------------------  --------------------
-ADMIN      Logs service level operations: create, alter, drop, attach, detach, list.                   CQL
-           For :ref:`service level <workload-priorization-service-level-management>`
-           auditing.
-=========  =========================================================================================  ====================
+==============  =========================================================================================  ====================
+Parameter       Logs Description                                                                           Applies To
+==============  =========================================================================================  ====================
+AUTH            Logs login events                                                                           CQL
+--------------  -----------------------------------------------------------------------------------------  --------------------
+DML             Logs insert, update, delete, and other data manipulation language (DML) events              CQL, Alternator
+--------------  -----------------------------------------------------------------------------------------  --------------------
+DDL             Logs object and role create, alter, drop, and other data definition language (DDL) events   CQL, Alternator
+--------------  -----------------------------------------------------------------------------------------  --------------------
+DCL             Logs grant, revoke, create role, drop role, and list roles events                           CQL
+--------------  -----------------------------------------------------------------------------------------  --------------------
+QUERY           Logs all queries                                                                            CQL, Alternator
+--------------  -----------------------------------------------------------------------------------------  --------------------
+ADMIN           Logs service level operations: create, alter, drop, attach, detach, list.                   CQL
+                For :ref:`service level <workload-priorization-service-level-management>`
+                auditing.
+--------------  -----------------------------------------------------------------------------------------  --------------------
+CLUSTER_CONFIG  Logs changes to the :doc:`cluster configuration </cql/cluster-config>`. Included in DDL:    CQL
+                auditing DDL also audits these changes, on any keyspace or table.
+                See :ref:`cluster-config-auditing`.
+==============  =========================================================================================  ====================
 
 For details on auditing Alternator operations, see :ref:`alternator-auditing`.
 
@@ -109,8 +113,8 @@ QUERY      GetItem, BatchGetItem, Query, Scan, DescribeTable, ListTables, Descri
            ListStreams, DescribeStream, GetShardIterator, GetRecords
 =========  ====================================================================================================
 
-.. note:: AUTH, DCL, and ADMIN categories do not apply to Alternator operations. These categories
-   are specific to CQL authentication, authorization, and service-level management.
+.. note:: AUTH, DCL, ADMIN, and CLUSTER_CONFIG categories do not apply to Alternator operations. These categories
+   are specific to CQL authentication, authorization, service-level management, and cluster configuration.
 
 Operation Field Format
 """""""""""""""""""""""
@@ -219,11 +223,13 @@ Each rule contains the following fields:
   not enabled globally will log an error and events for that sink will not be
   written.
 - **categories** — which operation types to audit: ``DML``, ``DDL``,
-  ``QUERY``, ``AUTH``, ``ADMIN``, ``DCL``. An empty list matches nothing.
+  ``QUERY``, ``AUTH``, ``ADMIN``, ``DCL``, ``CLUSTER_CONFIG``. An empty list
+  matches nothing.
 - **qualified_table_names** — ``keyspace.table`` patterns to match. For
-  table-independent categories (``AUTH``, ``ADMIN``, ``DCL``) this field is
-  ignored. An empty list prevents matching for table-scoped categories
-  (``DML``, ``DDL``, ``QUERY``).
+  table-independent categories (``AUTH``, ``ADMIN``, ``DCL``,
+  ``CLUSTER_CONFIG``) this field is ignored. An empty list prevents matching for table-scoped categories
+  (``DML``, ``DDL``, ``QUERY``). ``DDL`` includes ``CLUSTER_CONFIG``, so a rule for ``DDL`` also
+  matches configuration changes made on tables outside this list.
 - **roles** — role patterns to match. An empty list matches nothing.
 
 The ``qualified_table_names`` and ``roles`` fields support fnmatch glob patterns

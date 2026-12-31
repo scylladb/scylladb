@@ -24,6 +24,7 @@ sstring category_to_string(statement_category category) {
         case statement_category::DCL: return "DCL";
         case statement_category::AUTH: return "AUTH";
         case statement_category::ADMIN: return "ADMIN";
+        case statement_category::CLUSTER_CONFIG: return "CLUSTER_CONFIG";
     }
     return "";
 }
@@ -35,6 +36,7 @@ static statement_category string_to_category(std::string_view s) {
     if (s == "DCL") return statement_category::DCL;
     if (s == "AUTH") return statement_category::AUTH;
     if (s == "ADMIN") return statement_category::ADMIN;
+    if (s == "CLUSTER_CONFIG") return statement_category::CLUSTER_CONFIG;
     throw audit_exception(fmt::format(
         "Bad configuration: invalid category '{}' in audit rule", s));
 }
@@ -151,7 +153,7 @@ sstring audit_rules_to_json_string(const std::vector<audit_rule>& rules) {
 }
 
 bool matches_category(const audit_rule& rule, statement_category category) {
-    return rule.categories.contains(category);
+    return selects_category(rule.categories, category);
 }
 
 bool matches_table(const audit_rule& rule, std::string_view keyspace, std::string_view table) {
