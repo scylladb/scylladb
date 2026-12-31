@@ -361,10 +361,10 @@ public:
         , db::consistency_level cl = db::consistency_level::QUORUM
     );
 
-    /* The coordinator of the snapshot calls this before it asks the nodes for a cut. */
+    /* The coordinator of the snapshot calls this before it asks the nodes for a cut. See snapshot_cut about the arguments. */
     future<> insert_snapshot_cut_members(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
         , const std::unordered_set<locator::host_id>& members, const std::unordered_set<locator::host_id>& left
-        , db::consistency_level cl = db::consistency_level::QUORUM
+        , std::optional<api::timestamp_type> period_start, db::consistency_level cl = db::consistency_level::QUORUM
     );
 
     future<> insert_snapshot_node_cut(std::string_view snapshot_name, std::string_view keyspace, std::string_view table

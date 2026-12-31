@@ -161,6 +161,9 @@ struct manifest_json : public json::json_base {
         json::json_element<int64_t> max_write_timestamp;
         // When the table was last truncated, if it was.
         json::json_element<int64_t> last_truncate_time;
+        // Which period of the continuous backup of the table this backup was
+        // taken in: the time when it began (db::pitr::backup_period).
+        json::json_element<int64_t> period_start;
         // The nodes that were in the cluster, including nodes without data of
         // the table.
         json::json_chunked_list<node_positions> nodes;

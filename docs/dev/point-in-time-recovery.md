@@ -777,6 +777,7 @@ The manifest of a table with PITR has one more member, `continuous_backup`:
 "continuous_backup": {
     "cut_time": 1798707600123000,
     "max_write_timestamp": 1798707599876543,
+    "period_start": 1798600000000000,
     "last_truncate_time": 1798700000000000,
     "nodes": [
         {
@@ -797,6 +798,8 @@ The manifest of a table with PITR has one more member, `continuous_backup`:
   between the point in time and the base.
 * `max_write_timestamp`: the latest write in the base. The base can be used only
   for this point in time or a later one. It is missing if the table was empty.
+* `period_start`: the `start_writetime` of the [backup
+  period](#which-times-a-table-can-be-restored-to) in which the base was taken.
 * `last_truncate_time`: when the table was last truncated, if it was, as far as
   the nodes know: a node that got its replica later doesn't know. The full
   history is in `system.continuous_backup_periods`.

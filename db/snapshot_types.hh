@@ -232,6 +232,10 @@ struct snapshot_cut {
     // can't return. All that they wrote is from before the snapshot.
     std::unordered_set<locator::host_id> left;
     std::unordered_map<locator::host_id, snapshot_node_cut> nodes;
+    // The start of the period of continuous backup that the table was in (see
+    // db::pitr::backup_period). It was read before the nodes cut their
+    // commitlogs, so if this period is still open, the snapshot is from it.
+    std::optional<api::timestamp_type> period_start;
 
     bool is_complete() const {
         return std::ranges::all_of(members, [this] (const locator::host_id& host) { return nodes.contains(host); });

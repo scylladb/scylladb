@@ -322,6 +322,7 @@ manifest_json::continuous_backup_info::continuous_backup_info(const db::snapshot
     set(cut_time, cut_us);
     set(max_write_timestamp, max_timestamp);
     set(last_truncate_time, truncate_us);
+    set(period_start, cut.period_start);
     for (const auto& host : cut.left) {
         left_nodes.push(host.to_sstring());
     }
@@ -336,6 +337,7 @@ manifest_json::continuous_backup_info& manifest_json::continuous_backup_info::op
     cut_time = e.cut_time;
     max_write_timestamp = e.max_write_timestamp;
     last_truncate_time = e.last_truncate_time;
+    period_start = e.period_start;
     nodes = e.nodes;
     left_nodes = e.left_nodes;
     return *this;
@@ -345,6 +347,7 @@ void manifest_json::continuous_backup_info::register_params() {
     add(&cut_time, "cut_time");
     add(&max_write_timestamp, "max_write_timestamp");
     add(&last_truncate_time, "last_truncate_time");
+    add(&period_start, "period_start");
     add(&nodes, "nodes");
     add(&left_nodes, "left_nodes");
 }

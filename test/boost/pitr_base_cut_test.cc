@@ -12,6 +12,7 @@
 #include <seastar/testing/thread_test_case.hh>
 
 #include "db/commitlog/commitlog.hh"
+#include "db/pitr/base.hh"
 #include "db/pitr/base_cut.hh"
 #include "db/pitr/base_scheduler.hh"
 #include "db/snapshot_types.hh"
@@ -114,11 +115,12 @@ SEASTAR_THREAD_TEST_CASE(test_snapshot_cuts_table) {
         const auto now = db_clock::now();
         BOOST_REQUIRE(!sth.get_snapshot_cut("s", "ks", "t", cl).get());
 
-        sth.insert_snapshot_cut_members("s", "ks", "t", {host1, host2}, {host3}, cl).get();
+        sth.insert_snapshot_cut_members("s", "ks", "t", {host1, host2}, {host3}, 12345, cl).get();
         auto cut = sth.get_snapshot_cut("s", "ks", "t", cl).get();
         BOOST_REQUIRE(cut);
         BOOST_REQUIRE(cut->members == (std::unordered_set{host1, host2}));
         BOOST_REQUIRE(cut->left == std::unordered_set{host3});
+        BOOST_REQUIRE(cut->period_start == 12345);
         BOOST_REQUIRE(cut->nodes.empty());
         BOOST_REQUIRE(!cut->is_complete());
 
@@ -175,6 +177,23 @@ BOOST_AUTO_TEST_CASE(test_choose_tables_for_base) {
     BOOST_REQUIRE(choose({table("recent", 0, true, 9501), table("half", 0, false, 9500), table("old", 0, false, 9000)}, 10000) == (names{"old", "half"}));
     BOOST_REQUIRE(choose({table("half", 0, false, 9500), table("old", 0, false, 9001)}, 10000) == names{});
     BOOST_REQUIRE(choose({table("old", 0, false, 9000), had_data}, 10000) == (names{"had_data", "old"}));
+}
+
+// Which entries of a node's commitlogs are from before a cut.
+BOOST_AUTO_TEST_CASE(test_cut_has_position) {
+    using rp = db::replay_position;
+    const db::pitr::commitlog_cut cut{.positions = {rp(0, 7, 100), rp(1, 9, 200)}, .first_object = 1};
+    BOOST_REQUIRE(cut.has(rp(0, 7, 100)));
+    BOOST_REQUIRE(!cut.has(rp(0, 7, 101)));
+    BOOST_REQUIRE(!cut.has(rp(0, 8, 0)));
+    BOOST_REQUIRE(cut.has(rp(1, 8, 1000)));
+    BOOST_REQUIRE(!cut.has(rp(1, 10, 0)));
+    // This shard existed only before the cut, with lower segment ids, or only
+    // after it, with higher ones.
+    BOOST_REQUIRE(cut.has(rp(2, 9, 1000000)));
+    BOOST_REQUIRE(!cut.has(rp(2, 10, 0)));
+    // A node that joined the cluster later.
+    BOOST_REQUIRE(!db::pitr::commitlog_cut().has(rp(0, 1, 0)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

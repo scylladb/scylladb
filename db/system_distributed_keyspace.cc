@@ -240,6 +240,8 @@ schema_ptr snapshot_cuts() {
                 .with_column("member_nodes", cut_nodes_type(), column_kind::static_column)
                 // The nodes that had left the cluster
                 .with_column("left_nodes", cut_nodes_type(), column_kind::static_column)
+                // When the current period of the table's continuous backup began
+                .with_column("period_start", long_type, column_kind::static_column)
                 .with_column("node", uuid_type, column_kind::clustering_key)
                 // The writes that the snapshot may not have are after these positions
                 .with_column("positions", cut_positions_type())
@@ -1532,10 +1534,10 @@ future<> snapshot_table_helper::insert_snapshot_entries(std::string_view snapsho
 
 future<> snapshot_table_helper::insert_snapshot_cut_members(std::string_view snapshot_name, std::string_view keyspace, std::string_view table
     , const std::unordered_set<locator::host_id>& members, const std::unordered_set<locator::host_id>& left
-    , db::consistency_level cl
+    , std::optional<api::timestamp_type> period_start, db::consistency_level cl
 )
 {
-    static const sstring query = format("INSERT INTO {}.{} (snapshot_name, keyspace_name, table_name, member_nodes, left_nodes) VALUES (?, ?, ?, ?, ?)",
+    static const sstring query = format("INSERT INTO {}.{} (snapshot_name, keyspace_name, table_name, member_nodes, left_nodes, period_start) VALUES (?, ?, ?, ?, ?, ?)",
             system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS);
     auto to_value = [] (const std::unordered_set<locator::host_id>& nodes) {
         return make_set_value(cut_nodes_type(), nodes
@@ -1543,7 +1545,8 @@ future<> snapshot_table_helper::insert_snapshot_cut_members(std::string_view sna
                 | std::ranges::to<set_type_impl::native_type>());
     };
     co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
-            { sstring(snapshot_name), sstring(keyspace), sstring(table), to_value(members), to_value(left) },
+            { sstring(snapshot_name), sstring(keyspace), sstring(table), to_value(members), to_value(left),
+              period_start ? data_value(*period_start) : data_value::make_null(long_type) },
             cql3::query_processor::cache_internal::yes).discard_result();
 }
 
@@ -1571,7 +1574,7 @@ future<std::optional<snapshot_cut>> snapshot_table_helper::get_snapshot_cut(std:
     , db::consistency_level cl
 )
 {
-    static const sstring query = format("SELECT member_nodes, left_nodes, node, positions, first_object, cut_time, max_write_timestamp, truncated_at FROM {}.{}"
+    static const sstring query = format("SELECT member_nodes, left_nodes, period_start, node, positions, first_object, cut_time, max_write_timestamp, truncated_at FROM {}.{}"
             " WHERE snapshot_name = ? AND keyspace_name = ? AND table_name = ?", system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_CUTS);
     const auto position_type = static_cast<const list_type_impl&>(*cut_positions_type()).get_elements_type();
     std::optional<snapshot_cut> ret;
@@ -1586,6 +1589,7 @@ future<std::optional<snapshot_cut>> snapshot_table_helper::get_snapshot_cut(std:
             };
             ret->members = get_nodes("member_nodes");
             ret->left = get_nodes("left_nodes");
+            ret->period_start = row.get_opt<int64_t>("period_start");
         }
         if (row.has("node") && row.has("positions")) {
             auto& cut = ret->nodes[locator::host_id(row.get_as<utils::UUID>("node"))];

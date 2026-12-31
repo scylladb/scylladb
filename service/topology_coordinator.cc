@@ -31,6 +31,7 @@
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
 #include "cql3/statements/ks_prop_defs.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/pitr/base_cut.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -4516,10 +4517,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }
         const auto name = db::make_snapshot_attempt_name(tag, attempt);
         co_await sth.insert_snapshot_schema_rows(name, tables);
-        for (const auto& id : cut.tables) {
-            if (const auto table = _db.get_tables_metadata().get_table_if_exists(id)) {
-                co_await sth.insert_snapshot_cut_members(name, table->schema()->ks_name(), table->schema()->cf_name(), cut.members, cut.left);
-            }
+        if (cut.tables.empty()) {
+            co_return;
+        }
+        const auto cut_tables = cut.tables | std::ranges::to<std::unordered_set>();
+        std::erase_if(tables, [&] (const auto& table) { return !cut_tables.contains(table->schema()->id()); });
+        const auto keyspaces = tables | std::views::transform([] (const auto& table) { return table->schema()->ks_name(); }) | std::ranges::to<std::unordered_set>();
+        std::map<db::pitr::table_key, db::pitr::backup_period> periods;
+        co_await db::pitr::update_open_periods(_sys_ks.query_processor(), {.keyspaces = keyspaces}, periods);
+        for (const auto& table : tables) {
+            const auto& s = *table->schema();
+            const auto period = periods.find({s.ks_name(), s.cf_name(), s.id()});
+            co_await sth.insert_snapshot_cut_members(name, s.ks_name(), s.cf_name(), cut.members, cut.left,
+                    period == periods.end() ? std::nullopt : std::make_optional(period->second.start));
         }
     }
 
