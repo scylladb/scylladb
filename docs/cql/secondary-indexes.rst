@@ -348,7 +348,9 @@ Full-text Index :label-note:`ScyllaDB Cloud`
 
 ScyllaDB supports creating full-text indexes on text columns, enabling full-text search queries that rank results
 by relevance using the BM25 scoring algorithm. A full-text index is a custom index created using the ``CUSTOM``
-keyword and specifying the index type as ``fulltext_index``.
+keyword and specifying the index type as ``fulltext_index``. A full-text index can be a global index, which
+indexes the text of the whole table, or a local index, which indexes the text of each index partition
+separately.
 
 CDC is enabled automatically on the base table when a full-text index is created.
 
@@ -366,6 +368,26 @@ You can specify an analyzer to control how text is tokenized::
 
    CREATE CUSTOM INDEX ON articles (body) USING 'fulltext_index'
        WITH OPTIONS = {'analyzer': 'english'};
+
+Example of a local full-text index::
+
+   CREATE CUSTOM INDEX ON articles ((author), body) USING 'fulltext_index';
+
+The columns in parentheses before the indexed column form the partition key of the index. The index
+keeps the text of each combination of their values, an index partition, apart from the others, and a
+query searches one index partition at a time. See
+:ref:`Local full-text indexes <fulltext-search-local-index>` for how to query such an index.
+
+The columns in parentheses:
+
+* can be any columns of the table, primary key or regular, listed in any order;
+* cannot include the indexed column;
+* cannot be static columns;
+* must be of a native type other than ``counter`` and ``duration``, as listed for the filtering
+  columns of a :ref:`vector index <create-vector-index-statement>`.
+
+No column can follow the indexed column. A local full-text index can be created only once every node
+of the cluster has been upgraded to a version that supports it.
 
 The following options are supported for full-text indexes:
 
