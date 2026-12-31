@@ -191,3 +191,48 @@ SEASTAR_TEST_CASE(test_remove_while_waiting_for_instance) {
     wasm_cache->recycle(second);
     BOOST_REQUIRE(!second->instance);
 }
+
+// Test that Wasm functions can be created from code compiled earlier (as
+// Scylla does on all shards, to compile a function only once), sharing it
+// without compiling their script again, and that they work.
+SEASTAR_TEST_CASE(test_precompiled_shared) {
+    auto wasm_engine = wasmtime::create_engine(1024 * 1024);
+    wasm::alien_thread_runner alien_runner;
+    auto wasm_cache = std::make_unique<wasm::instance_cache>(100 * 1024 * 1024, 1024 * 1024, std::chrono::seconds(1));
+    std::string_view script = R"(
+(module
+  (func (param i32) (result i32) local.get 0 i32.const 1 i32.add)
+  (memory 1)
+  (global i32 (i32.const 0))
+  (export "memory" (memory 0))
+  (export "f" (func 0))
+  (export "_scylla_abi" (global 0)))
+)";
+    auto compiled = wasmtime::create_module(*wasm_engine, rust::Str(script.data(), script.size()));
+    auto run = [&] (wasm::context& ctx) {
+        (*ctx.module)->compile(*wasm_engine);
+        auto store = wasmtime::create_store(ctx.engine_ptr, ctx.total_fuel, ctx.yield_fuel);
+        auto instance = wasmtime::create_instance(ctx.engine_ptr, **ctx.module, *store);
+        auto func = wasmtime::create_func(*instance, *store, ctx.function_name);
+        auto argv = wasmtime::get_val_vec();
+        argv->push_i32(41);
+        auto rets = wasmtime::get_val_vec();
+        rets->push_i32(0);
+        auto fut = wasmtime::get_func_future(*store, *func, *argv, *rets);
+        while (!fut->resume()) {
+        }
+        return rets->pop_val()->i32();
+    };
+    // The script given with the compiled code is invalid, so the functions
+    // can only work if they use the compiled code, and don't compile the
+    // script again.
+    auto ctx1 = wasm::context(*wasm_engine, "f", *wasm_cache, 100000, 100000000);
+    co_await wasm::precompile(alien_runner, ctx1, {}, "invalid", &*compiled);
+    auto ctx2 = wasm::context(*wasm_engine, "f", *wasm_cache, 100000, 100000000);
+    co_await wasm::precompile(alien_runner, ctx2, {}, "invalid", &*compiled);
+    // Check that both functions work, also after the code they were
+    // created from is gone
+    compiled = wasmtime::create_module(*wasm_engine, "(module)");
+    BOOST_REQUIRE_EQUAL(run(ctx1), 42);
+    BOOST_REQUIRE_EQUAL(run(ctx2), 42);
+}

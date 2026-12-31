@@ -251,13 +251,17 @@ struct from_val_visitor {
     }
 };
 
-seastar::future<> precompile(alien_thread_runner& alien_runner, context& ctx, const std::vector<sstring>& arg_names, std::string script) {
-    seastar::promise<rust::Box<wasmtime::Module>> done;
-    alien_runner.submit(done, [&engine_ptr = ctx.engine_ptr, script = std::move(script)] {
-        return wasmtime::create_module(engine_ptr, rust::Str(script.data(), script.size()));
-    });
-
-    ctx.module = make_lw_shared(co_await done.get_future());
+seastar::future<> precompile(alien_thread_runner& alien_runner, context& ctx, const std::vector<sstring>& arg_names, std::string script,
+        const wasmtime::Module* compiled) {
+    if (compiled) {
+        ctx.module = make_lw_shared(compiled->share_precompiled());
+    } else {
+        seastar::promise<rust::Box<wasmtime::Module>> done;
+        alien_runner.submit(done, [&engine_ptr = ctx.engine_ptr, script = std::move(script)] {
+            return wasmtime::create_module(engine_ptr, rust::Str(script.data(), script.size()));
+        });
+        ctx.module = make_lw_shared(co_await done.get_future());
+    }
     std::exception_ptr ex;
     try {
         // After precompiling the module, we try creating a store, an instance and a function with it to make sure it's valid.

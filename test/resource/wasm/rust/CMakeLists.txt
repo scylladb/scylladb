@@ -35,13 +35,14 @@ function(compile_rust_to_wasm target input)
   set(input "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
   set(output_dir "${parsed_args_OUT_DIR}")
   set(output "${output_dir}/${basename}.wasm")
-  set(mode "debug")
+  set(mode "release")
   set(package "examples")
   add_custom_command(
     OUTPUT ${output}
     COMMAND
       ${CMAKE_COMMAND} -E env ${RUSTC_WRAPPER_ENV}
       ${CARGO} build
+      --release
       --target=${target}
       --example=${basename}
       --locked
