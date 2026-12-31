@@ -15,6 +15,7 @@ import requests
 from botocore.exceptions import ClientError
 
 from test.alternator.util import create_test_table, new_test_table, random_string, full_scan, full_query, multiset, unique_table_name, scylla_config_temporary
+from test.alternator.test_scan import disable_tombstone_gc
 
 
 # LSIs support strongly-consistent reads, so the following functions do not
@@ -550,7 +551,8 @@ def test_lsi_paging(test_table_lsi_1):
 # LSI's sort key) must be accepted as the next page's ExclusiveStartKey, also
 # with a condition on the LSI's sort key and in a reversed query. The test is
 # scylla_only because it lowers Scylla's query_tombstone_page_limit.
-def test_lsi_paging_deleted_items(dynamodb, test_table_lsi_1, scylla_only):
+def test_lsi_paging_deleted_items(dynamodb, cql, test_table_lsi_1, scylla_only):
+    disable_tombstone_gc(cql, test_table_lsi_1, view='!:hello')
     p = random_string()
     keys = [f'{i:02d}' for i in range(60)]
     live = keys[::10]
