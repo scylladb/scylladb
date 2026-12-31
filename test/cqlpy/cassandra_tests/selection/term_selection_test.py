@@ -653,13 +653,7 @@ def testConstantFunctionArgsTimeuuid(cql, test_keyspace, cassandra_bug):
 
 # Reproduces #5411 (terms, such as type hints and collection literals, in the
 # selection clause) and #13746 (a function in the WHERE clause).
-# The test is marked skip_bug, not xfail: Today it fails early, on #5411, but
-# once #5411 is fixed it will reach the function in the WHERE clause, which
-# can abort Scylla.
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#5411, #13746")
 def testPreparedFunctionArgs(cql, test_keyspace):
     with create_keyspace(cql, REPLICATION) as KEYSPACE, create_table(cql, test_keyspace, "(pk int, ck int, t text, i int, PRIMARY KEY (pk, ck) )") as table:
         execute(cql, table, "INSERT INTO %s (pk, ck, t, i) VALUES (1, 1, 'one', 50)")
@@ -733,10 +727,7 @@ def testPreparedFunctionArgs(cql, test_keyspace):
         assert_invalid_message(cql, table, "Invalid unset value for argument", "SELECT pk, ck, " + fIntMax + "(i, (int)?) FROM %s WHERE pk = " + fIntMax + "((int)1,(int)1)", UNSET_VALUE)
 
 # Reproduces #13746 (a function in UPDATE, DELETE or INSERT)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testInsertUpdateDelete(cql, test_keyspace):
     with create_keyspace(cql, REPLICATION) as KEYSPACE, create_table(cql, test_keyspace, "(pk int, ck int, t text, i int, PRIMARY KEY (pk, ck) )") as table:
         fIntMax = createFunction(cql, KEYSPACE,

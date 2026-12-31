@@ -64,6 +64,10 @@ private:
     // a dialect nobody chose is worse than not preparing at all.
     std::optional<dialect> _dialect;
 
+    // The user-defined functions called anywhere in the statement, so that
+    // the statement can check the EXECUTE permission on each of them.
+    std::vector<shared_ptr<db::functions::function>> _user_functions;
+
 public:
 
     prepare_context() = default;
@@ -97,6 +101,15 @@ public:
 
     bool is_processing_pk_restrictions() const noexcept {
         return _processing_pk_restrictions;
+    }
+
+    // Record a call to a user-defined function.
+    void add_user_function(shared_ptr<db::functions::function> fn) {
+        _user_functions.push_back(std::move(fn));
+    }
+
+    const std::vector<shared_ptr<db::functions::function>>& user_functions() const noexcept {
+        return _user_functions;
     }
 };
 

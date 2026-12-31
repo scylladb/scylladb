@@ -2099,6 +2099,9 @@ void fill_prepare_context(expression& e, prepare_context& ctx) {
             if (ctx.is_processing_pk_restrictions() && !func->is_pure()) {
                 ctx.add_pk_function_call(f);
             }
+            if (!func->is_native()) {
+                ctx.add_user_function(func);
+            }
 
             for (expr::expression& argument : f.args) {
                 fill_prepare_context(argument, ctx);

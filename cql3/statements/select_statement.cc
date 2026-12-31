@@ -284,12 +284,19 @@ future<> select_statement::check_access(query_processor& qp, const service::clie
         // Will be validated afterwards.
         co_return;
     }
+    if (!_user_functions.empty()) {
+        co_await state.has_execute_access(_user_functions);
+    }
+}
+
+void select_statement::set_user_functions(std::vector<shared_ptr<functions::function>> user_functions) {
     if (!_selection->is_trivial()) {
-        std::vector<::shared_ptr<functions::function>> used_functions = _selection->used_functions();
-        auto not_native = [] (::shared_ptr<functions::function> func) { return !func->is_native(); };
-        for (const auto& used_function : used_functions | std::ranges::views::filter(not_native)) {
-            sstring encoded_signature = auth::encode_signature(used_function->name().name, used_function->arg_types());
-            co_await state.has_function_access(used_function->name().keyspace, encoded_signature, auth::permission::EXECUTE);
+        std::ranges::copy(_selection->used_functions(), std::back_inserter(user_functions));
+    }
+    _user_functions.clear();
+    for (auto& f : user_functions) {
+        if (!f->is_native() && std::ranges::find(_user_functions, f) == _user_functions.end()) {
+            _user_functions.push_back(std::move(f));
         }
     }
 }
@@ -1423,7 +1430,9 @@ view_indexed_table_select_statement::actually_do_execute(query_processor& qp,
                     co_return failed_result_to_result_message(std::move(result_results_and_cmd));
                 }
                 auto&& [results, cmd] = result_results_and_cmd.assume_value();
-                stop = consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                stop = co_await builder.with_thread_if_needed([&] {
+                    return consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                });
             } else {
                 tracing::trace(state.get_trace_state(), "Consulting index {} for a list of rows containing keys, aggregation query", _index.metadata().name());
                 auto result_primary_keys_paging_state = co_await find_index_clustering_rows(qp, state, *internal_options);
@@ -1436,11 +1445,15 @@ view_indexed_table_select_statement::actually_do_execute(query_processor& qp,
                     co_return failed_result_to_result_message(std::move(result_results_cmd));
                 }
                 auto&& [results, cmd] = result_results_cmd.assume_value();
-                stop = consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                stop = co_await builder.with_thread_if_needed([&] {
+                    return consume_results(std::move(results), std::move(cmd), std::move(paging_state));
+                });
             }
         } while (!stop);
 
-        auto rs = builder.build();
+        auto rs = co_await builder.with_thread_if_needed([&] {
+            return builder.build();
+        });
         update_stats_rows_read(rs->size());
         _stats.filtered_rows_matched_total += needs_post_filtering() ? rs->size() : 0;
         auto msg = ::make_shared<cql_transport::messages::result_message::rows>(result(std::move(rs)));
@@ -2026,11 +2039,14 @@ mutation_fragments_select_statement::do_execute(query_processor& qp, service::qu
         return do_query(erm_keepalive, {}, qp.proxy(), _schema, command, std::move(key_ranges), cl,
                 {timeout, state.get_permit(), state.get_client_state(), state.get_trace_state()})
         .then(wrap_result_to_error_message([this, erm_keepalive, now, &options, slice = command->slice] (service::storage_proxy_coordinator_query_result&& qr) mutable {
-            cql3::selection::result_set_builder builder(*_selection, now, &options);
-            query::result_view::consume(*qr.query_result, std::move(slice),
-                    cql3::selection::result_set_builder::visitor(builder, *_schema, *_selection));
-            auto msg = ::make_shared<cql_transport::messages::result_message::rows>(result(builder.build()));
-            return ::shared_ptr<cql_transport::messages::result_message>(std::move(msg));
+            auto builder = std::make_unique<cql3::selection::result_set_builder>(*_selection, now, &options);
+            auto& b = *builder;
+            return b.with_thread_if_needed([this, &b, qr = std::move(qr), slice = std::move(slice)] () mutable {
+                query::result_view::consume(*qr.query_result, std::move(slice),
+                        cql3::selection::result_set_builder::visitor(b, *_schema, *_selection));
+                auto msg = ::make_shared<cql_transport::messages::result_message::rows>(result(b.build()));
+                return ::shared_ptr<cql_transport::messages::result_message>(std::move(msg));
+            }).finally([builder = std::move(builder), erm_keepalive = std::move(erm_keepalive)] {});
         }));
     }
 
@@ -2522,6 +2538,8 @@ std::unique_ptr<prepared_statement> select_statement::prepare(data_dictionary::d
                 stats,
                 std::move(prepared_attrs));
     }
+
+    stmt->set_user_functions(ctx.user_functions());
 
     auto partition_key_bind_indices = ctx.get_partition_key_bind_indexes(*schema);
 

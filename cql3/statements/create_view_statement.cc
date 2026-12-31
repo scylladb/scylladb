@@ -20,6 +20,7 @@
 #include <seastar/core/coroutine.hh>
 #include "cql3/column_identifier.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
+#include "cql3/expr/expr-utils.hh"
 #include "cql3/statements/create_view_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
@@ -217,6 +218,20 @@ std::pair<view_ptr, cql3::cql_warnings_vec> create_view_statement::prepare_view(
     // connection that happens to create the view would validate something else.
     view_ctx.set_bound_variables({}, internal_dialect());
     auto restrictions = restrictions::analyze_view_restrictions(db, schema, _where_clause, view_ctx);
+    // The view's WHERE clause is evaluated when generating view updates, where
+    // a user-defined function can't be called yet (#13746), so every write to
+    // the base table would fail. Refuse to create such a view.
+    auto calls_udf = [] (const expr::expression& e) {
+        return expr::find_in_expression<expr::function_call>(e, [] (const expr::function_call& fc) {
+            auto f = std::get_if<shared_ptr<functions::function>>(&fc.func);
+            return f && (*f)->requires_thread();
+        }) != nullptr;
+    };
+    if (calls_udf(restrictions->get_partition_key_restrictions())
+            || calls_udf(restrictions->get_clustering_columns_restrictions())
+            || std::ranges::any_of(restrictions->get_non_pk_restriction() | std::views::values, calls_udf)) {
+        throw exceptions::invalid_request_exception("User-defined functions cannot be used in the WHERE clause of a materialized view yet");
+    }
 
     auto base_primary_key_cols =
             schema->primary_key_columns()

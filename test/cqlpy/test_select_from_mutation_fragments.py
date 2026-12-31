@@ -763,3 +763,23 @@ def test_virtual_table(cql, scylla_only):
 
     for row in clients:
         assert row.mutation_source == "virtual-table"
+
+
+def test_udf(cql, test_table, scylla_only):
+    """ A user-defined function can be called in the selection of a
+    MUTATION_FRAGMENTS query, whether the client pages it or not. The unpaged
+    query is read in its own code path, which didn't set up the seastar::thread
+    needed to run a UDF, so the query failed.
+    """
+    pk1 = util.unique_key_int()
+    pk2 = util.unique_key_int()
+    cql.execute(f"INSERT INTO {test_table} (pk1, pk2, ck1, ck2, v) VALUES ({pk1}, {pk2}, 0, 0, 'vv')")
+    where = f"WHERE pk1 = {pk1} AND pk2 = {pk2}"
+    ks = test_table.split('.')[0]
+    with util.new_function(cql, ks, "(x int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 2 * x'") as f:
+        query = f"SELECT {ks}.{f}(pk1) FROM MUTATION_FRAGMENTS({test_table}) {where}"
+        expected = [(2 * pk1,)] * len(list(cql.execute(f"SELECT pk1 FROM MUTATION_FRAGMENTS({test_table}) {where}")))
+        assert expected
+        for fetch_size in (None, 1):
+            # Check that the UDF is called for every fragment
+            assert list(cql.execute(cassandra.query.SimpleStatement(query, fetch_size=fetch_size))) == expected, f"fetch_size={fetch_size}"

@@ -101,6 +101,8 @@ protected:
     bool _range_scan = false;
     bool _range_scan_no_bypass_cache = false;
     std::unique_ptr<cql3::attributes> _attrs;
+    // The user-defined functions the statement calls, in any clause, each once.
+    std::vector<shared_ptr<functions::function>> _user_functions;
 private:
     future<shared_ptr<cql_transport::messages::result_message>> process_results_complex(foreign_ptr<lw_shared_ptr<query::result>> results,
         lw_shared_ptr<query::read_command> cmd, const query_options& options, gc_clock::time_point now,
@@ -127,6 +129,10 @@ public:
     virtual ::shared_ptr<const cql3::metadata> get_result_metadata() const override;
     virtual uint32_t get_bound_terms() const override;
     virtual future<> check_access(query_processor& qp, const service::client_state& state) const override;
+    // Sets the user-defined functions the statement calls, as recorded while
+    // preparing it. The selection adds the functions that a user-defined
+    // aggregate calls.
+    void set_user_functions(std::vector<shared_ptr<functions::function>> user_functions);
     virtual bool depends_on(std::string_view ks_name, std::optional<std::string_view> cf_name) const override;
 
     virtual std::optional<service::pager::query_plan> query_plan_for_paging() const override {

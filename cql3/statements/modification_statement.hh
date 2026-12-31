@@ -86,6 +86,9 @@ protected:
 private:
     const ks_selector _ks_sel;
 
+    // The user-defined functions the statement calls, in any clause.
+    std::vector<shared_ptr<functions::function>> _user_functions;
+
     // True if this statement has _if_exists or _if_not_exists or other
     // conditions that apply to static/regular columns, respectively.
     // Pre-computed during statement prepare.
@@ -137,6 +140,10 @@ public:
     std::optional<gc_clock::duration> get_time_to_live(const query_options& options) const;
 
     future<> check_access(query_processor& qp, const service::client_state& state) const override;
+
+    void set_user_functions(std::vector<shared_ptr<functions::function>> user_functions) {
+        _user_functions = std::move(user_functions);
+    }
 
     // Validate before execute, using client state and current schema
     void validate(query_processor&, const service::client_state& state) const override;

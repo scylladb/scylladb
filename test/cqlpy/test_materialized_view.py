@@ -1972,10 +1972,10 @@ def test_mv_where_udt_case_sensitive_field(cql, test_keyspace):
 # A call to a function with a case-sensitive name in a view's WHERE clause.
 # The view's WHERE clause is saved in the schema as text, and parsed again
 # when the view is used, so the function name must be saved with its quotes -
-# otherwise a different function (or none) would be called. The writes which
-# would call the function aren't checked here, because a user-defined function
-# in a view's WHERE clause can't be executed yet (#13746).
-# Reproduces SCYLLADB-5198.
+# otherwise a different function (or none) would be called.
+# Reproduces SCYLLADB-5198. Scylla can't call a user-defined function in a
+# view's WHERE clause yet (#13746), so it refuses to create such a view.
+@pytest.mark.xfail(reason="#13746")
 def test_mv_where_case_sensitive_function_name(cql, test_keyspace, has_java_udf):
     body = "LANGUAGE java AS 'return 2;'" if has_java_udf else "LANGUAGE lua AS 'return 2'"
     name = '"' + unique_name().upper() + '"'
@@ -1985,6 +1985,99 @@ def test_mv_where_case_sensitive_function_name(cql, test_keyspace, has_java_udf)
                 ks, view = mv.split('.')
                 [where_clause] = [r[0] for r in cql.execute(f"SELECT where_clause FROM system_schema.views WHERE keyspace_name = '{ks}' AND view_name = '{view}'")]
                 assert f'{name}()' in where_clause
+
+# Check that a view with the given WHERE clause, on a table with columns
+# k, c, v and key (k, c), contains the base rows which match it. Both the
+# view building (of rows written before the view is created) and the view
+# updates (of rows written after it) are checked. Each row has v = k*10 + c,
+# and "expected" lists the (k, c) of the matching rows.
+def check_mv_where(cql, table, where, expected):
+    expected = sorted((k, c, k*10 + c) for k, c in expected)
+    def write(k, c):
+        cql.execute(f'INSERT INTO {table} (k, c, v) VALUES ({k}, {c}, {k*10 + c})')
+    for k in [1, 2]:
+        for c in [1, 2]:
+            write(k, c)
+    with new_materialized_view(cql, table, '*', 'v, k, c', f'{where} AND k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL') as mv:
+        wait_for_view_built(cql, mv)
+        for k in [1, 2, 3]:
+            write(k, 3)
+        # Rows matching the WHERE clauses of test_mv_where_udf* which the
+        # writes above don't match, so that view updates are checked too.
+        write(3, 2)
+        write(1, 11)
+        # The view update may be asynchronous, so wait for it.
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            rows = sorted((r.k, r.c, r.v) for r in cql.execute(f'SELECT k, c, v FROM {mv}'))
+            if rows == expected:
+                break
+            time.sleep(0.1)
+        assert rows == expected
+
+# A view whose WHERE clause calls a user-defined function, restricting the
+# base's clustering key, or nested in a call to a native function. A UDF
+# restricting the partition key is checked by testFunctionInWhereClause in
+# cassandra_tests/view_test.py. Scylla can't call a UDF in a view's WHERE
+# clause yet (#13746), so it refuses to create such a view.
+@pytest.mark.xfail(reason="#13746")
+def test_mv_where_udf(cql, test_keyspace, has_java_udf):
+    body = "LANGUAGE java AS 'return 2;'" if has_java_udf else "LANGUAGE lua AS 'return 2'"
+    with new_test_table(cql, test_keyspace, 'k int, c int, v int, PRIMARY KEY (k, c)') as table:
+        with new_function(cql, test_keyspace, f'() CALLED ON NULL INPUT RETURNS int {body}') as fun:
+            fun = f'{test_keyspace}.{fun}()'
+            check_mv_where(cql, table, f'c = {fun}', [(1, 2), (2, 2), (3, 2)])
+            cql.execute(f'TRUNCATE {table}')
+            check_mv_where(cql, table, f'k = blobasint(intasblob({fun}))', [(2, 1), (2, 2), (2, 3)])
+
+# A view whose WHERE clause calls a user-defined function restricting a
+# regular column of the base. Only Scylla allows restricting a regular column
+# in a view's WHERE clause; Cassandra allows only IS NOT NULL there. Scylla
+# can't call a UDF in a view's WHERE clause yet (#13746), so it refuses to
+# create such a view.
+@pytest.mark.xfail(reason="#13746")
+def test_mv_where_udf_regular_column(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'k int, c int, v int, PRIMARY KEY (k, c)') as table:
+        with new_function(cql, test_keyspace, "() CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 21'") as fun:
+            check_mv_where(cql, table, f'v = {test_keyspace}.{fun}()', [(1, 11), (2, 1)])
+
+# Check that creating a view with the given WHERE clause, on a table with
+# columns k, c, v and key (k, c), either works or is refused - and if it
+# works, that writes to the base table which match the WHERE clause still work.
+# The view's key is (v, k, c), as only Scylla allows restricting a regular
+# column in a view's WHERE clause when it isn't in the view's key.
+def check_mv_where_base_writes(cql, table, where):
+    mv = f'{table.split(".")[0]}.{unique_name()}'
+    try:
+        cql.execute(f'CREATE MATERIALIZED VIEW {mv} AS SELECT * FROM {table} WHERE {where} AND k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)')
+    except InvalidRequest as e:
+        # A refusal must be because of the function, or the check is vacuous
+        assert 'function' in str(e).lower()
+        return
+    try:
+        cql.execute(f'INSERT INTO {table} (k, c, v) VALUES (2, 2, 2)')
+    finally:
+        cql.execute(f'DROP MATERIALIZED VIEW {mv}')
+
+# A view whose WHERE clause calls a user-defined function. Scylla can't call
+# a UDF in a view's WHERE clause yet (#13746), but it used to create such a
+# view anyway - and then every write to the base table failed, because it
+# generates a view update, which evaluates the WHERE clause. Refusing to
+# create the view is fine, as long as base writes don't break.
+def test_mv_where_udf_base_writes(cql, test_keyspace, has_java_udf):
+    body = "LANGUAGE java AS 'return 2;'" if has_java_udf else "LANGUAGE lua AS 'return 2'"
+    with new_test_table(cql, test_keyspace, 'k int, c int, v int, PRIMARY KEY (k, c)') as table:
+        with new_function(cql, test_keyspace, f'() CALLED ON NULL INPUT RETURNS int {body}') as fun:
+            fun = f'{test_keyspace}.{fun}()'
+            for where in [f'k = {fun}', f'c = {fun}', f'k = blobasint(intasblob({fun}))']:
+                check_mv_where_base_writes(cql, table, where)
+
+# Like test_mv_where_udf_base_writes, with a UDF restricting a regular column,
+# which only Scylla allows in a view's WHERE clause.
+def test_mv_where_udf_regular_column_base_writes(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'k int, c int, v int, PRIMARY KEY (k, c)') as table:
+        with new_function(cql, test_keyspace, "() CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 2'") as fun:
+            check_mv_where_base_writes(cql, table, f'v = {test_keyspace}.{fun}()')
 
 # The view build reads only the base table's sstables, so while it runs it can
 # miss a recent change still in the base's memtable, and write to the view

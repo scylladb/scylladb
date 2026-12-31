@@ -9,19 +9,15 @@
 #include "user_function.hh"
 #include "cql3/description.hh"
 #include "cql3/util.hh"
-#include "utils/log.hh"
 #include "lang/wasm.hh"
 #include "utils/managed_string.hh"
 
-#include <seastar/core/on_internal_error.hh>
 #include <seastar/core/thread.hh>
 
 #include <ranges>
 
 namespace cql3 {
 namespace functions {
-
-extern logging::logger log;
 
 user_function::user_function(function_name name, std::vector<data_type> arg_types, std::vector<sstring> arg_names,
         sstring body, sstring language, data_type return_type, bool called_on_null_input, context ctx)
@@ -44,7 +40,16 @@ managed_bytes_opt user_function::execute(std::span<const managed_bytes_opt> para
     }
 
     if (!seastar::thread::running_in_thread()) {
-        on_internal_error(log, "User function cannot be executed in this context");
+        // Running a user-defined function needs a seastar thread, which is
+        // set up only for evaluating the selection clause of a SELECT (and
+        // the filtering done with it), including the score in the ORDER BY
+        // of a vector, full-text or hybrid search, which is computed as part
+        // of the selection. Other uses, e.g., in a WHERE clause or in INSERT values,
+        // aren't supported yet (#13746), so this is an ordinary user error,
+        // not an internal error.
+        throw exceptions::invalid_request_exception(fmt::format(
+                "User-defined function {} cannot be called here: currently, user-defined functions can only be called in the selection clause of a SELECT statement, or to compute the ORDER BY score of a vector, full-text or hybrid search",
+                name()));
     }
     for (auto& param : parameters) {
         if (!param && !_called_on_null_input) {
