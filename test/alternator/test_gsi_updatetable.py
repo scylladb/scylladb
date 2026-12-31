@@ -12,7 +12,7 @@ import pytest
 from botocore.exceptions import ClientError
 from .util import random_string, full_scan, full_query, multiset, \
     new_test_table, wait_for_gsi, wait_for_gsi_gone, is_aws
-from .test_gsi import assert_index_query
+from .test_gsi import assert_index_query, assert_index_scan
 
 # All tests in test_gsi.py involved creating a new table with a GSI up-front.
 # This test will be about creating a base table *without* a GSI, putting data
@@ -373,16 +373,15 @@ def test_gsi_creates_and_deletes(dynamodb):
             KeyConditions={'x': {'AttributeValueList': [items[3]['x']], 'ComparisonOperator': 'EQ'}})
 
 # As noted in test_gsi.py's test_gsi_empty_value(), setting an indexed string
-# column to an empty string is rejected, since keys (including GSI keys) are
-# not allowed to be empty strings or binary blobs.
-# However, empty strings *are* legal for ordinary non-indexed attributes, so
+# or binary attribute to an empty value is rejected, since keys (including GSI
+# keys) are not allowed to be empty strings or binary blobs.
+# However, empty values *are* legal for ordinary non-indexed attributes, so
 # if the user adds a GSI to an existing table with pre-existing data, it might
-# contain empty string values for the indexed keys. Such values should be
-# skipped while filling the GSI - even if Scylla actually capable of
+# contain empty string or binary values for the indexed keys. Such items
+# should be skipped while filling the GSI - even if Scylla actually capable of
 # representing such empty view keys (see issue #9375).
 # Reproduces issue #9424.
-@pytest.mark.xfail(reason="issue #9424")
-def test_gsi_backfill_empty_string(dynamodb):
+def test_gsi_backfill_empty_key(dynamodb):
     # First create, and fill, a table without GSI:
     with new_test_table(dynamodb,
             KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' },
@@ -392,12 +391,14 @@ def test_gsi_backfill_empty_string(dynamodb):
         p1 = random_string()
         p2 = random_string()
         c = random_string()
-        # Create two items, one has an empty-string "x" attribute, the other
-        # is a non-empty string.
-        table.put_item(Item={'p': p1, 'c': c, 'x': 'hello'})
-        table.put_item(Item={'p': p2, 'c': c, 'x': ''})
-        # Now use UpdateTable to create two GSIs. In one of them "x" will be
-        # the partition key, and in the other "x" will be a sort key.
+        # Create two items, one has a non-empty string "x" attribute and a
+        # non-empty binary "y" attribute, the other has empty ones.
+        item1 = {'p': p1, 'c': c, 'x': 'hello', 'y': b'hello'}
+        table.put_item(Item=item1)
+        table.put_item(Item={'p': p2, 'c': c, 'x': '', 'y': b''})
+        # Now use UpdateTable to create two GSIs. In index1 the string "x"
+        # will be the partition key, and in index2 the binary "y" will be the
+        # sort key.
         # DynamoDB limits the number of indexes that can be added in one
         # UpdateTable command to just one, so we need to do it in two separate
         # commands and wait for each to complete.
@@ -411,24 +412,30 @@ def test_gsi_backfill_empty_string(dynamodb):
             ])
         wait_for_gsi(table, 'index1')
         dynamodb.meta.client.update_table(TableName=table.name,
-            AttributeDefinitions=[{ 'AttributeName': 'x', 'AttributeType': 'S' },
+            AttributeDefinitions=[{ 'AttributeName': 'y', 'AttributeType': 'B' },
                                   { 'AttributeName': 'c', 'AttributeType': 'S' }],
             GlobalSecondaryIndexUpdates=[
                 { 'Create': { 'IndexName': 'index2',
                               'KeySchema': [{ 'AttributeName': 'c', 'KeyType': 'HASH' },
-                                            { 'AttributeName': 'x', 'KeyType': 'RANGE' }],
+                                            { 'AttributeName': 'y', 'KeyType': 'RANGE' }],
                               'Projection': { 'ProjectionType': 'ALL' }}
                 }
             ])
         wait_for_gsi(table, 'index2')
-        # Verify that the items with the empty-string x are missing from both
-        # GSIs, so only the one item with x != '' should appear in both.
+        # Verify that the item with the empty "x" and "y" is missing from both
+        # GSIs, so only item1 should appear in both.
         # Note that we don't need to retry the reads here (i.e., use the
         # assert_index_scan() or assert_index_query() functions) because after
         # we waited for backfilling to complete, we know all the pre-existing
         # data is already in the index.
-        assert [{'p': p1, 'c': c, 'x': 'hello'}] == full_scan(table, ConsistentRead=False, IndexName='index1')
-        assert [{'p': p1, 'c': c, 'x': 'hello'}] == full_scan(table, ConsistentRead=False, IndexName='index2')
+        assert [item1] == full_scan(table, ConsistentRead=False, IndexName='index1')
+        assert [item1] == full_scan(table, ConsistentRead=False, IndexName='index2')
+        # The item which was skipped because of its empty "x" and "y" is
+        # added to the GSIs once they get non-empty values.
+        item2 = {'p': p2, 'c': c, 'x': 'world', 'y': b'world'}
+        table.put_item(Item=item2)
+        assert_index_scan(table, 'index1', [item1, item2])
+        assert_index_scan(table, 'index2', [item1, item2])
 
 # Trying to create two different GSIs with different types for the same key is
 # NOT allowed. The reason is that DynamoDB wants to insist that future writes
