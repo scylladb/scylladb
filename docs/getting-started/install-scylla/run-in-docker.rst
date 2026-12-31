@@ -29,7 +29,16 @@ To start a one-node ScyllaDB instance:
 
 .. code::
     
-    docker run --name scylla -d scylladb/scylla
+    docker run --name scylla -p 9042:9042 -d scylladb/scylla
+
+The ``-p 9042:9042`` option publishes the CQL port on the host, so that
+drivers and applications on the host can connect to ScyllaDB at
+``127.0.0.1:9042``. You need this option on macOS and Windows, where the host
+cannot reach the container IP address directly.
+Host access through the published port works only for this one-node setup.
+On macOS and Windows, drivers on the host cannot reach the other nodes of the
+multi-node cluster below, because those nodes are available only at their
+container IP addresses.
 
 To add more nodes:
 
