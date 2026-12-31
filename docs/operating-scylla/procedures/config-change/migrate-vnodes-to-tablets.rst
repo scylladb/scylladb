@@ -66,6 +66,10 @@ Keyspace and table configuration
   migration. If your configuration requires changes, see
   :doc:`Update Topology Strategy From Simple to Network </operating-scylla/procedures/cluster-management/update-topology-strategy-from-simple-to-network>`
   and :doc:`How to Safely Increase the Replication Factor </kb/rf-increase>`.
+  If the ``rf_rack_valid_keyspaces`` option is enabled, the migration refuses to
+  start unless the keyspace is RF-rack-valid. Migration with the
+  ``enforce_rack_list`` option enabled is not currently supported. Check the
+  Limitations section below for more details.
 * All tables in the keyspace should have ``tombstone_gc`` mode set to ``repair``
   to prevent tombstone garbage collection from running during migration.
   For guidance, see :ref:`Tombstone Garbage Collection <ddl-tombstones-gc>`.
@@ -75,6 +79,11 @@ Limitations
 
 The current migration procedure has the following limitations:
 
+* Clusters with the ``enforce_rack_list`` option enabled are not yet
+  supported: the migrated keyspace would keep its numeric replication factors,
+  which the option rejects. Disable the option, run the migration, convert the
+  replication factors to rack lists with ``ALTER KEYSPACE``, then enable it
+  again.
 * Only **single-DC clusters** are supported.
 * **No schema changes** during the migration. Do not create, alter, or drop
   tables in the migrating keyspace until the migration is finished.
