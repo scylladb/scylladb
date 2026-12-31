@@ -193,6 +193,17 @@ static std::string_view table_status_to_sstring(table_status tbl_status) {
     return "UNKNOWN";
 }
 
+// The status of an existing table, for the responses of DescribeTable,
+// CreateTable and UpdateTable. Most changes to a table are finished when the
+// request returns, so the table is ACTIVE. An exception is enabling a stream
+// on an existing table with tablets: UpdateTable only requests the stream,
+// and the stream - and its ARN - is created later. Until then, the table is
+// UPDATING, so that an application that waits for the table to be ACTIVE can
+// then rely on having a LatestStreamArn.
+static table_status get_table_status(const schema& schema) {
+    return schema.cdc_options().enable_requested() ? table_status::updating : table_status::active;
+}
+
 void executor::maybe_audit(
     std::unique_ptr<audit::audit_info_alternator>& audit_info,
     audit::statement_category category,
@@ -376,8 +387,10 @@ static void check_gsi_warm_throughput_units(const rjson::value& gsi, std::string
 // which the request gave to the table or to a GSI. It appears in the response
 // only when the request configured one, which echoing the request back already
 // achieves - but the request carries only the units, and DynamoDB reports a
-// Status with them. Alternator's CreateTable is synchronous and the response
-// already says TableStatus ACTIVE, so the warm throughput is active with it.
+// Status with them. Alternator has nothing to pre-warm, so the warm
+// throughput is ACTIVE at once - also when the table itself is UPDATING
+// because a stream is being enabled: the status describes only the warm
+// throughput.
 static void complete_warm_throughput(rjson::value& parent) {
     rjson::value* warm = rjson::find(parent, "WarmThroughput");
     if (!warm || !warm->IsObject()) {
@@ -396,7 +409,8 @@ void executor::supplement_table_info(rjson::value& descr, const schema& schema, 
     auto creation_time = get_table_creation_time(schema);
 
     rjson::add(descr, "CreationDateTime", rjson::value(creation_time));
-    rjson::add(descr, "TableStatus", "ACTIVE");
+    const table_status status = get_table_status(schema);
+    rjson::add(descr, "TableStatus", rjson::from_string(table_status_to_sstring(status)));
     rjson::add(descr, "TableId", rjson::from_string(schema.id().to_sstring()));
 
     complete_warm_throughput(descr);
@@ -648,9 +662,8 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
     // FIXME: In DynamoDB the CreateTable implementation is asynchronous, and
     // the table may be in "Creating" state until creating is finished.
     // We don't currently do this in Alternator - instead CreateTable waits
-    // until the table is really available. So/ DescribeTable returns either
-    // ACTIVE or doesn't exist at all (and DescribeTable returns an error).
-    // The states CREATING and UPDATING are not currently returned.
+    // until the table is really available. So DescribeTable never returns
+    // CREATING: until the table is available, DescribeTable returns an error.
     rjson::add(table_description, "TableStatus", rjson::from_string(table_status_to_sstring(tbl_status)));
     rjson::add(table_description, "TableArn", generate_arn_for_table(*schema));
     rjson::add(table_description, "TableId", rjson::from_string(schema->id().to_sstring()));
@@ -676,7 +689,11 @@ future<std::variant<rjson::value, api_error>> executor::fill_table_description(s
     rjson::add(table_description, "WarmThroughput", rjson::empty_object());
     rjson::add(table_description["WarmThroughput"], "ReadUnitsPerSecond", warm_read);
     rjson::add(table_description["WarmThroughput"], "WriteUnitsPerSecond", warm_write);
-    rjson::add(table_description["WarmThroughput"], "Status", rjson::from_string(table_status_to_sstring(tbl_status)));
+    // The status describes only the warm throughput, which is never in the
+    // middle of a change (see complete_warm_throughput()), so a table which
+    // is UPDATING because a stream is being enabled has an ACTIVE one.
+    const table_status warm_status = tbl_status == table_status::updating ? table_status::active : tbl_status;
+    rjson::add(table_description["WarmThroughput"], "Status", rjson::from_string(table_status_to_sstring(warm_status)));
 
     data_dictionary::table t = _proxy.data_dictionary().find_column_family(schema);
 
@@ -877,7 +894,7 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
     get_stats_from_schema(_proxy, *schema)->api_operations.describe_table++;
     tracing::add_alternator_table_name(trace_state, schema->cf_name());
 
-    std::variant<rjson::value, api_error> table_description_result = co_await fill_table_description(schema, table_status::active, client_state, trace_state, permit);
+    std::variant<rjson::value, api_error> table_description_result = co_await fill_table_description(schema, get_table_status(*schema), client_state, trace_state, permit);
     if (auto error = std::get_if<api_error>(&table_description_result)) {
         co_return std::move(*error);
     }
