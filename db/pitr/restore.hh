@@ -257,7 +257,9 @@ private:
     void on_create_column_family(const sstring& ks_name, const sstring& cf_name) override;
     void on_update_column_family(const sstring& ks_name, const sstring& cf_name, bool columns_changed) override;
     void on_drop_column_family(const sstring& ks_name, const sstring& cf_name) override;
-    // The command that drops a table also deletes its backup periods.
+    // A command that changes the schema of a table also saves the old one, and a
+    // command that drops the table deletes its backup periods.
+    void on_before_update_column_family(const schema& new_schema, const schema& old_schema, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
     void on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
     void on_before_drop_keyspace(const sstring& ks_name, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
 

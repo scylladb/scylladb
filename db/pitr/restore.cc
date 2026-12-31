@@ -655,6 +655,11 @@ void restorer::on_drop_column_family(const sstring& ks_name, const sstring& cf_n
     wake_up();
 }
 
+// This is called in a seastar thread.
+void restorer::on_before_update_column_family(const schema& new_schema, const schema& old_schema, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    record_schema_change(_qp, old_schema, mutations, timestamp).get();
+}
+
 void restorer::on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     if (_qp.db().features().point_in_time_recovery) {
         record_drop_table(s, mutations, timestamp);

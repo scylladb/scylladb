@@ -21,6 +21,7 @@ This section describes the layouts and usage of `system.*` tables.
 - [system.compaction_history](#systemcompaction_history)
 - [system.config](#systemconfig)
 - [system.continuous_backup_periods](#systemcontinuous_backup_periods)
+- [system.continuous_backup_schemas](#systemcontinuous_backup_schemas)
 - [system.corrupt_data](#systemcorrupt_data)
 - [system.custom_indexes](#systemcustom_indexes)
 - [system.dicts](#systemdicts)
@@ -79,7 +80,7 @@ This section describes the layouts and usage of `system.*` tables.
 | **Lightweight Transactions (Paxos)** | [paxos](#systempaxos) |
 | **Compaction** | [compaction_history](#systemcompaction_history) |
 | **Repair** | [repair_history](#systemrepair_history), [repair_tasks](#systemrepair_tasks) |
-| **Backup** | [continuous_backup_periods](#systemcontinuous_backup_periods), [table_restores](#systemtable_restores) |
+| **Backup** | [continuous_backup_periods](#systemcontinuous_backup_periods), [continuous_backup_schemas](#systemcontinuous_backup_schemas), [table_restores](#systemtable_restores) |
 | **Diagnostic and Monitoring** | [large_partitions](#systemlarge_partitions), [large_rows](#systemlarge_rows), [large_cells](#systemlarge_cells), [clients](#systemclients), [client_routes](#systemclient_routes), [corrupt_data](#systemcorrupt_data), [custom_indexes](#systemcustom_indexes), [protocol_servers](#systemprotocol_servers), [runtime_info](#systemruntime_info) |
 | **Configuration** | [config](#systemconfig), [versions](#systemversions) |
 | **Batchlog** | [batchlog](#systembatchlog), [batchlog_v2](#systembatchlog_v2) |
@@ -607,6 +608,39 @@ CREATE TABLE system.continuous_backup_periods (
   timestamp or an earlier one
 
 **Note:** This table is replicated through group0.
+
+---
+
+## system.continuous_backup_schemas
+
+The old schemas of the tables with continuous backup, also of tables that were
+dropped, so that a table can be restored with the schema that it had. See
+[Point-in-time recovery](point-in-time-recovery.md#which-schema-is-restored).
+
+Schema:
+```cql
+CREATE TABLE system.continuous_backup_schemas (
+    keyspace_name text,
+    table_name text,
+    end_writetime bigint,
+    table_id uuid,
+    table_schema blob,
+    views list<blob>,
+    replication map<text, text>,
+    PRIMARY KEY (keyspace_name, table_name, end_writetime)
+);
+```
+
+**Columns:**
+- `keyspace_name`, `table_name`, `table_id`: The table
+- `end_writetime`: Until when the table had this schema, as a write timestamp in
+  microseconds. The current schema of an existing table isn't here
+- `table_schema`: The schema, serialized as when nodes send it to each other
+- `views`: The schemas of the table's materialized views and indexes
+- `replication`: The replication options of the keyspace
+
+**Note:** This table is replicated through group0. A row expires after the
+table's `continuous_backup_retention_seconds`.
 
 ---
 

@@ -165,4 +165,7 @@ future<> record_base(cql3::query_processor& qp, const open_period& p, api::times
 /// The command drops the table.
 void record_drop_table(const schema& table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 
+/// The command changes the schema of the table, whose current schema is `s`.
+future<> record_schema_change(cql3::query_processor& qp, const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+
 }

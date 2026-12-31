@@ -19,6 +19,7 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/pitr/pitr.hh"
+#include "db/pitr/schema_history.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "gms/feature_service.hh"
@@ -322,6 +323,17 @@ future<> record_base(cql3::query_processor& qp, const open_period& p, api::times
     // It exists, or it wouldn't have a period.
     const auto s = qp.db().try_find_table(p.table)->schema();
     co_await add_period_mutation(qp, *s, *period, 0, mutations, timestamp);
+}
+
+future<> record_schema_change(cql3::query_processor& qp, const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    if (!qp.db().features().point_in_time_recovery) {
+        co_return;
+    }
+    const auto periods = co_await read_backup_periods(qp, s);
+    if (!periods.empty() && !periods.back().end) {
+        const int32_t retention = (co_await read_table_settings(qp, *qp.db().find_keyspace(s.ks_name()).metadata(), s)).retention_seconds;
+        co_await save_table_definition(qp, s, retention, mutations, timestamp);
+    }
 }
 
 void record_drop_table(const schema& table, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {

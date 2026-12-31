@@ -7566,6 +7566,7 @@ void storage_service::init_messaging_service() {
                 if (ss._feature_service.point_in_time_recovery) {
                     additional_tables.push_back(db::system_keyspace::table_restores()->id());
                     additional_tables.push_back(db::system_keyspace::continuous_backup_periods()->id());
+                    additional_tables.push_back(db::system_keyspace::continuous_backup_schemas()->id());
                 }
             }
 
