@@ -165,26 +165,6 @@ Configuring ScyllaDB
 --------------------
 Configuration for ScyllaDB itself is in the :ref:`ScyllaDB Configuration <admin-scylla-configuration>` section of the administration guide.
 
-Development System Configuration
---------------------------------
-*The following item is not required in production.*
-
-When working on DPDK support for ScyllaDB, enable hugepages.
-
-.. code-block:: shell
-
-   NR_HUGEPAGES=128
-   mount -t hugetlbfs -o pagesize=2097152 none /mnt/huge
-   mount -t hugetlbfs -o pagesize=2097152 none /dev/hugepages/
-   for n in /sys/devices/system/node/node?; do
-       echo $NR_HUGEPAGES > $n/hugepages/hugepages-2048kB/nr_hugepages;
-   done
-
-Huge page configuration is written to :code:`/etc/sysconfig/scylla-server` by the script :code:`/usr/lib/scylla/sysconfig_setup`
-
-
-
-
 Related Topics
 --------------
 

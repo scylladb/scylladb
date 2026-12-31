@@ -81,7 +81,7 @@ Resolve conflicts as necessary
 
 4. Build and run the tests using `dbuild`
 ```bash
-./tools/toolchain/dbuild ./configure.py --disable-dpdk
+./tools/toolchain/dbuild ./configure.py
 ./tools/toolchain/dbuild ninja dev-test
 ```
 

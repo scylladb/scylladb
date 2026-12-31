@@ -41,7 +41,7 @@ Run your favorite `configure.py` command line, adding `--cflags=-ftime-trace`.
 For example:
 
 ```
-    ./configure.py --disable-dpdk --cflags=-ftime-trace
+    ./configure.py --cflags=-ftime-trace
 ```
 
 Now build the main `scylla` executable, in one build mode. For example,

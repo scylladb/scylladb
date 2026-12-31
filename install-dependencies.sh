@@ -161,11 +161,6 @@ fedora_packages=(
     xfsprogs-devel
     # gnutls's private dependency, for linking Seastar statically
     libunistring-devel
-    # ./configure.py --enable-dpdk
-    meson
-    numactl-devel
-    python3-pyelftools
-    stow
 )
 
 fedora_python3_packages=(
@@ -337,7 +332,7 @@ if [ "$ID" = "ubuntu" ] || [ "$ID" = "debian" ]; then
     fi
     apt-get -y install libssl-dev
 
-    echo -e "Configure example:\n\t./configure.py --enable-dpdk --mode=release --static-boost --static-yaml-cpp --compiler=/opt/scylladb/bin/g++-7 --cflags=\"-I/opt/scylladb/include -L/opt/scylladb/lib/x86-linux-gnu/\" --ldflags=\"-Wl,-rpath=/opt/scylladb/lib\""
+    echo -e "Configure example:\n\t./configure.py --mode=release --static-boost --static-yaml-cpp --compiler=/opt/scylladb/bin/g++-7 --cflags=\"-I/opt/scylladb/include -L/opt/scylladb/lib/x86-linux-gnu/\" --ldflags=\"-Wl,-rpath=/opt/scylladb/lib\""
 elif [ "$ID" = "fedora" ]; then
     fedora_packages+=(openssl-devel)
     if rpm -q --quiet yum-utils; then
@@ -364,7 +359,7 @@ elif [ "$ID" = "fedora" ]; then
 elif [ "$ID" = "centos" ]; then
     centos_packages+=(openssl-devel)
     dnf install -y "${centos_packages[@]}"
-    echo -e "Configure example:\n\tpython3.4 ./configure.py --enable-dpdk --mode=release --static-boost --compiler=/opt/scylladb/bin/g++-7.3 --python python3.4 --ldflag=-Wl,-rpath=/opt/scylladb/lib64 --cflags=-I/opt/scylladb/include --with-antlr3=/opt/scylladb/bin/antlr3"
+    echo -e "Configure example:\n\tpython3.4 ./configure.py --mode=release --static-boost --compiler=/opt/scylladb/bin/g++-7.3 --python python3.4 --ldflag=-Wl,-rpath=/opt/scylladb/lib64 --cflags=-I/opt/scylladb/include --with-antlr3=/opt/scylladb/bin/antlr3"
 elif [ "$ID" == "arch" ]; then
     # main
     if [ "$EUID" -eq "0" ]; then

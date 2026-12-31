@@ -23,7 +23,7 @@ If you have Nix flake support enabled (recommended!), enter the
 environment using `nix develop .`.  Otherwise, use `nix-shell .`.
 
 `$configPhase` will configure Scylla for building (it just invokes
-`./configure.py --disable-dpdk`).  Then use `ninja` to build,
+`./configure.py`).  Then use `ninja` to build,
 `test.py` to run unit tests, etc., as usual.
 
 ## Direnv (optional)
