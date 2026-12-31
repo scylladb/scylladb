@@ -277,6 +277,12 @@ void resolve_update_expression(parsed::update_expression& ue,
             },
             [&] (parsed::update_expression::action::del& a) {
                 resolve_constant(a._valref, expression_attribute_values, used_attribute_values);
+                const rjson::value& operand = *std::get<parsed::constant::literal>(a._valref._value);
+                std::string_view operand_type = rjson::to_string_view(operand.MemberBegin()->name);
+                if (operand_type != "SS" && operand_type != "NS" && operand_type != "BS") {
+                    throw api_error::validation(fmt::format(
+                            "Invalid UpdateExpression: Incorrect operand type for operator DELETE: {}", operand_type));
+                }
             }
         }, action._action);
     }

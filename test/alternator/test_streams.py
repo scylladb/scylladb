@@ -496,8 +496,9 @@ def test_streams_noop_update_expr_on_missing_item(test_table_ss_new_and_old_imag
     null = None
     def do_updates(table, p, c):
         events = []
-        # first we try to remove column from non existing item
+        # first we try to remove column, and a piece of a column, from non existing item
         table.update_item(Key={'p': p, 'c': c}, UpdateExpression='REMOVE g')
+        table.update_item(Key={'p': p, 'c': c}, UpdateExpression='REMOVE g.h')
         v = table.get_item(Key={'p': p, 'c': c}).get('Item', None)
         assert v is None
 
@@ -527,8 +528,9 @@ def test_streams_noop_update_expr_on_missing_item_on_no_clustering_key_table(tes
     null = None
     def do_updates(table, p, c):
         events = []
-        # first we try to remove column from non existing item
+        # first we try to remove column, and a piece of a column, from non existing item
         table.update_item(Key={'p': p}, UpdateExpression='REMOVE g')
+        table.update_item(Key={'p': p}, UpdateExpression='REMOVE g.h')
         v = table.get_item(Key={'p': p}).get('Item', None)
         assert v is None
 

@@ -896,6 +896,23 @@ def test_update_expression_delete_sets(test_table_s):
             UpdateExpression='DELETE a :val1',
             ExpressionAttributeValues={':val1': 'hello'})
 
+# The value given to DELETE must be a set even if there is nothing to delete
+# from, because the attribute or the entire item is missing.
+# Reproduces SCYLLADB-7474.
+def test_update_expression_delete_non_set_from_missing_attribute(test_table_s):
+    p = random_string()
+    missing_item = random_string()
+    item = {'p': p, 'b': {'x': 'hi'}}
+    test_table_s.put_item(Item=item)
+    for value in ['hello', 3, b'hello', ['hello'], {'hello': 'hi'}, True, None]:
+        for key, path in [(p, 'a'), (p, 'b.y'), (missing_item, 'a'), (missing_item, 'b.y')]:
+            with pytest.raises(ClientError, match='ValidationException.*type'):
+                test_table_s.update_item(Key={'p': key},
+                    UpdateExpression='DELETE ' + path + ' :val1',
+                    ExpressionAttributeValues={':val1': value})
+    assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == item
+    assert not 'Item' in test_table_s.get_item(Key={'p': missing_item}, ConsistentRead=True)
+
 ######## Tests for paths and nested attribute updates:
 
 # A dot inside a name in ExpressionAttributeNames is a literal dot, and
@@ -1092,11 +1109,29 @@ def test_nested_attribute_update_bad_path_dot(test_table_s):
 # exist - and generates a ValidationException, it turns out that if the
 # entire item doesn't exist, then a REMOVE x.y is silently ignored.
 # I don't understand why they did this.
-@pytest.mark.xfail(reason="for unknown reason, DynamoDB allows REMOVE x.y when item doesn't exist")
+# The same is true for DELETE x.y, and for an expression with several REMOVE
+# or DELETE actions. Reproduces SCYLLADB-7473.
 def test_nested_attribute_remove_from_missing_item(test_table_s):
     p = random_string()
-    test_table_s.update_item(Key={'p': p}, UpdateExpression='REMOVE x.y')
-    test_table_s.update_item(Key={'p': p}, UpdateExpression='REMOVE x[0]')
+    for expression in ['REMOVE x.y', 'REMOVE x[0]', 'REMOVE x.y.z', 'REMOVE x.y, x.z, w', 'DELETE x.y :v', 'DELETE x.y :v REMOVE x.z']:
+        values = {'ExpressionAttributeValues': {':v': set(['dog'])}} if ':v' in expression else {}
+        for return_values in ['NONE', 'ALL_OLD', 'UPDATED_OLD', 'ALL_NEW', 'UPDATED_NEW']:
+            ret = test_table_s.update_item(Key={'p': p}, UpdateExpression=expression, ReturnValues=return_values, **values)
+            assert not 'Attributes' in ret
+            # Check that the update didn't create an item
+            assert not 'Item' in test_table_s.get_item(Key={'p': p}, ConsistentRead=True)
+
+# The previous test (test_nested_attribute_remove_from_missing_item) showed
+# that if the item doesn't exist, REMOVE x.y is silently ignored. But if the
+# same expression also has an action which can create the item, the REMOVE x.y
+# is an error, as it is when the item exists but doesn't have x.
+def test_nested_attribute_remove_and_set_on_missing_item(test_table_s):
+    p = random_string()
+    for expression in ['REMOVE x.y SET z = :v', 'REMOVE x.y SET x.z = :v', 'REMOVE x.y ADD z :v']:
+        with pytest.raises(ClientError, match='ValidationException.*path'):
+            test_table_s.update_item(Key={'p': p}, UpdateExpression=expression,
+                ExpressionAttributeValues={':v': 1})
+        assert not 'Item' in test_table_s.get_item(Key={'p': p}, ConsistentRead=True)
 
 # Though in an above test (test_nested_attribute_update_bad_path_dot) we
 # showed that DynamoDB does not allow REMOVE x.y if attribute x doesn't
