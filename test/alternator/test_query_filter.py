@@ -270,6 +270,15 @@ def test_query_filter_num_between_reverse(test_table_sn_with_data):
             KeyConditions={ 'p': { 'AttributeValueList': [p], 'ComparisonOperator': 'EQ' }},
             QueryFilter={ 'i': { 'AttributeValueList': [i1, i2], 'ComparisonOperator': 'BETWEEN' }})
 
+# The bounds are checked even if the items don't have the attribute.
+# Reproduces SCYLLADB-7476.
+def test_query_filter_between_reverse_missing_attribute(test_table_sn_with_data):
+    table, p, items = test_table_sn_with_data
+    with pytest.raises(ClientError, match='ValidationException.* BETWEEN'):
+        full_query(table,
+            KeyConditions={ 'p': { 'AttributeValueList': [p], 'ComparisonOperator': 'EQ' }},
+            QueryFilter={ 'nonexistent': { 'AttributeValueList': [5, 1], 'ComparisonOperator': 'BETWEEN' }})
+
 # If the two arguments to BETWEEN have different types, this is an error
 # (not just matching nothing)
 def test_query_filter_between_different_types(test_table_sn_with_data):

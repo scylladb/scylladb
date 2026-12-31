@@ -559,6 +559,27 @@ def test_key_condition_expression_unsigned_bytes(test_table_sb):
     expected_items = [item for item in items if item['c'] >= bytearray([127]) and item['c'] <= bytearray([128])]
     assert(got_items == expected_items)
 
+# Any operand may be enclosed in a pair of parentheses.
+# Reproduces SCYLLADB-7475.
+def test_key_condition_expression_parentheses_around_operand(test_table_sn_with_sorted_partition):
+    table, p, items = test_table_sn_with_sorted_partition
+    got_items = full_query(table, KeyConditionExpression='(p) = (:p) AND (c) BETWEEN (:c1) AND (:c2)',
+        ExpressionAttributeValues={':p': p, ':c1': items[2]['c'], ':c2': items[4]['c']})
+    assert got_items == items[2:5]
+
+# DynamoDB allows only one pair of parentheses around the same operand, and
+# refuses more with an error about "redundant parentheses". Alternator allows
+# any number of them, as documented in docs/alternator/compatibility.md, so
+# this test is Scylla-only.
+def test_key_condition_expression_nested_parentheses(test_table_sn_with_sorted_partition, scylla_only):
+    table, p, items = test_table_sn_with_sorted_partition
+    values = {':p': p, ':c1': items[2]['c'], ':c2': items[4]['c']}
+    for condition in ['((p)) = ((:p)) AND ((c)) BETWEEN ((:c1)) AND (((:c2)))',
+                      '(((p) = (:p)) AND (((c)) BETWEEN :c1 AND ((:c2))))',
+                      '(((p))) = :p AND (c) BETWEEN ((:c1)) AND :c2']:
+        got_items = full_query(table, KeyConditionExpression=condition, ExpressionAttributeValues=values)
+        assert got_items == items[2:5]
+
 # The following is an older test we had, which test one arbitrary use case
 # for KeyConditionExpression. It uses filled_test_table (the one we also
 # use in test_scan.py) instead of the fixtures defined in this file.

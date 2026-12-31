@@ -66,6 +66,7 @@ public:
     std::vector<std::variant<std::string, unsigned>>& operators() {
         return _operators;
     }
+    bool operator==(const path&) const = default;
 };
 
 // When an expression is first parsed, all constants are references, like
@@ -135,14 +136,17 @@ public:
         _op = 'v';
         _v1 = std::move(v1);
     }
+    // set_plus() and set_minus() add an operator and a second operand to a
+    // single value. They throw expressions_syntax_error if there already is
+    // an operator, as in "(v1 + v2) + v3".
     void set_plus(value&& v2) {
-        _op = '+';
-        _v2 = std::move(v2);
+        set_operator('+', std::move(v2));
     }
     void set_minus(value&& v2) {
-        _op = '-';
-        _v2 = std::move(v2);
+        set_operator('-', std::move(v2));
     }
+private:
+    void set_operator(char op, value&& v2);
 };
 
 class update_expression {
@@ -231,6 +235,7 @@ public:
 class condition_expression {
 public:
     bool _negated = false; // If true, the entire condition is negated
+    bool _has_not = false; // If true, the entire condition had a NOT, even if a second NOT canceled it
     struct condition_list {
         char op = '|'; // '&' or '|'
         std::vector<condition_expression> conditions;
@@ -243,7 +248,15 @@ public:
     void append(condition_expression&& c, char op);
     void apply_not() {
         _negated = !_negated;
+        _has_not = true;
     }
+    // keep_single_value() throws expressions_syntax_error if the condition
+    // isn't just a single value, and otherwise replaces it by a
+    // primitive_condition with this value.
+    void keep_single_value();
+    // check_single_values() throws expressions_syntax_error if a single value
+    // which isn't a function call is used anywhere as a condition.
+    void check_single_values() const;
     bool empty() const {
         return std::holds_alternative<condition_list>(_expression) &&
                std::get<condition_list>(_expression).conditions.empty();

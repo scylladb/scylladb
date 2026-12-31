@@ -479,6 +479,62 @@ def test_update_expression_plus_rmw(test_table_s):
         UpdateExpression='SET a = b + a')
     assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']['a'] == 19
 
+# In the right-hand side of a SET, each operand may be enclosed in a pair of
+# parentheses, and so can be the entire right-hand side.
+# Reproduces SCYLLADB-7475.
+def test_update_expression_set_parentheses(test_table_s):
+    p = random_string()
+    for rhs, expected in [
+            ('(:v)', 1), ('(n)', 10),
+            ('(n - :v)', 9), ('(n + :v)', 11),
+            ('(n) - :v', 9), ('n - (:v)', 9), ('(n) + (:v)', 11),
+            ('((n) - :v)', 9), ('(n - (:v))', 9), ('((n) + (:v))', 11),
+            ('(if_not_exists(n, :v)) + :v', 11),
+            ('if_not_exists((n), :v)', 10),
+            ('if_not_exists(x, (:v))', 1)]:
+        test_table_s.put_item(Item={'p': p, 'n': 10})
+        values = {'ExpressionAttributeValues': {':v': 1}} if ':v' in rhs else {}
+        test_table_s.update_item(Key={'p': p}, UpdateExpression='SET a = ' + rhs, **values)
+        assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == {'p': p, 'n': 10, 'a': expected}
+
+# Parentheses can't be used to write an arithmetic expression with more than
+# one "+" or "-", or to use one inside a function. They are also not allowed
+# around the attribute being modified.
+def test_update_expression_bad_parentheses(test_table_s):
+    p = random_string()
+    item = {'p': p, 'n': 10}
+    test_table_s.put_item(Item=item)
+    for expression in ['SET a = (n - :v) + :v', 'SET a = n + (n - :v)', 'SET a = ((n) - :v) + :v',
+                       'SET a = if_not_exists(x, (n - :v))',
+                       'SET (a) = :v', 'ADD n (:v)',
+                       'SET a = (n - :v', 'SET a = n - :v)', 'SET a = ()']:
+        with pytest.raises(ClientError, match='ValidationException.*UpdateExpression'):
+            test_table_s.update_item(Key={'p': p}, UpdateExpression=expression,
+                ExpressionAttributeValues={':v': 1})
+    assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == item
+
+# DynamoDB allows only one pair of parentheses around the same operand, or
+# around the entire right-hand side of a SET, and refuses more with an error
+# about "redundant parentheses". Alternator allows any number of them, as
+# documented in docs/alternator/compatibility.md, so this test is Scylla-only.
+def test_update_expression_set_nested_parentheses(test_table_s, scylla_only):
+    p = random_string()
+    for rhs, expected in [
+            ('((:v))', 1), ('(((n)))', 10), ('((n - :v))', 9),
+            ('((n)) - ((:v))', 9), ('(((n) + (:v)))', 11), ('(((n)) - :v)', 9),
+            ('if_not_exists(((n)), :v)', 10), ('if_not_exists(((x)), ((:v)))', 1),
+            ('((if_not_exists(n, :v))) + ((:v))', 11), ('(((if_not_exists(n, :v)) - (:v)))', 9)]:
+        test_table_s.put_item(Item={'p': p, 'n': 10})
+        values = {'ExpressionAttributeValues': {':v': 1}} if ':v' in rhs else {}
+        test_table_s.update_item(Key={'p': p}, UpdateExpression='SET a = ' + rhs, **values)
+        assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == {'p': p, 'n': 10, 'a': expected}
+    # Check that extra parentheses still don't allow more than one "+" or "-"
+    for rhs in ['((n - :v)) + :v', '((n - :v) + :v)', '(((n) - :v) + :v)', 'n + ((n - :v))',
+                'if_not_exists(x, ((n - :v)))', '((n - :v)', '((n)) - :v)']:
+        with pytest.raises(ClientError, match='ValidationException.*UpdateExpression'):
+            test_table_s.update_item(Key={'p': p}, UpdateExpression='SET a = ' + rhs,
+                ExpressionAttributeValues={':v': 1})
+
 # Test the list_append() function in SET, for the most basic use case of
 # concatenating two value references. Because this is the first test of
 # functions in SET, we also test some generic features of how functions

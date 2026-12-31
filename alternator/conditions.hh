@@ -37,6 +37,10 @@ bool verify_expected(const rjson::value& req, const rjson::value* previous_item)
 bool verify_condition(const rjson::value& condition, bool require_all, const rjson::value* previous_item);
 
 bool check_CONTAINS(const rjson::value* v1, const rjson::value& v2, bool v1_from_query, bool v2_from_query);
+// Throws a ValidationException if the bounds of a BETWEEN operator, both given
+// as constants in the request, are not of the same comparable type, or the
+// lower bound is higher than the upper bound.
+void validate_between_bounds(const rjson::value& lb, const rjson::value& ub);
 bool check_BEGINS_WITH(const rjson::value* v1, const rjson::value& v2, bool v1_from_query, bool v2_from_query);
 
 bool verify_condition_expression(

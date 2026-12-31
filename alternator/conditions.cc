@@ -513,6 +513,12 @@ static bool check_BETWEEN(const rjson::value* v, const rjson::value& lb, const r
     }
 }
 
+void validate_between_bounds(const rjson::value& lb, const rjson::value& ub) {
+    // check_BETWEEN() validates the bounds only when it can compare them to a
+    // value of the same type, so compare them to the lower bound itself.
+    check_BETWEEN(&lb, lb, ub, true, true, true);
+}
+
 // Verify one Expect condition on one attribute (whose content is "got")
 // for the verify_expected() below.
 // This function returns true or false depending on whether the condition
@@ -581,6 +587,9 @@ static bool verify_expected_one(const rjson::value& condition, const rjson::valu
             return check_NOT_NULL(got);
         case comparison_operator_type::BETWEEN:
             verify_operand_count(attribute_value_list, exact_size(2), *comparison_operator);
+            // Check the bounds even if the attribute is missing, or has a
+            // different type.
+            validate_between_bounds((*attribute_value_list)[0], (*attribute_value_list)[1]);
             return check_BETWEEN(got, (*attribute_value_list)[0], (*attribute_value_list)[1],
                                  false, true, true);
         case comparison_operator_type::CONTAINS:
