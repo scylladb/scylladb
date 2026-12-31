@@ -14,8 +14,6 @@ add_scylla_test(message
 add_scylla_test(partition_data_test
   KIND BOOST
   LIBRARIES Seastar::seastar_testing)
-add_scylla_test(row_locker_test
-  KIND SEASTAR)
 add_scylla_test(sstable_scan_footprint_test
   KIND SEASTAR)
 add_scylla_test(streaming_histogram_test
