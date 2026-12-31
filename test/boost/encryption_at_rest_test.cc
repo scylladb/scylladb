@@ -1692,6 +1692,11 @@ SEASTAR_THREAD_TEST_CASE(test_node_encryption_rejects_invalid_options) {
         }
         check(section, "key_provider: LocalFileSystemKeyProviderFactory", fmt::format("The {} option 'enabled' is missing. Earlier versions treated it as false, "
                 "so after setting it, check that the existing data is encrypted as expected", section));
+        // Used to write plain text or crash the node (SCYLLADB-7963).
+        for (auto value : {"none", "None", ""}) {
+            check(section, fmt::format("enabled: true\n    key_provider: '{}'", value), fmt::format("The {} option 'key_provider' must name a key provider "
+                    "when encryption is enabled; found: '{}'. After correcting it, check that the existing data is encrypted as expected", section, value));
+        }
     }
 }
 

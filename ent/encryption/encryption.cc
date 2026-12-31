@@ -271,6 +271,11 @@ sstring encryption_context::maybe_decrypt_config_value(const sstring& s) const {
     return s;
 }
 
+// The name of a key provider that stands for no encryption.
+static bool is_no_provider(const sstring& name) {
+    return name.empty() || ::strcasecmp(name.c_str(), "none") == 0;
+}
+
 class encryption_schema_extension;
 namespace sm = seastar::metrics;
 
@@ -337,7 +342,7 @@ public:
         if (!provider_class) {
             provider_class = opts(SECRET_KEY_PROVIDER_FACTORY_CLASS).value_or(LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
         }
-        if (provider_class->empty() || ::strcasecmp(provider_class->c_str(), "none") == 0) {
+        if (is_no_provider(*provider_class)) {
             return {};
         }
         static const std::unordered_map<sstring, std::unique_ptr<key_provider_factory>> providers = [] {
@@ -1193,6 +1198,10 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             // commitlog/system table encryption/global user encryption should not use replicated keys,
             // We default to local keys, but KMIP/KMS is ok as well (better in fact).
             opts[KEY_PROVIDER] = get_opt(KEY_PROVIDER).value_or(LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
+            if (is_no_provider(opts[KEY_PROVIDER])) {
+                throw exceptions::configuration_exception(fmt::format("The {} option 'key_provider' must name a key provider when encryption is enabled; "
+                        "found: '{}'. After correcting it, check that the existing data is encrypted as expected", what, opts[KEY_PROVIDER]));
+            }
             if (opts[KEY_PROVIDER] == LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY && !get_opt(SECRET_KEY_FILE)) {
                 // system encryption uses different key folder than user tables.
                 // explicitly set the key file path
