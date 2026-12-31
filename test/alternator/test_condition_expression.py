@@ -1311,6 +1311,79 @@ def test_update_condition_size(test_table_s):
             ConditionExpression='size(a, a)=:arg',
             ExpressionAttributeValues={':val': 1, ':arg': 5})
 
+# If the attribute given to size() is missing from the item (or the item
+# itself is missing), size() has no value. It is not an error, and it is not
+# like size 0: Comparing it to a number with "<>" is true, and with any other
+# operator is false. Reproduces SCYLLADB-7471.
+def test_update_condition_size_missing_attribute(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 'hello', 'm': {'x': 'hi'}})
+    missing_item = random_string()
+    for key, path in [(p, 'b'), (p, 'm.y'), (p, 'm.y.z'), (p, 'a[0]'), (missing_item, 'a')]:
+        # Check that none of these conditions is true for a missing attribute
+        for condition in ['size(' + path + ') = :zero',
+                          'size(' + path + ') < :one',
+                          'size(' + path + ') <= :zero',
+                          'size(' + path + ') > :zero',
+                          'size(' + path + ') >= :zero',
+                          'size(' + path + ') BETWEEN :zero AND :one',
+                          'size(' + path + ') IN (:zero, :one)']:
+            values = {v: int(v == ':one') for v in [':zero', ':one'] if v in condition}
+            with pytest.raises(ClientError, match='ConditionalCheckFailedException'):
+                test_table_s.update_item(Key={'p': key},
+                    ConditionExpression=condition,
+                    ExpressionAttributeValues=values)
+            # Check that the opposite condition is true. Deleting a
+            # nonexistent attribute leaves the item as it was.
+            test_table_s.update_item(Key={'p': key},
+                UpdateExpression='REMOVE nonexistent',
+                ConditionExpression='NOT (' + condition + ')',
+                ExpressionAttributeValues=values)
+        # Check that "<>" is true for a missing attribute
+        test_table_s.update_item(Key={'p': key},
+            UpdateExpression='REMOVE nonexistent',
+            ConditionExpression='size(' + path + ') <> :zero',
+            ExpressionAttributeValues={':zero': 0})
+
+# An attribute without a size, because it is missing or because it has a type
+# without a size, such as a number, does not have the same size as any other
+# attribute. This is true even if the other attribute doesn't have a size too.
+# Reproduces SCYLLADB-7471.
+def test_update_condition_size_compare_missing_sizes(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'n1': 5, 'n2': 5, 's': 'hello'})
+    for a, b in [('x', 'y'), ('n1', 'n2'), ('x', 'n1'), ('n1', 'x'), ('x', 's'), ('s', 'x'), ('x', 'x')]:
+        size_a, size_b = 'size(' + a + ')', 'size(' + b + ')'
+        for condition in [size_a + ' = ' + size_b, size_a + ' <= ' + size_b, size_a + ' IN (' + size_b + ')']:
+            with pytest.raises(ClientError, match='ConditionalCheckFailedException'):
+                test_table_s.update_item(Key={'p': p}, ConditionExpression=condition)
+        test_table_s.update_item(Key={'p': p}, ConditionExpression=size_a + ' <> ' + size_b)
+
+# The size of a string is the number of UTF-16 code units in it, not the
+# number of bytes in its UTF-8 encoding, and not the number of characters.
+# Reproduces SCYLLADB-7472.
+def test_update_condition_size_non_ascii_string(test_table_s):
+    p = random_string()
+    for s, size in [
+            ('hello', 5),
+            # Hebrew letters: 2 bytes each in UTF-8, one UTF-16 code unit
+            ('\u05e9\u05dc\u05d5\u05dd', 4),
+            # The euro sign: 3 bytes in UTF-8, one UTF-16 code unit
+            ('\u20ac', 1),
+            # An emoji: 4 bytes in UTF-8, two UTF-16 code units
+            ('\U0001f600', 2),
+            ('a\u05e9\u20ac\U0001f600', 5),
+            ('', 0)]:
+        # Check the size of a string which is an attribute of the item
+        test_table_s.put_item(Item={'p': p, 'a': s})
+        test_table_s.update_item(Key={'p': p},
+            ConditionExpression='size(a) = :size',
+            ExpressionAttributeValues={':size': size})
+        # Check the size of a string which is a constant in the request
+        test_table_s.update_item(Key={'p': p},
+            ConditionExpression='size(:s) = :size',
+            ExpressionAttributeValues={':s': s, ':size': size})
+
 # The documentation claims that the size() function requires a path parameter
 # so we check that both direct and reference paths work. But it turns out
 # that size() can *also* be run on values set in the query.
