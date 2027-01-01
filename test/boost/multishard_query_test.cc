@@ -27,10 +27,12 @@
 #include "cdc/cdc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 #include "db/per_partition_rate_limit_extension.hh"
+#include "utils/error_injection.hh"
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
+#include <seastar/util/defer.hh>
 
 #include <fmt/ranges.h>
 #include <utility>
@@ -813,6 +815,35 @@ SEASTAR_THREAD_TEST_CASE(test_evict_a_shard_reader_on_each_page) {
         tests::require_equal(aggregate_querier_cache_stat(env.db(), &replica::querier_cache::stats::resource_based_evictions), evictions);
 
         require_eventually_empty_caches(env.db());
+
+        return make_ready_future<>();
+    }, cql_config_with_extensions()).get();
+}
+
+// A reader which can't be saved for the next page must be closed.
+// Reproduces SCYLLADB-7442
+SEASTAR_THREAD_TEST_CASE(test_failure_to_save_readers) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    return;
+#endif
+    do_with_cql_env_thread([] (cql_test_env& env) -> future<> {
+        const auto ks = create_vnodes_keyspace(env);
+        auto [s, pkeys] = create_test_table(env, ks, get_name());
+        auto expected = read_all_partitions_one_by_one(env.db(), s, pkeys);
+
+        for (const char* injection : {"multishard_query_save_reader_fail", "querier_cache_insert_fail"}) {
+            utils::get_local_injector().enable_on_all(injection).get();
+            auto disable_injection = defer([injection] () noexcept { utils::get_local_injector().disable_on_all(injection).get(); });
+            auto results = read_all_partitions_with_paged_scan(env.db(), s, 4, stateful_query::yes, [&] (size_t) {
+                check_cache_population(env.db(), 0);
+            }).first;
+
+            check_results_are_equal(expected, results);
+        }
+        const auto failed_saves = env.db().map_reduce0([] (replica::database& db) {
+            return db.get_stats().multishard_query_failed_reader_saves;
+        }, uint64_t(0), std::plus<uint64_t>()).get();
+        tests::require_greater_equal(failed_saves, 1u);
 
         return make_ready_future<>();
     }, cql_config_with_extensions()).get();
