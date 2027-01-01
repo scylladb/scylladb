@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 import logging
+import os
 import re
 import subprocess
 from collections import namedtuple
@@ -134,6 +135,17 @@ def test_raid_volume_role(raid, role, where):
     raid.run('scylla_raid_setup', '--disks', '/dev/sdb', '--volume-role', role, '--root', '/var/lib/scylla/')
     assert f'systemd-escape -p --suffix=mount {where}' in raid.cmd
     assert f'Where={where}\n' in mount_unit(raid)
+
+
+def test_raid_keeps_owner_of_symlink_target(raid, capsys):
+    """The scylla user can replace a directory in an existing --root by a symlink; root must not give it the target (SCYLLADB-7380)."""
+    raid.fs.create_dir('/etc/target')
+    raid.fs.create_symlink('/var/lib/scylla/saved_caches', '/etc/target')
+    owner = os.stat('/etc/target').st_uid
+    assert raid.run('scylla_raid_setup', '--disks', '/dev/sdb', '--volume-role', 'data') == 0
+    assert os.stat('/etc/target').st_uid == owner != 123
+    assert os.stat('/var/lib/scylla/hints').st_uid == 123
+    assert '/var/lib/scylla/saved_caches is a symlink' in capsys.readouterr().out
 
 
 def test_raid_invalid_role(raid, capsys):

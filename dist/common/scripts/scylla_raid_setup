@@ -363,7 +363,10 @@ WantedBy=local-fs.target
     for d in ['coredump', 'data', 'commitlog', 'hints', 'view_hints', 'saved_caches']:
         dpath = '{}/{}'.format(root, d)
         os.makedirs(dpath, exist_ok=True)
-        os.chown(dpath, uid, gid)
+        # The scylla user can plant a symlink here, so never change the owner of its target.
+        if os.path.islink(dpath):
+            print(f'{dpath} is a symlink, the owner of its target is not changed')
+        os.chown(dpath, uid, gid, follow_symlinks=False)
 
     if is_debian_variant():
         if not shutil.which('update-initramfs'):
