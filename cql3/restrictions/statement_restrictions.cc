@@ -2010,6 +2010,10 @@ void where_clause_analysis::validate_clustering_restrictions_are_a_slice() const
 
     if (clustering_key_restrictions_need_filtering()) {
         validate_clustering_columns_form_a_prefix();
+        // NOT IN and LIKE have no clustering bounds: accepting them would write to rows they exclude.
+        throw exceptions::invalid_request_exception(
+                format("Clustering column \"{}\" cannot be restricted by a relation which requires filtering in UPDATE and DELETE statements",
+                        schema->clustering_column_at(num_clustering_prefix_columns_that_need_not_be_filtered()).name_as_text()));
     }
 }
 
