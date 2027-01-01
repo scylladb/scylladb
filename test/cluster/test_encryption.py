@@ -26,7 +26,8 @@ from test.pylib.sstable_files import glob_live_sstable_files
 
 from test.pylib import nodetool
 
-from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KMSKeyProviderFactory, LocalFileSystemKeyProviderFactory
+from test.pylib.encryption_provider import KeyProviderFactory, KeyProvider, make_key_provider_factory, KMSKeyProviderFactory, \
+    LocalFileSystemKeyProviderFactory, has_kmip_support, key_providers
 from test.cluster.util import new_test_keyspace, new_test_table, FeatureConfig
 from test.cluster.dtest.tools.assertions import assert_one
 from test.cqlpy.test_tools import _generate_key_for_shard
@@ -47,6 +48,21 @@ def workdir():
     # pylint: disable=missing-function-docstring
     with tempfile.TemporaryDirectory() as tmp_dir:
         yield tmp_dir
+
+def test_binary_lists_its_key_providers(request, scylla_binary):
+    """`scylla --list-key-providers` exits without starting a server, and prints one known factory name per line.
+    The KMIP variants of the tests below are skipped or run according to it."""
+    if request.config.getoption("--exe-path"):
+        skip_env("--exe-path may point at a binary older than --list-key-providers")
+    res = subprocess.run([scylla_binary, "--list-key-providers"], capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    names = res.stdout.splitlines()
+    assert len(names) == len(set(names))
+    all_providers = {kp.value for kp in KeyProvider}
+    kmip = KeyProvider.kmip.value
+    assert all_providers - {kmip} <= set(names) <= all_providers
+    assert key_providers(scylla_binary) == frozenset(names)
+    assert has_kmip_support(scylla_binary) == (kmip in names)
 
 async def test_file_streaming_respects_encryption(manager: ScyllaClusterManager,
                                                   storage_config: FeatureConfig, workdir):
