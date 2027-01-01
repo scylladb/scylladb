@@ -1962,6 +1962,16 @@ async def test_alternator_mtls_role_checks(manager: ScyllaClusterManager, tmp_pa
                 client_cert=(f'{tmp_path}/{cn}.crt', f'{tmp_path}/{cn}.key'),
             ))
 
+    # Count the audited failed logins with the given role name
+    cql = manager.get_cql()
+    def failed_logins(role):
+        rows = cql.execute(SimpleStatement('SELECT * FROM audit.audit_log', consistency_level=ConsistencyLevel.ONE))
+        return len([row for row in rows if row.category == 'AUTH' and row.error and row.username == role])
+    # When starting the server, the test framework sends requests without any
+    # authentication to check if it's ready, so we already have failed logins
+    # without a role name.
+    failed_logins_before = failed_logins('')
+
     # Test 1: CN names a role that does not exist in the database.
     # Alternator must reject the request, not silently treat the CN as a
     # valid username (which was the pre-fix behaviour).
@@ -1971,7 +1981,6 @@ async def test_alternator_mtls_role_checks(manager: ScyllaClusterManager, tmp_pa
     # Test 2: CN names a role that exists but has LOGIN=FALSE.
     # Such a role cannot be used for authentication, so the request must
     # also be rejected even though the role entry is present in the table.
-    cql = manager.get_cql()
     cql.execute("CREATE ROLE no_login_user WITH LOGIN=FALSE")
     with pytest.raises(ClientError, match='UnrecognizedClientException'):
         get_alternator_mtls('no_login_user').meta.client.list_tables()
@@ -2009,6 +2018,14 @@ async def test_alternator_mtls_role_checks(manager: ScyllaClusterManager, tmp_pa
         get_alternator_mtls_and_sigv4('no_login_user').meta.client.list_tables()
     with pytest.raises(ClientError, match='UnrecognizedClientException'):
         get_alternator_mtls_and_sigv4('no_cn').meta.client.list_tables()
+
+    # Check that all these failures were audited as failed logins, with the
+    # role name from the certificate if it had any. Each of the three was
+    # tried twice above.
+    # Reproduces SCYLLADB-7887.
+    assert failed_logins('nonexistent_user') == 2
+    assert failed_logins('no_login_user') == 2
+    assert failed_logins('') == failed_logins_before + 2
 
 
 async def test_alternator_mtls_san(manager: ScyllaClusterManager, tmp_path):
