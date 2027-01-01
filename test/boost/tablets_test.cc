@@ -8803,6 +8803,19 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_range_splitter_for_reads) {
             {bound{dks[1], true}, bound{dks[2], false}},
             {bound{dks[2], true}, bound{dks[3], false}}});
 
+    // Ranges after the last tablet of the host. Reproduces SCYLLADB-7439.
+    const auto first_tablet_range = dht::to_partition_range(tmap.get_token_range(tmap.first_tablet()));
+    const auto last_tablet_range = dht::to_partition_range(tmap.get_token_range(tmap.last_tablet()));
+    const dht::partition_range_vector after_last_tablet{last_tablet_range};
+    BOOST_REQUIRE(!tablet_range_splitter_for_reads(ss.schema(), tmap, h3, after_last_tablet)());
+    // Ends inside of the first tablet, so that the second call still has to skip it.
+    const auto inside_first_tablet = dht::token::from_int64(tmap.get_last_token(tmap.first_tablet()).raw() - 1);
+    const dht::partition_range first_range(first_tablet_range.start(), bound{dht::ring_position::ending_at(inside_first_tablet)});
+    const dht::partition_range_vector first_and_last{first_range, last_tablet_range};
+    tablet_range_splitter_for_reads h3_splitter(ss.schema(), tmap, h3, first_and_last);
+    auto split = h3_splitter();
+    BOOST_REQUIRE(split && split->range.equal(first_range, cmp));
+    BOOST_REQUIRE(!h3_splitter());
 }
 
 static locator::endpoint_dc_rack make_endpoint_dc_rack(gms::inet_address endpoint) {
