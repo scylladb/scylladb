@@ -40,6 +40,7 @@
 #include "db/tags/utils.hh"
 #include "db/schema_tables.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/pitr.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "alternator/ttl_tag.hh"
@@ -677,7 +678,11 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
             }
             if (new_backup_option) {
                 const auto s = db.find_schema(keyspace(), column_family());
-                co_await db::pitr::record_alter_table(qp, *db.find_keyspace(keyspace()).metadata(), *s, *s, new_backup_option, mutations, ts);
+                const auto ks = db.find_keyspace(keyspace()).metadata();
+                co_await db::pitr::record_alter_table(qp, *ks, *s, *s, new_backup_option, mutations, ts);
+                if (auto warning = co_await db::pitr::local_keys_warning(qp, *ks, s.get(), *s, *new_backup_option)) {
+                    warnings.push_back(std::move(*warning));
+                }
             }
             auto ret = ::make_shared<event::schema_change>(
                     event::schema_change::change_type::UPDATED,
@@ -693,8 +698,12 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
     if (config_mutation) {
         m.push_back(std::move(*config_mutation));
     }
-    co_await db::pitr::record_alter_table(qp, *db.find_keyspace(keyspace()).metadata(), *db.find_schema(keyspace(), column_family()), *s,
-            new_backup_option, m, ts);
+    const auto ks = db.find_keyspace(keyspace()).metadata();
+    const auto old = db.find_schema(keyspace(), column_family());
+    co_await db::pitr::record_alter_table(qp, *ks, *old, *s, new_backup_option, m, ts);
+    if (auto warning = co_await db::pitr::local_keys_warning(qp, *ks, old.get(), *s, new_backup_option.value_or(std::nullopt))) {
+        warnings.push_back(std::move(*warning));
+    }
 
     using namespace cql_transport;
     auto ret = ::make_shared<event::schema_change>(

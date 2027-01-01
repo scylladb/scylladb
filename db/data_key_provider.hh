@@ -63,6 +63,18 @@ public:
     /// only if it is needed.
     virtual future<bytes> key_for_read(const std::map<sstring, sstring>& options, const std::optional<bytes>& id,
             noncopyable_function<future<std::vector<schema_ptr>>()> known_schemas) = 0;
+
+    /// What to ask each node for, with existing_local_key(), to find the key of a
+    /// table if it is in a file that each node has its own copy of. nullopt if
+    /// the table's options say that its key isn't in such a file, or that it
+    /// isn't encrypted. Empty if the table has no options of its own, because
+    /// then each node encrypts it by its own user_info_encryption.
+    virtual std::optional<std::map<sstring, sstring>> local_key_options(const schema& s) const = 0;
+
+    /// The key that local_key_options() on any node describes, from the file of
+    /// this node. Unlike key_for_write(), it never creates the file. nullopt if
+    /// this node doesn't have such a key in a file, or can't read it.
+    virtual future<std::optional<bytes>> existing_local_key(std::map<sstring, sstring> options) = 0;
 };
 
 }

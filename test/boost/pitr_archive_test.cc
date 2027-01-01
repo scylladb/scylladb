@@ -19,6 +19,7 @@
 
 #include "db/pitr/archive_format.hh"
 #include "db/pitr/archive_storage.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/trim.hh"
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema_builder.hh"
@@ -717,6 +718,15 @@ BOOST_AUTO_TEST_CASE(test_section_cipher) {
     BOOST_REQUIRE(!cipher.decrypt_block(258, "Header", std::vector<char>(buf).data(), text.size()));
     BOOST_REQUIRE(cipher.decrypt_block(258, "header", buf.data(), text.size()));
     BOOST_REQUIRE_EQUAL(std::string_view(buf.data(), text.size()), text);
+}
+
+// Check how a node proves which key it has. Nodes of different versions should
+// give the same answer. The expected value was calculated independently, with
+// Python's hmac module.
+BOOST_AUTO_TEST_CASE(test_key_challenge) {
+    const auto challenge = from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    const auto key = to_bytes("0123456789abcdef");
+    BOOST_REQUIRE_EQUAL(to_hex(answer_key_challenge(bytes_view(key), challenge)), "334e95fbe25875e96655f141d6e90f19cf3677807d5bee825bd49b53d0f705b3");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

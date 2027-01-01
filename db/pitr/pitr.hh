@@ -78,6 +78,9 @@ location parse_location(std::string_view json);
 // members in a fixed order and an empty prefix left out.
 std::string canonical_location_json(std::string_view json);
 
+// Why no table of the keyspace `ks` can have PITR, or nullopt if its tables can.
+std::optional<sstring> keyspace_unsupported_reason(const data_dictionary::keyspace_metadata& ks);
+
 // Why a table cannot have PITR, or nullopt if it can. `ks` is the table's
 // keyspace and `s` its schema; a table that is being created doesn't have to
 // exist yet.

@@ -157,6 +157,9 @@ refreshed later):
   (`db::pitr::skipped_tables_warning()`). Internal keyspaces, and tables that
   Scylla created to serve another table (views, indexes, CDC logs and `$paxos`
   tables), are not listed.
+* At any scope, the statement returns a CQL warning if the encryption key of a
+  table is [in a local file of each node](#keys-in-local-files)
+  (`db::pitr::local_keys_warning()`).
 
 Setting `continuous_backup_enabled` to `false`, or removing it with `= null`, is
 never refused.
@@ -665,7 +668,8 @@ What an operator should know:
 * `LocalFileSystemKeyProviderFactory`, the default provider, keeps the key in a
   file on the node, and a node without the file creates another key. So [the same
   file must be copied to all the nodes](../operating-scylla/security/encryption-at-rest.rst),
-  and kept as long as the backups.
+  and kept as long as the backups. There is [a warning](#keys-in-local-files)
+  about this.
 * `ReplicatedKeyProviderFactory`, which is deprecated, keeps the keys in a table
   of the cluster. If the cluster is lost, its backups can't be read.
 * The commitlog, and what waits in its `archive` directory until it is
@@ -695,6 +699,61 @@ The tags don't make it safe to let others write to the bucket. An object that is
 deleted isn't noticed, an unencrypted section is accepted also for a table that
 is encrypted, and sstables have no such tags at all. So only Scylla should be
 allowed to write to the bucket.
+
+#### Keys in local files
+
+Nothing else notices if nodes have different keys in the files of
+`LocalFileSystemKeyProviderFactory`, because each node reads only its own
+sstables. But a backup that one node wrote is also read by others, and what was
+encrypted with another key can't be restored. (`nodetool cluster restore` has
+the same problem, but gives no warning when the backup is made.) So a
+statement that enables continuous backup for tables with such keys, or that
+gives such a key to a table that has it, returns a warning. It isn't refused,
+because the user can still copy the file. For example:
+
+> The encryption key of ks.t is in a local file of each node
+> (LocalFileSystemKeyProviderFactory). The backup can be restored only with this
+> key. So all the nodes should have the same key file, and a copy of it should
+> be kept for as long as the backup. Now the nodes don't have the same key for
+> ks.t: 10.0.0.1, 10.0.0.2 have one key, 10.0.0.3 has another key. Don't replace
+> a key file that is in use, because the node needs it to read its own sstables.
+> Instead, copy the same new file to all the nodes, and change secret_key_file to
+> its name.
+
+An sstable remembers the name of the key file, but not which key was in it. So
+after the change of the name, a node can still read its old sstables, as long as
+the old file exists.
+
+Alternator has no warnings, so after `UpdateContinuousBackups` it is only in the
+log, where the warnings of CQL statements are too.
+
+To compare the keys (`db/pitr/local_keys.cc`), the node that runs the statement
+sends to all the live nodes, with the RPC verb `pitr_key_challenge`, 32 random
+bytes and the encryption options of the tables. For `user_info_encryption`, each
+node uses its own options instead. A node answers with the HMAC-SHA256 of the
+random bytes. Its key is derived from the table's key with HKDF-SHA256, and isn't
+used for anything else. So:
+
+* The keys are never sent, and can't be calculated from the answers, which only
+  show which keys are equal. Keys shorter than 112 bits, such as those of DES,
+  are not compared, because someone could try all of them.
+* The node never creates a key file because of this, and doesn't say why it has
+  no key.
+* All the nodes get the same random bytes, so nodes with the same key give the
+  same answer. This shows which nodes have the same key even if the node that
+  asks has another key, or none. Each check uses new random bytes.
+
+This finds mistakes in the configuration. It isn't a protection against a
+malicious node, which could return the answer of another node: the nodes of a
+cluster trust each other.
+
+The keys are compared only at that time. A node that is added later, or a file
+that is changed later, isn't checked. Nodes that are down are not checked either,
+and the warning lists them.
+
+If a table has no encryption options of its own, all the nodes are asked for the
+key of `user_info_encryption`, also if this node doesn't use it, because the
+configuration of another node may be different.
 
 ### Reading the writes until a point in time
 

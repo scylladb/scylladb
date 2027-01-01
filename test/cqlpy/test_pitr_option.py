@@ -357,6 +357,50 @@ def test_unsupported_tables_skipped(cql, location):
             assert cluster_configs(cql)['continuous_backup_enabled'] == 'true'
 
 
+# Check the warning when continuous backup begins for a table whose encryption key
+# is in a local file, which other nodes may not have: any statement that enables
+# it for this table, or changes the key while it's enabled, returns the warning.
+# test/cluster/test_pitr_encryption.py tests that it also says which nodes have
+# different keys.
+def test_local_encryption_key_warning(cql, location, tmp_path):
+    def encryption(name):
+        return f"scylla_encryption_options = {{'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{tmp_path}/{name}'}}"
+
+    def warned_about(statement):
+        """Which tables the warning mentions, or None if there is no warning"""
+        found = [w for w in warnings_of(cql.execute(statement)) if 'LocalFileSystemKeyProviderFactory' in w]
+        assert len(found) <= 1
+        if not found:
+            return None
+        # This is the only node.
+        assert "don't have the same key" not in found[0] and 'could not be checked' not in found[0]
+        return [table for table in (encrypted, plain, new) if table in found[0]]
+
+    with new_tablets_keyspace(cql) as ks:
+        encrypted, plain, new = (f'{ks}.{name}' for name in ('encrypted', 'plain', 'new'))
+        on, off = 'continuous_backup_enabled = true', 'continuous_backup_enabled = false'
+        assert warned_about(f'CREATE TABLE {plain} (p int PRIMARY KEY) WITH {on}') is None
+        assert warned_about(f'CREATE TABLE {encrypted} (p int PRIMARY KEY) WITH {encryption("key1")}') is None
+        assert warned_about(f'ALTER TABLE {encrypted} WITH {on}') == [encrypted]
+        assert warned_about(f"ALTER TABLE {encrypted} WITH comment = 'x'") is None
+        assert warned_about(f'ALTER TABLE {encrypted} WITH {encryption("key2")}') == [encrypted]
+        assert warned_about(f'ALTER TABLE {encrypted} WITH {off}') is None
+        assert warned_about(f'ALTER TABLE {encrypted} WITH {encryption("key1")}') is None
+        assert warned_about(f'ALTER TABLE {encrypted} WITH {encryption("key2")} AND {on}') == [encrypted]
+        assert warned_about(f'CREATE TABLE {new} (p int PRIMARY KEY) WITH {encryption("key1")} AND {on}') == [new]
+        cql.execute(f'DROP TABLE {new}')
+        # The same when the option is set for the whole keyspace or cluster.
+        for scope in (f'KEYSPACE {ks}', 'CLUSTER'):
+            assert warned_about(f'ALTER {scope} WITH {on}') == [encrypted]
+            assert warned_about(f'CREATE TABLE {new} (p int PRIMARY KEY) WITH {encryption("key1")}') == [new]
+            cql.execute(f'DROP TABLE {new}')
+            assert warned_about(f'CREATE TABLE {new} (p int PRIMARY KEY) WITH {encryption("key1")} AND {off}') is None
+            cql.execute(f'DROP TABLE {new}')
+            assert warned_about(f'CREATE TABLE {new} (p int PRIMARY KEY)') is None
+            cql.execute(f'DROP TABLE {new}')
+            assert warned_about(f'ALTER {scope} WITH continuous_backup_enabled = null') is None
+
+
 # Check that continuous_backup_enabled = true at KEYSPACE or CLUSTER scope
 # returns a warning that names the tables that can't have PITR, except the
 # tables that Scylla created to serve another table.

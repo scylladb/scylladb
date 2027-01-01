@@ -22,6 +22,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/pitr.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 
@@ -147,6 +148,10 @@ create_table_statement::prepare_schema_mutations(query_processor& qp, const quer
         // the same ID and was dropped.
         co_await db::pitr::record_create_table(qp, *db.find_keyspace(keyspace()).metadata(), *new_schema, continuous_backup_enabled,
                 _id ? db::pitr::new_table_data::reused_id : db::pitr::new_table_data::only_writes, m, ts);
+        if (auto warning = co_await db::pitr::local_keys_warning(qp, *db.find_keyspace(keyspace()).metadata(), nullptr, *new_schema,
+                continuous_backup_enabled)) {
+            warnings.push_back(std::move(*warning));
+        }
     }
 
     // If an IF NOT EXISTS clause was used and resource was already created

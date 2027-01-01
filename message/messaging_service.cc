@@ -840,6 +840,7 @@ static constexpr unsigned do_get_rpc_client_idx(messaging_verb verb) {
     case messaging_verb::PITR_STOP_REPLAY:
     case messaging_verb::PITR_FLUSH:
     case messaging_verb::PITR_ARCHIVE_STATUS:
+    case messaging_verb::PITR_KEY_CHALLENGE:
         return 1;
     case messaging_verb::CLIENT_ID:
     case messaging_verb::MUTATION:

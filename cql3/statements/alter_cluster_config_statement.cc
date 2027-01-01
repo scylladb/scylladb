@@ -21,6 +21,7 @@
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/pitr.hh"
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
@@ -209,6 +210,9 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
             && _value && db::cluster_config_registry::canonicalize_value(option, *_value) == "true") {
         co_await db::pitr::check_location_for_enabling(qp);
         if (auto warning = db::pitr::skipped_tables_warning(qp.db())) {
+            warnings.push_back(std::move(*warning));
+        }
+        if (auto warning = co_await db::pitr::local_keys_warning(qp)) {
             warnings.push_back(std::move(*warning));
         }
     } else if (option.name == db::cluster_config_registry::option_name::continuous_backup_location) {

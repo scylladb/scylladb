@@ -32,6 +32,7 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/pitr.hh"
 #include "db/pitr/restore.hh"
 #include "db/pitr/restore_mark.hh"
@@ -250,6 +251,12 @@ future<executor::request_return_type> executor::update_continuous_backups(client
             }
         }
     });
+    if (enable) {
+        // The response has no place for a warning, but this also writes it to
+        // the log.
+        const auto ks = _proxy.data_dictionary().find_keyspace(schema->ks_name()).metadata();
+        co_await db::pitr::local_keys_warning(_system_keyspace.query_processor(), *ks, nullptr, *schema, true);
+    }
 
     rjson::value response = rjson::empty_object();
     rjson::add(response, "ContinuousBackupsDescription",

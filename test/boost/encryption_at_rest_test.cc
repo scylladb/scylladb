@@ -1767,6 +1767,47 @@ SEASTAR_TEST_CASE(test_data_key_kmip, *check_run_test_decorator("ENABLE_KMIP_TES
 }
 #endif
 
+// Check what is used to compare the keys that each node has in a file of its own.
+// Like the previous test, this should never create a file.
+SEASTAR_TEST_CASE(test_local_key) {
+    tmpdir tmp;
+    auto path = [&] (const char* name) { return (tmp.path() / name).string(); };
+    using options = std::map<sstring, sstring>;
+    const auto yaml = fmt::format(R"foo(
+        user_info_encryption:
+            enabled: true
+            key_provider: LocalFileSystemKeyProviderFactory
+            secret_key_file: {}
+    )foo", path("global"));
+    co_await with_data_key_provider(tmp, yaml, [&] (cql_test_env& env, db::data_key_provider& keys) {
+        // The key of user_info_encryption. Each node has its own options.
+        const auto global = make_table(env, "global", "");
+        BOOST_REQUIRE(keys.local_key_options(*global) == options());
+        const auto global_key = keys.key_for_write(*global).get().value().key;
+        BOOST_REQUIRE(keys.existing_local_key({}).get() == global_key);
+
+        const auto own = make_table(env, "own", fmt::format("'secret_key_file': '{}'", path("own")));
+        const auto own_options = keys.local_key_options(*own);
+        BOOST_REQUIRE(own_options && !own_options->empty());
+        const auto key = keys.existing_local_key(*own_options).get();
+        BOOST_REQUIRE(key && key == keys.key_for_write(*own).get().value().key);
+        BOOST_REQUIRE(key != global_key);
+
+        auto missing = *own_options;
+        missing["secret_key_file"] = path("missing");
+        BOOST_REQUIRE(!keys.existing_local_key(missing).get());
+        BOOST_REQUIRE(!fs::exists(path("missing")));
+        // Other providers are never used.
+        BOOST_REQUIRE(!keys.existing_local_key({{"key_provider", "KmsKeyProviderFactory"}, {"kms_host", "kms1"}}).get());
+        BOOST_REQUIRE(!keys.existing_local_key({{"key_provider", "none"}}).get());
+    });
+    co_await with_data_key_provider(tmp, "", [&] (cql_test_env& env, db::data_key_provider& keys) {
+        // Another node may have user_info_encryption.
+        BOOST_REQUIRE(keys.local_key_options(*make_table(env, "plain", "")) == options());
+        BOOST_REQUIRE(!keys.existing_local_key({}).get());
+    });
+}
+
 // The options and the ID of a key can name a server and credentials. Check that
 // if they come with the data, they are used only if
 // scylla.yaml or the schema of the table also have them. Nothing listens on

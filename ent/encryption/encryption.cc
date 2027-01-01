@@ -1035,7 +1035,52 @@ public:
         });
     }
 
+    std::optional<options> local_key_options(const schema& s) const override {
+        if (s.extensions().contains(encryption_attribute)) {
+            const auto own = s.extensions().at(encryption_attribute);
+            if (own->is_placeholder()) {
+                return std::nullopt;
+            }
+            auto opts = static_pointer_cast<encryption_schema_extension>(own)->get_options();
+            if (!is_local(opts)) {
+                return std::nullopt;
+            }
+            // Empty options mean something else here.
+            opts.try_emplace(KEY_PROVIDER, LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
+            return opts;
+        }
+        return options();
+    }
+
+    future<std::optional<bytes>> existing_local_key(options opts) override {
+        if (opts.empty()) {
+            const auto global = _ctxt->get_global_user_encryption();
+            if (!global) {
+                co_return std::nullopt;
+            }
+            opts = global->get_options();
+        }
+        try {
+            if (is_local(opts)) {
+                co_return (co_await _ctxt->get_provider(opts)->existing_key(get_key_info(opts), {}))->key();
+            }
+        } catch (...) {
+            logg.info("No key for {}: {}", opts, std::current_exception());
+        }
+        co_return std::nullopt;
+    }
+
 private:
+    static bool is_local(const options& opts) {
+        opt_wrapper get_opt(opts);
+        auto provider = get_opt(KEY_PROVIDER);
+        if (!provider) {
+            provider = get_opt(SECRET_KEY_PROVIDER_FACTORY_CLASS).value_or(LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
+        }
+        const sstring name = unqualified_name(namespace_prefix, *provider);
+        return name == LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY;
+    }
+
     template <typename Func>
     static std::invoke_result_t<Func> translate_errors(Func func) {
         try {

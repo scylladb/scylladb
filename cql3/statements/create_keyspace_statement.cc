@@ -26,6 +26,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/pitr.hh"
 #include "auth/service.hh"
 
@@ -124,6 +125,9 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
         if (_attrs->has_keyspace_config_properties(feat) && db::pitr::enables_continuous_backup(_attrs->get_keyspace_config_updates(feat))) {
             co_await db::pitr::check_location_for_enabling(qp);
             if (auto warning = db::pitr::skipped_tables_warning(*ksm, {})) {
+                warnings.push_back(std::move(*warning));
+            }
+            if (auto warning = co_await db::pitr::local_keys_warning(qp, *ksm, {})) {
                 warnings.push_back(std::move(*warning));
             }
         }

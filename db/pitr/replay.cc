@@ -30,6 +30,7 @@
 #include "db/pitr/archive_format.hh"
 #include "db/pitr/archive_reader.hh"
 #include "db/extensions.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/node_object.hh"
 #include "db/pitr/schema_history.hh"
 #include "db/pitr/archiver.hh"
@@ -131,6 +132,9 @@ replayer::replayer(config cfg, replica::database& db, service::storage_proxy& pr
     });
     ser::pitr_replay_rpc_verbs::register_pitr_stop_replay(&_ms, [this] (table_id table) {
         return container().invoke_on_all(&replayer::stop_replay, table);
+    });
+    ser::pitr_replay_rpc_verbs::register_pitr_key_challenge(&_ms, [this] (bytes challenge, std::vector<std::map<sstring, sstring>> keys) {
+        return answer_key_challenge(_db.extensions(), std::move(challenge), std::move(keys));
     });
 }
 

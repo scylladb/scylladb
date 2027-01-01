@@ -72,3 +72,6 @@ verb [[cancellable]] pitr_replay (db::pitr::replay_request request) -> db::pitr:
 verb [[cancellable]] pitr_flush (table_id table) -> int32_t;
 // Stop the replay into this table, and wait until it stops.
 verb [[cancellable]] pitr_stop_replay (table_id table);
+// Prove which local encryption keys the node has: see db/pitr/local_keys.hh. Not
+// used by restores, only by statements that enable continuous backup.
+verb [[cancellable]] pitr_key_challenge (bytes challenge, std::vector<std::map<sstring, sstring>> keys) -> std::vector<std::optional<bytes>>;

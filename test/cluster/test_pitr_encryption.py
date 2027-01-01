@@ -6,15 +6,18 @@
 
 # Tests for the continuous backup of tables with encryption at rest: that the
 # backup is encrypted too, with each of the key providers, and that the tables
-# can be restored. How the encryption of a table can be changed while it has
+# can be restored, and that the user is warned if the nodes don't have the same
+# key. How the encryption of a table can be changed while it has
 # continuous backup is tested by test/cqlpy/test_pitr_restore.py, and the format
 # of the encrypted backup by test/boost/pitr_archive_test.cc.
 
 import asyncio
+import base64
 import os
 import time
 from pathlib import Path
 
+from test.cluster.test_alternator import alternator_config, get_alternator
 from test.cluster.test_pitr_archive import add_server, backup_objects, sync
 from test.cluster.test_pitr_base import add_servers, restore, wait_for_base
 from test.cluster.util import new_test_keyspace
@@ -188,3 +191,69 @@ async def test_restore_with_lost_key(manager: ScyllaClusterManager, s3_storage: 
         restored = await restore(cql, ks, 'other', 'dst3')
         assert not restored.warnings
         assert await contents(cql, f'{ks}.dst3') == sorted(other_rows)
+
+
+async def warning_of(cql, statement: str, host) -> str:
+    """Runs the statement on this node, and returns its CQL warning"""
+    future = cql.execute_async(statement, host=host)
+    await asyncio.to_thread(future.result)
+    [warning] = future.warnings
+    return warning
+
+
+# Check that when continuous backup is enabled for tables whose key is in a local
+# file, the warning says which nodes have different keys, or no key, or are down.
+# The keys themselves must not appear in the warning or in the log.
+async def test_warning_about_different_local_keys(manager: ScyllaClusterManager, s3_storage: Storage, tmpdir) -> None:
+    keys = [base64.b64encode(os.urandom(16)).decode() for _ in range(2)]
+    for i, key in enumerate(keys):
+        (Path(tmpdir) / f'key{i}').write_text(f'AES/CBC/PKCS5Padding:128:{key}\n')
+
+    def config(key):
+        return alternator_config | ({'user_info_encryption': {
+            'enabled': True, 'key_provider': KeyProvider.local.value, 'secret_key_file': f'{tmpdir}/key{key}'}} if key is not None else {})
+
+    # The last node doesn't have user_info_encryption.
+    servers = [(await add_servers(manager, s3_storage, [rack], config=config(key)))[0]
+               for rack, key in (('r1', 0), ('r2', 1), ('r3', 0), ('r1', None))]
+    a, b, c, d = (server.ip_addr for server in servers)
+    cql = manager.get_cql()
+    general = 'all the nodes should have the same key file'
+    groups = [f'{x} {verb}' for x, verb in sorted([(', '.join(sorted([a, c])), 'have'), (b, 'has')], key=lambda g: g[0].split(', '))]
+    different = f"Now the nodes don't have the same key for {{}}: {groups[0]} one key, {groups[1]} another key, {d} has no key."
+    async with new_test_keyspace(manager, TABLETS) as ks:
+        # It is the same on any node that runs the statement, also the last.
+        hosts = {host.address: host for host in cql.cluster.metadata.all_hosts()}
+        for name, address in (('t1', a), ('t2', d)):
+            warning = await warning_of(cql, f'CREATE TABLE {ks}.{name} (p int PRIMARY KEY) WITH {PITR}', hosts[address])
+            assert general in warning and different.format(f'{ks}.{name}') in warning
+            assert 'could not be checked' not in warning
+
+        # All the nodes read this key from the same file, because they are on the
+        # same computer.
+        encryption = cql_map({'key_provider': KeyProvider.local.value, 'secret_key_file': f'{tmpdir}/shared'})
+        warning = await warning_of(cql, f'CREATE TABLE {ks}.t3 (p int PRIMARY KEY) WITH {PITR} AND scylla_encryption_options = {encryption}', hosts[a])
+        assert general in warning and "don't have the same key" not in warning
+
+        # Alternator has no warnings, so it's only in the log.
+        alternator = get_alternator(a).meta.client
+        log = await manager.server_open_log(servers[0].server_id)
+        table = 'alternator_table'
+        await asyncio.to_thread(alternator.create_table, TableName=table, BillingMode='PAY_PER_REQUEST',
+                                KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                                AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+        mark = await log.mark()
+        await asyncio.to_thread(alternator.update_continuous_backups, TableName=table,
+                                PointInTimeRecoverySpecification={'PointInTimeRecoveryEnabled': True})
+        assert await log.grep(f"don't have the same key for alternator_{table}.{table}: ", from_mark=mark)
+
+        await manager.server_stop_gracefully(servers[2].server_id)
+        await manager.server_not_sees_other_server(a, c)
+        warning = await warning_of(cql, f'ALTER TABLE {ks}.t3 WITH {PITR}', hosts[a])
+        assert f'The keys of these nodes could not be checked: {c}.' in warning
+        await manager.server_start(servers[2].server_id)
+        for server in servers:
+            log = await manager.server_open_log(server.server_id)
+            for key in keys:
+                assert not await log.grep(key.replace('+', '[+]'))
+                assert not await log.grep(base64.b64decode(key).hex())

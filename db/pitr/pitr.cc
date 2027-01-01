@@ -112,9 +112,7 @@ location in_directory(location loc, std::string_view directory) {
     return loc;
 }
 
-// Why no table of the keyspace `ks` can have PITR, or nullopt if its tables
-// can.
-static std::optional<sstring> keyspace_unsupported_reason(const data_dictionary::keyspace_metadata& ks) {
+std::optional<sstring> keyspace_unsupported_reason(const data_dictionary::keyspace_metadata& ks) {
     if (is_internal_keyspace(ks.name())) {
         return "it is an internal keyspace";
     }

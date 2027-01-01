@@ -38,6 +38,7 @@
 #include "db/schema_tables.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/restore_mark.hh"
+#include "db/pitr/local_keys.hh"
 #include "db/pitr/pitr.hh"
 #include "cql3/untyped_result_set.hh"
 
@@ -187,9 +188,12 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
                 warnings.push_back(std::move(*warning));
             }
         }
-        auto warn_skipped_by_pitr = [&] (const data_dictionary::keyspace_metadata& new_ks_md) {
+        auto warn_about_pitr = [&] (const data_dictionary::keyspace_metadata& new_ks_md) -> future<> {
             if (enables_pitr) {
                 if (auto warning = db::pitr::skipped_tables_warning(new_ks_md, ks.metadata()->cf_meta_data())) {
+                    warnings.push_back(std::move(*warning));
+                }
+                if (auto warning = co_await db::pitr::local_keys_warning(qp, new_ks_md, ks.metadata()->cf_meta_data())) {
                     warnings.push_back(std::move(*warning));
                 }
             }
@@ -235,7 +239,7 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
 
             auto updated_ks_md = data_dictionary::keyspace_metadata::new_keyspace(*ks.metadata());
             updated_ks_md->set_config_options(std::move(updated_keyspace_configs));
-            warn_skipped_by_pitr(*updated_ks_md);
+            co_await warn_about_pitr(*updated_ks_md);
             auto muts = service::prepare_keyspace_update_announcement(qp.db().real_database(), updated_ks_md, mc.write_timestamp());
             co_await db::pitr::record_alter_keyspace(qp, *ks.metadata(), *updated_ks_md, muts, mc.write_timestamp());
             mc.add_mutations(std::move(muts), "CQL alter keyspace");
@@ -251,7 +255,7 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         const auto& feat = qp.proxy().features();
         auto ks_md_update = _attrs->as_ks_metadata_update(ks_md, *tmptr, feat, qp.db().get_config());
         co_await db::pitr::check_new_keyspace(qp, *ks_md, *ks_md_update);
-        warn_skipped_by_pitr(*ks_md_update);
+        co_await warn_about_pitr(*ks_md_update);
         utils::chunked_vector<mutation> muts;
 
         auto ts = mc.write_timestamp();
