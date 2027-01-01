@@ -191,10 +191,24 @@ const computed_function_values& query_options::cached_pk_function_calls() const 
 }
 
 computed_function_values&& query_options::take_cached_pk_function_calls() {
+    if (_batch_options) {
+        // Each statement of a BATCH request cached its values in its own options.
+        for (size_t i = 0; i < _batch_options->size(); ++i) {
+            for (auto& [id, value] : std::exchange((*_batch_options)[i]._cached_pk_fn_calls, {})) {
+                _cached_pk_fn_calls.emplace((i << 8) | id, std::move(value));
+            }
+        }
+    }
     return std::move(_cached_pk_fn_calls);
 }
 
 void query_options::set_cached_pk_function_calls(computed_function_values vals) {
+    if (_batch_options) {
+        for (auto& [key, value] : vals) {
+            _batch_options->at(key >> 8)._cached_pk_fn_calls.emplace(key & 0xff, std::move(value));
+        }
+        return;
+    }
     _cached_pk_fn_calls = std::move(vals);
 }
 

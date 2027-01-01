@@ -658,6 +658,11 @@ future<forward_cql_execute_response> cql_forwarding_service::handle_forward_exec
     auto get_abort_source = [&service = container()] () -> seastar::abort_source& {
         return service.local()._abort_source;
     };
+    auto cached_fn_calls = std::move(req.batch_cached_fn_calls);
+    for (auto& [key, value] : req.cached_fn_calls) {
+        cached_fn_calls.emplace(key, std::move(value));
+    }
+
     auto result = co_await coroutine::try_future(_processor.process(
         0, // stream is only used when writing the response to the client and we handle it on the forwarding node. Here we only prepare the response body
         in,
@@ -670,7 +675,7 @@ future<forward_cql_execute_response> cql_forwarding_service::handle_forward_exec
         api::missing_timestamp,
         _stats_key,
         std::move(get_abort_source),
-        std::move(req.cached_fn_calls),
+        std::move(cached_fn_calls),
         deadline,
         cql_processor::handling_node_bounce::yes));
 
@@ -2455,9 +2460,16 @@ cql_processor::process(uint16_t stream, request_reader in, service::client_state
                 .dialect = dialect,
                 .client_state = client_state,
                 .trace_info = tracing::make_trace_info(trace_state),
-                .cached_fn_calls = std::move(cached_vals),
                 .deadline = to_wall_clock((*bounce_msg)->timeout().value()),
             };
+            // Older nodes only know cached_fn_calls, so use it for every key that fits.
+            for (auto& [key, value] : cached_vals) {
+                if (key <= std::numeric_limits<uint8_t>::max()) {
+                    req.cached_fn_calls.emplace(uint8_t(key), std::move(value));
+                } else {
+                    req.batch_cached_fn_calls.emplace(key, std::move(value));
+                }
+            }
             if (const auto shift = utils::get_local_injector().inject_parameter<int64_t>("forward_cql_shift_deadline_seconds")) {
                 *req.deadline += std::chrono::seconds(*shift);
             }

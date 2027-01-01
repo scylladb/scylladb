@@ -14,6 +14,8 @@
 import pytest
 
 from time import sleep
+from cassandra import InvalidRequest
+from cassandra.query import BatchStatement
 from .util import new_test_table
 
 def lwt_nondeterm_fn_repeated_execute(cql, test_keyspace, pk_type, fn):
@@ -75,3 +77,37 @@ def test_lwt_currenttimeuuid_fn_pk_insert(cql, test_keyspace):
                          indirect=True)
 def test_lwt_now_fn_pk_insert(cql, test_keyspace):
     lwt_nondeterm_fn_repeated_execute(cql, test_keyspace, "timeuuid", "now")
+
+# How many times a request was bounced to another shard, according to its trace.
+def shard_bounces(response_future):
+    return sum(event.description.startswith("Bouncing to shard") for event in response_future.get_query_trace(max_wait=60).events)
+
+# A conditional batch must keep its partition key when bounced to another shard (SCYLLADB-7575).
+# If its two currentTimestamp() differ, it is rightly rejected - but before it is bounced.
+@pytest.mark.parametrize("test_keyspace",
+                         ["tablets", "vnodes"],
+                         indirect=True)
+@pytest.mark.parametrize("batch_request", [True, False], ids=["request", "string"])
+@pytest.mark.parametrize("fn,pk_type,statements", [("uuid", "uuid", 1), ("currentTimestamp", "timestamp", 2)])
+def test_lwt_batch_keeps_pk_when_bounced(cql, test_keyspace, scylla_only, batch_request, fn, pk_type, statements):
+    with new_test_table(cql, test_keyspace, f"pk {pk_type}, ck int, PRIMARY KEY (pk, ck)") as table:
+        inserts = [f"INSERT INTO {table} (pk, ck) VALUES ({fn}(), {ck}) IF NOT EXISTS" for ck in range(statements)]
+        if batch_request:
+            batch = BatchStatement()
+            for insert in inserts:
+                batch.add(insert)
+        else:
+            batch = f"BEGIN BATCH {'; '.join(inserts)}; APPLY BATCH"
+        accepted, rejected = [], []
+        for _ in range(40):
+            future = cql.execute_async(batch, trace=True)
+            try:
+                future.result()
+                accepted.append(future)
+            except InvalidRequest as e:
+                assert "cannot span multiple partitions" in str(e)
+                rejected.append(future)
+        accepted_bounces = [shard_bounces(future) for future in accepted]
+        # One bounce at most, and none if the node has only one shard
+        assert max(accepted_bounces) <= 1
+        assert not any(shard_bounces(future) for future in rejected)
