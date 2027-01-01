@@ -41,7 +41,9 @@ static future<std::tuple<tp::process_fixture, int>> start_fake_kms_server(const 
             }
             return tp::service_parse_state::cont;
         }
-        , { "-v", seed.string() + ":/init/seed.yaml", } // docker args. need to set seed
+        // docker args. need to set seed. Without "z", SELinux doesn't let the
+        // container read it, and then the server starts without any keys.
+        , { "-v", seed.string() + ":/init/seed.yaml:z", }
         , {}
         , 8080
     );
