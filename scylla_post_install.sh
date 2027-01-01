@@ -70,4 +70,10 @@ fi
 # A failure prints a warning and must not fail the package install.
 "$(dirname "$(readlink -f "$0")")"/scylla_pin_helper_slice || true
 
+# Add kho=off to the kernel command line if the running kernel has Kexec
+# HandOver enabled: its memory is taken from what Scylla leaves to the kernel,
+# and no install or upgrade runs scylla_setup again. It takes effect at the
+# next reboot. A failure must not fail the package install.
+"$(dirname "$(readlink -f "$0")")"/scylla_kernel_memory_setup --disable-kho || true
+
 systemctl --system daemon-reload >/dev/null || true

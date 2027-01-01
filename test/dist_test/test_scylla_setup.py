@@ -94,13 +94,13 @@ def test_developer_mode(root):
                                                (True, ['--no-kernel-memory-setup'], True)],
                          ids=['kho-enabled', 'kho-disabled', 'step-skipped'])
 def test_kho_reboot_reminder(root, monkeypatch, capsys, kho, argv, reminder):
-    """With KHO enabled in the running kernel, setup ends by saying ScyllaDB won't start until a reboot with kho=off,
-    also when the step was skipped, since scylla_prepare refuses to start either way."""
+    """With KHO enabled in the running kernel, setup ends by asking for a reboot with kho=off,
+    also when the step was skipped, since KHO stays enabled until the reboot either way."""
     monkeypatch.setattr('platform.release', lambda: '7.0.0')
     root.file('/boot/config-7.0.0', 'CONFIG_KEXEC_HANDOVER=y\nCONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y\n')
     root.file('/proc/cmdline', 'ro\n' if kho else 'ro kho=off\n')
     assert root.run('scylla_setup', '--no-raid-setup', *argv) == 0
-    assert ('ScyllaDB will not start until the machine is rebooted' in capsys.readouterr().out) == reminder
+    assert ('Reboot the machine with kho=off on the kernel command line' in capsys.readouterr().out) == reminder
 
 
 def test_raid_mount_exists(root, capsys):

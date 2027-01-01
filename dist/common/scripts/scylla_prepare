@@ -14,6 +14,7 @@ import platform
 import distro
 import re
 import traceback
+import contextlib
 
 from scylla_util import sysconfig_parser, out, get_set_nic_and_disks_config_value, check_sysfs_numa_topology_is_valid, sysconfdir_p, scylla_excepthook, perftune_base_command, kho_enabled, cpuset_conf_cpus, setup_spare_cpu_pinning
 from subprocess import run
@@ -145,18 +146,60 @@ def verify_cpu():
                     print('\nIf this is a virtual machine, please update its CPU feature configuration or upgrade to a newer hypervisor.')
                     sys.exit(1)
 
-def refuse_kexec_handover(cfg):
-    """Refuse to start Scylla while Kexec HandOver (KHO) is enabled, unless its memory is sized explicitly.
+KHO_CONF = '/etc/scylla.d/kexec_handover.conf'
 
-    KHO keeps "scratch" memory that the kernel can't use for its own
-    allocations, and it comes out of the reserve Scylla leaves to the
-    kernel; on large arm64 machines it is bigger than the whole reserve, so
-    the kernel runs out of memory and the OOM killer kills Scylla.
-    scylla_kernel_memory_setup adds kho=off to the kernel command line, but
-    it only takes effect after a reboot, and a kernel upgrade can enable KHO
-    on a node set up before.  An explicit --memory or --reserve-memory means
-    the user sized the reserve, so it is left to them.
+
+def meminfo():
+    """/proc/meminfo in bytes, by field name; fields that can't be read are left out."""
+    fields = {}
+    try:
+        with open('/proc/meminfo') as f:
+            for line in f:
+                name, _, value = line.partition(':')
+                value = value.split()
+                if value and value[0].isdigit():
+                    fields[name] = int(value[0]) * 1024
+    except OSError:
+        pass
+    return fields
+
+
+def default_reserve_memory(total):
+    """Seastar's default --reserve-memory on a machine with `total` bytes.
+
+    Like calculate_memory() in seastar/src/core/resource.cc: 7% of the memory
+    above vm.min_free_kbytes, and at least 1.5 GiB.  Seastar starts from the
+    memory it may use, at most MemTotal, so this is never below its own.
     """
+    try:
+        with open('/proc/sys/vm/min_free_kbytes') as f:
+            total -= int(f.read()) * 1024
+    except (OSError, ValueError):
+        pass
+    return max(1536 * 2**20, int(0.07 * total))
+
+
+def gib(size):
+    return f'{size / 2**30:.1f} GiB'
+
+
+def kexec_handover(cfg):
+    """While Kexec HandOver (KHO) is enabled, leave the kernel the memory it keeps.
+
+    KHO keeps "scratch" memory that only takes movable pages, so the kernel
+    can't use it for slab, page tables or I/O buffers.  It shows up as
+    CmaTotal in /proc/meminfo, and it comes out of the reserve Scylla leaves
+    to the kernel; on large arm64 machines it is bigger than the whole
+    reserve, and the OOM killer kills Scylla (SCYLLADB-6105).  So Scylla gets
+    --reserve-memory = its default reserve + CmaTotal, through KHO_CONF, which
+    scylla-server.service passes as $KHO_MEM_CONF.  kho=off (added by
+    scylla_kernel_memory_setup, from scylla_setup and on package install or
+    upgrade) gives that memory back after a reboot; no procedure reboots for
+    it (SCYLLADB-6939).  An explicit --memory or --reserve-memory means the
+    user sized the reserve, so it is left to them.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(KHO_CONF)
     if not kho_enabled():
         return
     args = cfg.get('SCYLLA_ARGS') if cfg.has_option('SCYLLA_ARGS') else ''
@@ -166,12 +209,26 @@ def refuse_kexec_handover(cfg):
             args += ' ' + mem.get('MEM_CONF')
     if re.search(r'(^|\s)(-m|--memory(?=[=\s]|$)|--reserve-memory(?=[=\s]|$))', args):
         return
-    print('ERROR: Kexec HandOver is enabled in the running kernel. It keeps memory the kernel cannot use for its own allocations,')
-    print(' out of the part ScyllaDB leaves to it, and the kernel runs out of memory.')
-    print('Run /opt/scylladb/scripts/scylla_kernel_memory_setup (or add kho=off to the kernel command line), then reboot.')
-    print('To start anyway, size the memory explicitly with --memory or --reserve-memory.')
-    sys.exit(1)
-
+    mem = meminfo()
+    held, total = mem.get('CmaTotal'), mem.get('MemTotal')
+    if held == 0:
+        # KHO is configured but keeps no memory: nothing to make up for.
+        return
+    if held is None or total is None:
+        print('WARNING: Kexec HandOver is enabled in the running kernel. It keeps memory the kernel cannot use for its own allocations,', file=sys.stderr)
+        print(' out of the part ScyllaDB leaves to it, and the kernel may run out of memory and kill ScyllaDB.', file=sys.stderr)
+        print('Run /opt/scylladb/scripts/scylla_kernel_memory_setup (or add kho=off to the kernel command line), then reboot,', file=sys.stderr)
+        print(' or size the memory explicitly with --memory or --reserve-memory.', file=sys.stderr)
+        return
+    reserve = default_reserve_memory(total) + held
+    option = f'--reserve-memory={reserve // 2**20}M'
+    with open(KHO_CONF, 'w') as f:
+        f.write('# Written by scylla_prepare at every start: the memory Kexec HandOver keeps, left to the kernel.\n')
+        f.write(f'KHO_MEM_CONF={option}\n')
+    print(f'WARNING: Kexec HandOver is enabled in the running kernel. It keeps {gib(held)} (CmaTotal in /proc/meminfo) the kernel cannot use for its own allocations,', file=sys.stderr)
+    print(f' so ScyllaDB leaves that much more memory to the kernel ({option}) and runs with {gib(held)} less.', file=sys.stderr)
+    print('Reboot the machine with kho=off on the kernel command line to give it back to ScyllaDB;', file=sys.stderr)
+    print(' /opt/scylladb/scripts/scylla_kernel_memory_setup adds it.', file=sys.stderr)
 
 if __name__ == '__main__':
     verify_cpu()
@@ -189,7 +246,11 @@ if __name__ == '__main__':
         print(f'Warning: could not pin scylla-helper.slice and systemd-journald: {e}', file=sys.stderr)
 
     cfg = sysconfig_parser(sysconfdir_p() / 'scylla-server')
-    refuse_kexec_handover(cfg)
+    # A failure to check must not stop Scylla from starting.
+    try:
+        kexec_handover(cfg)
+    except Exception as e:
+        print(f'Warning: could not check Kexec HandOver: {e}', file=sys.stderr)
     mode = cfg.get('NETWORK_MODE')
 
     if mode == 'virtio':
