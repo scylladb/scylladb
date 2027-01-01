@@ -77,13 +77,13 @@ pytest test/boost
 
 To execute all tests in one file, provide the path to the source filename as a parameter
 ```bash
-pytest test/boost/aggregate_fcts_test.cc
+pytest test/boost/bytes_ostream_test.cc
 ```
 Since it's a normal path, autocompletion works in the terminal out of the box.
 
 To execute only one test function, provide the path to the source file and function name
 ```bash
-pytest --mode dev test/boost/aggregate_fcts_test.cc::test_aggregate_avg
+pytest --mode dev test/boost/bytes_ostream_test.cc::test_appended_data_is_retained
 ```
 
 To provide a specific mode, use the next parameter `--mode dev`,
@@ -93,16 +93,16 @@ Parallel execution is controlled by `pytest-xdist` and the parameter `-n auto`.
 This command starts tests with the number of workers equal to CPU cores.
 The useful command to discover the tests in the file or directory is 
 ```bash
-pytest --collect-only -q --mode dev test/boost/aggregate_fcts_test.cc
+pytest --collect-only -q --mode dev test/boost/bytes_ostream_test.cc
 ```
 That will return all test functions in the file.
 To execute only one function from the test, you can invoke the output from the previous command.
 However, suffix for mode should be skipped.
 For example,
-output shows in the terminal something like this `test/boost/aggregate_fcts_test.cc::test_aggregate_avg.dev`.
+output shows in the terminal something like this `test/boost/bytes_ostream_test.cc::test_appended_data_is_retained.dev`.
 So to execute this specific test function, please use the next command 
 ```bash
-pytest --mode dev test/boost/aggregate_fcts_test.cc::test_aggregate_avg
+pytest --mode dev test/boost/bytes_ostream_test.cc::test_appended_data_is_retained
 ```
 
 # Writing tests
