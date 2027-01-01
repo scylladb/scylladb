@@ -1450,6 +1450,36 @@ SEASTAR_THREAD_TEST_CASE(test_conf_change_not_completed_by_an_earlier_snapshot) 
     }
 }
 
+// abort() must wait for a pending configuration change, which uses the server
+// after its wait fails. Reproduces SCYLLADB-7368
+SEASTAR_THREAD_TEST_CASE(test_abort_waits_for_pending_conf_change) {
+    auto test = [] (auto&& change_config) {
+        raft_cluster<std::chrono::steady_clock> cluster(
+                test_case {
+                    .nodes = 3,
+                    .config = std::vector<raft::server::configuration>(3, raft::server::configuration { .enable_forwarding = false })
+                },
+                ::apply_changes, 100, 0, 0, false, tick_delay, rpc_config{});
+        cluster.start_all().get();
+        auto stop = defer([&cluster] noexcept {
+            cluster.stop_server(1).get();
+            cluster.stop_server(2).get();
+        });
+        auto& leader = cluster.get_server(0);
+        BOOST_CHECK(leader.is_leader());
+
+        // The change can't be committed.
+        cluster.disconnect(0);
+        auto change = change_config(leader);
+        BOOST_CHECK(!change.available());
+
+        cluster.stop_server(0).then([&change] { BOOST_CHECK(change.available()); }).get();
+        BOOST_CHECK_THROW(change.get(), raft::error);
+    };
+    test([] (raft::server& s) { return s.modify_config({}, {to_raft_id(2)}, nullptr); });
+    test([] (raft::server& s) { return s.set_configuration({*s.get_configuration().current.find(to_raft_id(0))}, nullptr); });
+}
+
 SEASTAR_THREAD_TEST_CASE(test_conf_change_completed_by_a_snapshot) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     std::cerr << "Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n";
