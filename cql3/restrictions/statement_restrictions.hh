@@ -397,6 +397,9 @@ public:
         return _analysis.clustering_key_restrictions_need_filtering();
     }
     bool ck_restrictions_need_filtering() const;
+private:
+    bool index_read_skips_clustering_prefix() const;
+public:
 
     // Returns any filter that needs to be applied to a row, but if it fails, it will fail for all rows in the partition.
     // If a column is used for a secondary index, it will not be in the filter.

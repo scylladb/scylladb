@@ -603,3 +603,68 @@ def test_multi_column_slice_with_filtering_on_indexed_column(cql, test_keyspace)
             cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (1, {i}, {i}, {i % 2})")
         assert set(cql.execute(f"SELECT c1, c2 FROM {table} WHERE (c1, c2) < (4, 4) AND v = 1 ALLOW FILTERING")) == {(3, 3), (1, 1)}
         assert set(cql.execute(f"SELECT c1, c2 FROM {table} WHERE (c1, c2) > (2, 2) AND v = 1 ALLOW FILTERING")) == {(5, 5), (3, 3)}
+
+# Filtering on a clustering column needs that column even if it isn't selected.
+# Reproduces SCYLLADB-7576
+@pytest.mark.parametrize('where', ['p = 1 AND (c1, c2) < (2, 2)', 'p = 1 AND (c1, c2) IN ((1, 1))', 'token(p) = token(1) AND c1 = 1'])
+def test_indexed_filtering_on_unselected_clustering_columns(cql, test_keyspace, where):
+    with new_test_table(cql, test_keyspace, 'p int, c1 int, c2 int, v int, PRIMARY KEY (p, c1, c2)') as table:
+        cql.execute(f"CREATE INDEX ON {table}(v)")
+        for i in range(1, 3):
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (1, {i}, {i}, 1)")
+        def select(columns):
+            query = f"SELECT {columns} FROM {table} WHERE {where} AND v = 1 ALLOW FILTERING"
+            return list(cql.execute(SimpleStatement(query, fetch_size=None)))
+        assert select('c1, c2') == [(1, 1)]
+        assert select('v') == [(1,)]
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE {where} AND v = 1 LIMIT 1 ALLOW FILTERING")) == [(1,)]
+
+# With token(), a global index read applies no clustering prefix, so all of it must be filtered.
+# Reproduces SCYLLADB-7576
+@pytest.mark.parametrize('token', ['token(p) = token(1)', 'token(p) >= token(1) AND token(p) <= token(1)'])
+def test_indexed_token_filtering_on_clustering_prefix(cql, test_keyspace, token):
+    with new_test_table(cql, test_keyspace, 'p int, c1 int, c2 int, v int, PRIMARY KEY (p, c1, c2)') as table:
+        cql.execute(f"CREATE INDEX ON {table}(v)")
+        for i in range(2):
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES (1, {i}, 2, 1)")
+        def select(columns):
+            query = f"SELECT {columns} FROM {table} WHERE {token} AND c1 > 0 AND c2 = 2 AND v = 1 ALLOW FILTERING"
+            return list(cql.execute(SimpleStatement(query, fetch_size=None)))
+        assert select('c1, c2') == [(1, 2)]
+        assert select('v') == [(1,)]
+
+# An index read ignores clustering restrictions unless the partition key is all
+# EQ, and always ignores a partition key IN. Both must still be applied.
+# Reproduces SCYLLADB-7576.
+@pytest.mark.parametrize('index', ['v', 'c2'])
+def test_indexed_filtering_with_partition_key_not_eq(cql, test_keyspace, scylla_only, index):
+    with new_test_table(cql, test_keyspace, 'p int, c1 int, c2 int, v int, PRIMARY KEY (p, c1, c2)') as table:
+        cql.execute(f"CREATE INDEX ON {table}({index})")
+        for p in range(1, 4):
+            for c in range(1, 3):
+                cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES ({p}, {c}, {c}, 1)")
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, v) VALUES ({p}, 1, 2, 1)")
+        def select(where):
+            return sorted(cql.execute(f"SELECT p, c1 FROM {table} WHERE {where} AND {index} = {1 if index == 'v' else 2} ALLOW FILTERING"))
+        c = 'c1 = 2' if index == 'v' else 'c1 > 1'
+        assert select(f"p > 1 AND {c}") == [(2, 2), (3, 2)]
+        assert select(f"p IN (1, 2) AND {c}") == [(1, 2), (2, 2)]
+        assert select(f"p = 1 AND {c}") == [(1, 2)]
+        if index == 'c2':
+            assert select("p IN (1, 2)") == [(1, 1), (1, 2), (2, 1), (2, 2)]
+
+# The indexed column is part of the clustering prefix, and must not be added
+# twice to the index read's clustering range. Refs SCYLLADB-7576.
+@pytest.mark.parametrize('index', ['(c2)', '((p), c2)', '((p), c4)'])
+def test_indexed_filtering_on_clustering_prefix_with_indexed_column(cql, test_keyspace, scylla_only, index):
+    schema = 'p int, c1 int, c2 int, c3 int, c4 int, PRIMARY KEY (p, c1, c2, c3, c4)'
+    with new_test_table(cql, test_keyspace, schema) as table:
+        cql.execute(f"CREATE INDEX ON {table}{index}")
+        for c3 in range(1, 3):
+            cql.execute(f"INSERT INTO {table} (p, c1, c2, c3, c4) VALUES (1, 1, 2, {c3}, 1)")
+        def select(where):
+            return list(cql.execute(f"SELECT c3 FROM {table} WHERE {where} ALLOW FILTERING"))
+        # c4 needs filtering, which makes the query use the index.
+        assert select('p = 1 AND c1 = 1 AND c2 = 2 AND c3 > 1 AND c4 = 1') == [(2,)]
+        # token() uses the index, here with every clustering column restricted.
+        assert select('token(p) = token(1) AND c1 = 1 AND c2 = 2 AND c3 = 2 AND c4 = 1') == [(2,)]

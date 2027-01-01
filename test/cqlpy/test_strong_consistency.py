@@ -1076,6 +1076,9 @@ def assert_same_result(cql, tables, query, **kwargs):
     "SELECT ck, v FROM {table} WHERE pk = 1 AND ck > 3 AND v = 3 ORDER BY ck DESC LIMIT 1 ALLOW FILTERING",
     # The same range in the multi-column form, (ck) > (3).
     "SELECT ck, v FROM {table} WHERE pk = 1 AND (ck) > (3) AND v = 3 LIMIT 1 ALLOW FILTERING",
+    # The filtered clustering column isn't selected.
+    "SELECT v FROM {table} WHERE pk = 1 AND (ck) > (3) AND v = 3 ALLOW FILTERING",
+    "SELECT count(*) FROM {table} WHERE pk = 1 AND (ck) > (3) AND v = 3 ALLOW FILTERING",
     # A filter on the clustering key that the slice can't apply.
     "SELECT ck, v FROM {table} WHERE pk = 1 AND ck NOT IN (0, 1) LIMIT 2 ALLOW FILTERING",
     # Also with a filter on the static column next to the filter on v.
