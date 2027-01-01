@@ -1241,11 +1241,12 @@ compaction::owned_ranges_ptr compaction::compaction_state::cleanup_owned_ranges(
     return _cleanup_state ? _cleanup_state->owned_ranges_ptr : compaction::owned_ranges_ptr{};
 }
 
-void compaction::compaction_state::insert_sstable_requiring_cleanup(const sstables::shared_sstable& sst) {
+void compaction::compaction_state::insert_sstable_requiring_cleanup(const sstables::shared_sstable& sst, compaction::owned_ranges_ptr owned_ranges) {
     if (!_cleanup_state) {
         _cleanup_state = std::make_unique<cleanup_state>();
     }
     _cleanup_state->sstables_requiring_cleanup.insert(sst);
+    _cleanup_state->owned_ranges_ptr = std::move(owned_ranges);
 }
 
 bool compaction::compaction_state::erase_sstable_requiring_cleanup(const sstables::shared_sstable& sst) {
@@ -1260,21 +1261,6 @@ bool compaction::compaction_state::erase_sstable_requiring_cleanup(const sstable
         _cleanup_state.reset();
     }
     return erased;
-}
-
-void compaction::compaction_state::set_cleanup_owned_ranges(compaction::owned_ranges_ptr ranges) {
-    // Owned ranges are only meaningful while there are sstables requiring
-    // cleanup: they are released together with the cleanup_state once the
-    // sstable set drains (see erase_sstable_requiring_cleanup). Storing ranges
-    // with no such sstables would create a cleanup_state that never drains,
-    // leaking the ranges and defeating the lazy-allocation memory saving. The
-    // sole caller already guards this with has_sstables_requiring_cleanup();
-    // report it so a future unguarded caller is caught rather than silently
-    // resurrecting that footgun.
-    if (!has_sstables_requiring_cleanup()) {
-        on_internal_error(cmlog, "set_cleanup_owned_ranges() called with no sstables requiring cleanup");
-    }
-    _cleanup_state->owned_ranges_ptr = std::move(ranges);
 }
 
 void sstables_task_executor::release() noexcept {
@@ -3228,18 +3214,15 @@ bool needs_cleanup(const sstables::shared_sstable& sst,
     return true;
 }
 
-bool compaction_manager::update_sstable_cleanup_state(compaction_group_view& t, const sstables::shared_sstable& sst, const dht::token_range_vector& sorted_owned_ranges) {
-    auto& cs = get_compaction_state(&t);
+void compaction_manager::update_sstable_cleanup_state(compaction_state& cs, const sstables::shared_sstable& sst, const owned_ranges_ptr& sorted_owned_ranges) {
     if (sst->is_shared()) {
         throw std::runtime_error(format("Shared SSTable {} cannot be marked as requiring cleanup, as it can only be processed by resharding",
                                         sst->get_filename()));
     }
-    if (needs_cleanup(sst, sorted_owned_ranges)) {
-        cs.insert_sstable_requiring_cleanup(sst);
-        return true;
+    if (needs_cleanup(sst, *sorted_owned_ranges)) {
+        cs.insert_sstable_requiring_cleanup(sst, sorted_owned_ranges);
     } else {
         cs.erase_sstable_requiring_cleanup(sst);
-        return false;
     }
 }
 
@@ -3317,7 +3300,10 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
     co_await run_with_compaction_disabled(t, [&] () -> future<> {
         auto update_sstables_cleanup_state = [&] (lw_shared_ptr<const sstables::sstable_set> set) -> future<> {
             co_await set->for_each_sstable_gently([&] (const sstables::shared_sstable& sst) {
-                update_sstable_cleanup_state(t, sst, *sorted_owned_ranges);
+                // Some sstables may remain in sstables_requiring_cleanup
+                // for later processing if they can't be cleaned up right now.
+                // They are erased from sstables_requiring_cleanup by compacting.release_compacting
+                update_sstable_cleanup_state(cs, sst, sorted_owned_ranges);
             });
         };
         // No need to treat repaired and unrepaired sstables separately here,
@@ -3325,13 +3311,6 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
         // sstables_requiring_cleanup.
         co_await update_sstables_cleanup_state(co_await t.main_sstable_set());
         co_await update_sstables_cleanup_state(co_await t.maintenance_sstable_set());
-
-        // Some sstables may remain in sstables_requiring_cleanup
-        // for later processing if they can't be cleaned up right now.
-        // They are erased from sstables_requiring_cleanup by compacting.release_compacting
-        if (cs.has_sstables_requiring_cleanup()) {
-            cs.set_cleanup_owned_ranges(std::move(sorted_owned_ranges));
-        }
     }, "cleanup");
 
     if (!cs.has_sstables_requiring_cleanup()) {
@@ -3356,7 +3335,9 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
         co_return get_candidates(t, cs.sstables_requiring_cleanup());
     };
 
-    co_await perform_task_on_all_files<cleanup_sstables_compaction_task_executor>({.type = cleanup_compaction_task_type}, "cleanup", info, t, compaction_type_options::make_cleanup(), std::move(sorted_owned_ranges),
+    // Pass null owned ranges, so that compact_sstables() takes them from the compaction state, like it does for
+    // other compactions which pick sstables requiring cleanup, and logs which sstables are cleaned up.
+    co_await perform_task_on_all_files<cleanup_sstables_compaction_task_executor>({.type = cleanup_compaction_task_type}, "cleanup", info, t, compaction_type_options::make_cleanup(), nullptr,
                                                                          std::move(get_sstables), throw_if_stopping::yes);
 
 }
