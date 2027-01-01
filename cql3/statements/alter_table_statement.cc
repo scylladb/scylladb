@@ -132,7 +132,8 @@ static data_type validate_alter(const schema& schema, const column_definition& d
         // allow it for CQL3 (see #5882) so validating it explicitly here. We only care about value compatibility
         // though since we won't compare values (except when there is an index, but that is validated by
         // ColumnDefinition already).
-        if (!type->is_value_compatible_with(*def.type)) {
+        // Non-frozen collections and UDTs are value-compatible with blob, and UDTs with tuple, but are not stored as one value.
+        if (!type->is_value_compatible_with(*def.type) || type->is_multi_cell() != def.is_multi_cell()) {
             throw exceptions::configuration_exception(
                     format("Cannot change {} from type {} to type {}: types are incompatible.",
                            def.name_as_text(),

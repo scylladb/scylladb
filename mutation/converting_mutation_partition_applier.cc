@@ -16,7 +16,9 @@
 
 bool
 converting_mutation_partition_applier::is_compatible(const column_definition& new_def, const abstract_type& old_type, column_kind kind) {
-    return ::is_compatible(new_def.kind, kind) && new_def.type->is_value_compatible_with(old_type);
+    // Value compatibility isn't enough (blob accepts every type, tuple accepts UDTs): multi-cell data can't be read as an atomic cell.
+    return ::is_compatible(new_def.kind, kind) && new_def.type->is_value_compatible_with(old_type)
+            && new_def.is_multi_cell() == old_type.is_multi_cell();
 }
 
 atomic_cell
