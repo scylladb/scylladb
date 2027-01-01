@@ -287,3 +287,80 @@ def test_reversed_query_twcs(cql, test_keyspace):
                 if i % 2 == 0:
                     nodetool.flush(cql, table)
             assert list(cql.execute(f'SELECT ck, v FROM {table} WHERE pk = 0 ORDER BY ck ASC')) == [(i, -i) for i in range(1, 11)]
+
+# Check that literals of each type work for a clustering column with
+# descending order. Such a column has a "reversed" type which wraps its real
+# type, and code that handles a literal may forget to look through it. This
+# is what happened with blob literals, where the 0x wasn't removed.
+# For each type we have two literals, the smaller one first.
+# Literals of user types are tested in test_udt.py, and an empty map in the
+# next test.
+# Reproduces SCYLLADB-7811.
+def test_literal_desc_clustering_key(cql, test_keyspace):
+    literals = [
+        ('ascii', "'a'", "'b'"),
+        ('bigint', '1', '2'),
+        ('blob', '0x', '0x00Ff'),
+        ('boolean', 'false', 'true'),
+        ('date', "'2026-01-01'", "'2026-01-02'"),
+        ('decimal', '1.5', '2.5'),
+        ('double', '1.5', '2.5'),
+        ('float', '1.5', '2.5'),
+        ('inet', "'127.0.0.1'", "'127.0.0.2'"),
+        ('int', '1', '2'),
+        ('smallint', '1', '2'),
+        ('text', "'a'", "'b'"),
+        ('time', "'01:00:00'", "'02:00:00'"),
+        ('timestamp', "'2026-01-01'", "'2026-01-02'"),
+        ('timeuuid', '1e8b1d70-5f0e-11ee-8c99-0242ac120002', '1e8b1d71-5f0e-11ee-8c99-0242ac120002'),
+        ('tinyint', '1', '2'),
+        ('uuid', '6e0e3a52-0a4b-4c4e-8f5d-000000000001', '6e0e3a52-0a4b-4c4e-8f5d-000000000002'),
+        ('varint', '1', '2'),
+        ('frozen<list<blob>>', '[0x01]', '[0x02]'),
+        ('frozen<map<blob, blob>>', '{0x01: 0x01}', '{0x01: 0x02}'),
+        ('frozen<set<blob>>', '{0x01}', '{0x02}'),
+        ('frozen<tuple<blob, int>>', '(0x01, 1)', '(0x02, 1)'),
+        ('vector<int, 2>', '[1, 2]', '[1, 3]'),
+        ('frozen<list<int>>', '[]', '[1]'),
+        ('frozen<set<int>>', '{}', '{1}'),
+    ]
+    # Creating a table for each type would be slow, so we use one table with a
+    # clustering column of each type.
+    columns = ', '.join(f'c{i} {cql_type}' for i, (cql_type, _, _) in enumerate(literals))
+    names = ', '.join(f'c{i}' for i in range(len(literals)))
+    order = ', '.join(f'c{i} DESC' for i in range(len(literals)))
+    with new_test_table(cql, test_keyspace, f'p int, {columns}, v int, PRIMARY KEY (p, {names})',
+            f'WITH CLUSTERING ORDER BY ({order})') as table:
+        smalls = [small for _, small, _ in literals]
+        def equals(values):
+            return ''.join(f' AND c{i} = {value}' for i, value in enumerate(values))
+        # Test the i'th type in partition i, with two rows which differ only in
+        # the column ci: It is "small" in the first and "big" in the second.
+        for i, (cql_type, small, big) in enumerate(literals):
+            cql.execute(f'INSERT INTO {table} (p, {names}, v) VALUES ({i}, {", ".join(smalls)}, 1)')
+            cql.execute(f'UPDATE {table} SET v = 2 WHERE p = {i}' + equals(smalls[:i] + [big] + smalls[i+1:]))
+            # A restriction on ci requires restricting also the columns before it.
+            def select(restriction):
+                return [r.v for r in cql.execute(f'SELECT v FROM {table} WHERE p = {i}{equals(smalls[:i])} {restriction}')]
+            assert select('') == [2, 1], cql_type
+            assert select(f'AND c{i} = {small}') == [1], cql_type
+            assert select(f'AND c{i} < {big}') == [1], cql_type
+            assert select(f'AND c{i} >= {small}') == [2, 1], cql_type
+            assert select(f'AND c{i} IN ({small}, {big})') == [2, 1], cql_type
+            cql.execute(f'DELETE FROM {table} WHERE p = {i}' + equals(smalls))
+            assert select('') == [2], cql_type
+
+# Check that the empty map literal {} works for a frozen map clustering column
+# with descending order. {} is parsed as an empty set, and the code which
+# allows it for a map didn't recognize the column's "reversed" type as a map.
+# Cassandra has the same bug (CASSANDRA-22006), and fails with a
+# ClassCastException.
+# Reproduces SCYLLADB-7811.
+def test_empty_map_literal_desc_clustering_key(cql, test_keyspace, cassandra_bug):
+    with new_test_table(cql, test_keyspace, 'p int, c frozen<map<int, int>>, v int, PRIMARY KEY (p, c)',
+            'WITH CLUSTERING ORDER BY (c DESC)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (0, {{}}, 1)')
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (0, {{1: 2}}, 2)')
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = 0')) == [(2,), (1,)]
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = 0 AND c = {{}}')) == [(1,)]
+        assert list(cql.execute(f'SELECT v FROM {table} WHERE p = 0 AND c > {{}}')) == [(2,)]

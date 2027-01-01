@@ -485,7 +485,7 @@ set_validate_assignable_to(const collection_constructor& c, data_dictionary::dat
     if (!receiver.type->without_reversed().is_set()) {
         // We've parsed empty maps as a set literal to break the ambiguity so
         // handle that case now
-        if (dynamic_pointer_cast<const map_type_impl>(receiver.type) && c.elements.empty()) {
+        if (receiver.type->without_reversed().is_map() && c.elements.empty()) {
             return;
         }
 
@@ -550,8 +550,7 @@ set_prepare_expression(const collection_constructor& c, data_dictionary::databas
         }
         // We've parsed empty maps as a set literal to break the ambiguity so
         // handle that case now. This branch works for frozen sets/maps only.
-        const map_type_impl* maybe_map_type = dynamic_cast<const map_type_impl*>(receiver->type.get());
-        if (maybe_map_type != nullptr) {
+        if (receiver->type->without_reversed().is_map()) {
             collection_constructor map_value {
                 .style = collection_constructor::style_type::map,
                 .elements = {},
@@ -903,7 +902,9 @@ managed_bytes
 untyped_constant_parsed_value(const untyped_constant& uc, data_type validator)
 {
     try {
-        if (uc.partial_type == untyped_constant::type_class::hex && validator == bytes_type) {
+        // A DESC clustering column has a reversed type, so we need to look at
+        // its underlying type.
+        if (uc.partial_type == untyped_constant::type_class::hex && validator->underlying_type() == bytes_type) {
             auto v = utils::chunked_string_view(uc.raw_text);
             v.remove_prefix(2);
             return validator->from_string(v);
