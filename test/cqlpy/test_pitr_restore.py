@@ -273,10 +273,8 @@ def test_restore_table_bad_target(cql, keyspace, location):
                 cql.execute(f'RESTORE TABLE {vnodes}.t FROM TABLE {source}')
 
 
-# Check that if a part of the backup is damaged, the rest is restored, with a
-# warning. But if it has a newer format than this version knows, the restore
-# fails: then nothing should be left of the table, system.table_restores should
-# say why, and the same statement can be tried again.
+# Check that if a part of the backup is damaged, or has a newer format than this
+# version knows, the rest is restored, with a warning.
 def test_restore_damaged_backup(cql, keyspace, s3_server):
     with new_s3_location(cql, s3_server) as prefix, new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
@@ -295,6 +293,7 @@ def test_restore_damaged_backup(cql, keyspace, s3_server):
             assert all(key in row.warnings for key in good)
             assert row.error is None
             cql.execute(f'DROP TABLE {target}')
+            return row
         check_restored_without_them()
         # A truncated object.
         for key, body in good.items():
@@ -304,21 +303,10 @@ def test_restore_damaged_backup(cql, keyspace, s3_server):
         # characters.
         for key, body in good.items():
             s3_server.put_object(key, body[:-16] + (1000).to_bytes(4, 'little') + body[-12:])
-        cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-        row = wait_until_ended(cql, target)
-        assert row.status == 'FAILED'
-        assert any(key in row.error for key in good)
-        assert row.end_time >= row.start_time
-        assert f'{row.source_keyspace_name}.{row.source_table_name}' == source
-        # The table is dropped together with the change of the status, but the
-        # new status can be read a moment earlier.
-        deadline = time.monotonic() + 60
-        while table_exists(cql, target):
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
+        assert 'unknown version 1000' in check_restored_without_them().warnings
         for key, body in good.items():
             s3_server.put_object(key, body)
-        assert restore_and_wait(cql, target, source, more_warnings=True).table_id != row.table_id
+        restore_and_wait(cql, target, source, more_warnings=True)
         assert contents(cql, target) == [(1,), (2,)]
 
 

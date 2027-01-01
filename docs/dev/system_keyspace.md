@@ -1694,9 +1694,9 @@ CREATE TABLE system.table_restores (
 **Columns:**
 - `keyspace_name`, `table_name`, `table_id`: The new table. `table_id` is also the
   id of the restore in the task manager
-- `status`: `RESTORING`, `DONE`, `FAILED` or `ABORTED`
-- `error`: Why the restore failed or was aborted. If it is still running but
-  stuck now, what it is waiting for, and since when
+- `status`: `RESTORING`, `DONE` or `ABORTED`
+- `error`: Why the restore was aborted. If it is still running but stuck now,
+  what it is waiting for, and since when
 - `warnings`: What may be wrong with the restored data, one problem in each line
 - `source_keyspace_name`, `source_table_name`, `source_table_id`: The table that
   is restored

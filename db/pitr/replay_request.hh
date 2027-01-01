@@ -69,9 +69,6 @@ struct replay_result {
     bool done;
     // How many writes were restored by this request.
     uint64_t writes;
-    // An error that trying again won't solve. Empty if there was none. Other
-    // errors fail the request.
-    sstring error;
     // Parts of the archive that can't be read, so what they had is missing from
     // the restored table.
     std::vector<sstring> unreadable;

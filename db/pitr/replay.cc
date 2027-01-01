@@ -675,12 +675,10 @@ future<> replayer::replay_left(table_id table, progress& progress, abort_source&
     };
     auto stopping = stop_if_lost();
 
-
-    sstring permanent_error;
     std::exception_ptr error;
     auto work = [&] (worker w) -> future<> {
         co_await coroutine::maybe_yield();
-        while (!progress.left.empty() && progress.lost == progress::loss::nothing && permanent_error.empty() && !as.abort_requested()) {
+        while (!progress.left.empty() && progress.lost == progress::loss::nothing && !as.abort_requested()) {
             // Don't keep the token metadata during the request. A change of the
             // topology, such as a tablet migration, waits until nobody uses the
             // old version.
@@ -709,9 +707,6 @@ future<> replayer::replay_left(table_id table, progress& progress, abort_source&
                         progress.unreadable.insert(problem);
                     }
                 }
-                if (!result.error.empty()) {
-                    permanent_error = result.error;
-                }
                 archive.from = result.done_until;
                 if (!result.done) {
                     progress.left.add(archive);
@@ -735,9 +730,6 @@ future<> replayer::replay_left(table_id table, progress& progress, abort_source&
     co_await std::move(stopping);
     working.get();
     as.check();
-    if (!permanent_error.empty()) {
-        throw restore_error(permanent_error);
-    }
     if (!progress.left.empty() && progress.lost == progress::loss::nothing && !stopped) {
         std::rethrow_exception(error ? error : std::make_exception_ptr(std::runtime_error("no live nodes")));
     }
@@ -853,7 +845,7 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
     const auto start = lowres_clock::now();
     const bool stop_early = utils::get_local_injector().is_enabled("pitr_replay_short_requests");
     const auto storage = current_archive_storage(_ccm, _sstm);
-    replay_result result{.done_until = request.from, .done = false, .writes = 0, .error = {}, .unreadable = {}};
+    replay_result result{.done_until = request.from, .done = false, .writes = 0, .unreadable = {}};
     const auto time_passed = [&] {
         return lowres_clock::now() - start >= std::chrono::seconds(request.max_seconds) || (stop_early && result.done_until != request.from);
     };
@@ -921,8 +913,6 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
                 if (o.error) {
                     try {
                         std::rethrow_exception(o.error);
-                    } catch (const unknown_archive_version_error& e) {
-                        result.error = fmt::format("cannot read the archive object {}: {}", key, printable_error(e));
                     } catch (const malformed_archive_error& e) {
                         // It is better to restore the rest than nothing at all.
                         ++_stats.errors;

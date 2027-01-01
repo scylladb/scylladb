@@ -431,7 +431,7 @@ future<archive_footer> read_archive_footer(uint64_t object_size, archive_read_fu
         throw malformed_archive_error("not an archive object, or a truncated one: wrong magic number");
     }
     if (trailer.version != archive_format_version) {
-        throw unknown_archive_version_error(fmt::format("unknown version {} of the archive format; the last known version is {}",
+        throw malformed_archive_error(fmt::format("unknown version {} of the archive format; the last known version is {}",
                 trailer.version, archive_format_version));
     }
     const uint64_t footer_size = trailer.footer_size;

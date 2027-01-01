@@ -66,12 +66,6 @@ namespace db::pitr {
 
 class archiver;
 
-/// An error of a restore that trying again won't solve.
-class restore_error : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
-
 /// The text of an error, for storing it in a system table. The error may quote
 /// what is in an object of the archive, which can be anything, so this replaces
 /// unusual characters, and limits the length.
@@ -182,8 +176,8 @@ public:
     /// Restores into `table` what was written to `source_table` with a timestamp
     /// after `after` (see replay_request) and until `until`, using all the live
     /// nodes. Fails if a part of it failed, and then can be called again with
-    /// the same `progress`, unless the error is a restore_error. Doesn't use the
-    /// source table itself, which may no longer exist.
+    /// the same `progress`. Doesn't use the source table itself, which may no
+    /// longer exist.
     ///
     /// Each write is sent to only one replica. When this returns, all the writes
     /// are in sstables, and a node for which has_no_data() is true has none of

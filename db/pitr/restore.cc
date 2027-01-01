@@ -90,14 +90,13 @@ static sstring status_name(restore::status s) {
     switch (s) {
     case restore::status::restoring: return "RESTORING";
     case restore::status::done: return "DONE";
-    case restore::status::failed: return "FAILED";
     case restore::status::aborted: return "ABORTED";
     }
     throw std::logic_error("unknown status of a restore");
 }
 
 static restore::status parse_status(std::string_view name) {
-    for (auto s : {restore::status::restoring, restore::status::done, restore::status::failed, restore::status::aborted}) {
+    for (auto s : {restore::status::restoring, restore::status::done, restore::status::aborted}) {
         if (name == status_name(s)) {
             return s;
         }
@@ -1463,7 +1462,6 @@ future<> restorer::run(restore r, abort_source& as) {
     constexpr std::chrono::milliseconds first_delay{100}, max_delay{30'000};
     for (auto delay = first_delay; !as.abort_requested(); delay = std::min(delay * 2, max_delay)) {
         auto result = restore_result::success;
-        sstring error;
         sstring temporary_error;
         try {
             // A new leader may not have applied yet the last commands of the
@@ -1494,9 +1492,6 @@ future<> restorer::run(restore r, abort_source& as) {
                 try {
                     co_await restore_data(r, *progress, as);
                     replayed = true;
-                } catch (const restore_error& e) {
-                    result = restore_result::failure;
-                    error = e.what();
                 } catch (...) {
                     if (progress->left.size() != left || progress->writes != writes) {
                         delay = first_delay;
@@ -1509,7 +1504,7 @@ future<> restorer::run(restore r, abort_source& as) {
                 co_await build_indexes(r, as);
                 co_await make_table_ready(r, as);
             }
-            if (co_await end(r, result, std::move(error), as)) {
+            if (co_await end(r, result, "", as)) {
                 co_return;
             }
         } catch (...) {
@@ -2094,9 +2089,7 @@ future<bool> restorer::end(const restore& r, restore_result result, sstring erro
                 error = "the table was dropped";
             }
             const bool success = result == restore_result::success;
-            current->state = success ? restore::status::done
-                    : result == restore_result::failure ? restore::status::failed
-                    : restore::status::aborted;
+            current->state = success ? restore::status::done : restore::status::aborted;
             current->error = error;
             current->end_time = db_clock::now();
             if (table && !success) {
@@ -2115,10 +2108,8 @@ future<bool> restorer::end(const restore& r, restore_result result, sstring erro
             co_await commit(std::move(mc), r, "End the restore of", as);
             if (success) {
                 rlogger.info("Restored {}.{} (table id {})", r.keyspace_name, r.table_name, r.table);
-            } else if (current->state == restore::status::aborted) {
-                rlogger.info("Aborted the restore of {}.{} (table id {}): {}", r.keyspace_name, r.table_name, r.table, error);
             } else {
-                rlogger.warn("Failed to restore {}.{} (table id {}): {}", r.keyspace_name, r.table_name, r.table, error);
+                rlogger.info("Aborted the restore of {}.{} (table id {}): {}", r.keyspace_name, r.table_name, r.table, error);
             }
             co_return true;
         } catch (const service::group0_concurrent_modification&) {

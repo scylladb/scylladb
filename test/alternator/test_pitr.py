@@ -1159,33 +1159,6 @@ def test_delete_table_while_building_indexes(dynamodb, scylla_only, cql, rest_ap
             assert wait_until_restore_ends(cql, target).status == 'ABORTED'
             assert not keyspace_exists(cql, target)
 
-# Test that nothing remains of a table that couldn't be restored: its backup has
-# a newer format than this version of Scylla knows.
-def test_failed_restore(dynamodb, scylla_only, cql, pitr_s3_location):
-    with new_pitr_table(dynamodb, **INDEXED_SCHEMA) as table, new_table_name(dynamodb) as target:
-        table.put_item(Item={'p': 'p', 'c': 'c'})
-        with restored_table(dynamodb, table, UseLatestRestorableTime=True):
-            pass
-        # The version is in the last 16 bytes, before a checksum and 8 constant
-        # characters.
-        for o in pitr_s3_location():
-            if '/commitlog/' in o.key:
-                body = o.get()['Body'].read()
-                o.put(Body=body[:-16] + (1000).to_bytes(4, 'little') + body[-12:])
-        restore(table, target.name, UseLatestRestorableTime=True)
-        assert wait_until_restore_ends(cql, target).status == 'FAILED'
-        # The table is dropped together with the change of the status, but the
-        # new status can be read a moment before the table disappears.
-        deadline = time.monotonic() + 60
-        with pytest.raises(ClientError, match='ResourceNotFoundException'):
-            while time.monotonic() < deadline:
-                describe(target)
-                time.sleep(0.01)
-        assert not keyspace_exists(cql, target)
-        # The name can be used again.
-        with new_test_table(dynamodb, name=target.name, **HASH_ONLY_SCHEMA):
-            assert 'RestoreSummary' not in describe(target)
-
 # Test that the new table doesn't have PITR, even if the administrator enabled it
 # for the whole cluster in CQL.
 def test_restored_table_disables_continuous_backups(dynamodb, scylla_only, cql, restorable_location):

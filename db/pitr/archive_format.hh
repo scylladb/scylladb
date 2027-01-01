@@ -74,13 +74,6 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-/// The object was written by a newer version of Scylla, in a version of the
-/// format that this one doesn't know. The object itself may be good.
-class unknown_archive_version_error : public malformed_archive_error {
-public:
-    using malformed_archive_error::malformed_archive_error;
-};
-
 struct archived_column {
     bytes name;
     // As in a schema: db::marshal::type_parser.

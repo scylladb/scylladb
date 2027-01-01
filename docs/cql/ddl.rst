@@ -1547,13 +1547,11 @@ The ``status`` is one of these:
   </operating-scylla/nodetool-commands/removenode>` from the cluster.
 * ``DONE``: the table is ready. If a node was down when the restore ended, its replica of the table may lack data, as after any write
   while a node is down. :doc:`Repair </operating-scylla/procedures/maintenance/repair>` the table when the node is back.
-* ``FAILED``: the restore can't succeed, for the reason in ``error``, and the new table was dropped. This happens only if the backup
-  was written by a newer version of ScyllaDB in a format that this version does not know. Most other errors are temporary, and the
-  restore continues to try.
 * ``ABORTED``: the restore was aborted.
 
 The column ``warnings`` is null unless something may be wrong with the restored data. When there is only a doubt, for example
-because a part of the backup is damaged or because some write has a timestamp in the future, the restore isn't refused, but this
+because a part of the backup is damaged or was written by a newer version of ScyllaDB in a format that this version does not know,
+or because some write has a timestamp in the future, the restore isn't refused, but this
 column says what the problem is. There is also a warning if the last snapshot of the table is damaged, although in this case the
 restore uses an earlier one, and restores the same data. The statement also returns a warning if this is already known when it
 starts. Unlike ``error``, which is cleared when a stuck restore continues, warnings are never removed, so check this column also

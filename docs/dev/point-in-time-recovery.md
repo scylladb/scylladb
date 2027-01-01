@@ -1554,13 +1554,15 @@ happens when there is a problem depends on whether waiting can solve it:
   reached, the restore tries again until it succeeds, without a time limit.
   Meanwhile `error` says what it is waiting for. This is temporary: it is
   cleared when the restore continues.
-* If it can't, for example if an archive object is damaged, the restore skips
-  what it can't read, continues, and adds a line to `warnings`. If it is the
-  base that is damaged, the restore uses [an earlier
+* If it can't, for example if an archive object is damaged, or was written by a
+  newer version of Scylla in a format that this version doesn't know, the
+  restore skips what it can't read, continues, and adds a line to `warnings`. If
+  it is the base that is damaged, the restore uses [an earlier
   one](#if-the-base-cant-be-loaded), which is also a warning. This is permanent:
   warnings are never removed, also not when `error` is cleared, and they are
   still there when the restore is `DONE`.
-* Only if neither is possible, the status is `FAILED`.
+
+So no problem ends a restore that began without giving the user a table.
 
 The values of `status` are:
 
@@ -1595,20 +1597,10 @@ The values of `status` are:
   all the nodes are up, this takes 10 minutes, because then the step is probably
   only slow, for example with very large tablets.
 * `DONE`: the table is ready.
-* `FAILED`: trying again can't help, and `error` describes why. The table was
-  dropped, so the same statement can be used again. Currently the only such case
-  is an archive object that was written by a newer version of Scylla in a format
-  that this version doesn't know:
-
-  ```
-  cannot read the archive object ...: unknown version 2 of the archive format;
-  the last known version is 1
-  ```
-
-  Problems that are known when the restore begins, such as a time that there is
-  no backup of, are an error of the statement itself, and then there is no row.
-  A damaged or missing object is only a [warning](#which-times-a-table-can-be-restored-to).
 * `ABORTED`: a user aborted the restore, so there is no such table.
+
+Problems that are known when the restore begins, such as a time that there is no
+backup of, are an error of the statement itself, and then there is no row.
 
 The column `warnings` says [what may be wrong with the restored
 data](#which-times-a-table-can-be-restored-to), one problem in each line. It is
@@ -1641,10 +1633,10 @@ A restore is also a task of the module `table_restore` in the
 Aborting the task also drops the table, and sets the status to `ABORTED`. The
 task manager has no such state, so it shows an aborted restore as failed.
 
-When a restore fails, its table is dropped, because a table with only a part of
-its data could be mistaken for a complete one. No snapshot of it is taken, even
-if `auto_snapshot` is enabled. Errors that may be temporary don't fail the
-restore: it is tried again until it succeeds or is aborted.
+When a restore is aborted, its table is dropped, because a table with only a
+part of its data could be mistaken for a complete one. No snapshot of it is
+taken, even if `auto_snapshot` is enabled. Errors don't end a restore: it is
+tried again until it succeeds or is aborted.
 
 ### A table that is being restored
 
@@ -1757,9 +1749,8 @@ crashes:
   change: a node that started when group0 had no quorum, and a running node that
   didn't answer the leader for a minute. If the leader changes between the two
   commands, the new one only sends the second.
-* If the restore failed, one group0 command drops the table and sets the status
-  to `FAILED`. If a user dropped the table, the leader notices this and sets the
-  status to `ABORTED`. Aborting the task, from any node, does both in one group0
+* If a user dropped the table, the leader notices this and sets the status to
+  `ABORTED`. Aborting the task, from any node, does both in one group0
   command.
 * These commands do nothing if the restore already ended, for example because it
   was aborted at the same time. Aborting does nothing after the table was made
@@ -2091,8 +2082,6 @@ example, a checksum is wrong) or missing, it is read once more, and then skipped
 with a [warning](#which-times-a-table-can-be-restored-to), which is also in the
 leader's log. If only its download was cut, it isn't skipped but downloaded
 again. The other replicas usually have the same writes in their own archives.
-Only an object with an unknown version of the format fails the restore: a newer
-version of Scylla can read it.
 
 Only the leader has the progress of the whole restore, in its memory: the reply
 to each request says how far it got. The leader, and no other node, also saves
@@ -2289,11 +2278,10 @@ a data center was added. DynamoDB has no such setting.
 `CREATING`, and `ListTables` lists it. Other operations behave as if there was
 no such table, with a `ResourceNotFoundException` or a `TableNotFoundException`,
 as in DynamoDB. The exception is `DeleteTable`, which aborts the restore.
-DynamoDB doesn't have a way to abort it. If the restore fails, the table
-disappears, and the reason is only in
-[`system.table_restores`](#the-state-of-a-restore) and in the log.
-`DescribeTable` returns a `RestoreSummary` only until the restore ends, as in
-DynamoDB.
+DynamoDB doesn't have a way to abort it. What a restore waits for, and its
+warnings, are only in [`system.table_restores`](#the-state-of-a-restore) and in
+the log: the DynamoDB API has no place for them. `DescribeTable` returns a
+`RestoreSummary` only until the restore ends, as in DynamoDB.
 
 An Alternator request doesn't prepare a statement, so it checks the mark each
 time that it looks for its table. This is only the check of one boolean, which

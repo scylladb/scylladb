@@ -85,16 +85,14 @@ struct restore {
         restoring,
         // The table is ready.
         done,
-        // There was an error. The table was dropped.
-        failed,
         // The user dropped the table before the restore ended, or aborted the
         // task. The table was dropped.
         aborted,
     };
 
     status state;
-    // Why it failed or was aborted. If it is still running but stuck now,
-    // what it is waiting for and since when.
+    // Why it was aborted. If it is still running but stuck now, what it is
+    // waiting for and since when.
     sstring error;
     // What may be wrong with the restored data, one line for each problem.
     sstring warnings;
@@ -359,7 +357,6 @@ private:
     future<> update_schema(const restore& r, std::string_view what, noncopyable_function<schema_ptr(const schema_ptr&)> make_schema, abort_source& as);
     enum class restore_result {
         success,
-        failure,
         // The user aborted the task.
         aborted,
         // There is no table.
@@ -376,10 +373,10 @@ private:
     // Makes the table an ordinary table, and waits until all the live nodes
     // know this.
     future<> make_table_ready(const restore& r, abort_source& as);
-    // Ends the restore, unless it already ended. If it failed or was aborted,
-    // also drops the table, and `error` says why. But does nothing if this
-    // happened after the table was made ready. Returns false if the result was
-    // `dropped`, but there is a table.
+    // Ends the restore, unless it already ended. If it was aborted, also drops
+    // the table, and `error` says why. But does nothing if this happened after
+    // the table was made ready. Returns false if the result was `dropped`, but
+    // there is a table.
     future<bool> end(const restore& r, restore_result result, sstring error, abort_source& as);
     // The current state of the restore, or nullopt if it ended. Called with a
     // group0 guard, or after a read barrier.
