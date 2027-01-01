@@ -535,19 +535,36 @@ public:
                 return sp.remote().snapshot_in_progress(tag);
             });
         }
+        co_return bool(co_await find_snapshot_request([&] (const sstring& t) { return t == tag; }, _group0_as));
+    }
+
+    // The ID of a snapshot request, queued or running, whose tag passes the filter.
+    future<std::optional<utils::UUID>> find_snapshot_request(noncopyable_function<bool(const sstring& tag)> filter, abort_source& as) {
         // The guard brings the local topology state up to date.
-        group0_guard guard = co_await _group0_client.start_operation(_group0_as, raft_timeout{});
+        group0_guard guard = co_await _group0_client.start_operation(as, raft_timeout{});
         auto ids = _topology_state_machine._topology.global_requests_queue;
         if (const auto& id = _topology_state_machine._topology.global_request_id) {
             ids.push_back(*id);
         }
         for (const auto& id : ids) {
             const auto entry = co_await _sys_ks.local().get_topology_request_entry_opt(id);
-            if (entry && entry->snapshot_tag == tag) {
-                co_return true;
+            if (entry && entry->snapshot_tag && filter(*entry->snapshot_tag)) {
+                co_return id;
             }
         }
-        co_return false;
+        co_return std::nullopt;
+    }
+
+    future<> wait_for_snapshots(noncopyable_function<bool(const sstring& tag)> filter, abort_source& caller_as) {
+        // Stop also when the node shuts down.
+        abort_source as;
+        const auto stop_on_shutdown = utils::chain_abort_source(as, _group0_as);
+        const auto stop_for_caller = utils::chain_abort_source(as, &caller_as);
+        while (const auto id = co_await find_snapshot_request([&] (const sstring& tag) { return filter(tag); }, as)) {
+            slogger.info("Waiting for the snapshot request {}", *id);
+            const auto error = co_await _topology_state_machine.wait_for_request_completion(_sys_ks.local(), _group0_client, as, *id, true);
+            slogger.info("The snapshot request {} ended{}{}", *id, error.empty() ? "" : ": ", error);
+        }
     }
 
     future<> send_truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms) {
@@ -7616,6 +7633,10 @@ future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstri
 
 future<bool> storage_proxy::snapshot_in_progress(sstring tag) {
     co_return co_await remote().snapshot_in_progress(tag);
+}
+
+future<> storage_proxy::wait_for_snapshots(noncopyable_function<bool(const sstring& tag)> filter, abort_source& as) {
+    return remote().wait_for_snapshots(std::move(filter), as);
 }
 
 db::system_keyspace& storage_proxy::system_keyspace() {

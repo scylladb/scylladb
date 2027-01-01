@@ -828,6 +828,10 @@ public:
     // topology state until the coordinator finalizes it, after the commit marker is written.
     future<bool> snapshot_in_progress(sstring tag);
 
+    // Waits until no cluster snapshot whose tag passes the filter is queued or running. It doesn't
+    // matter who requested them, and if they succeed. Must be called on shard 0.
+    future<> wait_for_snapshots(noncopyable_function<bool(const sstring& tag)> filter, abort_source& as);
+
     /*
      * Executes data query on the whole cluster.
      *
