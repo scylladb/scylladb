@@ -207,7 +207,9 @@ class ldap_reuser {
     template<std::invocable<ldap_connection&> Func>
     std::invoke_result_t<Func, ldap_connection&> invoke(Func fn, seastar::gate::holder holder) {
         conn_ptr conn(_conn);
-        return fn(*conn).finally([this, conn = std::move(conn), holder = std::move(holder)] () mutable { reap(conn); });
+        // fn can be a coroutine, which uses its captures after it suspends.
+        auto func = std::make_unique<Func>(std::move(fn));
+        return (*func)(*conn).finally([this, func = std::move(func), conn = std::move(conn), holder = std::move(holder)] () mutable { reap(conn); });
     }
 
     /// Decreases conn reference count.  If this is the last fiber using conn, closes and disposes of it.
