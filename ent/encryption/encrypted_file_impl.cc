@@ -15,6 +15,7 @@
 #include <seastar/core/file.hh>
 #include <seastar/core/byteorder.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/coroutine/as_future.hh>
 
 #include "symmetric_key.hh"
 #include "encryption.hh"
@@ -700,6 +701,18 @@ public:
         return make_ready_future<>();
     }
     future<> close() override {
+        // The wrapped sink may hold a started upload, so close it even if writing the tail fails.
+        auto written = co_await coroutine::as_future(write_tail());
+        auto closed = co_await coroutine::as_future(_sink.close());
+        if (written.failed()) {
+            closed.ignore_ready_future();
+            co_await std::move(written);
+        }
+        co_await std::move(closed);
+    }
+
+private:
+    future<> write_tail() {
         auto kb = _key->block_size();
         size_t append = 0;
         if (!is_aligned(_bufpos, kb)) {
@@ -716,9 +729,9 @@ public:
             co_await do_send(temporary_buffer<char>(append));
         }
         co_await _sink.flush();
-        co_await _sink.close();
     }
 
+public:
     size_t buffer_size() const noexcept override {
         return align_up(_sink.buffer_size(), block_size);
     }

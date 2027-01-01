@@ -326,7 +326,8 @@ public:
     // key in between. It is empty if the server created the object but reported no tag the
     // sink could make sense of, so the caller is expected to check for that. The caller has
     // to consume the future even if the upload fails, or seastar reports it as an ignored
-    // exceptional future.
+    // exceptional future. A failed future does not say that there is no object: a flush() after
+    // the failed one, as output_stream::close() issues, can still produce it, with no tag reported.
     std::pair<data_sink, future<sstring>> make_upload_sink_and_get_etag(sstring object_name, object_metadata = {}, seastar::abort_source* = nullptr);
     // Writes the data into temporary "piece" objects of max_parts_per_piece parts
     // (maximum_parts_in_piece by default) and copies each piece into the target
