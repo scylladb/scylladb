@@ -3912,7 +3912,8 @@ SEASTAR_THREAD_TEST_CASE(test_position_in_partition_order_with_prefix_keys) {
 //                          pip::for_key(prefix_a).reversed()) < 0);
 }
 
-SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_spanning_many_pages) {
+static void check_compactor_range_tombstone_spanning_many_pages(bool with_static_row) {
+    testlog.info("with_static_row={}", with_static_row);
     simple_schema ss;
     auto pk = ss.make_pkey();
     auto s = ss.schema();
@@ -3924,11 +3925,15 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_spanning_many_pages) {
     const auto marker_ts = ss.new_timestamp();
     const auto tomb_ts = ss.new_timestamp();
     const auto row_ts = ss.new_timestamp();
+    const auto sr = ss.make_static_row_v2(permit, "s");
 
     auto make_frags = [&] {
         std::deque<mutation_fragment_v2> frags;
 
         frags.emplace_back(*s, permit, partition_start(pk, {}));
+        if (with_static_row) {
+            frags.emplace_back(*s, permit, sr);
+        }
 
         const auto& v_def = *s->get_column_definition(to_bytes("v"));
 
@@ -3961,6 +3966,8 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_spanning_many_pages) {
     const auto query_time = gc_clock::now();
     const auto max_rows = std::numeric_limits<uint64_t>::max();
     const auto max_partitions = std::numeric_limits<uint32_t>::max();
+    // A page replays the static row and the range tombstone, and needs room for a row.
+    const uint64_t short_page = with_static_row ? 3 : 2;
 
     mutation ref_mut(s, pk);
     {
@@ -4050,7 +4057,7 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_spanning_many_pages) {
         auto close_reader = deferred_close(reader);
 
         while (!reader.is_buffer_empty() || !reader.is_end_of_stream()) {
-            auto c = consumer{permit, res_mut, 2};
+            auto c = consumer{permit, res_mut, short_page};
             compaction_state->start_new_page(max_rows, max_partitions, query_time, reader.peek().get()->position().region(), c);
             reader.consume(compact_for_query<consumer>(compaction_state, std::move(c))).get();
         }
@@ -4092,13 +4099,22 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_spanning_many_pages) {
                 restore_state(reader, std::move(*detached_state));
             }
             auto compaction_state = make_lw_shared<compact_mutation_state<compact_for_sstables::no>>(*s, query_time, s->full_slice(), max_rows, max_partitions, tombstone_gc_state::no_gc());
-            auto c = consumer{permit, res_mut, 2};
+            auto c = consumer{permit, res_mut, short_page};
             reader.consume(compact_for_query<consumer>(compaction_state, std::move(c))).get();
             detached_state = std::move(*compaction_state).detach_state();
         }
 
         BOOST_REQUIRE_EQUAL(res_mut, ref_mut);
     }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_spanning_many_pages) {
+    check_compactor_range_tombstone_spanning_many_pages(false);
+}
+
+// Reproduces SCYLLADB-7438
+SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_and_static_row_spanning_many_pages) {
+    check_compactor_range_tombstone_spanning_many_pages(true);
 }
 
 // Reproduces the underflow of compaction_stats::dead_partitions() on pages

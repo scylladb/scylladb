@@ -713,8 +713,11 @@ public:
             _validator.reset(mutation_fragment_v2::kind::partition_start, position_in_partition_view::for_partition_start(), {});
         }
         if (next_fragment_region == partition_region::clustered && _last_static_row) {
+            // The active range tombstone below continues from the last position, not from the static row.
+            auto last_pos = _last_pos;
             // Stopping here would cause an infinite loop so ignore return value.
             consume(*std::exchange(_last_static_row, {}), consumer, nc);
+            _last_pos = std::move(last_pos);
         }
         if (_effective_tombstone) {
             auto rtc = range_tombstone_change(position_in_partition::after_key(_schema, _last_pos), _effective_tombstone);
