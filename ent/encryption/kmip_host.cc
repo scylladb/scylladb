@@ -51,6 +51,9 @@ static constexpr uint16_t kmip_port = 5696u;
 static constexpr int default_num_cmd_retry = 5;
 static constexpr int min_num_cmd_retry = 2;
 static constexpr auto base_backoff_time = 100ms;
+// KMIP servers are usually on-prem and outside our control, so they keep this
+// default rather than db::config::default_tls_priority (no ML-KEM groups).
+static constexpr auto kmip_default_tls_priority = "SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048";
 
 std::ostream& operator<<(std::ostream& os, KMIP* kmip) {
     auto* s = KMIP_dump_str(kmip, KMIP_DUMP_FORMAT_DEFAULT);
@@ -301,7 +304,7 @@ future<> kmip_host::impl::connection::connect() {
     if (!_options.priority_string.empty()) {
         cred->set_priority_string(_options.priority_string);
     } else {
-        cred->set_priority_string(db::config::default_tls_priority);
+        cred->set_priority_string(kmip_default_tls_priority);
     }
 
     if (!_options.certfile.empty()) {

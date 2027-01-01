@@ -31,7 +31,7 @@ To build a self-signed certificate chain, see :doc:`generating a self-signed cer
    * ``truststore`` - Optional path to a PEM format certificate store of trusted CAs. If not provided, ScyllaDB will attempt to use the system trust store to authenticate certificates.
    * ``certficate_revocation_list`` - The path to a PEM-encoded certificate revocation list (CRL) - a list of issued certificates that have been revoked before their expiration date.
    * ``require_client_auth`` - Set to ``True`` to require client side authorization. ``False`` by default.
-   * ``priority_string`` - Specifies session's handshake algorithms and options to use. The default is ``SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048`` (TLS 1.3 only).
+   * ``priority_string`` - Specifies session's handshake algorithms and options to use. The default is ``SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-ALL:+GROUP-X25519-MLKEM768:+GROUP-SECP384R1-MLKEM1024:+GROUP-SECP256R1-MLKEM768:+GROUP-SECP256R1:+GROUP-SECP384R1:+GROUP-SECP521R1:+GROUP-X25519:+GROUP-X448:+GROUP-FFDHE3072:+GROUP-FFDHE4096:+GROUP-FFDHE6144:+GROUP-FFDHE8192``: TLS 1.3 only, preferring hybrid post-quantum (ML-KEM) key exchange; see :doc:`Client-to-Node Encryption </operating-scylla/security/client-node-encryption>`.
      For information on priority strings, refer to this `guide <https://gnutls.org/manual/html_node/Priority-Strings.html>`_.
 
    scylla.yaml example:

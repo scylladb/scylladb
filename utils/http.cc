@@ -18,7 +18,7 @@ future<shared_ptr<tls::certificate_credentials>> utils::http::system_trust_crede
     if (!system_trust_credentials) {
         // can race, and overwrite the object. that is fine.
         auto cred = make_shared<tls::certificate_credentials>();
-        cred->set_priority_string(db::config::default_tls_priority);
+        cred->set_priority_string(db::config::default_outbound_tls_priority);
         co_await cred->set_system_trust();
         system_trust_credentials = std::move(cred);
     }

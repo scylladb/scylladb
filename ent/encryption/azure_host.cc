@@ -295,7 +295,7 @@ future<shared_ptr<tls::certificate_credentials>> azure_host::impl::make_creds() 
     if (!_options.priority_string.empty()) {
         creds->set_priority_string(_options.priority_string);
     } else {
-        creds->set_priority_string(db::config::default_tls_priority);
+        creds->set_priority_string(db::config::default_outbound_tls_priority);
     }
     if (!_options.truststore.empty()) {
         co_await creds->set_x509_trust_file(_options.truststore, seastar::tls::x509_crt_format::PEM);
