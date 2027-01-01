@@ -942,6 +942,12 @@ def prepare_environment(tempdir_base: pathlib.Path,
                         save_log_on_success: bool,
                         toxiproxy_byte_limit: int) -> None:
     prepare_dirs(tempdir_base, modes, gather_metrics, coverage_modes, save_log_on_success=save_log_on_success)
-    start_3rd_party_services(tempdir_base=tempdir_base, toxiproxy_byte_limit=toxiproxy_byte_limit)
+    try:
+        start_3rd_party_services(tempdir_base=tempdir_base, toxiproxy_byte_limit=toxiproxy_byte_limit)
+    except BaseException:
+        # pytest doesn't call pytest_sessionfinish() if pytest_sessionstart() fails,
+        # so nothing else would stop the services which did start.
+        asyncio.run(artifacts.cleanup_before_exit())
+        raise
 
 
