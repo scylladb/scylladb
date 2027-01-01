@@ -3084,7 +3084,11 @@ struct from_string_visitor {
         return managed_bytes(s.data());
     }
     managed_bytes operator()(const bytes_type_impl&) {
-        return utils::from_hex(s);
+        try {
+            return utils::from_hex(s);
+        } catch (const std::invalid_argument& e) {
+            throw marshal_exception(e.what());
+        }
     }
     managed_bytes operator()(const boolean_type_impl& t) {
         return s.with_linearized([&](std::string_view sv) {

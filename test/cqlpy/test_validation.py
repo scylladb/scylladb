@@ -377,3 +377,14 @@ def test_validation_blob_as_int_len(cql, test_keyspace):
             if length - 1 != 0:
                 with pytest.raises(InvalidRequest, match='is not a valid binary'):
                     cql.execute(f"INSERT INTO {table} (k, {var}) VALUES ({k}, blobAs{typ}(0x{'00'*(length-1)}))")
+
+# Check that a blob literal with an odd number of hexadecimal digits is
+# rejected as an invalid request, not as a server error.
+# Reproduces SCYLLADB-7841.
+def test_validation_blob_literal_odd_length(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'k int primary key, b blob') as table:
+        for literal in ['0x0', '0xabc']:
+            with pytest.raises(InvalidRequest, match='hex'):
+                cql.execute(f'INSERT INTO {table} (k, b) VALUES (1, {literal})')
+            with pytest.raises(InvalidRequest, match='hex'):
+                cql.execute(f'SELECT * FROM {table} WHERE b = {literal} ALLOW FILTERING')
