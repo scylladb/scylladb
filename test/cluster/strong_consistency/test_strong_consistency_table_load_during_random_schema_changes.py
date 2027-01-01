@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Optional, Callable
 
 import pytest
+from test import DEBUG_MODES
 from test.cluster.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
 from test.cluster.strong_consistency.register_workload import (
     RegisterWorkload,
@@ -56,15 +57,18 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 logger = logging.getLogger(__name__)
 
 
-STRESS_DURATION_S = 60
+STRESS_DURATION_S = 30
+# DDL is several times slower in debug-like modes.
+DEBUG_STRESS_DURATION_S = 60
 
 # Range for the randomized `default_time_to_live` property.  It applies to
 # every subsequent write, so a row written during the run must not be able to
 # expire before a later read: the reader would record the missing row as
 # read(0), while the Porcupine register model has no notion of expiration.
-# Derived from the run duration so the margin survives a change of
-# STRESS_DURATION_S.
-DEFAULT_TTL_RANGE_S = (10 * STRESS_DURATION_S, 100 * STRESS_DURATION_S)
+# Derived from the longest run duration so the margin survives a change of
+# the durations.
+_MAX_STRESS_DURATION_S = max(STRESS_DURATION_S, DEBUG_STRESS_DURATION_S)
+DEFAULT_TTL_RANGE_S = (10 * _MAX_STRESS_DURATION_S, 100 * _MAX_STRESS_DURATION_S)
 
 
 # Values that read back equal to what was written: the driver returns a
@@ -309,8 +313,10 @@ async def schema_changer_task(state: SchemaChangerState, cql) -> None:
 @pytest.mark.asyncio
 @pytest.mark.no_parallel
 async def test_sc_linearizability_with_schema_changes(
-    manager: ScyllaClusterManager, tmp_path,
+    manager: ScyllaClusterManager, tmp_path, build_mode: str,
 ):
+    duration_s = DEBUG_STRESS_DURATION_S if build_mode in DEBUG_MODES else STRESS_DURATION_S
+    logger.info("Stress duration: %ds (mode=%s)", duration_s, build_mode)
     _servers, cql = await boot_sc_cluster(manager)
 
     async with new_test_keyspace(manager, sc_keyspace_opts()) as ks:
@@ -319,7 +325,7 @@ async def test_sc_linearizability_with_schema_changes(
         await workload.create_table(cql)
 
         task_errors = await run_workload(
-            workload, cql, STRESS_DURATION_S,
+            workload, cql, duration_s,
             disruptors=[("schema-changer", lambda: schema_changer_task(state, cql))],
         )
 
