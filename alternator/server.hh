@@ -54,12 +54,6 @@ class server : public peering_sharded_service<server> {
     auth::service& _auth_service;
     qos::service_level_controller& _sl_controller;
 
-    key_cache _key_cache;
-    // Caches the result of try_mtls_authentication()'s role validation
-    // (role exists and has can_login=true), keyed by role name, so a
-    // long-lived mTLS connection doesn't re-read the roles table on
-    // every single request.
-    role_cache _mtls_role_cache;
     // auth_certificate_role_queries patterns (SUBJECT and ALTNAME), compiled once at startup.
     struct cert_pattern {
         enum class source_type { subject, altname } source;

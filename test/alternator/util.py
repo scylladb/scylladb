@@ -643,7 +643,8 @@ def new_role(cql, login=True, superuser=False):
         assert key is not None
         yield (role, key)
     finally:
-        cql.execute(f'DROP ROLE "{role}"')
+        # The test may have already dropped the role
+        cql.execute(f'DROP ROLE IF EXISTS "{role}"')
 
 # Create a new DynamoDB API resource (connection object) similar to the
 # existing "dynamodb" resource - but authenticating with the given role

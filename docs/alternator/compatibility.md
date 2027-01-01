@@ -118,7 +118,23 @@ to do what, configure the following in ScyllaDB's configuration:
 
 ```
     alternator_enforce_authorization: true
+    authenticator: PasswordAuthenticator
+    authorizer: CassandraAuthorizer
 ```
+
+All three are needed. Despite its name, `alternator_enforce_authorization`
+alone enforces only authentication: It also makes Alternator check that the
+authenticated client has permission to do each operation, but with the default
+`authorizer`, `AllowAllAuthorizer`, everybody has all permissions - so any
+client with a valid key can read, write or delete any table. `authenticator`
+is needed because the default, `AllowAllAuthenticator`, does not support
+roles with passwords, which clients need to sign their requests (see below).
+
+`authenticator` and `authorizer` are not specific to Alternator, and will also
+apply to CQL clients. Changing them requires a restart. See
+[Enable Authentication](https://docs.scylladb.com/stable/operating-scylla/security/authentication.html)
+and [Enable Authorization](https://docs.scylladb.com/stable/operating-scylla/security/enable-authorization.html)
+for how to do this on a running cluster.
 
 Note: switching `alternator_enforce_authorization` from `false` to `true`
 before the client application has the proper secret keys and permission
@@ -157,6 +173,9 @@ When a client signs a request, it uses the name of this role as the access
 key ID, and the _salted hash_ of the role's password is the secret key.
 This secret key for role XYZ can be retrieved by the CQL request
 `SELECT salted_hash from system.roles WHERE role = XYZ;`.
+Changing the role's password with "ALTER ROLE" also changes its secret key,
+and requests signed with the old key are then refused. Requests are also
+refused after the role is changed to have `LOGIN = false`, or is dropped.
 
 Alternator also supports mutual TLS (mTLS) as an alternative authentication
 method. When the HTTPS port is configured with `require_client_auth=true` or
