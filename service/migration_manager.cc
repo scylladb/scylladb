@@ -903,8 +903,11 @@ static future<> add_view_building_tasks_mutations(storage_proxy& sp, view_ptr vi
 }
 
 future<utils::chunked_vector<mutation>> prepare_new_view_announcement(storage_proxy& sp, view_ptr view, api::timestamp_type ts) {
-    co_await validate(view);
     auto& db = sp.local_db();
+    schema_builder builder(view);
+    db::inherit_encryption_options(builder, *db.find_schema(view->view_info()->base_id()));
+    view = view_ptr(builder.build());
+    co_await validate(view);
 
     try {
         auto keyspace = db.find_keyspace(view->ks_name()).metadata();

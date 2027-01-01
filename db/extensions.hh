@@ -22,6 +22,8 @@
 #include "bytes_fwd.hh"
 #include "schema/schema_fwd.hh"
 
+class schema_builder;
+
 namespace sstables {
 class file_io_extension;
 }
@@ -121,6 +123,17 @@ private:
     std::map<sstring, commitlog_file_extension_ptr> _commitlog_file_extensions;
     std::unordered_set<std::string> _extension_internal_keyspaces;
 };
+
+/**
+ * Gives a table which Scylla fills with the values of another table (a view, a CDC log)
+ * the scylla_encryption_options of that table, unless it has options of its own.
+ *
+ * When the base table is altered, old_base is its previous schema: options which are equal
+ * to the ones there count as inherited, so they follow the change.
+ *
+ * Returns whether it changed the options of the derived table.
+ */
+bool inherit_encryption_options(schema_builder& derived, const schema& base, const schema* old_base = nullptr);
 
 class extension_storage_exception : public std::exception {
 private:

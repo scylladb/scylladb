@@ -1239,6 +1239,22 @@ settings from ``scylla.yaml``, such as the key or key length.
    built-in default, **not** to the value defined in ``user_info_encryption`` in
    ``scylla.yaml``.
 
+The tables that ScyllaDB fills with the data of an encrypted table, i.e., its materialized
+views, the views of its secondary indexes, and its CDC log table, inherit its
+``scylla_encryption_options``, unless you set other options on them. They also follow
+a later change of the options with ``ALTER TABLE``. Options equal to those of the base
+table count as inherited, even if you set them explicitly.
+
+.. note:: Views, indexes, and CDC log tables created by a version without this
+   inheritance get the options on the next ``ALTER TABLE ... WITH`` of the base table,
+   for example, with its current ``scylla_encryption_options``. As with any change
+   of these options, existing SSTables are encrypted only when they are rewritten, for example,
+   with ``nodetool upgradesstables -a``.
+
+   Don't change the options during a rolling upgrade from such a version. If a derived
+   table kept its old options, set the new ones on it with ``ALTER TABLE`` or
+   ``ALTER MATERIALIZED VIEW``.
+
 Allow Per-Table Encryption
 ==========================
 
@@ -1673,6 +1689,9 @@ Table`_, but replace the ``CREATE TABLE`` CQL statement with the ``ALTER TABLE``
 
       nodetool upgradesstables --include-all-sstables myks mytable
 
+   Do the same for the materialized views, index views (``<index>_index``), and CDC log
+   table (``<table>_scylla_cdc_log``) of the table.
+
 Change the Algorithm Descriptor or Key of an Existing Table
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1754,6 +1773,9 @@ Change the Algorithm Descriptor or Key of an Existing Table
 
       nodetool upgradesstables --include-all-sstables myks mytable
 
+   Do the same for the materialized views, index views (``<index>_index``), and CDC log
+   table (``<table>_scylla_cdc_log``) of the table.
+
 Disable Encryption on Existing Table
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1789,6 +1811,9 @@ unencrypted.
    .. code-block:: none
 
       nodetool upgradesstables --include-all-sstables myks mytable
+
+   Do the same for the materialized views, index views (``<index>_index``), and CDC log
+   table (``<table>_scylla_cdc_log``) of the table.
 
 Encrypt System Resources
 ---------------------------
