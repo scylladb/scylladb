@@ -5,7 +5,9 @@
 #
 
 from test.nodetool.rest_api_mock import expected_request, expected_requests_manager
+import os
 import subprocess
+from test import TOP_SRC_DIR
 from test.nodetool.utils import check_nodetool_fails_with_all, check_nodetool_fails_with_error_contains
 
 
@@ -111,3 +113,18 @@ def test_alternative_api_port(nodetool_path, rest_api_mock_server):
                        check=True)
         subprocess.run([nodetool_path, "nodetool", "compact", "-h", ip, "-p", "1", f"-Dcom.scylladb.apiPort={port}"],
                        check=True)
+
+
+def test_wrapper_preserves_arguments(tmp_path):
+    """The bin/nodetool wrapper must pass each argument as it got it: splitting a
+    snapshot tag at a space would turn its end into a keyspace to clear.
+    Reproduces SCYLLADB-7417."""
+    scylla = tmp_path / "scylla"
+    scylla.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    scylla.chmod(0o755)
+    (tmp_path / "file").touch()  # something for an expanded '*' to match
+
+    args = ["clearsnapshot", "-t", "daily ks2", "ks1", "*", ""]
+    res = subprocess.run([TOP_SRC_DIR / "bin" / "nodetool", *args], env={**os.environ, "SCYLLA": str(scylla)},
+                         cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert res.stdout.split("\n")[:-1] == ["nodetool", *args]
