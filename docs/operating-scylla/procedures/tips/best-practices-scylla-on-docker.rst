@@ -40,6 +40,54 @@ The ``docker run`` command starts a new Docker instance in the background named 
 
 As seen from the ``docker ps`` output, the image exposes ports **7000-7001** (Inter-node RPC), **9042** (CQL), and **10000** (REST API).
 
+Connecting from Your Host Machine
+++++++++++++++++++++++++++++++++++
+To connect to ScyllaDB from an application or driver running on your machine (not in a container), start the node with the CQL port published and ``127.0.0.1`` as the address it advertises to clients. If ``some-scylla`` already exists, remove it first with ``docker rm -f some-scylla``.
+
+.. code-block:: console
+
+ docker run --name some-scylla -p 9042:9042 -d scylladb/scylla --broadcast-rpc-address 127.0.0.1
+
+Then connect to ``127.0.0.1:9042``. Both options are needed when the container's IP address can't be reached from your machine, as on macOS and Windows, where Docker Desktop runs containers in a virtual machine: ``-p`` makes the port reachable, and ``--broadcast-rpc-address`` stops drivers from switching to the container's IP address after they connect. ``docker exec some-scylla cqlsh`` and ``nodetool`` keep working.
+
+This works for a single node. For a multi-node cluster, run the application in a container on the same Docker network as the nodes.
+
+Fixing AIO Errors at Startup
+++++++++++++++++++++++++++++
+ScyllaDB needs asynchronous I/O (AIO) capacity from the host kernel, set by ``/proc/sys/fs/aio-max-nr``. If there isn't enough, the node exits right after it starts, and ``docker logs some-scylla`` shows one of these errors:
+
+.. code-block:: console
+
+ Your system does not satisfy minimum AIO requirements. Set /proc/sys/fs/aio-max-nr to at least <N> (minimum) or <M> (recommended for networking performance).
+
+ Could not setup Async I/O: Resource temporarily unavailable. The required nr_events <N> exceeds the capacity in /proc/sys/fs/aio-max-nr <M>. Set /proc/sys/fs/aio-max-nr to at least <N>.
+
+Older ScyllaDB versions show ``Could not setup Async I/O: Resource temporarily unavailable. The most common cause is not enough request capacity in /proc/sys/fs/aio-max-nr``.
+
+If there is enough capacity to start but not for full network performance, the node starts and logs this warning instead:
+
+.. code-block:: console
+
+ For optimal network performance, set /proc/sys/fs/aio-max-nr to at least <N>.
+
+Each ScyllaDB shard (one per CPU) needs at least about 1,000 AIO requests, and about 51,000 for full network performance. Many systems default to 65,536 in total, and all containers on a host share it, so running several nodes, or one node with many CPUs, can run out.
+
+``aio-max-nr`` is a setting of the host kernel, so it can't be set with ``docker run --sysctl`` or in a Docker Compose file. Use one of these options:
+
+* **Raise the limit on the Docker host** (not inside the container). Use at least the value in the error message. To check the current values and set ``aio-max-nr`` to the value used by ScyllaDB packages, run on the Docker host:
+
+  .. code-block:: console
+
+     $ cat /proc/sys/fs/aio-max-nr /proc/sys/fs/aio-nr
+     $ echo "fs.aio-max-nr = 30000000" | sudo tee /etc/sysctl.d/99-scylla-aio.conf
+     $ sudo sysctl -p /etc/sysctl.d/99-scylla-aio.conf
+
+  The file in ``/etc/sysctl.d/`` keeps the setting after a reboot.
+
+* **Use fewer CPUs per node**: start each node with ``--smp 1`` (or another small number) so it needs fewer requests.
+
+* **On macOS**: the host kernel belongs to Docker Desktop's virtual machine, so ``sysctl`` on the Mac has no effect. Start ScyllaDB with ``--reactor-backend=epoll``, as described above.
+
 
 Viewing ScyllaDB Server Logs
 ++++++++++++++++++++++++++++++
