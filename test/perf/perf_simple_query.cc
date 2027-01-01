@@ -236,12 +236,18 @@ static sstring make_write_query(const test_config& cfg, std::string_view usings 
             collection_column = ", \"CC\"";
             collection_value = fmt::format(", {}", make_collection_literal(cfg.collection));
         }
+        // An INSERT into a logstor table must set every column, so the columns which a sparse
+        // row (--row-density) leaves out are set to null. That writes a dead cell for each of
+        // them, so a logstor row has a cell for every column, but only some of them are live.
+        const auto written = written_columns(cfg);
+        std::string columns;
         std::string values;
-        for (auto i : written_columns(cfg)) {
-            values += fmt::format(", {}", cell_value(i));
+        for (unsigned i = 0; i < cfg.columns; ++i) {
+            columns += fmt::format(", \"{}\"", column_name(cfg, i));
+            values += std::ranges::contains(written, i) ? fmt::format(", {}", cell_value(i)) : std::string(", null");
         }
-        return format("INSERT INTO cf (\"KEY\", {}{}) VALUES (?{}{}) {}",
-                column_list(cfg), collection_column, values, collection_value, usings);
+        return format("INSERT INTO cf (\"KEY\"{}{}) VALUES (?{}{}) {}",
+                columns, collection_column, values, collection_value, usings);
     }
     std::string collection_assignment;
     if (cfg.collection > 0) {
@@ -449,7 +455,8 @@ static std::vector<query_perf_result> do_cql_test(cql_test_env& env, test_config
             sb.with_column(to_bytes(column_name(cfg, i)), bytes_type);
         }
         if (cfg.collection > 0) {
-            sb.with_column("CC", map_type_impl::get_instance(bytes_type, bytes_type, true));
+            // Logstor tables cannot have non-frozen collections.
+            sb.with_column("CC", map_type_impl::get_instance(bytes_type, bytes_type, !cfg.logstor));
         }
         if (cfg.logstor) {
             sb.set_logstor();
@@ -563,8 +570,8 @@ int scylla_simple_query_main(int argc, char** argv) {
         ("operations-per-shard", bpo::value<unsigned>(), "run this many operations per shard (overrides duration)")
         ("counters", "test counters")
         ("columns", bpo::value<unsigned>()->default_value(5), "number of regular columns")
-        ("row-density", bpo::value<double>()->default_value(1.0), "fraction (0.0-1.0) of the regular columns each row has a cell for, spread evenly")
-        ("collection", bpo::value<unsigned>()->default_value(0), "add map<text,text> collection column with N cells per row (excludes --counters)")
+        ("row-density", bpo::value<double>()->default_value(1.0), "fraction (0.0-1.0) of the regular columns each row has a cell for, spread evenly; with --logstor, the other columns are written as null (dead cells)")
+        ("collection", bpo::value<unsigned>()->default_value(0), "add map<text,text> collection column with N cells per row (excludes --counters; frozen with --logstor)")
         ("tablets", "use tablets")
         ("logstor", "store the table with the logstor storage engine instead of sstables (implies --tablets)")
         ("logstor-disk-size-in-mb", bpo::value<unsigned>()->default_value(1024), "size of the logstor segment pool")

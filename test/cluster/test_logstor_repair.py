@@ -725,24 +725,29 @@ async def test_repair_mutation_merge_conflicting_rows_with_same_timestamp_multic
 
 @pytest.mark.requires_error_injection
 async def test_repair_three_replica_multicell_merge(manager: ScyllaClusterManager):
-    """Test that repair converges a partition whose columns are split across three replicas.
+    """Test that repair converges a partition whose columns are won by three different replicas.
 
-    Each replica holds a disjoint column of pk=1 at the same timestamp (node1 a='x',
-    node2 b='y', node3 c='z'), because the other replicas were down when each write
-    happened and hinted handoff is disabled. Repair must gather all versions on the
-    master and push the fully merged partition to every replica, so each node ends up
-    with a='x', b='y', c='z'. This exercises the logstor whole-partition convergence:
-    sending only the differing rows would drop the columns held by other replicas.
+    Each replica holds a different version of pk=1 at the same timestamp
+    (node1 a='x', b='a', c='a'; node2 a='a', b='y', c='a'; node3 a='a', b='a',
+    c='z'), because the other replicas were down when each write happened and
+    hinted handoff is disabled. At equal timestamps each column is reconciled
+    on its own and the larger value wins, so each replica wins one column.
+    Repair must gather all versions on the master and push the fully merged
+    partition to every replica, so each node ends up with a='x', b='y', c='z'.
+    This exercises the logstor whole-partition convergence: sending a replica
+    only the cells it differs in would replace its record and drop the column
+    its own version won.
     """
     servers, cql, hosts = await create_logstor_cluster(manager, nodes=3)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, a text, b text, c text) WITH storage_engine = 'logstor'")
 
-        # Write a disjoint column on each node, suppressed on the other two.
-        for idx, col, val in [(0, 'a', 'x'), (1, 'b', 'y'), (2, 'c', 'z')]:
+        # Write on each node, suppressed on the other two, a version that wins
+        # one column.
+        for idx, (a, b, c) in enumerate([('x', 'a', 'a'), ('a', 'y', 'a'), ('a', 'a', 'z')]):
             await write_only_on(manager, servers, cql, hosts, ks, "test", idx,
-                                [f"INSERT INTO {ks}.test (pk, {col}) VALUES (1, '{val}') USING TIMESTAMP 1000"])
+                                [f"INSERT INTO {ks}.test (pk, a, b, c) VALUES (1, '{a}', '{b}', '{c}') USING TIMESTAMP 1000"])
 
         await manager.api.repair(servers[0].ip_addr, ks, "test")
 
@@ -758,9 +763,9 @@ async def test_repair_three_replica_multicell_merge(manager: ScyllaClusterManage
 async def test_repair_three_replica_conflicting_versions(manager: ScyllaClusterManager):
     """Test that repair converges three replicas that hold conflicting versions.
 
-    In test_repair_three_replica_multicell_merge the three versions are disjoint,
-    so merging them cannot lose anything. Here every replica holds a genuinely
-    conflicting version of the same partition, and one of them is a delete:
+    In test_repair_three_replica_multicell_merge each replica wins a different
+    column, and none of them deletes anything. Here every replica holds a
+    conflicting version of the same column, and one of them is a delete:
 
       pk=1: node1 v='a', node2 v='b', node3 v='c', all at ts=1000
             - the cell tiebreaker picks the largest value, 'c'.
@@ -869,18 +874,18 @@ async def test_repair_window_never_splits_partition(manager: ScyllaClusterManage
       that boundary is the minimum across the replicas and cuts node2's row for
       the same partition into the next window.
 
-    Both groups end up with the tombstone lost from the converged record and the
-    cells it deleted resurrected, which is what the assertions below catch.
+    Both groups end up with the tombstone lost from the converged record, which
+    is what the assertions below catch.
 
     Both groups converge to the same value, and differ only in which replica
     holds the tombstone and in the fragment shape that produces the boundary:
 
       two_fragment keys   node1: batch DELETE ts=2000 + INSERT v='new' ts=3000
-                          node2: INSERT v='old', w='stale' ts=1000
+                          node2: INSERT v='old' ts=1000
       tombstone_only keys node1: DELETE ts=2000, nothing else
-                          node2: batch INSERT w='stale' ts=1000 + v='new' ts=3000
+                          node2: INSERT v='new' ts=3000
 
-      converged, both:    live, v='new', w killed by the tombstone at 2000
+      converged, both:    live, v='new', with the tombstone at 2000
 
     Note the second group needs node2's surviving cell to be *newer* than the
     tombstone. With an older one a split does no visible damage: logstor keeps
@@ -894,7 +899,7 @@ async def test_repair_window_never_splits_partition(manager: ScyllaClusterManage
     keys = list(two_fragment_keys) + list(tombstone_only_keys)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
-        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text, w text) WITH storage_engine = 'logstor'")
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
 
         await write_only_on(manager, servers, cql, hosts, ks, "test", 0, [
             f"BEGIN UNLOGGED BATCH "
@@ -903,25 +908,20 @@ async def test_repair_window_never_splits_partition(manager: ScyllaClusterManage
             f"APPLY BATCH" for pk in two_fragment_keys] + [
             f"DELETE FROM {ks}.test USING TIMESTAMP 2000 WHERE pk = {pk}" for pk in tombstone_only_keys])
         await write_only_on(manager, servers, cql, hosts, ks, "test", 1, [
-            f"INSERT INTO {ks}.test (pk, v, w) VALUES ({pk}, 'old', 'stale') USING TIMESTAMP 1000"
+            f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, 'old') USING TIMESTAMP 1000"
             for pk in two_fragment_keys] + [
-            f"BEGIN UNLOGGED BATCH "
-            f"INSERT INTO {ks}.test (pk, w) VALUES ({pk}, 'stale') USING TIMESTAMP 1000; "
-            f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, 'new') USING TIMESTAMP 3000; "
-            f"APPLY BATCH" for pk in tombstone_only_keys])
+            f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, 'new') USING TIMESTAMP 3000"
+            for pk in tombstone_only_keys])
 
         async with AsyncExitStack() as stack:
             for server in servers:
                 await stack.enter_async_context(inject_error(manager.api, server.ip_addr, "repair_tiny_max_row_buf_size"))
             await manager.api.repair(servers[0].ip_addr, ks, "test")
 
-        # Repair compacts the converged partition, so the tombstone removes w,
-        # and v is the only cell that is left.
         records = await check_converged(cql, hosts, f"{ks}.test", {pk: {'v': 'new'} for pk in keys})
         # The converged record must still carry the partition tombstone next to
         # the newer row. A record that only kept the row reads the same to a
-        # client, but has lost the deletion: a later write of w at a timestamp
-        # between 1000 and 2000 would then resurrect it.
+        # client, but has lost the deletion.
         for pk, record in records.items():
             assert record.kinds == (PARTITION_START, CLUSTERING_ROW, PARTITION_END), f"pk {pk}: {record}"
             assert record.tombstone_timestamp() == 2000, f"pk {pk}: tombstone lost from the converged record: {record}"
@@ -1018,11 +1018,11 @@ async def test_repair_same_token_window_boundary(manager: ScyllaClusterManager):
                         and must not pick up the other key's tombstone
 
       COLLIDING_PK2  node1: DELETE ts=2000, nothing else
-                     node2: batch INSERT w='stale' ts=1000 + v='new...' ts=3000
+                     node2: INSERT v='new...' ts=3000
                      -> converges to a live row v='new...' still carrying the
-                        tombstone that kills w; on node1 its only repair row
-                        sits at the partition-start position, the shape that
-                        makes the reported boundary position matter
+                        tombstone; on node1 its only repair row sits at the
+                        partition-start position, the shape that makes the
+                        reported boundary position matter
 
     Every live value is padded above the injected byte budget, so a window that
     read a live row is full once the partition completes. On node2 both colliding
@@ -1043,7 +1043,7 @@ async def test_repair_same_token_window_boundary(manager: ScyllaClusterManager):
     pad = 'x' * 128
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
-        await cql.run_async(f"CREATE TABLE {ks}.test (pk bigint PRIMARY KEY, v text, w text) WITH storage_engine = 'logstor'")
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk bigint PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
         table = f"{ks}.test"
         await assert_colliding_tokens(cql, ks)
 
@@ -1054,10 +1054,7 @@ async def test_repair_same_token_window_boundary(manager: ScyllaClusterManager):
                              for pk in plain_keys])
         await write_only_on(manager, servers, cql, hosts, ks, "test", 1,
                             [f"INSERT INTO {table} (pk, v) VALUES ({COLLIDING_PK1}, 'b{pad}') USING TIMESTAMP 1000",
-                             f"BEGIN UNLOGGED BATCH "
-                             f"INSERT INTO {table} (pk, w) VALUES ({COLLIDING_PK2}, 'stale') USING TIMESTAMP 1000; "
-                             f"INSERT INTO {table} (pk, v) VALUES ({COLLIDING_PK2}, 'new{pad}') USING TIMESTAMP 3000; "
-                             f"APPLY BATCH"])
+                             f"INSERT INTO {table} (pk, v) VALUES ({COLLIDING_PK2}, 'new{pad}') USING TIMESTAMP 3000"])
 
         logs = await mark_logs(manager, servers)
 
@@ -1088,11 +1085,10 @@ async def test_repair_same_token_window_boundary(manager: ScyllaClusterManager):
             f"the tombstone of the key sharing the token leaked into this record: {records[COLLIDING_PK1]}"
 
         # The deleted-then-rewritten key must keep the newer row and the
-        # tombstone next to it, and w must not have survived the deletion.
+        # tombstone next to it.
         record = records[COLLIDING_PK2]
         assert record.tombstone_timestamp() == 2000, f"tombstone lost from the converged record: {record}"
         assert record.cell_values()['v'] == f'new{pad}', f"{record}"
-        assert record.cell_timestamps().get('w', 0) < 2000, f"w survived the tombstone: {record}"
 
 
 async def test_repair_consistent_nodes_transfers_nothing(manager: ScyllaClusterManager):
@@ -1324,33 +1320,34 @@ async def set_config_on_all(cql: Any, hosts: list[Any], name: str, value: str) -
 async def test_repair_does_not_purge_logstor_tombstones(manager: ScyllaClusterManager):
     """Test that repair of a logstor table purges no tombstone from the stream.
 
-    Node1 stores v1 at timestamp 2000 with a TTL of one second, and node2
-    stores v2 at timestamp 1000. The table uses the immediate tombstone GC mode,
-    so the expired row of node1 can be purged as soon as it expires, and
-    enable_tombstone_gc_for_streaming_and_repair is on.
+    Node1 stores v at timestamp 2000 with a TTL of one second, and node2
+    stores an older v at timestamp 1000. The table uses the immediate tombstone
+    GC mode, so the expired row of node1 can be purged as soon as it expires,
+    and enable_tombstone_gc_for_streaming_and_repair is on.
 
     If the stream of node1 purged the expired row, node1 would send nothing,
     and node2 would send its row at timestamp 1000. The logstor index of node1
     keeps the expired record at timestamp 2000, so node1 would refuse that row,
     and the replicas would never converge. The stream of a logstor table keeps
-    the expired row as dead data, so repair merges the two versions and both
-    replicas store the merged record, in which v2 is live.
+    the expired row as dead data, so repair merges the two versions, the
+    expired v of node1 hides the older v of node2, and both replicas end up
+    storing the expired row.
     """
     servers, cql, hosts = await create_logstor_cluster(manager)
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
-        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v1 text, v2 text)"
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text)"
                             " WITH storage_engine = 'logstor' AND tombstone_gc = {'mode': 'immediate'}")
         table = f"{ks}.test"
         await set_config_on_all(cql, hosts, "enable_tombstone_gc_for_streaming_and_repair", "1")
 
         await write_only_on(manager, servers, cql, hosts, ks, "test", 0,
-                            [f"INSERT INTO {table} (pk, v1) VALUES (1, 'a') USING TIMESTAMP 2000 AND TTL 1"])
+                            [f"INSERT INTO {table} (pk, v) VALUES (1, 'a') USING TIMESTAMP 2000 AND TTL 1"])
         await write_only_on(manager, servers, cql, hosts, ks, "test", 1,
-                            [f"INSERT INTO {table} (pk, v2) VALUES (1, 'b') USING TIMESTAMP 1000"])
+                            [f"INSERT INTO {table} (pk, v) VALUES (1, 'b') USING TIMESTAMP 1000"])
 
         # Wait until the row of node1 expires. A read of the row cannot show this,
-        # because node2, which holds v2, can answer it, so the wait uses the
+        # because node2, which holds a live v, can answer it, so the wait uses the
         # expiry of the row marker in the record of node1.
         rows = await cql.run_async(f"SELECT * FROM MUTATION_FRAGMENTS({table}) WHERE pk = 1", host=hosts[0])
         markers = [json.loads(row.metadata)['marker'] for row in rows
@@ -1366,13 +1363,19 @@ async def test_repair_does_not_purge_logstor_tombstones(manager: ScyllaClusterMa
             assert await get_injection_params(manager, server, "maybe_compact_for_streaming") == {
                     "compaction_enabled": "true", "compaction_can_gc": "false"}
 
-        records = await check_converged(cql, hosts, table, {1: LIVE})
-        assert records[1].cell_values().get('v2') == 'b', f"v2 is lost from the merged record: {records[1]}"
-        assert records[1].cell_values().get('v1') is None, f"the expired v1 is live again: {records[1]}"
+        # Both replicas must store the expired row of node1 at timestamp 2000.
+        # Node1 keeps its own record, in which v is an expired cell, and node2
+        # stores the compacted merged record, in which v is a dead cell, so the
+        # records of the two nodes are not compared with each other.
+        for host, records in zip(hosts, await read_all_records(cql, hosts, table)):
+            assert set(records) == {1}, f"host {host} holds keys {sorted(records)}"
+            check_record(records[1])
+            assert records[1].marker_timestamp == 2000 and records[1].cell_timestamps() == {'v': 2000}, \
+                f"host {host} did not converge on the expired row: {records[1]}"
 
-        rows = await cql.run_async(SimpleStatement(f"SELECT v1, v2 FROM {table} WHERE pk = 1",
+        rows = await cql.run_async(SimpleStatement(f"SELECT v FROM {table} WHERE pk = 1",
                                                    consistency_level=ConsistencyLevel.ALL))
-        assert [(row.v1, row.v2) for row in rows] == [(None, 'b')]
+        assert list(rows) == [], f"the older v of node2 is live again: {rows}"
 
 
 @pytest.mark.requires_error_injection
@@ -1582,8 +1585,8 @@ async def test_read_repair_scan_leaves_partitions_beyond_the_page(manager: Scyll
 
     Sending such a replica the whole reconciled partition would replace a record
     the reconciliation never saw. Here node1's page ends at `mid`, which only
-    node1 holds, so it reports nothing for `high` although its own record for
-    `high` carries the only copy of that partition's v2 cell.
+    node1 holds, so it reports nothing for `high` although it has its own
+    record for `high`.
     """
     servers, cql, hosts = await create_logstor_cluster(manager)
 
@@ -1601,21 +1604,19 @@ async def test_read_repair_scan_leaves_partitions_beyond_the_page(manager: Scyll
                                             consistency_level=ConsistencyLevel.ALL))
         await cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, v1, v2) VALUES ({high}, 'old', 'keep') USING TIMESTAMP 1000",
                                             consistency_level=ConsistencyLevel.ALL))
-        # Only node2 gets the newer version of `high`. A logstor write replaces
-        # the whole record, so node2's copy has no v2 at all and node1's older
-        # record is the only place v2 is stored.
+        # Only node2 gets the newer version of `high`.
         await write_only_on(manager, servers, cql, hosts, ks, "test", 1,
-                            [f"INSERT INTO {table} (pk, v1) VALUES ({high}, 'new') USING TIMESTAMP 2000"])
+                            [f"INSERT INTO {table} (pk, v1, v2) VALUES ({high}, 'new', null) USING TIMESTAMP 2000"])
         # Only node1 gets `mid`, so below `high` node1 has one live partition
         # more than node2.
         await write_only_on(manager, servers, cql, hosts, ks, "test", 0,
-                            [f"INSERT INTO {table} (pk, v1) VALUES ({mid}, 'm') USING TIMESTAMP 1000"])
+                            [f"INSERT INTO {table} (pk, v1, v2) VALUES ({mid}, 'm', null) USING TIMESTAMP 1000"])
 
         await flush_records_to_segments(manager, servers)
         before = await read_all_records(cql, hosts, table)
         assert set(before[0]) == {low, mid, high} and set(before[1]) == {low, high}
         assert before[0][high].cell_values() == {'v1': 'old', 'v2': 'keep'}
-        assert before[1][high].cell_values() == {'v1': 'new'}
+        assert before[1][high].cell_values() == {'v1': 'new', 'v2': None}
 
         metrics_before = await manager.metrics.query(servers[0].ip_addr)
 
@@ -1634,9 +1635,9 @@ async def test_read_repair_scan_leaves_partitions_beyond_the_page(manager: Scyll
         after = await read_all_records(cql, hosts, table)
         # `mid` is the partition node2 really is missing, and repairing it is
         # what the page is supposed to do.
-        assert after[1][mid].cell_values() == {'v1': 'm'}
+        assert after[1][mid].cell_values() == {'v1': 'm', 'v2': None}
         # `high` is past node1's part of the page, so node1's record for it must
-        # be left alone: replacing it drops the only copy of v2.
+        # be left alone.
         assert after[0][high].cell_values() == {'v1': 'old', 'v2': 'keep'}, \
             "read repair overwrote node1's record for a partition its page never reached"
         assert log_segments(after[0])[high] == log_segments(before[0])[high], \
@@ -1645,12 +1646,12 @@ async def test_read_repair_scan_leaves_partitions_beyond_the_page(manager: Scyll
         # The next page of the same scan does reach `high`, where both replicas
         # report their version, and converges them on the merged record.
         page = await asyncio.to_thread(cql.execute, statement, paging_state=page.paging_state, host=hosts[0])
-        assert [(row.pk, row.v1, row.v2) for row in page.current_rows] == [(high, 'new', 'keep')]
+        assert [(row.pk, row.v1, row.v2) for row in page.current_rows] == [(high, 'new', None)]
 
         records = await check_converged(cql, hosts, table, {
             low: {'v1': 'x', 'v2': 'x2'},
-            mid: {'v1': 'm'},
-            high: {'v1': 'new', 'v2': 'keep'},
+            mid: {'v1': 'm', 'v2': None},
+            high: {'v1': 'new', 'v2': None},
         })
         assert records[high].marker_timestamp == 2000
 
@@ -1669,8 +1670,11 @@ async def test_read_repair_partial_column_selection(manager: ScyllaClusterManage
     the digests differ and the read goes through read repair:
     - pk 1: node1 stores a newer version of every column. Node2 must end up with
       node1's v2 and v3, not just its v1.
-    - pk 2: node1 stores a newer v1 but no v2, which only node2's older record
-      holds. Both replicas must end up with the merged record, v2 included.
+    - pk 2: each node stores a different version of the row at the same
+      timestamp. At equal timestamps each column is reconciled on its own and
+      the larger value wins, so node1 wins v1 and node2 wins v2. The merged
+      record differs from the records of both nodes, so both must end up with
+      it, including the v2 that the query did not select.
     """
     servers, cql, hosts = await create_logstor_cluster(manager)
 
@@ -1680,17 +1684,17 @@ async def test_read_repair_partial_column_selection(manager: ScyllaClusterManage
 
         await cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, v1, v2, v3) VALUES (1, 'a', 'b', 'c') USING TIMESTAMP 1000",
                                             consistency_level=ConsistencyLevel.ALL))
-        await cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, v1, v2) VALUES (2, 'old', 'keep') USING TIMESTAMP 1000",
-                                            consistency_level=ConsistencyLevel.ALL))
         await write_only_on(manager, servers, cql, hosts, ks, "test", 0, [
             f"INSERT INTO {table} (pk, v1, v2, v3) VALUES (1, 'a2', 'b2', 'c2') USING TIMESTAMP 2000",
-            f"INSERT INTO {table} (pk, v1) VALUES (2, 'new') USING TIMESTAMP 2000"])
+            f"INSERT INTO {table} (pk, v1, v2, v3) VALUES (2, 'b', 'a', null) USING TIMESTAMP 1000"])
+        await write_only_on(manager, servers, cql, hosts, ks, "test", 1, [
+            f"INSERT INTO {table} (pk, v1, v2, v3) VALUES (2, 'a', 'b', null) USING TIMESTAMP 1000"])
 
         before = await read_all_records(cql, hosts, table)
         assert before[0][1].cell_values() == {'v1': 'a2', 'v2': 'b2', 'v3': 'c2'}
         assert before[1][1].cell_values() == {'v1': 'a', 'v2': 'b', 'v3': 'c'}
-        assert before[0][2].cell_values() == {'v1': 'new'}
-        assert before[1][2].cell_values() == {'v1': 'old', 'v2': 'keep'}
+        assert before[0][2].cell_values() == {'v1': 'b', 'v2': 'a', 'v3': None}
+        assert before[1][2].cell_values() == {'v1': 'a', 'v2': 'b', 'v3': None}
 
         metrics_before = await manager.metrics.query(servers[0].ip_addr)
 
@@ -1699,7 +1703,7 @@ async def test_read_repair_partial_column_selection(manager: ScyllaClusterManage
         rows = await cql.run_async(SimpleStatement(f"SELECT pk, v1 FROM {table} WHERE pk = 1", consistency_level=ConsistencyLevel.ALL), host=hosts[0])
         assert [tuple(row) for row in rows] == [(1, 'a2')] and all(row._fields == ('pk', 'v1') for row in rows), rows
         rows = await cql.run_async(SimpleStatement(f"SELECT pk, v1 FROM {table} WHERE pk = 2", consistency_level=ConsistencyLevel.ALL), host=hosts[0])
-        assert [tuple(row) for row in rows] == [(2, 'new')] and all(row._fields == ('pk', 'v1') for row in rows), rows
+        assert [tuple(row) for row in rows] == [(2, 'b')] and all(row._fields == ('pk', 'v1') for row in rows), rows
 
         metrics_after = await manager.metrics.query(servers[0].ip_addr)
         assert metric_delta(metrics_before, metrics_after, FOREGROUND_READ_REPAIRS) >= 2, \
@@ -1707,8 +1711,8 @@ async def test_read_repair_partial_column_selection(manager: ScyllaClusterManage
 
         records = await check_converged(cql, hosts, table, {
             1: {'v1': 'a2', 'v2': 'b2', 'v3': 'c2'},
-            2: {'v1': 'new', 'v2': 'keep'},
+            2: {'v1': 'b', 'v2': 'b', 'v3': None},
         })
         assert records[1].marker_timestamp == 2000
-        assert records[2].marker_timestamp == 2000
-        assert records[2].cell_timestamps() == {'v1': 2000, 'v2': 1000}
+        assert records[2].marker_timestamp == 1000
+        assert records[2].cell_timestamps() == {'v1': 1000, 'v2': 1000, 'v3': 1000}
