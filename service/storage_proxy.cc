@@ -5118,10 +5118,10 @@ struct digest_read_result {
 
 class digest_read_resolver : public abstract_read_resolver {
     struct digest_and_last_pos {
-        query::result_digest digest;
+        std::optional<query::result_digest> digest;
         std::optional<full_position> last_pos;
 
-        digest_and_last_pos(query::result_digest digest, std::optional<full_position> last_pos)
+        digest_and_last_pos(std::optional<query::result_digest> digest, std::optional<full_position> last_pos)
             : digest(std::move(digest)), last_pos(std::move(last_pos))
         { }
     };
@@ -5160,8 +5160,8 @@ public:
     }
     void add_data(foreign_ptr<lw_shared_ptr<query::result>> result) {
         if (!_stopped) {
-            // if only one target was queried digest_check() will be skipped so we can also skip digest calculation
-            _digest_results.emplace_back(_targets_count == 1 ? query::result_digest() : *result->digest(), result->last_position());
+            // The digest is absent if only one target was queried, or if the replica could not compute it.
+            _digest_results.emplace_back(result->digest(), result->last_position());
             _last_modified = std::max(_last_modified, result->last_modified());
             if (!_data_result) {
                 _data_result = std::move(result);
@@ -5183,7 +5183,8 @@ public:
         }
         auto it = std::ranges::begin(_digest_results);
         const auto& first_digest = it->digest;
-        return std::ranges::all_of(std::ranges::subrange(++it, std::ranges::end(_digest_results)),
+        // An absent digest matches nothing, not even another absent one.
+        return first_digest && std::ranges::all_of(std::ranges::subrange(++it, std::ranges::end(_digest_results)),
                                    [&first_digest] (const digest_and_last_pos& digest) {
                                        return digest.digest == first_digest;
                                    });
@@ -6483,11 +6484,31 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
     }
 }
 
+// The shard of all of this node's tablets in the range, if it has a replica of each of them on one shard.
+static std::optional<shard_id> shard_of_all_tablets(const dht::sharder& sharder, const schema& s, const dht::partition_range& pr) {
+    auto token = dht::first_token(pr);
+    const auto shard = sharder.try_get_shard_for_reads(token);
+    const auto end = dht::ring_position_view::for_range_end(pr);
+    const dht::ring_position_comparator cmp(s);
+    while (auto next = sharder.next_shard_for_reads(token)) {
+        if (cmp(end, dht::ring_position_view::starting_at(next->token)) <= 0) {
+            break;
+        }
+        token = next->token;
+        if (sharder.try_get_shard_for_reads(token) != shard) {
+            return std::nullopt;
+        }
+    }
+    return shard;
+}
+
 future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>
 storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, query::digest_algorithm da, db::per_partition_rate_limit::info rate_limit_info) {
     return query_result_local(std::move(erm), std::move(query_schema), std::move(cmd), pr, query::result_options::only_digest(da), std::move(trace_state), timeout, rate_limit_info).then([] (rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature> result_and_hit_rate) {
         auto&& [result, hit_rate] = result_and_hit_rate;
-        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(*result->digest(), result->last_modified(), hit_rate, result->last_position()));
+        // A result merged from several shards has no digest. Send one that matches nothing, so that the coordinator reconciles.
+        auto digest = result->digest().value_or(std::bit_cast<query::result_digest::type>(utils::make_random_uuid()));
+        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(std::move(digest), result->last_modified(), hit_rate, result->last_position()));
     });
 }
 
@@ -6495,7 +6516,14 @@ future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
 storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, query::result_options opts,
                                   tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, db::per_partition_rate_limit::info rate_limit_info) {
     cmd->slice.options.set_if<query::partition_slice::option::with_digest>(opts.request != query::result_request::only_result);
-    if (auto shard_opt = dht::is_single_shard(erm->get_sharder(*query_schema), *query_schema, pr)) {
+    const auto& sharder = erm->get_sharder(*query_schema);
+    auto shard_opt = dht::is_single_shard(sharder, *query_schema, pr);
+    // A tablet split or merge can leave the coordinator's range covering several local tablets. Read them
+    // as one if they share a shard, because merging per-tablet results drops the digest.
+    if (!shard_opt && erm->get_replication_strategy().uses_tablets()) {
+        shard_opt = shard_of_all_tablets(sharder, *query_schema, pr);
+    }
+    if (shard_opt) {
         auto shard = *shard_opt;
         get_stats().replica_cross_shard_ops += shard != this_shard_id();
         return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, cmd, opts, timeout, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
