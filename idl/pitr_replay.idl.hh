@@ -36,6 +36,7 @@ struct replay_request {
     uint64_t from;
     uint32_t shard;
     std::unordered_set<locator::host_id> targets;
+    uint32_t max_seconds;
 };
 
 struct replay_result {

@@ -58,11 +58,13 @@ struct replay_request {
     // The nodes that may be written to. The leader notices if one of these loses
     // what was written to it.
     std::unordered_set<locator::host_id> targets;
+    // The request returns when this time has passed, after the objects that it
+    // is working on, even if there is more to do.
+    uint32_t max_seconds;
 };
 
 struct replay_result {
-    // For the next request's `from`. A request returns after a while even if it
-    // isn't done, so that its progress isn't lost if a later part fails.
+    // For the next request's `from`.
     uint64_t done_until;
     bool done;
     // How many writes were restored by this request.

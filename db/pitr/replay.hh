@@ -245,7 +245,7 @@ private:
     // Updates progress.up, down and lost.
     void check_nodes(progress& progress) const;
     // Goes back to before what was lost.
-    void forget_lost(progress& progress) const;
+    void forget_lost(table_id table, progress& progress) const;
     // Has every live node that isn't in progress.archived archive what it wrote
     // until now. Returns the nodes to add there: these nodes, and those that are
     // down but had already archived everything until the time to restore to.
@@ -258,13 +258,18 @@ private:
     future<utils::chunked_vector<replay_request>> find_writers(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until,
             progress& progress, abort_source& as);
 
-    // Replays what is in progress.left, or a part of it if it takes long.
-    future<> replay_left(progress& progress, abort_source& as);
-    // Has all the live nodes flush the table. If a node went down since the
-    // replay began, or restarted since the last flush, some of the writes may be
-    // lost. Then it puts what needs to be replayed again back into
-    // progress.left, and returns false.
-    future<bool> flush_in_cluster(table_id table, progress& progress, abort_source& as);
+    // What replay_in_cluster() does, except for waiting for `saving`.
+    future<> replay_in_rounds(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+            noncopyable_function<future<>()>& save_progress, future<>& saving, abort_source& as);
+    // Replays what is in progress.left, or a part of it if it takes long. Stops
+    // early if something was lost.
+    future<> replay_left(table_id table, progress& progress, abort_source& as);
+    // Has all the live nodes flush the table, and if nothing was lost, saves
+    // what was replayed before this was called. More may be replayed while it
+    // runs: that isn't saved, because only a part of it may have been flushed.
+    // If a node went down since the replay began, or restarted since the last
+    // flush, sets progress.lost instead.
+    future<> flush_and_save(table_id table, progress& progress, noncopyable_function<future<>()>& save_progress, abort_source& as);
 
     // The handlers of the RPC verbs.
     future<replay_result> replay(replay_request request);

@@ -1918,10 +1918,11 @@ before the position of the shard that wrote them.
 3. It divides the work between all the shards of all the live nodes. The objects
    of each node are divided by their number to up to 32 parts, so that all the
    shards have something to do. A piece of work, one RPC request, is to replay
-   one part, from a given object. After about 10 seconds the request returns the
-   object that it reached, and any shard can continue from there. A shard
-   prefers the archives that its own node wrote, and then those of nodes in its
-   rack.
+   one part, from a given object. The work is done in rounds of 5 minutes: when
+   the round ends, the request returns the object that it reached, and any shard
+   can continue from there. If it ends earlier, the shard gets another one. A
+   shard prefers the archives that its own node wrote, and then those of nodes
+   in its rack.
 4. For each object that may have older writes than the given time, a shard takes
    only the source table's part,
    [trims](#reading-the-writes-until-a-point-in-time) the writes, and sends them
@@ -1934,7 +1935,7 @@ before the position of the shard that wrote them.
    isn't needed, because nobody can read the table yet.
 5. All the live nodes flush the new table, and the leader [saves the
    progress](#errors-and-leader-changes). In a long restore this is also done
-   every 5 minutes, before continuing with the rest.
+   after every round, while the next one runs.
 6. The leader [repairs the new table](#the-repair-at-the-end), so that all the
    replicas have all the data.
 
@@ -1969,7 +1970,9 @@ replica of the source. So the leader must notice if a node lost writes. It
 remembers the gossip generation of each live node, which changes when the node
 restarts. Every 5 minutes, and at the end of the replay, it asks all of them to
 flush the new table, and each answers with its current generation. If a node
-restarted, everything since the previous flush is replayed again. If a node was
+restarted, everything since the previous flush is replayed again. The leader
+checks this every second, and then doesn't wait for the end of the round: it
+asks all the nodes to stop the requests that are running. If a node was
 up during the replay and is now down, everything since the beginning is replayed
 again, because this node may have the only copy of older writes too. Writing the
 same write again has no effect.
@@ -2086,10 +2089,18 @@ it in the column `progress` of `system.table_restores`
 that if the leader changes, the new one continues from there:
 
 * It is saved every 5 minutes, and when everything was replayed. Before that,
-  the leader stops sending requests, waits for those that are running, which
-  takes up to about 10 seconds, and asks all the nodes to flush the new table.
-  Otherwise, what is saved as done could be lost if a node restarts, because the
-  new table isn't written to the commitlog.
+  the leader asks all the nodes to flush the new table. Otherwise, what is saved
+  as done could be lost if a node restarts, because the new table isn't written
+  to the commitlog.
+* The replay doesn't stop for this. When a round ends, which is when all its
+  requests returned, the leader remembers the positions, and begins the next
+  round immediately. Meanwhile the nodes flush, and then the leader saves these
+  positions. The flush may also include a part of what the next round wrote, but
+  this isn't saved as done. At the end of a round, the shards only wait for the
+  slowest request, which finishes the objects that it is reading. This usually
+  takes less than a few seconds.
+* After the restore waited for something, the round is only 10 seconds, so that
+  `error` is cleared soon.
 * It is saved also before the replay begins, because then the nodes have just
   uploaded their last writes, and when the repair is requested. So this is three
   group0 commands in a restore that takes less than 5 minutes.
@@ -2119,8 +2130,8 @@ of a previous leader, and waits until they stopped. A node also doesn't write to
 a table that isn't marked as being restored.
 
 This isn't enough if a node that the leader can't reach can still reach the
-replicas: it doesn't know that the table is ready, and continues its request
-for a while. So the replicas check this too, in
+replicas: it doesn't know that the table is ready, and continues its request,
+possibly for minutes. So the replicas check this too, in
 `database::do_apply()`. Each write comes with the version of the schema that its
 sender has. If this schema has the mark, and the table no longer has it, the
 replica refuses the write. Only the restore sends writes with such a schema. A
@@ -2130,7 +2141,8 @@ and the other replicas already have the same write.
 
 While the table is being restored, a late write of an earlier request or of a
 previous leader is harmless too, because it is a copy of what the restore writes
-anyway.
+anyway. But it is a waste. So a new leader begins by asking all the nodes to
+stop the requests of the previous one.
 
 `continuous_backup_location` can't be changed or removed during a restore.
 

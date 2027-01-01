@@ -16,6 +16,7 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <seastar/core/condition-variable.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/metrics.hh>
@@ -69,17 +70,14 @@ static constexpr size_t max_batch_writes = 256;
 // doesn't need to write it atomically, because nobody can read the table yet.
 static constexpr size_t max_write_bytes = 256 << 10;
 
-// A request returns when this time has passed, after the object that it is
-// working on.
-static constexpr std::chrono::seconds request_duration{10};
-
 static constexpr std::chrono::seconds write_timeout{30};
 
 static constexpr std::chrono::seconds status_timeout{10};
 
 // How often to flush and save what was restored until now, so that if the leader
-// changes or a node restarts, only what was done since then is done again. All the
-// nodes wait for this. A flush makes small sstables, so it shouldn't be often.
+// changes or a node restarts, only what was done since then is done again. A
+// flush makes small sstables, so it shouldn't be often. This is also how long a
+// request works before it returns, and then the next one continues.
 static constexpr std::chrono::minutes save_interval{5};
 
 // The same, if the users see that the restore is waiting, and it just continued.
@@ -142,6 +140,7 @@ replayer::replayer(config cfg, replica::database& db, service::storage_proxy& pr
     ser::pitr_replay_rpc_verbs::register_pitr_flush(&_ms, [this] (table_id table) -> future<int32_t> {
         const auto holder = _gate.hold();
         co_await replica::database::flush_table_on_all_shards(_db.container(), table);
+        co_await utils::get_local_injector().inject("pitr_flush_pause", utils::wait_for_message(std::chrono::minutes(5), &_as));
         co_return (co_await _gossiper.get_current_generation_number(_stm.get()->get_topology().my_host_id())).value();
     });
     ser::pitr_replay_rpc_verbs::register_pitr_stop_replay(&_ms, [this] (table_id table) {
@@ -202,7 +201,7 @@ void replayer::check_nodes(progress& progress) const {
                 progress.down.insert(host);
             }
             // The nodes that are already in `up` are checked when it matters,
-            // in flush_in_cluster(): the node may just be slow to respond. A
+            // in flush_and_save(): the node may just be slow to respond. A
             // node that was alive since the last check should be there too.
             if (!progress.down.contains(host) || has_no_data(progress, host)) {
                 return;
@@ -307,8 +306,10 @@ static const commitlog_cut& cut_in_base(const replayer::progress& progress, loca
     return it == progress.base->nodes.end() ? nothing : it->second;
 }
 
-void replayer::forget_lost(progress& progress) const {
+void replayer::forget_lost(table_id table, progress& progress) const {
     const bool all = progress.lost == progress::loss::everything;
+    rlogger.info("A node {} while table {} was being restored, replaying the archived commitlog again{}",
+            all ? "went down" : "restarted", table, all ? "" : " from where it was last flushed");
     if (all) {
         progress.flushed_until.clear();
         progress.up.clear();
@@ -525,6 +526,32 @@ replayer::writer replayer::writer_queue::take(const sstring& dc, const sstring& 
 future<> replayer::replay_in_cluster(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
         noncopyable_function<future<>()> save_progress, abort_source& as) {
     const auto holder = _gate.hold();
+    // If this node became the leader during the restore, the requests of the
+    // previous leader may still be running, and then both would do the same work.
+    co_await stop_in_cluster(table, as);
+    // Saves what was replayed in the previous rounds, while the next one runs.
+    auto saving = make_ready_future<>();
+    std::exception_ptr error;
+    try {
+        co_await replay_in_rounds(table, source_table, after, until, progress, save_progress, saving, as);
+    } catch (...) {
+        error = std::current_exception();
+    }
+    try {
+        co_await std::move(saving);
+    } catch (...) {
+        if (!error) {
+            error = std::current_exception();
+        }
+    }
+    if (error) {
+        std::rethrow_exception(std::move(error));
+    }
+    rlogger.info("Restored {} writes to table {}", progress.writes, table);
+}
+
+future<> replayer::replay_in_rounds(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+        noncopyable_function<future<>()>& save_progress, future<>& saving, abort_source& as) {
     while (true) {
         check_nodes(progress);
         // A node that was down may have come back, also while the others were
@@ -533,6 +560,8 @@ future<> replayer::replay_in_cluster(table_id table, table_id source_table, api:
         // If a previous leader saved its progress, we know these nodes but not
         // their archives.
         if (!hosts.empty() || progress.archives.empty()) {
+            // It changes progress.flushed_until, and doesn't know what we add.
+            co_await std::exchange(saving, make_ready_future<>());
             const bool first = progress.archives.empty();
             for (auto& request : co_await find_writers(table, source_table, after, until, progress, as)) {
                 const writer w(request.writer_host, part_index(request));
@@ -568,26 +597,33 @@ future<> replayer::replay_in_cluster(table_id table, table_id source_table, api:
             rlogger.info("Restoring table {} from {} {}parts of the archived commitlog", table, progress.left.size(), first ? "" : "more ");
         }
         if (!progress.left.empty()) {
-            co_await replay_left(progress, as);
+            co_await replay_left(table, progress, as);
         }
-        // Also if we need to wait now for a node that is down, so that a node
-        // that restarts while we wait doesn't lose anything.
-        if (!co_await flush_in_cluster(table, progress, as)) {
+        co_await std::exchange(saving, make_ready_future<>());
+        if (progress.lost == progress::loss::nothing) {
+            const bool pause = utils::get_local_injector().is_enabled("pitr_restore_pause_after_save");
+            saving = flush_and_save(table, progress, save_progress, as);
+            if (!progress.left.empty() && !pause) {
+                // Nobody needs to wait for it.
+                continue;
+            }
+            // Also if we need to wait now for a node that is down, so that a
+            // node that restarts while we wait doesn't lose anything.
+            co_await std::exchange(saving, make_ready_future<>());
+        }
+        if (progress.lost != progress::loss::nothing) {
+            forget_lost(table, progress);
             continue;
         }
-        if (progress.changed) {
-            co_await save_progress();
-            co_await utils::get_local_injector().inject("pitr_restore_pause_after_save", utils::wait_for_message(std::chrono::minutes(5), &as));
-        }
+        progress.flushed = true;
         if (progress.left.empty()) {
             check_all_archived(progress);
             break;
         }
     }
-    rlogger.info("Restored {} writes to table {}", progress.writes, table);
 }
 
-future<> replayer::replay_left(progress& progress, abort_source& as) {
+future<> replayer::replay_left(table_id table, progress& progress, abort_source& as) {
     struct worker {
         locator::host_id host;
         shard_id shard;
@@ -607,25 +643,44 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
         }
     }
     progress.flushed = false;
-    progress.changed = true;
     // It didn't repair what is written now.
     progress.repair.reset();
     const auto started = lowres_clock::now();
-    auto last_check = started;
-    const auto time_passed = [&, save_often = utils::get_local_injector().is_enabled("pitr_restore_save_often")] {
-        return save_often || lowres_clock::now() - started >= (progress.waiting ? save_interval_after_waiting : save_interval);
+    const bool save_often = utils::get_local_injector().is_enabled("pitr_restore_save_often");
+    const auto time_left = [&] {
+        return (progress.waiting ? save_interval_after_waiting : save_interval) - (lowres_clock::now() - started);
     };
     bool stopped = false;
 
+    // A request can be long, so if what was already written may be lost, don't
+    // wait until it ends. Again and again, because a worker may have sent
+    // another one just before it noticed.
+    bool ended = false;
+    condition_variable end;
+    auto stop_if_lost = [&] () -> future<> {
+        while (!ended) {
+            try {
+                co_await end.when(check_nodes_interval);
+            } catch (const condition_variable_timed_out&) {
+            }
+            check_nodes(progress);
+            if (!ended && progress.lost != progress::loss::nothing) {
+                try {
+                    co_await stop_in_cluster(table, as);
+                } catch (...) {
+                    rlogger.debug("Failed to stop the requests to restore table {}: {}", table, std::current_exception());
+                }
+            }
+        }
+    };
+    auto stopping = stop_if_lost();
+
+
     sstring permanent_error;
     std::exception_ptr error;
-    co_await coroutine::parallel_for_each(workers, [&] (worker w) -> future<> {
+    auto work = [&] (worker w) -> future<> {
         co_await coroutine::maybe_yield();
         while (!progress.left.empty() && progress.lost == progress::loss::nothing && permanent_error.empty() && !as.abort_requested()) {
-            if (const auto now = lowres_clock::now(); now - last_check >= check_nodes_interval) {
-                last_check = now;
-                check_nodes(progress);
-            }
             // Don't keep the token metadata during the request. A change of the
             // topology, such as a tablet migration, waits until nobody uses the
             // old version.
@@ -642,13 +697,14 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
                 request.in_base = cut_in_base(progress, writer.first);
                 request.shard = w.shard;
                 request.targets = progress.up | std::views::keys | std::ranges::to<std::unordered_set>();
+                request.max_seconds = std::max<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(time_left()).count(), 1);
                 return ser::pitr_replay_rpc_verbs::send_pitr_replay(&_ms, w.host, as, request);
             };
             try {
                 const auto result = co_await send();
                 progress.writes += result.writes;
                 for (const auto& problem : result.unreadable) {
-                    rlogger.warn("Restoring table {} without a part of the archive: {}", archive.table, problem);
+                    rlogger.warn("Restoring table {} without a part of the archive: {}", table, problem);
                     if (progress.unreadable.size() < max_unreadable) {
                         progress.unreadable.insert(problem);
                     }
@@ -660,7 +716,7 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
                 if (!result.done) {
                     progress.left.add(archive);
                 }
-                if (time_passed()) {
+                if (save_often || time_left() <= lowres_clock::duration(0)) {
                     stopped = true;
                     co_return;
                 }
@@ -672,7 +728,12 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
                 co_return;
             }
         }
-    });
+    };
+    auto working = co_await coroutine::as_future(parallel_for_each(workers, work));
+    ended = true;
+    end.signal();
+    co_await std::move(stopping);
+    working.get();
     as.check();
     if (!permanent_error.empty()) {
         throw restore_error(permanent_error);
@@ -682,12 +743,21 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
     }
 }
 
-future<bool> replayer::flush_in_cluster(table_id table, progress& progress, abort_source& as) {
+future<> replayer::flush_and_save(table_id table, progress& progress, noncopyable_function<future<>()>& save_progress, abort_source& as) {
+    std::map<writer, progress::flushed_writer> positions;
+    for (const auto& [w, archive] : progress.archives) {
+        positions.emplace(w, progress::flushed_writer{.from = archive.from, .done = !progress.left.contains(archive)});
+    }
+    if (!progress.flushed) {
+        progress.changed = true;
+    }
     // Not only the nodes that writes were sent to. A tablet may have moved since
     // then, and while it was moving, its writes were sent to both nodes.
     check_nodes(progress);
+    auto not_flushed = progress.up | std::views::keys | std::ranges::to<std::unordered_set>();
     co_await coroutine::parallel_for_each(live_nodes(), [&] (locator::host_id host) -> future<> {
         const auto generation = co_await ser::pitr_replay_rpc_verbs::send_pitr_flush(&_ms, host, as, table);
+        not_flushed.erase(host);
         const auto it = progress.up.find(host);
         // The gossiper may not know yet that the node restarted.
         if (it != progress.up.end() && generation > it->second) {
@@ -699,31 +769,34 @@ future<bool> replayer::flush_in_cluster(table_id table, progress& progress, abor
     });
     // If a node is down, what it had is lost even if it was flushed. This is also
     // so for a node that was removed: we don't know if it was down before that.
+    // If a node is up but was down for a moment when we asked it to flush, we
+    // could ask it again, but this is rare.
     check_nodes(progress);
-    const auto tm = _stm.get();
-    for (const auto& [host, generation] : progress.up) {
-        if (!tm->get_topology().find_node(host) || !_gossiper.is_alive(host)) {
-            progress.lost = progress::loss::everything;
-        }
+    if (!not_flushed.empty()) {
+        progress.lost = progress::loss::everything;
     }
-    tm->get_topology().for_each_node([&] (const locator::node& node) {
-        if (node.is_member() && !progress.up.contains(node.host_id()) && !progress.down.contains(node.host_id())) {
-            progress.lost = progress::loss::everything;
+    {
+        // Not kept any longer, because topology changes wait for this.
+        const auto tm = _stm.get();
+        for (const auto& [host, generation] : progress.up) {
+            if (!tm->get_topology().find_node(host) || !_gossiper.is_alive(host)) {
+                progress.lost = progress::loss::everything;
+            }
         }
-    });
-    if (progress.lost == progress::loss::nothing) {
-        progress.flushed = true;
-        progress.flushed_until.clear();
-        for (const auto& [w, archive] : progress.archives) {
-            progress.flushed_until.emplace(w, progress::flushed_writer{.from = archive.from, .done = !progress.left.contains(archive)});
-        }
-        co_return true;
+        tm->get_topology().for_each_node([&] (const locator::node& node) {
+            if (node.is_member() && !progress.up.contains(node.host_id()) && !progress.down.contains(node.host_id())) {
+                progress.lost = progress::loss::everything;
+            }
+        });
     }
-    rlogger.info("A node {} while table {} was being restored, replaying the archived commitlog again{}",
-            progress.lost == progress::loss::everything ? "went down" : "restarted", table,
-            progress.lost == progress::loss::everything ? "" : " from where it was last flushed");
-    forget_lost(progress);
-    co_return false;
+    if (progress.lost != progress::loss::nothing) {
+        co_return;
+    }
+    progress.flushed_until = std::move(positions);
+    if (progress.changed) {
+        co_await save_progress();
+        co_await utils::get_local_injector().inject("pitr_restore_pause_after_save", utils::wait_for_message(std::chrono::minutes(5), &as));
+    }
 }
 
 future<> replayer::stop_in_cluster(table_id table, abort_source& as) {
@@ -767,6 +840,7 @@ future<> replayer::stop_replay(table_id table) {
     }
     const auto r = it->second;
     if (!r->stopped) {
+        rlogger.info("Stopping {} requests to restore table {}", r->running.get_count(), table);
         r->as.request_abort();
         r->stopped.emplace(r->running.close());
     }
@@ -781,7 +855,7 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
     const auto storage = current_archive_storage(_ccm, _sstm);
     replay_result result{.done_until = request.from, .done = false, .writes = 0, .error = {}, .unreadable = {}};
     const auto time_passed = [&] {
-        return lowres_clock::now() - start >= request_duration || (stop_early && result.done_until != request.from);
+        return lowres_clock::now() - start >= std::chrono::seconds(request.max_seconds) || (stop_early && result.done_until != request.from);
     };
 
     struct object {
