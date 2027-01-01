@@ -1539,18 +1539,24 @@ Until it is complete, the table can't be read, written or changed. To know when 
 
 The ``status`` is one of these:
 
-* ``RESTORING``: the restore is still running. It may be waiting for a node that is down, if without this node the new table does not
-  have a quorum of its replicas, or if this node may have writes from before the given time that it did not back up yet. It also waits
-  for all the replicas if ``tombstone_gc`` of the table is ``timeout`` or ``immediate``. If the node will not come back,
-  :doc:`remove it </operating-scylla/nodetool-commands/removenode>` from the cluster.
+* ``RESTORING``: the restore is still running. If ``error`` is not null, the restore is stuck now, and this is the reason and since
+  when. The restore continues by itself after the problem is solved, and then ``error`` is null again. It may be waiting for
+  a node that is down, if without this node the new table does not have a quorum of its replicas, or if this node may have writes
+  from before the given time that it did not back up yet. It also waits for all the replicas if ``tombstone_gc`` of the table is
+  ``timeout`` or ``immediate``. If the node will not come back, :doc:`remove it
+  </operating-scylla/nodetool-commands/removenode>` from the cluster.
 * ``DONE``: the table is ready. If a node was down when the restore ended, its replica of the table may lack data, as after any write
   while a node is down. :doc:`Repair </operating-scylla/procedures/maintenance/repair>` the table when the node is back.
-* ``FAILED``: the restore failed, for the reason in ``error``, and the new table was dropped. The statement can be tried again.
+* ``FAILED``: the restore can't succeed, for the reason in ``error``, and the new table was dropped. This happens only if the backup
+  was written by a newer version of ScyllaDB in a format that this version does not know. Most other errors are temporary, and the
+  restore continues to try.
 * ``ABORTED``: the restore was aborted.
 
 The column ``warnings`` is null unless something may be wrong with the restored data. When there is only a doubt, for example
 because a part of the backup is damaged or because some write has a timestamp in the future, the restore isn't refused, but
-this column says what the problem is. The statement also returns a warning if this is already known when it starts.
+this column says what the problem is. The statement also returns a warning if this is already known when it starts. Unlike
+``error``, which is cleared when a stuck restore continues, warnings are never removed, so check this column also when the
+``status`` is ``DONE``.
 
 The column ``restore_writetime`` is the time that the table is restored to, as a write timestamp in microseconds. The row is
 deleted 7 days after the restore ended. To abort a restore, drop the new table with ``DROP TABLE``.

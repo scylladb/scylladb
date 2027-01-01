@@ -72,6 +72,11 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// The text of an error, for storing it in a system table. The error may quote
+/// what is in an object of the archive, which can be anything, so this replaces
+/// unusual characters, and limits the length.
+std::string printable_error(const std::exception& e);
+
 /// Restores the data of a table by its archived commitlog: writes again, to a
 /// new table and with the original write timestamps, what was written to the
 /// source table until the time to restore to. If the table already has the data
@@ -157,6 +162,11 @@ public:
         std::optional<restore_repair_request> repair;
         // There is something new to save. Set back to false by whoever saves it.
         bool changed = false;
+        // The users see that the restore is waiting for something. If it
+        // continues, it should be saved soon, which also clears this.
+        bool waiting = false;
+        // How many times it was saved.
+        uint64_t saves = 0;
         // The parts of the archive that could not be read, and why. If there
         // are very many, not all of them.
         std::set<sstring> unreadable;

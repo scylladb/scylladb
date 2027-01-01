@@ -93,7 +93,8 @@ struct restore {
     };
 
     status state;
-    // Why it failed or was aborted.
+    // Why it failed or was aborted. If it is still running but stuck now,
+    // what it is waiting for and since when.
     sstring error;
     // What may be wrong with the restored data, one line for each problem.
     sstring warnings;
@@ -338,6 +339,11 @@ private:
     // Saves the progress, and adds to the warnings that the users see what could
     // not be read.
     future<> save_progress(const restore& r, replayer::progress& progress, abort_source& as);
+    // Changes `error` of a restore that is still running.
+    future<> set_error(const restore& r, sstring error, abort_source& as);
+    // Shows the users that the restore makes no progress since this time, and
+    // why. Doesn't fail. save_progress() clears it.
+    future<> show_waiting(const restore& r, db_clock::time_point since, std::string_view error, abort_source& as);
     // Changes the schema of the table to what `make_schema` returns for the
     // current one, unless the restore ended.
     future<> update_schema(const restore& r, std::string_view what, noncopyable_function<schema_ptr(const schema_ptr&)> make_schema, abort_source& as);

@@ -1535,15 +1535,59 @@ The table `system.table_restores` has one row for each restored table:
 SELECT status, error, warnings FROM system.table_restores WHERE keyspace_name = 'ks' AND table_name = 'new';
 ```
 
-* `RESTORING`: the table exists, but can't be used yet.
+A restore that began should give the user as much of the data as it can. So what
+happens when there is a problem depends on whether waiting can solve it:
+
+* If it can, for example if a node is down or the object storage can't be
+  reached, the restore tries again until it succeeds, without a time limit.
+  Meanwhile `error` says what it is waiting for. This is temporary: it is
+  cleared when the restore continues.
+* If it can't, for example if an archive object is damaged, the restore skips
+  what it can't read, continues, and adds a line to `warnings`. This is
+  permanent: warnings are never removed, also not when `error` is cleared, and
+  they are still there when the restore is `DONE`.
+* Only if neither is possible, the status is `FAILED`.
+
+The values of `status` are:
+
+* `RESTORING`: the table exists, but can't be used yet. If `error` isn't null,
+  the restore is stuck now, for example because a node is down, and this is the
+  reason:
+
+  ```
+  Waiting since 2027-01-01T14:20:03Z, still trying: node 6f1c... did not upload
+  its last writes, probably because it is down. The restore will continue when
+  this node is up, removed from the cluster, or excluded
+  ```
+
+  This is cleared when the restore continues, after about 10 seconds: it is done
+  in the same group0 command that saves the progress. It is written only after
+  two failures in a row, because usually the next attempt succeeds, and isn't
+  written again as long as the reason is the same.
+
+  If `error` is null, the restore usually makes progress. But for now there are
+  cases where it is stuck and this isn't shown: if a node goes down while the
+  base is loaded, while the table is repaired, or while its indexes are built.
 * `DONE`: the table is ready.
-* `FAILED`: there was an error, and `error` describes it. The table was dropped,
-  so the same statement can be tried again.
+* `FAILED`: trying again can't help, and `error` describes why. The table was
+  dropped, so the same statement can be used again. Currently the only such case
+  is an archive object that was written by a newer version of Scylla in a format
+  that this version doesn't know:
+
+  ```
+  cannot read the archive object ...: unknown version 2 of the archive format;
+  the last known version is 1
+  ```
+
+  Problems that are known when the restore begins, such as a time that there is
+  no backup of, are an error of the statement itself, and then there is no row.
+  A damaged or missing object is only a [warning](#which-times-a-table-can-be-restored-to).
 * `ABORTED`: a user aborted the restore, so there is no such table.
 
 The column `warnings` says [what may be wrong with the restored
 data](#which-times-a-table-can-be-restored-to), one problem in each line. It is
-null if we know of nothing. The column `snapshot_name` has the name of the base
+null if we know of nothing. It has up to 20 lines, and the log of the leader has
+all of them. The column `snapshot_name` has the name of the base
 that the restore begins with, or null if it doesn't need any.
 
 The column `restore_writetime` has the time that was chosen, also if the
@@ -2018,7 +2062,8 @@ A restore doesn't end while one of these nodes is down:
   marked as permanently down by `nodetool excludenode`, isn't waited for.
 
 The leader first replays all that it can, and only then waits. The reason why it
-waits, with the ID of the node, is in the leader's log.
+waits, with the ID of the node, is in the column `error` of
+[`system.table_restores`](#the-state-of-a-restore).
 
 ### Restoring an Alternator table
 

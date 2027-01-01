@@ -13,6 +13,7 @@
 import asyncio
 import glob
 import json
+import re
 import time
 
 import pytest
@@ -271,18 +272,34 @@ async def test_restore_task(manager: ScyllaClusterManager, s3_storage: Storage) 
         assert await contents(cql, f'{ks}.dst') == ROWS
 
 
-# Check that an error that may be temporary doesn't fail the restore, and that a
-# node that is added later knows about the restore.
+# Waits until the restore, which is still running, shows that it waits because of
+# this error.
+async def wait_for_error(cql, ks: str, host, error: str) -> None:
+    async def has_error():
+        row = await wait_for_status(cql, ks, host, 'RESTORING')
+        return row if re.fullmatch(rf'Waiting since \d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ, still trying: .*{error}.*', row.error or '') else None
+    await wait_for(has_error, time.time() + 60)
+
+
+# Check that an error that may be temporary doesn't fail the restore, that it is
+# shown while it repeats but not after the restore continued, and that a node
+# that is added later knows about the restore.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_restore_retries(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
     server, = await add_servers(manager, s3_storage, 1)
-    await manager.api.enable_injection(server.ip_addr, 'pitr_restore_temporary_failure', one_shot=True)
+    await manager.api.enable_injection(server.ip_addr, 'pitr_restore_temporary_failure', one_shot=False)
     cql = manager.get_cql()
     async with keyspace(manager, 1) as ks:
         await start_restore(cql, ks)
-        await wait_for_status(cql, ks, None, 'DONE')
-        log = await manager.server_open_log(server.server_id)
-        assert await log.grep('will try again.*injected failure')
+        await wait_for_error(cql, ks, None, 'injected failure')
+        pause = 'pitr_restore_pause_after_save'
+        await manager.api.enable_injection(server.ip_addr, pause, one_shot=False)
+        await manager.api.disable_injection(server.ip_addr, 'pitr_restore_temporary_failure')
+        await wait_until_paused(manager, server, pause)
+        assert (await wait_for_status(cql, ks, None, 'RESTORING')).error is None
+        await manager.api.disable_injection(server.ip_addr, pause)
+        row = await wait_for_status(cql, ks, None, 'DONE')
+        assert row.error is None
         assert await contents(cql, f'{ks}.dst') == ROWS
         await manager.server_add(property_file={'dc': 'dc1', 'rack': 'rack1'}, config={'object_storage_endpoints': s3_storage.create_endpoint_conf()})
         servers = await manager.running_servers()
@@ -614,7 +631,6 @@ async def test_restore_without_replica(manager: ScyllaClusterManager, s3_storage
             await write(cql, f'{k}.src', ROWS)
         await cql.run_async(f"ALTER TABLE {timeout_ks}.src WITH tombstone_gc = {{'mode': 'timeout'}}")
         await pause_replays(manager, cql, servers, [ks, timeout_ks, rf2_ks], hosts[0])
-        log = await manager.server_open_log(leader.server_id)
         await manager.server_stop(down.server_id, convict=True)
         cql, hosts = await manager.get_ready_cql([leader, other])
         for server in [leader, other]:
@@ -622,10 +638,8 @@ async def test_restore_without_replica(manager: ScyllaClusterManager, s3_storage
         await wait_for_status(cql, ks, hosts[0], 'DONE')
         for host in hosts:
             assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
-        await log.wait_for(f'Failed to restore {timeout_ks}.dst .*will try again: .*are down, and tombstone_gc', timeout=60)
-        await log.wait_for(f'Failed to restore {rf2_ks}.dst .*will try again: .*only 1 of the 2 replicas', timeout=60)
-        for k in [timeout_ks, rf2_ks]:
-            await wait_for_status(cql, k, hosts[0], 'RESTORING')
+        await wait_for_error(cql, timeout_ks, hosts[0], 'are down, and tombstone_gc')
+        await wait_for_error(cql, rf2_ks, hosts[0], 'only 1 of the 2 replicas')
 
         await manager.server_start(down.server_id)
         cql, hosts = await manager.get_ready_cql(servers)
@@ -919,7 +933,7 @@ async def test_restore_waits_for_last_writes(manager: ScyllaClusterManager, s3_s
             # To restore to the present, its last writes are needed.
             log = await manager.server_open_log(others[0].server_id)
             await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {source_ks}.src')
-            await log.wait_for(f'Failed to restore {ks}.dst .*will try again: .*may have writes from before the time to restore to', timeout=60)
+            await log.wait_for(f'Failed to restore {ks}.dst .*will try again: .*did not upload its last writes', timeout=60)
             await wait_for_status(cql, ks, None, 'RESTORING')
         s3_storage.get_resource().Object(s3_storage.bucket_name, first_key).put(Body=content)
         await manager.server_start(down.server_id)
@@ -963,7 +977,7 @@ async def test_restore_late_writes_and_crash(manager: ScyllaClusterManager, s3_s
             await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {source_ks}.src')
         # Now what was uploaded before was restored and flushed.
         log = await manager.server_open_log(leader.server_id)
-        await log.wait_for(f'Failed to restore {ks}.dst .*will try again: .*may have writes from before the time to restore to', timeout=60)
+        await log.wait_for(f'Failed to restore {ks}.dst .*will try again: .*did not upload its last writes', timeout=60)
 
         # The node uploads its late writes, and the replay pauses after it wrote
         # some of them.

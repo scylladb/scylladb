@@ -1442,11 +1442,17 @@ future<> restorer::run(restore r, abort_source& as) {
     }
     std::optional<replayer::progress> progress;
     bool replayed = false;
+    // How many times it failed without any progress between them.
+    int failures = 0;
+    // Of `progress`, after the last failure.
+    uint64_t saves = 0;
+    db_clock::time_point waiting_since;
     // Usually a failure is short, for example when a node restarts.
     constexpr std::chrono::milliseconds first_delay{100}, max_delay{30'000};
     for (auto delay = first_delay; !as.abort_requested(); delay = std::min(delay * 2, max_delay)) {
         auto result = restore_result::success;
         sstring error;
+        sstring temporary_error;
         try {
             // A new leader may not have applied yet the last commands of the
             // previous one, which may have made the table ready.
@@ -1461,6 +1467,8 @@ future<> restorer::run(restore r, abort_source& as) {
                 if (!progress) {
                     const auto saved = co_await read_progress(_qp, r);
                     progress = saved ? _replayer.resume(r.table, *saved) : replayer::progress{};
+                    // The previous leader may have waited for something.
+                    progress->waiting = !r.error.empty();
                 }
                 const auto left = progress->left.size();
                 const auto writes = progress->writes;
@@ -1473,6 +1481,7 @@ future<> restorer::run(restore r, abort_source& as) {
                 } catch (...) {
                     if (progress->left.size() != left || progress->writes != writes) {
                         delay = first_delay;
+                        failures = 0;
                     }
                     throw;
                 }
@@ -1489,6 +1498,27 @@ future<> restorer::run(restore r, abort_source& as) {
                 break;
             }
             rlogger.warn("Failed to restore {}.{} (table id {}), will try again: {}", r.keyspace_name, r.table_name, r.table, std::current_exception());
+            try {
+                throw;
+            } catch (const std::exception& e) {
+                temporary_error = printable_error(e);
+            } catch (...) {
+                temporary_error = "unknown error";
+            }
+        }
+        if (!temporary_error.empty()) {
+            const auto saves_now = progress ? progress->saves : 0;
+            if (++failures == 1 || saves_now != saves) {
+                waiting_since = db_clock::now();
+            }
+            saves = saves_now;
+            // One failure isn't interesting: usually the next attempt succeeds.
+            if (failures >= 2) {
+                co_await show_waiting(r, waiting_since, temporary_error, as);
+                if (progress) {
+                    progress->waiting = true;
+                }
+            }
         }
         try {
             co_await sleep_abortable(delay, as);
@@ -1667,6 +1697,7 @@ future<> restorer::build_indexes(const restore& r, abort_source& as) {
             rlogger.debug("Concurrent change of group0 while creating the indexes of {}.{}, trying again", r.keyspace_name, r.table_name);
         }
     }
+    co_await set_error(r, "", as);
     // Checking is cheap, because this node has the status of all the nodes.
     for (auto delay = std::chrono::milliseconds(10); ; delay = std::min(delay * 3 / 2, std::chrono::milliseconds(1000))) {
         // The restore is aborted if the table is dropped.
@@ -1741,16 +1772,50 @@ future<> restorer::save_progress(const restore& r, replayer::progress& progress,
             if (!current) {
                 co_return;
             }
-            if (append_warnings(*current, progress.unreadable)) {
+            const bool waited = !std::exchange(current->error, {}).empty();
+            if (append_warnings(*current, progress.unreadable) || waited) {
                 co_await add_restore_mutation(_qp, *current, mc);
             }
             co_await add_progress_mutation(_qp, r, _replayer.save(r.table, progress), mc);
             co_await commit(std::move(mc), r, "Save the progress of the restore of", as);
             progress.changed = false;
+            progress.waiting = false;
+            ++progress.saves;
             co_return;
         } catch (const service::group0_concurrent_modification&) {
             rlogger.debug("Concurrent change of group0 while saving the progress of the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
         }
+    }
+}
+
+future<> restorer::set_error(const restore& r, sstring error, abort_source& as) {
+    while (true) {
+        // Usually there is nothing to change, and then no need for group0.
+        if (const auto current = co_await find_unended(r); !current || current->error == error) {
+            co_return;
+        }
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            auto current = co_await find_unended(r);
+            if (!current) {
+                co_return;
+            }
+            current->error = error;
+            co_await add_restore_mutation(_qp, *current, mc);
+            co_await commit(std::move(mc), r, error.empty() ? "Clear the error of the restore of" : "Show why there is no progress in the restore of", as);
+            co_return;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while changing the error of the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
+        }
+    }
+}
+
+future<> restorer::show_waiting(const restore& r, db_clock::time_point since, std::string_view error, abort_source& as) {
+    try {
+        co_await set_error(r, fmt::format("Waiting since {:%Y-%m-%dT%H:%M:%SZ}, still trying: {}", fmt::gmtime(db_clock::to_time_t(since)), error), as);
+    } catch (...) {
+        // It is also in the log.
+        rlogger.debug("Failed to show an error of the restore of {}.{}: {}", r.keyspace_name, r.table_name, std::current_exception());
     }
 }
 

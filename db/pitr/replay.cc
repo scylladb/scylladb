@@ -82,6 +82,9 @@ static constexpr std::chrono::seconds status_timeout{10};
 // nodes wait for this. A flush makes small sstables, so it shouldn't be often.
 static constexpr std::chrono::minutes save_interval{5};
 
+// The same, if the users see that the restore is waiting, and it just continued.
+static constexpr std::chrono::seconds save_interval_after_waiting{10};
+
 // The clocks of different leaders may be different by this much.
 static constexpr std::chrono::seconds max_clock_difference{5};
 
@@ -102,9 +105,7 @@ static uint32_t part_index(const replay_request& r) {
     return r.late ? r.parts + r.part : r.part;
 }
 
-// The error that reading an object gave, as a part of a warning that is stored in
-// a system table. It may quote what is in the object, which can be anything.
-static std::string printable_error(const std::exception& e) {
+std::string printable_error(const std::exception& e) {
     constexpr size_t max_size = 1000;
     std::string ret(std::string_view(e.what()).substr(0, max_size));
     std::ranges::replace_if(ret, [] (char c) { return c < 0x20 || c > 0x7e; }, '?');
@@ -388,8 +389,8 @@ void replayer::check_all_archived(const progress& progress) const {
     _stm.get()->get_topology().for_each_node([&] (const locator::node& node) {
         // An excluded node will never come back.
         if (node.is_member() && !node.is_excluded() && !progress.archived.contains(node.host_id())) {
-            throw std::runtime_error(fmt::format("node {} may have writes from before the time to restore to that it did not archive. "
-                    "If it is down, the restore waits until it is up, removed from the cluster, or excluded", node.host_id()));
+            throw std::runtime_error(fmt::format("node {} did not upload its last writes, probably because it is down. The restore will "
+                    "continue when this node is up, removed from the cluster, or excluded", node.host_id()));
         }
     });
 }
@@ -612,7 +613,7 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
     const auto started = lowres_clock::now();
     auto last_check = started;
     const auto time_passed = [&, save_often = utils::get_local_injector().is_enabled("pitr_restore_save_often")] {
-        return save_often || lowres_clock::now() - started >= save_interval;
+        return save_often || lowres_clock::now() - started >= (progress.waiting ? save_interval_after_waiting : save_interval);
     };
     bool stopped = false;
 

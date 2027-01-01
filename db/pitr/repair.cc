@@ -166,8 +166,8 @@ future<> repair_restored_table(service::storage_service& ss, table_id table, tom
         co_await delete_other_repairs(ss, table);
         as.check();
         request = co_await request_repair(ss, table, plan.left_out);
-        co_await save();
     }
+    co_await save();
     const auto id = locator::tablet_task_id(request->id);
 
     auto check_same_down = [&] () -> future<> {
