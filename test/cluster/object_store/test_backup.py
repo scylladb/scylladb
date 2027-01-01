@@ -3592,6 +3592,43 @@ async def run_cluster_backup_clear_and_restore(object_storage, topology, manager
                                   expected_replicas = topology.rf * (replicated_dcs or topology.dcs))
 
 
+async def run_restore_of_damaged_backup(object_storage, component: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
+                                        servers: list[ServerInfo]):
+    """
+    Helper. Changes one byte of a component of each SSTable of a backup, and checks that restoring it fails.
+    """
+    prefix = unique_name('damaged_')
+    await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers)
+    bucket = object_storage.get_resource().Bucket(object_storage.bucket_name)
+    keys = [key for key in bucket_objects(object_storage, f'{prefix}/sstables/') if key.endswith(component)]
+    assert keys
+    for key in keys:
+        content = bytearray(bucket.Object(key).get()['Body'].read())
+        # Opening an SSTable checks the end of its Partitions.db, but not its first byte.
+        content[0 if component == '-Partitions.db' else len(content) // 2] ^= 1
+        object_storage.put_object(key, bytes(content))
+
+    s = servers[0]
+    await manager.get_cql().run_async(f"TRUNCATE {ks}.{cf}")
+    tid = await manager.api.restore_tablets(s.ip_addr, ks, cf, snapshot_name, s.datacenter, object_storage.address, object_storage.bucket_name,
+                                            [f'{prefix}/snapshots/{ks}/{cf}/{snapshot_name}/manifest.json'])
+    status = await manager.api.wait_task(s.ip_addr, tid)
+    assert status is not None and status['state'] == 'failed', f"The restore of a damaged backup didn't fail: {status}"
+    assert 'digest mismatch' in status['error'], status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("component", ['-Data.db', '-Partitions.db'])
+async def test_restore_damaged_backup(manager: ScyllaClusterManager, object_storage, component):
+    """
+    Tests that if a file in a backup has the right size but wrong contents, the restore fails, and doesn't
+    succeed with damaged data. Reproduces SCYLLADB-7970.
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_restore_of_damaged_backup, object_storage, component), object_storage,
+                                        topology=topo(rf = 1, nodes = 1, racks = 1, dcs = 1),
+                                        extra_config={'abort_on_malformed_sstable_error': False})
+
+
 async def run_cluster_backup_and_restore_by_tag(object_storage, topology, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
     """
     Helper
