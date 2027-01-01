@@ -1887,13 +1887,17 @@ def test_scylla_sstable_shard_of_tablets_with_stale_directory(cql, test_keyspace
                     assert replica_set['shard'] == 0
 
 
+# The usage message names the program by the base name of its argv[0],
+# which isn't always "scylla": test/cqlpy/run runs Scylla through a link
+# named "test_scylla", and scylla_path is the command that started Scylla.
 def test_scylla_sstable_no_args(scylla_path):
     res = subprocess.run([scylla_path, "sstable"], capture_output=True, text=True)
 
+    prog = os.path.basename(scylla_path)
     assert res.stdout == ""
-    assert res.stderr == """\
-Usage: scylla sstable OPERATION [OPTIONS] ...
-Try `scylla sstable --help` for more information.
+    assert res.stderr == f"""\
+Usage: {prog} sstable OPERATION [OPTIONS] ...
+Try `{prog} sstable --help` for more information.
 """
 
 
