@@ -225,6 +225,16 @@ def test_set_intersection_fn(cql, tbl_set, scylla_only):
     with pytest.raises(InvalidRequest, match='both arguments are of the same set type'):
         cql.execute(f"SELECT set_intersection(s1, s3) FROM {tbl_set} WHERE p={p1}")
 
+# Check that set_intersection() accepts a clustering column with descending
+# order, whose type wraps the real set type.
+# Reproduces SCYLLADB-7840.
+def test_set_intersection_desc_clustering_key(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int, c frozen<set<int>>, s set<int>, PRIMARY KEY (p, c)", "WITH CLUSTERING ORDER BY (c DESC)") as table:
+        cql.execute(f"INSERT INTO {table} (p, c, s) VALUES (1, {{1,2,3}}, {{3,4}})")
+        assert [(set([2,3]),)] == list(cql.execute(f"SELECT set_intersection(c, {{2,3,4}}) FROM {table}"))
+        assert [(set([3]),)] == list(cql.execute(f"SELECT set_intersection(c, s) FROM {table}"))
+        assert [(set([3]),)] == list(cql.execute(f"SELECT set_intersection(s, c) FROM {table}"))
+
 # An unqualified native function (e.g. intAsBlob) called against a `system`
 # keyspace table used to be added as a candidate twice. It was registered once
 # under the native "system" name, and once under the current keyspace, which is
