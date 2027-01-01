@@ -35,6 +35,7 @@
 #include "executor.hh"
 #include "streams.hh"
 #include "alternator/executor_util.hh"
+#include "partition_slice_builder.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "utils/rjson.hh"
 #include "db/system_keyspace.hh"
@@ -1548,7 +1549,28 @@ future<executor::request_return_type> executor::get_records(client_state& client
 
     if (!base->cdc_options().enabled()) {
         // Stream is disabled -- all shards are closed (#7239).
-        // Don't return NextShardIterator.
+        // Return NextShardIterator only if the confidence window still hides records.
+        // A vector index keeps adding records after the disable, so then it might never end.
+        if (!cdc_is_not_stream(*base)) {
+            auto slice = partition_slice_builder(*schema)
+                .with_range(query::clustering_range::make_starting_with(bound(hi)))
+                .with_no_regular_columns()
+                .with_no_static_columns()
+                .build();
+            auto max_size = _proxy.get_max_result_size(slice);
+            auto cmd = ::make_lw_shared<query::read_command>(schema->id(), schema->version(), std::move(slice), max_size,
+                    query::tombstone_limit(_proxy.get_tombstone_limit()), query::row_limit(1));
+            auto hidden = co_await _proxy.query_result(schema, std::move(cmd), {dht::partition_range::make_singular(dht::decorate_key(*schema, pk))}, cl,
+                    service::storage_proxy::coordinator_query_options(default_timeout(), empty_service_permit(), client_state));
+            if (!hidden) {
+                co_return create_api_error_from_coordinators_exception(std::move(hidden).assume_error());
+            }
+            auto& result = *hidden.assume_value().query_result;
+            result.ensure_counts();
+            if (*result.row_count()) {
+                rjson::add(ret, "NextShardIterator", iter);
+            }
+        }
     } else if (shard.time < ts && ts < high_ts) {
         // The DynamoDB documentation states that when a shard is
         // closed, reading it until the end has NextShardIterator
