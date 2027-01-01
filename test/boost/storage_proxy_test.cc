@@ -19,6 +19,11 @@
 #include "transport/messages/result_message.hh"
 #include "types/types.hh"
 #include "service/storage_proxy.hh"
+#include "replica/database.hh"
+#include "service/pager/paging_state.hh"
+#include "cql3/query_options.hh"
+#include "service/pager/query_pagers.hh"
+#include "cql3/selection/selection.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_builder.hh"
 #include "utils/error_injection.hh"
@@ -197,6 +202,119 @@ SEASTAR_TEST_CASE(test_drop_table_during_range_scan) {
     std::cerr << "Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n";
     return make_ready_future<>();
 #endif
+}
+
+static schema_ptr create_table_with_ten_rows_in_one_partition(cql_test_env& e) {
+    e.execute_cql("CREATE TABLE ks.tbl (pk int, ck int, PRIMARY KEY (pk, ck))").get();
+    for (int ck = 0; ck < 10; ++ck) {
+        e.execute_cql(format("INSERT INTO ks.tbl (pk, ck) VALUES (0, {})", ck)).get();
+    }
+    return e.local_db().find_schema("ks", "tbl");
+}
+
+// Smaller than the table, so the first page leaves a paging state.
+static constexpr int32_t test_page_size = 3;
+
+static cql3::query_options::specific_options paged_options() {
+    return {test_page_size, nullptr, {}, api::new_timestamp()};
+}
+
+static db::timeout_clock::time_point test_timeout() {
+    return db::timeout_clock::now() + std::chrono::seconds(10);
+}
+
+static dht::partition_range single_partition(const schema& s, int32_t pk) {
+    return dht::partition_range::make_singular(dht::decorate_key(s, partition_key::from_single_value(s, int32_type->decompose(pk))));
+}
+
+static lw_shared_ptr<query::read_command> make_full_read_command(const schema& s) {
+    return make_lw_shared<query::read_command>(s.id(), s.version(), s.full_slice(),
+            query::max_result_size(query::result_memory_limiter::unlimited_result_size), query::tombstone_limit::max);
+}
+
+static service::replicas_per_token_range query_last_replicas(cql_test_env& e, schema_ptr s, dht::partition_range range,
+        service::want_last_replicas want) {
+    auto result = e.get_storage_proxy().local().query(s, make_full_read_command(*s), {std::move(range)},
+            db::consistency_level::ONE,
+            service::storage_proxy::coordinator_query_options(test_timeout(),
+                    empty_service_permit(), service::client_state::for_internal_calls(), nullptr, {},
+                    service::node_local_only::no, want)).get();
+    return std::move(result.last_replicas);
+}
+
+static service::replicas_per_token_range paged_select_last_replicas(cql_test_env& e, sstring select_statement) {
+    auto options = std::make_unique<cql3::query_options>(db::consistency_level::ONE, std::vector<cql3::raw_value>{},
+            paged_options());
+    auto msg = e.execute_cql(select_statement, std::move(options)).get();
+    auto rows = dynamic_pointer_cast<cql_transport::messages::result_message::rows>(msg);
+    BOOST_REQUIRE(rows);
+    auto paging_state = rows->rs().get_metadata().paging_state();
+    BOOST_REQUIRE(paging_state);
+    return paging_state->get_last_replicas();
+}
+
+static void require_nonempty_and_local(cql_test_env& e, const service::replicas_per_token_range& replicas) {
+    const auto my_id = e.local_db().get_token_metadata().get_my_id();
+    BOOST_REQUIRE(!replicas.empty());
+    for (const auto& [range, hosts] : replicas) {
+        BOOST_REQUIRE(hosts == std::vector<locator::host_id>{my_id});
+    }
+}
+
+// query_singular() fills last_replicas only when want_last_replicas is set. query_pager
+// sets want_last_replicas, so a paged SELECT still carries the replicas in its paging state.
+SEASTAR_TEST_CASE(test_single_partition_read_fills_last_replicas_only_when_wanted) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto schema = create_table_with_ten_rows_in_one_partition(e);
+
+        BOOST_REQUIRE(query_last_replicas(e, schema, single_partition(*schema, 0), service::want_last_replicas::no).empty());
+        const auto replicas = query_last_replicas(e, schema, single_partition(*schema, 0), service::want_last_replicas::yes);
+        BOOST_REQUIRE_EQUAL(replicas.size(), 1);
+        require_nonempty_and_local(e, replicas);
+
+        require_nonempty_and_local(e, paged_select_last_replicas(e, "SELECT * FROM ks.tbl WHERE pk = 0"));
+    });
+}
+
+// query_partition_key_range() fills last_replicas only when want_last_replicas is set.
+// A paged range scan still carries the replicas in its paging state.
+SEASTAR_TEST_CASE(test_range_scan_fills_last_replicas_only_when_wanted) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto schema = create_table_with_ten_rows_in_one_partition(e);
+        const auto full_range = dht::partition_range::make_open_ended_both_sides();
+
+        BOOST_REQUIRE(query_last_replicas(e, schema, full_range, service::want_last_replicas::no).empty());
+        require_nonempty_and_local(e, query_last_replicas(e, schema, full_range, service::want_last_replicas::yes));
+
+        require_nonempty_and_local(e, paged_select_last_replicas(e, "SELECT * FROM ks.tbl"));
+    });
+}
+
+// A pager asks the coordinator for last_replicas unless its caller calls
+// set_want_last_replicas(no), as alternator does for a Query or Scan page.
+SEASTAR_TEST_CASE(test_pager_requests_last_replicas_unless_turned_off) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto schema = create_table_with_ten_rows_in_one_partition(e);
+        auto first_page_replicas = [&] (std::optional<service::want_last_replicas> want_setting) {
+            service::query_state query_state(service::client_state::for_internal_calls(), empty_service_permit());
+            const cql3::query_options options(db::consistency_level::ONE, std::vector<cql3::raw_value>{},
+                    paged_options());
+            auto pager = service::pager::query_pagers::pager(e.get_storage_proxy().local(), schema,
+                    cql3::selection::selection::wildcard(schema), query_state, options, make_full_read_command(*schema),
+                    {single_partition(*schema, 0)});
+            if (want_setting) {
+                pager->set_want_last_replicas(*want_setting);
+            }
+            pager->fetch_page(test_page_size, gc_clock::now(), test_timeout()).get();
+            BOOST_REQUIRE(!pager->is_exhausted());
+            return pager->state(std::nullopt)->get_last_replicas();
+        };
+
+        BOOST_REQUIRE(first_page_replicas(service::want_last_replicas::no).empty());
+        const auto replicas = first_page_replicas(std::nullopt); // pager default
+        BOOST_REQUIRE_EQUAL(replicas.size(), 1);
+        require_nonempty_and_local(e, replicas);
+    });
 }
 
 BOOST_AUTO_TEST_SUITE_END()

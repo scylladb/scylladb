@@ -6606,7 +6606,9 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         auto timeout = query_options.timeout(*this);
         auto handle_completion = [&] (std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>& executor_and_token_range) {
                 auto& [rex, token_range] = executor_and_token_range;
-                used_replicas.emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+                if (query_options.want_last_replicas) {
+                    used_replicas.emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+                }
                 auto latency = rex->max_request_latency();
                 if (latency) {
                     rex->get_cf()->add_coordinator_read_latency(*latency);
@@ -6685,7 +6687,8 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
         uint32_t remaining_partition_count,
         replicas_per_token_range preferred_replicas,
         service_permit permit,
-        node_local_only node_local_only) {
+        node_local_only node_local_only,
+        service::want_last_replicas want_last_replicas) {
     std::vector<foreign_ptr<lw_shared_ptr<query::result>>> results;
     schema_ptr schema = local_schema_registry().get(cmd->schema_version);
     auto p = shared_from_this();
@@ -6722,7 +6725,11 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
             host_id_vector_replica_set live_endpoints = get_endpoints_for_reading(*schema, *erm, end_token(range), node_local_only);
             host_id_vector_replica_set merged_preferred_replicas = preferred_replicas_for_range(*i);
             host_id_vector_replica_set filtered_endpoints = filter_replicas_for_read(cl, *erm, live_endpoints, merged_preferred_replicas, pcf);
-            std::vector<dht::token_range> merged_ranges{to_token_range(range)};
+            // merged_ranges feeds only last_replicas, so it stays empty without want_last_replicas.
+            std::vector<dht::token_range> merged_ranges;
+            if (want_last_replicas) {
+                merged_ranges.push_back(to_token_range(range));
+            }
             ++i;
 
             co_await coroutine::maybe_yield();
@@ -6828,7 +6835,9 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
                     merged_preferred_replicas = std::move(current_merged_preferred_replicas);
                     filtered_endpoints = std::move(filtered_merged);
                     ++i;
-                    merged_ranges.push_back(to_token_range(next_range));
+                    if (want_last_replicas) {
+                        merged_ranges.push_back(to_token_range(next_range));
+                    }
                     co_await coroutine::maybe_yield();
                 }
             }
@@ -6843,7 +6852,9 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
             }
 
             exec.push_back(::make_shared<never_speculating_read_executor>(schema, cf, p, erm, cmd, std::move(range), cl, std::move(filtered_endpoints), trace_state, permit, std::monostate()));
-            ranges_per_exec.emplace(exec.back().get(), std::move(merged_ranges));
+            if (want_last_replicas) {
+                ranges_per_exec.emplace(exec.back().get(), std::move(merged_ranges));
+            }
         }
 
         query::result_merger merger(cmd->get_row_limit(), cmd->partition_limit);
@@ -6869,14 +6880,15 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
         results.emplace_back(std::move(result));
         if (ranges_to_vnodes.empty() || !remaining_row_count || !remaining_partition_count || is_short_read) {
             auto used_replicas = replicas_per_token_range();
-            for (auto& e : exec) {
+            // ranges_per_exec is empty without want_last_replicas.
+            for (auto& [executor, vnode_ranges] : ranges_per_exec) {
                 // We add used replicas in separate per-vnode entries even if
                 // they were merged, for two reasons:
                 // 1) The list of replicas is determined for each vnode
                 // separately and thus this makes lookups more convenient.
                 // 2) On the next page the ranges might not be merged.
-                for (auto& r : ranges_per_exec[e.get()]) {
-                    used_replicas.emplace(std::move(r), e->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+                for (auto& vnode_range : vnode_ranges) {
+                    used_replicas.emplace(std::move(vnode_range), executor->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
                 }
             }
             co_return query_partition_key_range_concurrent_result{std::move(results), std::move(used_replicas)};
@@ -6933,7 +6945,8 @@ storage_proxy::query_partition_key_range(lw_shared_ptr<query::read_command> cmd,
             cmd->partition_limit,
             std::move(query_options.preferred_replicas),
             std::move(query_options.permit),
-            query_options.node_local_only);
+            query_options.node_local_only,
+            query_options.want_last_replicas);
 
     if (!wrapped_result) {
         co_return bo::failure(std::move(wrapped_result).assume_error());

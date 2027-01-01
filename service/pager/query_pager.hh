@@ -16,6 +16,7 @@
 #include "service/query_state.hh"
 #include "exceptions/coordinator_result.hh"
 #include "service/cas_shard.hh"
+#include "service/storage_proxy_fwd.hh"
 
 namespace service {
 
@@ -83,6 +84,7 @@ protected:
     dht::partition_range_vector _ranges;
     std::optional<service::cas_shard> _cas_shard;
     paging_state::replicas_per_token_range _last_replicas;
+    service::want_last_replicas _want_last_replicas = service::want_last_replicas::yes;
     uint64_t _rows_fetched_for_last_partition = 0;
     stats _stats;
 
@@ -97,6 +99,12 @@ public:
                 std::optional<service::cas_shard> cas_shard,
                 query_function query_function_override = {});
     virtual ~query_pager() {}
+
+    // Callers that drop the pager after one page and do not hand the paging state's replicas
+    // to the next page pass no, so the coordinator skips building last_replicas.
+    void set_want_last_replicas(service::want_last_replicas want) {
+        _want_last_replicas = want;
+    }
 
     /**
      * Fetches the next page.
