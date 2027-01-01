@@ -38,6 +38,9 @@ namespace {
 // Throws std::runtime_error at a chunk with a format version that this code does not read or with
 // an unknown flag. Such a chunk is from another release and does not mark the end of the segment,
 // so recovery must not handle the segment as empty.
+// Throws std::runtime_error also at a chunk whose header gives another segment than `segment_id`.
+// Such a chunk was written for the other segment, and its records must not be read as records of
+// `segment_id`.
 //
 // The function checks segment_seq before the version and the flags, so that the chunks of an
 // earlier use of the segment end the scan and do not fail it.
@@ -47,8 +50,8 @@ namespace {
 // a result, a bit flip in the version byte makes this function throw, and does not end the scan as
 // other corruption does.
 //
-// The function checks the flags after the CRC, which covers them, so that a flag that a bit flip
-// set ends the scan as other corruption does.
+// The function checks the flags and the segment id after the CRC, which covers them, so that a bit
+// flip in them ends the scan as other corruption does.
 future<std::optional<ondisk::chunk_header>> read_chunk_header(segment_reader& reader, log_segment_id segment_id,
         std::optional<segment_sequence> expected_seq) {
     const auto position = reader.position();
@@ -73,9 +76,12 @@ future<std::optional<ondisk::chunk_header>> read_chunk_header(segment_reader& re
     if (!ch) {
         co_return std::nullopt;
     }
-    if (const auto unknown = ondisk::unknown_chunk_flags(*ch)) {
+    if (const auto unknown = ondisk::unknown_required_chunk_flags(*ch)) {
         throw std::runtime_error(fmt::format("Chunk at offset {} of {} has flags {:#x} that this release does not define",
                 position, segment_id, unknown));
+    }
+    if (ch->segment_id != segment_id) {
+        throw std::runtime_error(fmt::format("Chunk at offset {} of {} was written to {}", position, segment_id, ch->segment_id));
     }
     co_return ch;
 }
@@ -156,15 +162,14 @@ void chunk_records::iterator::read_next() {
                 record_offset, segment_id));
     }
 
-    // Compaction and the separator take the mapping of the record's version from the registry, which
-    // has the versions that the schema table lists.
-    const auto& header = record->header;
-    const bool listed = std::ranges::any_of(_chunk->_schema_table, [&] (const ondisk::schema_table_entry& e) {
-        return e.schema_version == header.schema_version && e.table == header.table;
-    });
-    if (!listed) [[unlikely]] {
-        throw std::runtime_error(fmt::format("The record at {} in {} of table {} has schema version {}, which the schema table of its chunk does not list",
-                record_offset, segment_id, header.table, header.schema_version));
+    // The schema table entry of the version of the record gives the table of the record. The iterator
+    // does not give the column mapping of the entry, because the registry has the mapping of each
+    // version that a schema table lists.
+    const auto schema_version = record->header.schema_version;
+    auto schema_entry = std::ranges::find(_chunk->_schema_table, schema_version, &ondisk::schema_table_entry::schema_version);
+    if (schema_entry == _chunk->_schema_table.end()) [[unlikely]] {
+        throw std::runtime_error(fmt::format("The record at {} in {} has schema version {}, which the schema table of its chunk does not list",
+                record_offset, segment_id, schema_version));
     }
 
     logstor_logger.trace("Found record of size {} bytes in {}",
@@ -173,6 +178,7 @@ void chunk_records::iterator::read_next() {
     const auto frame_size = ondisk::record_frame_size(record->bytes.header.size(), record->bytes.value.size());
     _current = chunk_record{
         std::move(*record),
+        schema_entry->table,
         record_location{
             .segment = segment_id,
             .offset = static_cast<uint32_t>(record_offset),

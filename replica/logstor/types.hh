@@ -55,7 +55,6 @@ struct index_entry {
 struct record_header {
     dht::decorated_key key;
     api::timestamp_type timestamp;
-    table_id table;
     table_schema_version schema_version;
 
     // The key as the primary index knows it. Compaction and recovery derive it from the header,
@@ -68,7 +67,6 @@ struct record_header {
         return key.token() == other.key.token()
             && key.key().representation() == other.key.key().representation()
             && timestamp == other.timestamp
-            && table == other.table
             && schema_version == other.schema_version;
     }
 };
@@ -99,7 +97,11 @@ struct log_record {
     record_value value;
 };
 
+// Holds views of the serialized parts of a record frame. The views point into the buffer of the
+// frame. A copy of the record writes the parts as they are, so that the copy keeps the fields of the
+// frame header that the sizes do not give, such as the flags.
 struct log_record_bytes_view {
+    bytes_view frame_header;
     bytes_view header;
     bytes_view value;
 };

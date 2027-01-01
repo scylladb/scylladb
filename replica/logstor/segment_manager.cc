@@ -415,10 +415,10 @@ public:
     // bytes. A scan delivers a record only after the registry took the entry of its version, so a
     // missing entry is an internal error.
     const schema_mapping& mapping_for_rewrite(const record_header& header, record_location location) const {
-        const auto* mapping = _column_mappings.find(header.table, header.schema_version);
+        const auto* mapping = _column_mappings.find(header.schema_version);
         if (!mapping) [[unlikely]] {
-            on_internal_error(logstor_logger, fmt::format("Record at {} of table {} has schema version {}, which has no column mapping for the table",
-                    location, header.table, header.schema_version));
+            on_internal_error(logstor_logger, fmt::format("Record at {} has schema version {}, which has no column mapping",
+                    location, header.schema_version));
         }
         return *mapping;
     }
@@ -1147,7 +1147,7 @@ future<> segment_manager_impl::write(mixed_write_buffer& wb) {
 
         auto seq_num = seg->seq_num();
 
-        const auto chunk = wb.seal(seq_num);
+        const auto chunk = wb.seal(seg->id(), seq_num);
 
         logstor_logger.trace("Write active segment {} seq {}", seg->id(), seq_num);
 
@@ -1199,7 +1199,7 @@ future<> segment_manager_impl::write_full_segment(full_write_buffer& wb, logstor
     auto seg = co_await coroutine::try_future(take_segment(source, as));
     logstor_logger.trace("Write full segment {} seq {} from {}", seg->id(), seg->seq_num(), write_source_to_string(source));
 
-    const auto chunk = wb.seal(seg->seq_num(), cg.table_id());
+    const auto chunk = wb.seal(seg->id(), seg->seq_num(), cg.table_id());
 
     auto append_result = co_await coroutine::as_future(seg->append(chunk));
     if (append_result.failed()) {
@@ -1300,7 +1300,12 @@ future<log_record> segment_manager_impl::read(record_location location) noexcept
         }
         _stats.data_bytes_read += location.size;
         auto frame = simple_memory_input_stream(buf.begin(), location.size);
-        return make_ready_future<log_record>(ondisk::read_record_frame(frame));
+        try {
+            return make_ready_future<log_record>(ondisk::read_record_frame(frame));
+        } catch (const std::runtime_error&) {
+            // The error of the frame read has no location, so this error adds the location.
+            std::throw_with_nested(std::runtime_error(fmt::format("Cannot read the record at {}", location)));
+        }
     };
 
     return read.then([this, location, offset, front, parse_record, file = std::move(file), buf = std::move(buf),
@@ -2332,14 +2337,14 @@ future<recovery_summary> segment_manager_impl::do_recovery() {
 }
 
 segment_manager_impl::index_resolver segment_manager_impl::make_index_resolver(recovery_stats& stats) {
-    return [this, &stats] (const record_header& header) -> primary_index* {
-        auto [index, cg] = _catalog.find(header.table, header.key.token());
+    return [this, &stats] (table_id table, const record_header& header) -> primary_index* {
+        auto [index, cg] = _catalog.find(table, header.key.token());
         if (!index) {
             return nullptr;
         }
         if (!cg) {
             ++stats.dropped_records;
-            logstor_logger.trace("Dropping record of table {} key {}: its token has no compaction group on this shard", header.table, header.key);
+            logstor_logger.trace("Dropping record of table {} key {}: its token has no compaction group on this shard", table, header.key);
             return nullptr;
         }
         return index;
@@ -2418,7 +2423,7 @@ future<segment_manager_impl::index_segment_result> segment_manager_impl::index_s
         for (const auto& record : chunk.records()) {
             const auto& header = record.header;
             logstor_logger.trace("Recovery: read record at {} key {} ts {}", record.location, header.key, header.timestamp);
-            if (auto* index = resolve(header)) {
+            if (auto* index = resolve(record.table, header)) {
                 const auto key = header.index_key();
                 const index_entry entry{.location = record.location, .timestamp = header.timestamp};
                 const auto outcome = index->insert(key, entry);
@@ -2510,11 +2515,11 @@ future<> segment_manager_impl::separate_segment_records(log_segment_id seg_id, r
     co_await for_each_record(seg_id, [this, seg_ref = keep_guard.ref(), &stats] (const chunk_record& record) {
         const auto& header = record.header;
         auto key = header.index_key();
-        auto* index = _catalog.index(header.table);
+        auto* index = _catalog.index(record.table);
         if (!index || !index->is_record_live(key, record.location)) {
             return make_ready_future<>();
         }
-        auto* cg = _catalog.find(header.table, key.token()).group;
+        auto* cg = _catalog.find(record.table, key.token()).group;
         if (!cg) {
             // The scan indexed the record, so a group of this shard owned the token at
             // that time, but no group owns the token now. The separation drops the record

@@ -43,7 +43,8 @@ target_link_libraries(replica
     Seastar::seastar
     xxHash::xxhash
   PRIVATE
-    absl::raw_hash_set)
+    absl::raw_hash_set
+    libdeflate::libdeflate)
 if (Scylla_USE_PRECOMPILED_HEADER_USE)
   target_precompile_headers(replica REUSE_FROM scylla-precompiled-header)
 endif()

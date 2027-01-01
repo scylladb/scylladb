@@ -75,6 +75,7 @@ private:
 
 // A record of a chunk. The views point into the chunk body.
 struct chunk_record : ondisk::parsed_record_frame {
+    table_id table;
     record_location location;
 
     log_record to_log_record() const {
@@ -91,7 +92,7 @@ class scanned_chunk;
 // schema table.
 // An increment of the iterator throws std::runtime_error at a record frame that does not fit in the
 // rest of the record frames, at a record with an unknown flag, as parse_record_frame() does, and at
-// a record whose schema version the chunk does not list for the record's table.
+// a record whose schema version the chunk does not list.
 class chunk_records {
 public:
     class iterator {
@@ -184,7 +185,7 @@ private:
 // Returns nothing if the chunk header or the body is not valid, or if `chunk` holds more or fewer
 // bytes than the chunk.
 // Throws std::runtime_error if the chunk has a format version or a flag that this release does not
-// read, or if its schema table does not parse.
+// read, if its schema table does not parse, or if its segment id is not `log_segment_id{}`.
 //
 // The record locations are offsets in `chunk`. Their segment is `log_segment_id{}`, which is
 // segment 0 and not the segment of the records, so the caller must not use it.

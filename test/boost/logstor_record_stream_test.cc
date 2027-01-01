@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <set>
 #include <span>
@@ -90,7 +91,6 @@ log_record make_log_record(schema_ptr schema, const test_record& r) {
         .header = {
             .key = m.decorated_key(),
             .timestamp = r.timestamp,
-            .table = schema->id(),
             .schema_version = schema->version(),
         },
         .value = encode_record_value(m),
@@ -125,7 +125,7 @@ temporary_buffer<char> make_chunk(schema_ptr schema, std::span<const test_record
     for (const auto& r : records) {
         buf.append(make_writer(make_log_record(schema, r)));
     }
-    const auto chunk = buf.seal(segment_sequence{1}, schema->id()).substr(0, buf.unpadded_size());
+    const auto chunk = buf.seal(log_segment_id{}, segment_sequence{1}, schema->id()).substr(0, buf.unpadded_size());
     return temporary_buffer<char>(reinterpret_cast<const char*>(chunk.data()), chunk.size());
 }
 
@@ -182,13 +182,12 @@ void reseal_body_crc(temporary_buffer<char>& chunk) {
     });
 }
 
-// Writes a value_size of 0 into the header of the record frame at `offset` of the chunk at the
-// start of `chunk`, and computes the body CRC again, so that the CRCs of the chunk match, as in a
-// chunk of a writer with a bug.
+// Writes a value_size into the header of the record frame at `offset` of the chunk at the start of
+// `chunk`, and computes the body CRC again, so that the CRCs of the chunk match, as in a chunk of a
+// writer with a bug. The value_size is larger than the chunk, so the record frame does not fit in it.
 void break_record_frame(temporary_buffer<char>& chunk, size_t offset) {
-    // value_size is the third field of the frame header, after key_size and flags.
-    seastar::simple_memory_output_stream out(chunk.get_write() + offset + 2 * sizeof(uint16_t), sizeof(uint32_t));
-    ser::serialize(out, uint32_t(0));
+    seastar::simple_memory_output_stream out(chunk.get_write() + offset + offsetof(ondisk::record_frame_header, value_size), sizeof(uint32_t));
+    ser::serialize(out, std::numeric_limits<uint32_t>::max());
     reseal_body_crc(chunk);
 }
 
@@ -384,21 +383,22 @@ record_stream_source::chunk_reader memory_chunk_reader(temporary_buffer<char> se
     };
 }
 
-// A segment of `size` bytes that holds one chunk of the records, of `kind` and of the table of
-// `schema`.
-temporary_buffer<char> make_segment(schema_ptr schema, std::span<const test_record> records, size_t size, segment_kind kind) {
-    chunk_builder buf(size, kind);
-    for (const auto& r : records) {
-        buf.append(make_writer(make_log_record(schema, r)));
-    }
-    const auto chunk = kind == segment_kind::full ? buf.seal(segment_sequence{1}, schema->id()) : buf.seal(segment_sequence{1});
-    return temporary_buffer<char>(reinterpret_cast<const char*>(chunk.data()), chunk.size());
-}
-
 // The id and the segment_seq of the segment that a memory source reads. No segment manager holds
 // the segment, so its use stays current.
 const log_segment_id memory_segment_id{1};
 const segment_sequence memory_segment_seq{1};
+
+// A segment of `size` bytes with the id `segment_id` that holds one chunk of the records, of `kind`
+// and of the table of `schema`.
+temporary_buffer<char> make_segment(schema_ptr schema, std::span<const test_record> records, size_t size, segment_kind kind,
+        log_segment_id segment_id = memory_segment_id) {
+    chunk_builder buf(size, kind);
+    for (const auto& r : records) {
+        buf.append(make_writer(make_log_record(schema, r)));
+    }
+    const auto chunk = kind == segment_kind::full ? buf.seal(segment_id, segment_sequence{1}, schema->id()) : buf.seal(segment_id, segment_sequence{1});
+    return temporary_buffer<char>(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+}
 
 // A source of the table that reads one segment in memory, under memory_segment_id, and gives
 // chunks of at most `max_chunk_size` bytes.
@@ -466,7 +466,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_parse_chunk_gives_the_records_of_a_chunk) 
         BOOST_REQUIRE_LT(i, records.size());
         BOOST_REQUIRE(record.header.index_key() == index_key_of(schema, records[i]));
         BOOST_REQUIRE_EQUAL(record.header.timestamp, records[i].timestamp);
-        BOOST_REQUIRE_EQUAL(record.header.table, schema->id());
+        BOOST_REQUIRE_EQUAL(record.table, schema->id());
         ++i;
     }
     BOOST_REQUIRE_EQUAL(i, records.size());
@@ -552,7 +552,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_stream_chunk_assembler_rejects_a_bad_chunk
 
     chunk_builder mixed(segment_size, segment_kind::mixed);
     mixed.append(make_writer(make_log_record(schema, make_records(1, 100)[0])));
-    const auto mixed_chunk = mixed.seal(segment_sequence{1}).substr(0, mixed.unpadded_size());
+    const auto mixed_chunk = mixed.seal(log_segment_id{}, segment_sequence{1}).substr(0, mixed.unpadded_size());
     stream_chunk_assembler a3;
     a3.push(temporary_buffer<char>(reinterpret_cast<const char*>(mixed_chunk.data()), mixed_chunk.size()));
     BOOST_REQUIRE_THROW(a3.next_chunk(), record_stream_error);
@@ -1005,7 +1005,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_sink_registers_the_column_mappings_
     for (size_t i = 0; i < records.size(); ++i) {
         buf.append(make_writer(make_log_record(schema_of(i), records[i])));
     }
-    const auto sealed = buf.seal(segment_sequence{1}, schema_v1->id()).substr(0, buf.unpadded_size());
+    const auto sealed = buf.seal(log_segment_id{}, segment_sequence{1}, schema_v1->id()).substr(0, buf.unpadded_size());
     std::vector<temporary_buffer<char>> chunks;
     chunks.emplace_back(reinterpret_cast<const char*>(sealed.data()), sealed.size());
 
@@ -1416,9 +1416,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_each_key_once_when_it_
     const auto records = make_records(3, 100);
     const auto newer_first = overwrite(std::span(records).first(1), 2000);
     const auto newer_second = overwrite(std::span(records).subspan(1, 1), 3000);
-    auto old_segment = make_segment(schema, records, segment_size, segment_kind::full);
-    auto first_segment = make_segment(schema, newer_first, segment_size, segment_kind::full);
-    auto second_segment = make_segment(schema, newer_second, segment_size, segment_kind::full);
+    auto old_segment = make_segment(schema, records, segment_size, segment_kind::full, log_segment_id{3});
+    auto first_segment = make_segment(schema, newer_first, segment_size, segment_kind::full, log_segment_id{1});
+    auto second_segment = make_segment(schema, newer_second, segment_size, segment_kind::full, log_segment_id{2});
     no_space_accounting accounting;
     primary_index index(schema, accounting, nullptr, false);
     index_records(index, old_segment, log_segment_id{3});
@@ -1648,10 +1648,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_a_record_whose_newer_r
     const log_segment_id listed{2};
     no_space_accounting accounting;
     primary_index index(schema, accounting, nullptr, false);
-    index_records(index, make_segment(schema, overwrite(records, 2000), segment_size, segment_kind::full), unlisted);
+    index_records(index, make_segment(schema, overwrite(records, 2000), segment_size, segment_kind::full, unlisted), unlisted);
 
     std::vector<std::pair<log_segment_id, temporary_buffer<char>>> segments;
-    segments.emplace_back(listed, make_segment(schema, records, segment_size, segment_kind::full));
+    segments.emplace_back(listed, make_segment(schema, records, segment_size, segment_kind::full, listed));
     record_stream_stats stats;
     auto source = make_memory_source(schema, index, std::move(segments), stats);
     BOOST_REQUIRE(timestamps_in(read_all(source)) == timestamps_of({records}));

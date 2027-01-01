@@ -115,11 +115,11 @@ void rewrite_chunk_header(temporary_buffer<char>& buf, std::function<void(ondisk
     ser::serialize(out, common);
 }
 
-std::optional<segment_info> read_chunk_info_from_bytes(const temporary_buffer<char>& buf) {
+std::optional<segment_info> read_chunk_info_from_bytes(const temporary_buffer<char>& buf, log_segment_id segment_id) {
     temporary_buffer<char> copy(buf.size());
     std::copy_n(buf.get(), buf.size(), copy.get_write());
     auto in = seastar::util::as_input_stream(std::move(copy));
-    auto header = read_chunk_header(in, log_segment_id{0}).get().transform([] (ondisk::chunk_header&& ch) { return std::move(ch.segment); });
+    auto header = read_chunk_header(in, segment_id).get().transform([] (ondisk::chunk_header&& ch) { return std::move(ch.segment); });
     in.close().get();
     return header;
 }
@@ -258,7 +258,7 @@ void check_ondisk_layout(const char* name, const T& value, std::string_view expe
 SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
     auto table = table_id(utils::UUID(int64_t(0x1122334455667788), int64_t(0x99aabbccddeeff00)));
 
-    std::array<char, 32> reserved;
+    std::array<char, 28> reserved;
     std::iota(reserved.begin(), reserved.end(), char(0x40));
 
     check_ondisk_layout("chunk_header_common", ondisk::chunk_header_common {
@@ -270,10 +270,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
         .records_size = 0xdeadbeef,
         .body_crc = 0x0badf00d,
         .schema_table_size = 0x5eed1e55,
+        .segment_id = log_segment_id{0x0c0ffee0},
         .reserved = reserved,
         .crc = 0xfeedface,
-    }, "4253474c" "01" "02" "3412" "0807060504030201" "efbeadde" "0df0ad0b" "551eed5e"
-       "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f" "cefaedfe");
+    }, "4253474c" "01" "02" "3412" "0807060504030201" "efbeadde" "0df0ad0b" "551eed5e" "e0fe0f0c"
+       "404142434445464748494a4b4c4d4e4f505152535455565758595a5b" "cefaedfe");
 
     std::array<char, 32> full_part_reserved;
     std::iota(full_part_reserved.begin(), full_part_reserved.end(), char(0x70));
@@ -289,10 +290,16 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
         "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f");
 
     check_ondisk_layout("record_frame_header", ondisk::record_frame_header {
-        .key_size = 0x0a0b,
+        .crc = 0xfeedface,
         .flags = 0x0c0d,
+        .key_size = 0x0a0b,
         .value_size = 0xcafebabe,
-    }, "0b0a" "0d0c" "bebafeca");
+    }, "cefaedfe" "0d0c" "0b0a" "bebafeca");
+
+    // The record CRC is the gzip CRC-32 of the bytes of the frame after the crc field.
+    std::array<char, ondisk::record_frame_header_size + 8> frame_bytes;
+    std::iota(frame_bytes.begin(), frame_bytes.end(), char(0x10));
+    BOOST_REQUIRE_EQUAL(ondisk::calculate_record_crc(frame_bytes), 0x55e36d78u);
 
     check_ondisk_layout("schema_table_entry_fixed", ondisk::schema_table_entry_fixed {
         .table = table,
@@ -304,7 +311,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
         const record_header header {
             .key = dht::decorated_key(dht::token::from_int64(-0x0123456789abcdef), partition_key::from_bytes(bytes("pk"))),
             .timestamp = api::timestamp_type(0x0f0e0d0c0b0a0908),
-            .table = table,
             .schema_version = table_schema_version(utils::UUID(int64_t(0x2132435465768798), int64_t(0xa9bacbdcedfe0f10))),
         };
         std::vector<char> buf(ondisk::record_header_size(header));
@@ -312,8 +318,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
         ondisk::write_record_header(out, header);
         BOOST_REQUIRE_EQUAL(out.size(), 0);
         BOOST_REQUIRE_EQUAL(to_hex(bytes_view(reinterpret_cast<const int8_t*>(buf.data()), buf.size())),
-                "1132547698badcfe" "08090a0b0c0d0e0f" "8877665544332211" "00ffeeddccbbaa99"
-                "9887766554433221" "100ffeeddccbbaa9" "706b");
+                "1132547698badcfe" "08090a0b0c0d0e0f" "9887766554433221" "100ffeeddccbbaa9" "706b");
     }
 
     // The CRC covers the fields of chunk_header_common before `crc`, and chunk_header_full_part in a
@@ -327,15 +332,16 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
         .records_size = 0xdeadbeef,
         .body_crc = 0x0badf00d,
         .schema_table_size = 0x5eed1e55,
+        .segment_id = log_segment_id{0x0c0ffee0},
         .reserved = reserved,
         .crc = 0xfeedface,
     };
-    BOOST_REQUIRE_EQUAL(ondisk::calculate_chunk_header_crc(common, {}), 0x7236b678u);
+    BOOST_REQUIRE_EQUAL(ondisk::calculate_chunk_header_crc(common, {}), 0x3d8756aau);
     common.kind = segment_kind::full;
     std::array<char, ondisk::chunk_header_full_part_size> full_part_bytes;
     seastar::simple_memory_output_stream full_part_out(full_part_bytes.data(), full_part_bytes.size());
     ser::serialize(full_part_out, full_part);
-    BOOST_REQUIRE_EQUAL(ondisk::calculate_chunk_header_crc(common, full_part_bytes), 0x7034ebfdu);
+    BOOST_REQUIRE_EQUAL(ondisk::calculate_chunk_header_crc(common, full_part_bytes), 0xedc426c8u);
 
     // write_chunk_header() writes the fields of chunk_header, and parse_chunk_header() reads them back.
     auto mixed_ch = ondisk::chunk_header {
@@ -344,6 +350,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
         .records_size = 0xdeadbeef,
         .body_crc = 0x0badf00d,
         .schema_table_size = 0x5eed1e55,
+        .segment_id = log_segment_id{0x0c0ffee0},
     };
     auto full_ch = mixed_ch;
     full_ch.segment.v = segment_info::full {
@@ -373,10 +380,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_ondisk_layout) {
 // ondisk::record_frame_size() predicts.
 std::vector<char> serialize_record_frame(const log_record& record) {
     const auto expected_size = ondisk::record_frame_size(record);
-
-    seastar::measuring_output_stream ms;
-    ondisk::write_record_frame(ms, record.header, record.value);
-    BOOST_REQUIRE_EQUAL(ms.size(), expected_size);
 
     std::vector<char> buf(expected_size);
     seastar::simple_memory_output_stream out(buf.data(), buf.size());
@@ -412,18 +415,33 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_frame_round_trip) {
         // Writing what came back gives the same bytes.
         BOOST_REQUIRE(serialize_record_frame(read_back) == frame);
 
-        // The bytes overload, given the header and value slices of the frame as a scan hands them
-        // out, writes the same frame.
-        const auto* frame_bytes = reinterpret_cast<const int8_t*>(frame.data());
-        log_record_bytes_view record_view {
-            .header = bytes_view(frame_bytes + ondisk::record_frame_header_size, header_size),
-            .value = bytes_view(frame_bytes + ondisk::record_frame_header_size + header_size, value_size),
+        // The overload for bytes writes the same frame from the slices of the frame that a scan
+        // gives.
+        auto copy_frame = [&] (const std::vector<char>& frame) {
+            const auto* frame_bytes = reinterpret_cast<const int8_t*>(frame.data());
+            log_record_bytes_view record_view {
+                .frame_header = bytes_view(frame_bytes, ondisk::record_frame_header_size),
+                .header = bytes_view(frame_bytes + ondisk::record_frame_header_size, header_size),
+                .value = bytes_view(frame_bytes + ondisk::record_frame_header_size + header_size, value_size),
+            };
+            std::vector<char> copy(frame.size());
+            seastar::simple_memory_output_stream bytes_out(copy.data(), copy.size());
+            ondisk::write_record_frame(bytes_out, record_view);
+            BOOST_REQUIRE_EQUAL(bytes_out.size(), 0u);
+            return copy;
         };
-        std::vector<char> from_bytes(frame.size());
-        seastar::simple_memory_output_stream bytes_out(from_bytes.data(), from_bytes.size());
-        ondisk::write_record_frame(bytes_out, record_view);
-        BOOST_REQUIRE_EQUAL(bytes_out.size(), 0u);
-        BOOST_REQUIRE(from_bytes == frame);
+        BOOST_REQUIRE(copy_frame(frame) == frame);
+
+        // The copy keeps the fields of the frame header that the sizes do not give.
+        auto flagged = frame;
+        seastar::simple_memory_output_stream flags_out(flagged.data(), ondisk::record_frame_header_size);
+        ser::serializer<ondisk::record_frame_header>::write(flags_out, ondisk::record_frame_header {
+            .crc = 0x12345678,
+            .flags = 0x8001,
+            .key_size = uint16_t(record.header.key.key().representation().size()),
+            .value_size = uint32_t(value_size),
+        });
+        BOOST_REQUIRE(copy_frame(flagged) == flagged);
     }
 }
 
@@ -439,10 +457,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_frame_invalid_header) {
         .value_size = uint32_t(record.value.size()),
     };
 
+    // The frame gets a valid CRC for the new header, so that only the sizes and the flags can fail
+    // the read.
     auto read_with_header = [&] (ondisk::record_frame_header h) {
         auto corrupt = frame;
         seastar::simple_memory_output_stream out(corrupt.data(), ondisk::record_frame_header_size);
         ser::serializer<ondisk::record_frame_header>::write(out, h);
+        ondisk::write_record_crc(std::span(corrupt));
         seastar::simple_memory_input_stream in(corrupt.data(), corrupt.size());
         return ondisk::read_record_frame(in);
     };
@@ -452,6 +473,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_frame_invalid_header) {
     auto h = good;
     h.flags = ~ondisk::known_record_flags;
     BOOST_REQUIRE_THROW(read_with_header(h), std::runtime_error);
+    h.flags = ~ondisk::required_flags;
+    BOOST_REQUIRE(read_with_header(h).value == record.value);
 
     for (int delta : {-1, 1}) {
         h = good;
@@ -462,6 +485,49 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_frame_invalid_header) {
         h.value_size += delta;
         BOOST_REQUIRE_THROW(read_with_header(h), std::runtime_error);
     }
+}
+
+// Checks that a point read fails at a record frame with any changed byte, because the CRC of the
+// frame covers every byte of the frame.
+// Also checks that ondisk::parse_record_frame(), which a scan uses, reads a frame with a changed value
+// byte, because a scan does not check the CRC of a frame, and the body CRC of the chunk covers the
+// frames.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_frame_crc) {
+    auto schema = make_kv_schema();
+    auto record = make_log_record(schema, "pk0", "a-value-of-some-length", api::timestamp_type(1));
+    const auto frame = serialize_record_frame(record);
+
+    for (size_t i = 0; i < frame.size(); ++i) {
+        BOOST_TEST_CONTEXT("byte " << i) {
+            auto corrupt = frame;
+            corrupt[i] ^= 0x01;
+            seastar::simple_memory_input_stream in(corrupt.data(), corrupt.size());
+            BOOST_REQUIRE_THROW(ondisk::read_record_frame(in), std::runtime_error);
+            BOOST_REQUIRE_EQUAL(in.size(), corrupt.size());
+        }
+    }
+
+    // A frame that is cut at any size fails, also when it is too short to hold the crc field.
+    for (size_t size = 0; size < frame.size(); ++size) {
+        BOOST_TEST_CONTEXT("size " << size) {
+            seastar::simple_memory_input_stream in(frame.data(), size);
+            BOOST_REQUIRE_THROW(ondisk::read_record_frame(in), std::runtime_error);
+            BOOST_REQUIRE_EQUAL(in.size(), size);
+        }
+    }
+
+    // A bit flip in a required flag fails as corruption, and not as a flag from another release,
+    // because the point read checks the CRC first.
+    auto flipped_flag = frame;
+    flipped_flag[offsetof(ondisk::record_frame_header, flags)] ^= 0x01;
+    seastar::simple_memory_input_stream flag_in(flipped_flag.data(), flipped_flag.size());
+    BOOST_REQUIRE_EXCEPTION(ondisk::read_record_frame(flag_in), std::runtime_error,
+            exception_predicate::message_contains("is corrupt"));
+
+    auto corrupt = frame;
+    corrupt.back() ^= 0x01;
+    seastar::simple_memory_input_stream in(corrupt.data(), corrupt.size());
+    BOOST_REQUIRE(ondisk::parse_record_frame(in));
 }
 
 // Checks that ondisk::parse_record_frame() reads a frame at the start of a longer buffer, as a scan
@@ -506,11 +572,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_parse_record_frame) {
 
     // A frame with an unknown flag throws, so that a scan does not stop there as at the end of the
     // frames.
-    BOOST_REQUIRE_THROW(parses_with_header(frame, {.key_size = key_size, .flags = uint16_t(~ondisk::known_record_flags), .value_size = value_size}),
+    BOOST_REQUIRE_THROW(parses_with_header(frame, {.flags = uint16_t(~ondisk::known_record_flags), .key_size = key_size, .value_size = value_size}),
             std::runtime_error);
     // Bytes that are not a valid frame do not cause the unknown-flag error, whatever their flags
     // field holds.
-    BOOST_REQUIRE(!parses_with_header(frame, {.key_size = key_size, .flags = uint16_t(~ondisk::known_record_flags), .value_size = uint32_t(frame.size())}));
+    BOOST_REQUIRE(!parses_with_header(frame, {.flags = uint16_t(~ondisk::known_record_flags), .key_size = key_size, .value_size = uint32_t(frame.size())}));
+    // A frame with an unknown flag that is not required parses, because a later release can set
+    // such a flag.
+    BOOST_REQUIRE(parses_with_header(frame, {.flags = uint16_t(~ondisk::required_flags), .key_size = key_size, .value_size = value_size}));
 }
 
 // Checks that read_record_header() returns the record header that write_record_header() wrote,
@@ -523,7 +592,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_header_round_trip) {
     record_header header {
         .key = m.decorated_key(),
         .timestamp = api::timestamp_type(0x0f0e0d0c0b0a0908),
-        .table = table_id(utils::UUID(int64_t(0x1122334455667788), int64_t(0x99aabbccddeeff00))),
         .schema_version = table_schema_version(utils::UUID(int64_t(0x2132435465768798), int64_t(0xa9bacbdcedfe0f10))),
     };
     // The representation is the key bytes plus their length prefix.
@@ -582,7 +650,6 @@ record_header make_header(const mutation& m, api::timestamp_type ts) {
     return record_header{
         .key = m.decorated_key(),
         .timestamp = ts,
-        .table = m.schema()->id(),
         .schema_version = m.schema()->version(),
     };
 }
@@ -605,6 +672,20 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_value_round_trip) {
     deleted.partition().apply(tombstone(ts, gc_clock::now()));
     auto deleted_value = encode_record_value(deleted);
     assert_that(decode_to_mutation(deleted_value, schema, make_header(deleted, ts), test_registry())).is_equal_to(deleted);
+}
+
+// A later release can add data after the mutation_partition of a record value. Checks that the
+// decode of a value with such data gives the same partition.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_value_decode_ignores_bytes_after_the_partition) {
+    auto schema = make_multi_column_schema();
+    const auto ts = api::timestamp_type(11);
+
+    auto m = make_multi_column_mutation(schema, "pk0", ts);
+    bytes_ostream extended = encode_record_value(m).representation();
+    const std::string_view later_data = "data of a later release";
+    extended.write(later_data.data(), later_data.size());
+
+    assert_that(decode_to_mutation(record_value(std::move(extended)), schema, make_header(m, ts), test_registry())).is_equal_to(m);
 }
 
 // Checks that a record written under one schema version reads under another the way a
@@ -642,14 +723,18 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_value_decodes_under_another_schema_
     BOOST_REQUIRE_THROW(decode_to_mutation(value, with_added, header, without_mapping), std::runtime_error);
     assert_that(decode_to_mutation(value, schema, header, without_mapping)).is_equal_to(m);
 
-    // A mapping of the version that is registered under another table is not used either.
+    // A mapping of the version that is registered under another table is not used either, because
+    // the record is then a record of that table.
     column_mapping_registry other_table;
     other_table.add(table_id::create_random_id(), header.schema_version, test_registry().find(header.schema_version)->serialized);
-    BOOST_REQUIRE_THROW(decode_to_mutation(value, with_added, header, other_table), std::runtime_error);
+    BOOST_REQUIRE_EXCEPTION(decode_to_mutation(value, with_added, header, other_table), std::runtime_error, [] (const std::runtime_error& e) {
+        return std::string_view(e.what()).contains("decoded with the schema of table");
+    });
 }
 
-// Checks that a value is not decoded with the schema of another table: the table id comes from the
-// header, and the check that used to be inside the canonical_mutation has to hold there.
+// Checks that a value is not decoded with the schema of another table. The record header on disk
+// does not hold the table, so the registry entry of the record's version gives the table, and the
+// decode checks that table against the schema.
 SEASTAR_THREAD_TEST_CASE(test_logstor_record_value_rejects_the_schema_of_another_table) {
     auto schema = make_multi_column_schema();
     auto other = make_kv_schema();
@@ -657,10 +742,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_value_rejects_the_schema_of_another
 
     auto m = make_multi_column_mutation(schema, "pk0", ts);
     auto value = encode_record_value(m);
+    test_registry().add(*schema);
     auto header = make_header(m, ts);
 
     BOOST_REQUIRE(other->id() != schema->id());
-    BOOST_REQUIRE_THROW(decode_to_mutation(value, other, header, test_registry()), std::runtime_error);
+    BOOST_REQUIRE_EXCEPTION(decode_to_mutation(value, other, header, test_registry()), std::runtime_error, [] (const std::runtime_error& e) {
+        return std::string_view(e.what()).contains("decoded with the schema of table");
+    });
     assert_that(decode_to_mutation(value, schema, header, test_registry())).is_equal_to(m);
 }
 
@@ -1247,8 +1335,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_mixed_chunks_report_readable_
     wb1.append(make_writer(make_log_record(schema, "pk2", "v2", api::timestamp_type(13))));
     wb1.append(make_writer(make_log_record(schema, long_pk, "value-three-is-even-longer-than-before", api::timestamp_type(14))));
 
-    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{23}));
-    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{23}));
+    auto serialized0 = copy_chunk(wb0.seal(log_segment_id{3}, segment_sequence{23}));
+    auto serialized1 = copy_chunk(wb1.seal(log_segment_id{3}, segment_sequence{23}));
     auto segment = concat_chunks({&serialized0, &serialized1});
     const auto segment_size = segment.size();
     const auto* segment_data = segment.get();
@@ -1256,6 +1344,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_mixed_chunks_report_readable_
 
     std::vector<segment_info> seen_segment_infos;
     std::vector<record_header> seen_headers;
+    std::vector<table_id> seen_tables;
     std::vector<record_location> seen_locations;
 
     segment_scanner scanner(in, log_segment_id{3}, segment_size);
@@ -1263,6 +1352,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_mixed_chunks_report_readable_
         seen_segment_infos.push_back(chunk->info());
         for (const auto& record : chunk->records()) {
             seen_headers.push_back(record.header);
+            seen_tables.push_back(record.table);
             seen_locations.push_back(record.location);
         }
     }
@@ -1282,10 +1372,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_mixed_chunks_report_readable_
     BOOST_REQUIRE_EQUAL(seen_headers[1].timestamp, api::timestamp_type(12));
     BOOST_REQUIRE_EQUAL(seen_headers[2].timestamp, api::timestamp_type(13));
     BOOST_REQUIRE_EQUAL(seen_headers[3].timestamp, api::timestamp_type(14));
-    BOOST_REQUIRE_EQUAL(seen_headers[0].table, schema->id());
-    BOOST_REQUIRE_EQUAL(seen_headers[1].table, schema->id());
-    BOOST_REQUIRE_EQUAL(seen_headers[2].table, schema->id());
-    BOOST_REQUIRE_EQUAL(seen_headers[3].table, schema->id());
+    BOOST_REQUIRE_EQUAL(seen_tables[0], schema->id());
+    BOOST_REQUIRE_EQUAL(seen_tables[1], schema->id());
+    BOOST_REQUIRE_EQUAL(seen_tables[2], schema->id());
+    BOOST_REQUIRE_EQUAL(seen_tables[3], schema->id());
     BOOST_REQUIRE(seen_headers[0].key.equal(*schema, expected0.decorated_key()));
     BOOST_REQUIRE(seen_headers[3].key.equal(*schema, expected3.decorated_key()));
 
@@ -1295,7 +1385,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_mixed_chunks_report_readable_
     assert_that(to_mutation(read_record_at_location(segment_copy, seen_locations[2]), schema, test_registry())).is_equal_to(expected2);
     assert_that(to_mutation(read_record_at_location(segment_copy, seen_locations[3]), schema, test_registry())).is_equal_to(expected3);
 
-    auto maybe_header = read_chunk_info_from_bytes(segment_copy);
+    auto maybe_header = read_chunk_info_from_bytes(segment_copy, log_segment_id{3});
     BOOST_REQUIRE(maybe_header);
     BOOST_REQUIRE(maybe_header->kind() == segment_kind::mixed);
     BOOST_REQUIRE_EQUAL(maybe_header->segment_seq.value, 23u);
@@ -1314,7 +1404,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_frame_that_
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(31))));
     wb.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(32))));
     wb.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(33))));
-    const auto chunk = copy_chunk(wb.seal(segment_sequence{29}));
+    const auto chunk = copy_chunk(wb.seal(log_segment_id{5}, segment_sequence{29}));
     const auto records = scan_buffer_records(chunk, log_segment_id{5});
     BOOST_REQUIRE_EQUAL(records.size(), 3u);
 
@@ -1333,9 +1423,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_frame_that_
         });
     };
 
-    // key_size is the first field of the frame header, and value_size is the third.
-    require_scan_fails(records[0].location, 0, uint16_t(ondisk::max_key_size));
-    require_scan_fails(records[1].location, 2 * sizeof(uint16_t), uint32_t(chunk.size()));
+    require_scan_fails(records[0].location, offsetof(ondisk::record_frame_header, key_size), uint16_t(ondisk::max_key_size));
+    require_scan_fails(records[1].location, offsetof(ondisk::record_frame_header, value_size), uint32_t(chunk.size()));
 }
 
 // A record frame with an unknown flag in a chunk whose CRCs match is from another release, so the
@@ -1348,9 +1437,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_with_an_unk
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(31))));
     wb.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(32))));
 
-    auto serialized = copy_chunk(wb.seal(segment_sequence{29}));
-    // The first record_frame_header follows the chunk header; flags is its second field.
-    seastar::simple_memory_output_stream out(serialized.get_write() + ondisk::chunk_header_size(segment_kind::mixed) + sizeof(uint16_t), sizeof(uint16_t));
+    auto serialized = copy_chunk(wb.seal(log_segment_id{5}, segment_sequence{29}));
+    // The first record_frame_header follows the chunk header.
+    seastar::simple_memory_output_stream out(serialized.get_write() + ondisk::chunk_header_size(segment_kind::mixed)
+            + offsetof(ondisk::record_frame_header, flags), sizeof(uint16_t));
     ser::serialize(out, uint16_t(~ondisk::known_record_flags));
     reseal_chunk_crcs(serialized);
 
@@ -1368,20 +1458,19 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_with_an_unk
 }
 
 // Checks that the segment scan fails at a record whose schema version the schema table of its chunk
-// does not list for the record's table.
+// does not list.
 SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_record_of_unlisted_schema_version) {
     auto schema = make_kv_schema();
 
     chunk_builder wb(64 * 1024, segment_kind::mixed);
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(41))));
     wb.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(42))));
-    const auto sealed = wb.seal(segment_sequence{39});
-    // The second record starts at `second_record`. Its table id follows its token and timestamp,
-    // and its schema version follows the table id.
+    const auto sealed = wb.seal(log_segment_id{6}, segment_sequence{39});
+    // The second record starts at `second_record`. Its schema version follows its token and
+    // timestamp.
     const auto first_frame_size = ondisk::record_frame_header_size + make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(41))).record_size();
     const auto second_record = ondisk::chunk_header_size(segment_kind::mixed) + align_up(first_frame_size, ondisk::record_alignment);
-    const auto table_offset = second_record + ondisk::record_frame_header_size + 2 * sizeof(int64_t);
-    const auto version_offset = table_offset + 2 * sizeof(int64_t);
+    const auto version_offset = second_record + ondisk::record_frame_header_size + 2 * sizeof(int64_t);
 
     auto scan_with_flipped_byte = [&] (size_t offset) {
         auto serialized = copy_chunk(sealed);
@@ -1407,8 +1496,26 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_record_of_unlisted_s
     const auto expected = std::vector<api::timestamp_type>{41};
     // The second record names a version that the table does not list.
     BOOST_REQUIRE(scan_with_flipped_byte(version_offset) == expected);
-    // The second record names a version that the table lists, but for another table.
-    BOOST_REQUIRE(scan_with_flipped_byte(table_offset) == expected);
+}
+
+// Checks that the segment scan of a mixed chunk with records of two tables gives each record the
+// table of the schema table entry of its version.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_takes_the_table_from_the_schema_table) {
+    auto schema = make_kv_schema();
+    auto other = make_multi_column_schema();
+    BOOST_REQUIRE(other->id() != schema->id());
+
+    chunk_builder wb(64 * 1024, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(71))));
+    wb.append(make_writer(make_log_record(other, "pk1", "value1", api::timestamp_type(72))));
+    wb.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(73))));
+    const auto sealed = wb.seal(log_segment_id{9}, segment_sequence{69});
+
+    const auto records = scan_buffer_records(copy_chunk(sealed), log_segment_id{9});
+    BOOST_REQUIRE_EQUAL(records.size(), 3u);
+    BOOST_REQUIRE_EQUAL(records[0].table, schema->id());
+    BOOST_REQUIRE_EQUAL(records[1].table, other->id());
+    BOOST_REQUIRE_EQUAL(records[2].table, schema->id());
 }
 
 // Checks that the scan fails, before it gives the chunk, if the schema table does not parse.
@@ -1420,7 +1527,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_corrupt_schema_table
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(61))));
     wb.append(make_writer(make_log_record(altered, "pk1", "value1", api::timestamp_type(62))));
     wb.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(63))));
-    const auto sealed = wb.seal(segment_sequence{59});
+    const auto sealed = wb.seal(log_segment_id{8}, segment_sequence{59});
 
     // The second entry, of the altered version, claims a mapping longer than what is left of the
     // table, so the table stops to parse after the first entry.
@@ -1452,8 +1559,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_registry_rejects_scanned_schema_table_entr
     wb0.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(52))));
     wb1.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(53))));
 
-    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{49}));
-    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{49}));
+    auto serialized0 = copy_chunk(wb0.seal(log_segment_id{7}, segment_sequence{49}));
+    auto serialized1 = copy_chunk(wb1.seal(log_segment_id{7}, segment_sequence{49}));
 
     // mapping_offset is the offset of the size at the head of the mapping of the chunk's one schema
     // table entry. The framing of the table is left alone, so only the deserializer sees that the
@@ -1502,8 +1609,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_chunk_with_corrupt_sc
     wb0.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(62))));
     wb1.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(63))));
 
-    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{59}));
-    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{59}));
+    auto serialized0 = copy_chunk(wb0.seal(log_segment_id{8}, segment_sequence{59}));
+    auto serialized1 = copy_chunk(wb1.seal(log_segment_id{8}, segment_sequence{59}));
 
     // The flipped byte is a byte of the schema version of the table's one entry. The table still
     // parses, and lists a version that no record of the chunk has.
@@ -1545,20 +1652,22 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_reads_full_chunk_records_with
     wb.append(make_writer(make_log_record(schema, "pk-full-0", "x", api::timestamp_type(31))));
     wb.append(make_writer(make_log_record(schema, "pk-full-1-with-longer-key", "medium-value", api::timestamp_type(32))));
     wb.append(make_writer(make_log_record(schema, "pk-full-2", "value-with-a-significantly-longer-payload-to-exercise-varying-record-sizes", api::timestamp_type(33))));
-    const auto sealed = wb.seal(segment_sequence{41}, schema->id());
+    const auto sealed = wb.seal(log_segment_id{7}, segment_sequence{41}, schema->id());
 
     auto serialized = copy_chunk(sealed);
-    auto maybe_header = read_chunk_info_from_bytes(serialized);
+    auto maybe_header = read_chunk_info_from_bytes(serialized, log_segment_id{7});
     auto in = seastar::util::as_input_stream(std::move(serialized));
 
     std::vector<segment_info> seen_segment_infos;
     std::vector<log_record> seen_records;
+    std::vector<table_id> seen_tables;
 
     segment_scanner scanner(in, log_segment_id{7}, sealed.size());
     while (auto* chunk = scanner.next_chunk().get()) {
         seen_segment_infos.push_back(chunk->info());
         for (const auto& record : chunk->records()) {
             seen_records.push_back(record.to_log_record());
+            seen_tables.push_back(record.table);
         }
     }
     in.close().get();
@@ -1568,9 +1677,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_reads_full_chunk_records_with
     BOOST_REQUIRE_EQUAL(seen_segment_infos.front().segment_seq.value, 41u);
     BOOST_REQUIRE(std::holds_alternative<segment_info::full>(seen_segment_infos.front().v));
     BOOST_REQUIRE_EQUAL(seen_records.size(), 3u);
-    BOOST_REQUIRE_EQUAL(seen_records[0].header.table, schema->id());
-    BOOST_REQUIRE_EQUAL(seen_records[1].header.table, schema->id());
-    BOOST_REQUIRE_EQUAL(seen_records[2].header.table, schema->id());
+    BOOST_REQUIRE_EQUAL(seen_tables[0], schema->id());
+    BOOST_REQUIRE_EQUAL(seen_tables[1], schema->id());
+    BOOST_REQUIRE_EQUAL(seen_tables[2], schema->id());
     BOOST_REQUIRE_EQUAL(seen_records[0].header.timestamp, api::timestamp_type(31));
     BOOST_REQUIRE_EQUAL(seen_records[1].header.timestamp, api::timestamp_type(32));
     BOOST_REQUIRE_EQUAL(seen_records[2].header.timestamp, api::timestamp_type(33));
@@ -1612,8 +1721,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_mixed_chunk_lower_se
     wb1.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(53))));
     wb1.append(make_writer(make_log_record(schema, "pk3", "value3", api::timestamp_type(54))));
 
-    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{61}));
-    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{60}));
+    auto serialized0 = copy_chunk(wb0.seal(log_segment_id{5}, segment_sequence{61}));
+    auto serialized1 = copy_chunk(wb1.seal(log_segment_id{5}, segment_sequence{60}));
     auto segment = concat_chunks({&serialized0, &serialized1});
     const auto segment_size = segment.size();
     auto in = seastar::util::as_input_stream(std::move(segment));
@@ -1653,7 +1762,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_full_segment_lower_s
     auto make_chunk = [&] (segment_kind kind, api::timestamp_type ts, segment_sequence seq) {
         chunk_builder wb(64 * 1024, kind);
         wb.append(make_writer(make_log_record(schema, sstring(fmt::format("pk{}", ts)), "value", ts)));
-        return copy_chunk(kind == segment_kind::full ? wb.seal(seq, schema->id()) : wb.seal(seq));
+        return copy_chunk(kind == segment_kind::full ? wb.seal(log_segment_id{11}, seq, schema->id()) : wb.seal(log_segment_id{11}, seq));
     };
 
     struct scan_result {
@@ -1710,8 +1819,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_corrupted_later_mixe
     wb1.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(93))));
     wb1.append(make_writer(make_log_record(schema, "pk3", "value3", api::timestamp_type(94))));
 
-    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{101}));
-    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{101}));
+    auto serialized0 = copy_chunk(wb0.seal(log_segment_id{6}, segment_sequence{101}));
+    auto serialized1 = copy_chunk(wb1.seal(log_segment_id{6}, segment_sequence{101}));
     // Flip a byte of crc, which is the last field of the header of a mixed segment.
     flip_byte(serialized1, ondisk::chunk_header_size(segment_kind::mixed) - sizeof(uint32_t));
 
@@ -1751,11 +1860,11 @@ void require_segment_read_fails(std::function<void(ondisk::chunk_header_common&)
     chunk_builder wb(64 * 1024, segment_kind::mixed);
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(71))));
 
-    auto serialized = copy_chunk(wb.seal(segment_sequence{81}));
+    auto serialized = copy_chunk(wb.seal(log_segment_id{7}, segment_sequence{81}));
     rewrite_chunk_header(serialized, std::move(change));
 
     const auto contains_expected = exception_predicate::message_contains(expected);
-    BOOST_REQUIRE_EXCEPTION(read_chunk_info_from_bytes(serialized), std::runtime_error, contains_expected);
+    BOOST_REQUIRE_EXCEPTION(read_chunk_info_from_bytes(serialized, log_segment_id{7}), std::runtime_error, contains_expected);
     BOOST_REQUIRE_EXCEPTION(scan_buffer_records(serialized, log_segment_id{7}), std::runtime_error, contains_expected);
 }
 
@@ -1768,6 +1877,35 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_chunk_with_an_unkn
     require_segment_read_fails([] (ondisk::chunk_header_common& ch) { ch.flags = ~ondisk::known_chunk_flags; }, "has flags");
 }
 
+// Checks that the read of a chunk header and the scan fail at a chunk whose header gives another
+// segment than the segment that holds the chunk.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_chunk_of_another_segment) {
+    auto schema = make_kv_schema();
+
+    chunk_builder wb(64 * 1024, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(71))));
+    auto serialized = copy_chunk(wb.seal(log_segment_id{7}, segment_sequence{81}));
+
+    const auto names_the_segment = exception_predicate::message_contains("was written to segment(7)");
+    BOOST_REQUIRE_EXCEPTION(read_chunk_info_from_bytes(serialized, log_segment_id{8}), std::runtime_error, names_the_segment);
+    BOOST_REQUIRE_EXCEPTION(scan_buffer_records(serialized, log_segment_id{8}), std::runtime_error, names_the_segment);
+}
+
+// Checks that a chunk with an unknown flag that is not required is read as other chunks are, because
+// a later release can set such a flag.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_ignores_an_unknown_flag_that_is_not_required) {
+    auto schema = make_kv_schema();
+
+    chunk_builder wb(64 * 1024, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(71))));
+
+    auto serialized = copy_chunk(wb.seal(log_segment_id{7}, segment_sequence{81}));
+    rewrite_chunk_header(serialized, [] (ondisk::chunk_header_common& ch) { ch.flags = ~ondisk::required_flags; });
+
+    BOOST_REQUIRE(read_chunk_info_from_bytes(serialized, log_segment_id{7}));
+    BOOST_REQUIRE_EQUAL(scan_buffer_records(serialized, log_segment_id{7}).size(), 1u);
+}
+
 // A flag that a bit flip set fails the CRC check, so the scan ends as it does for other corruption,
 // and does not fail as it does for a flag from another release.
 SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_a_corrupt_flag) {
@@ -1776,11 +1914,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_a_corrupt_flag) {
     chunk_builder wb(64 * 1024, segment_kind::mixed);
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(71))));
 
-    auto serialized = copy_chunk(wb.seal(segment_sequence{81}));
-    // flags is the 16-bit field at offset 6 of the chunk header.
+    auto serialized = copy_chunk(wb.seal(log_segment_id{7}, segment_sequence{81}));
+    // `flags` is the 16-bit field at offset 6 of the chunk header.
     flip_byte(serialized, 6);
 
-    BOOST_REQUIRE(!read_chunk_info_from_bytes(serialized));
+    BOOST_REQUIRE(!read_chunk_info_from_bytes(serialized, log_segment_id{7}));
     BOOST_REQUIRE(scan_buffer_records(serialized, log_segment_id{7}).empty());
 }
 
@@ -1797,8 +1935,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_a_stale_chunk_of_ano
     wb0.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(71))));
     wb1.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(72))));
 
-    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{81}));
-    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{80}));
+    auto serialized0 = copy_chunk(wb0.seal(log_segment_id{8}, segment_sequence{81}));
+    auto serialized1 = copy_chunk(wb1.seal(log_segment_id{8}, segment_sequence{80}));
     rewrite_chunk_header(serialized1, [] (ondisk::chunk_header_common& ch) {
         ch.version = ondisk::current_version + 1;
         ch.flags = ~ondisk::known_chunk_flags;
@@ -1834,13 +1972,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_corrupt_full_chunk_he
     chunk_builder wb(64 * 1024, segment_kind::full);
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(111))));
 
-    auto serialized = copy_chunk(wb.seal(segment_sequence{121}, schema->id()));
-    BOOST_REQUIRE(read_chunk_info_from_bytes(serialized));
+    auto serialized = copy_chunk(wb.seal(log_segment_id{13}, segment_sequence{121}, schema->id()));
+    BOOST_REQUIRE(read_chunk_info_from_bytes(serialized, log_segment_id{13}));
     // Flip the last byte of the header of a full segment, which is a reserved byte that the CRC
     // also covers.
     flip_byte(serialized, ondisk::chunk_header_size(segment_kind::full) - 1);
 
-    BOOST_REQUIRE(!read_chunk_info_from_bytes(serialized));
+    BOOST_REQUIRE(!read_chunk_info_from_bytes(serialized, log_segment_id{13}));
 
     const auto segment_size = serialized.size();
     auto in = seastar::util::as_input_stream(std::move(serialized));
@@ -1878,13 +2016,12 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_torn_chunk) {
                 .header = {
                     .key = m.decorated_key(),
                     .timestamp = api::timestamp_type(first_ts + i),
-                    .table = schema->id(),
                     .schema_version = schema->version(),
                 },
                 .value = encode_record_value(m),
             }));
         }
-        return copy_chunk(wb.seal(seq));
+        return copy_chunk(wb.seal(log_segment_id{8}, seq));
     };
     auto old_incarnation = make_chunk("old", api::timestamp_type(1), segment_sequence{10});
     auto new_incarnation = make_chunk("new", api::timestamp_type(11), segment_sequence{11});
@@ -1940,7 +2077,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_skips_chunk_with_failed_body)
     auto make_chunk = [&] (api::timestamp_type ts, segment_sequence seq) {
         chunk_builder wb(64 * 1024, segment_kind::mixed);
         wb.append(make_writer(make_log_record(schema, sstring(fmt::format("pk{}", ts)), "value", ts)));
-        return copy_chunk(wb.seal(seq));
+        return copy_chunk(wb.seal(log_segment_id{9}, seq));
     };
     auto make_failed_chunk = [&] (api::timestamp_type ts, segment_sequence seq) {
         auto chunk = make_chunk(ts, seq);
@@ -2002,7 +2139,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_gives_info_of_chunk_with_cut_
     auto make_chunk = [&] (api::timestamp_type ts) {
         chunk_builder wb(64 * 1024, segment_kind::mixed);
         wb.append(make_writer(make_log_record(schema, "pk", "value", ts)));
-        return copy_chunk(wb.seal(segment_sequence{151}));
+        return copy_chunk(wb.seal(log_segment_id{10}, segment_sequence{151}));
     };
     const auto chunk0 = make_chunk(api::timestamp_type(1));
     const auto chunk1 = make_chunk(api::timestamp_type(2));
@@ -2047,7 +2184,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_with_reserved_bytes_set) {
     chunk_builder wb(64 * 1024, segment_kind::full);
     wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(141))));
 
-    auto serialized = copy_chunk(wb.seal(segment_sequence{151}, schema->id()));
+    auto serialized = copy_chunk(wb.seal(log_segment_id{15}, segment_sequence{151}, schema->id()));
     // The reserved bytes of chunk_header_full_part are the last bytes of the header.
     constexpr size_t reserved_size = std::tuple_size_v<decltype(ondisk::chunk_header_full_part::reserved)>;
     const auto full_part_reserved = std::span(serialized.get_write() + ondisk::chunk_header_size(segment_kind::full) - reserved_size, reserved_size);
@@ -2056,7 +2193,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_with_reserved_bytes_set) {
         std::iota(common.reserved.begin(), common.reserved.end(), char(0x40));
     });
 
-    BOOST_REQUIRE(read_chunk_info_from_bytes(serialized));
+    BOOST_REQUIRE(read_chunk_info_from_bytes(serialized, log_segment_id{15}));
     BOOST_REQUIRE_EQUAL(scan_buffer_records(serialized, log_segment_id{15}).size(), 1u);
 }
 

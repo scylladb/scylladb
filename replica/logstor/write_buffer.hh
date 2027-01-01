@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 #include <seastar/core/abort_source.hh>
@@ -56,6 +57,8 @@ struct write_target {
 class log_record_writer {
     log_record _record;
     const schema_mapping* _mapping;
+    // Holds the CRC of the frame after the first write_frame().
+    mutable std::optional<uint32_t> _crc;
 
 public:
     log_record_writer(log_record record, const schema_mapping& mapping)
@@ -72,31 +75,29 @@ public:
     // The record without its frame header: the record header and the value.
     size_t record_size() const { return header_size() + value_size(); }
 
-    // Write the record's frame - frame header, record header, value - to an output stream.
+    // Writes the frame of the record to `out`: the frame header, the record header and the value.
     void write_frame(seastar::simple_memory_output_stream& out) const;
 };
 
-// A record writer for a record whose header and value are already serialized. The writer copies the
-// bytes as they are, so that a rewrite of a record does not decode the record.
+// A record writer for a record whose frame is already serialized. The writer copies the bytes of the
+// frame as they are, so that a rewrite of a record does not decode the record.
 class log_record_bytes_writer {
     record_header _header;
-    bytes_view _header_bytes;
-    bytes_view _value_bytes;
+    log_record_bytes_view _bytes;
     const schema_mapping* _mapping;
 
 public:
     log_record_bytes_writer(record_header header, log_record_bytes_view record_view, const schema_mapping& mapping)
         : _header(std::move(header))
-        , _header_bytes(record_view.header)
-        , _value_bytes(record_view.value)
+        , _bytes(record_view)
         , _mapping(&mapping)
     {}
 
     const record_header& header() const { return _header; }
     const schema_mapping& mapping() const noexcept { return *_mapping; }
 
-    size_t header_size() const { return _header_bytes.size(); }
-    size_t value_size() const { return _value_bytes.size(); }
+    size_t header_size() const { return _bytes.header.size(); }
+    size_t value_size() const { return _bytes.value.size(); }
     size_t record_size() const { return header_size() + value_size(); }
 
     void write_frame(seastar::simple_memory_output_stream& out) const;
@@ -241,10 +242,11 @@ public:
     size_t finish();
 
     // Finishes the chunk if finish() was not called, writes the chunk header and returns the chunk.
-    // The first form seals a chunk of a mixed segment, and the second form seals a chunk of a full
-    // segment, whose chunk header holds `table`.
-    bytes_view seal(segment_sequence segment_seq);
-    bytes_view seal(segment_sequence segment_seq, table_id table);
+    // The chunk header holds `segment_id` and `segment_seq`, so the chunk must be written to that
+    // segment. The first form seals a chunk of a mixed segment, and the second form seals a chunk of
+    // a full segment, whose chunk header holds `table`.
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq);
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq, table_id table);
 
     // Returns the size of the chunk header, the record frames and the schema table, without the zero
     // padding that finish() adds. A record stream sends a chunk in this size.
@@ -317,7 +319,7 @@ private:
     // Returns the chunk offset at which the next record frame, schema table or padding goes.
     size_t write_offset() const noexcept { return _buffer_size - _stream.size(); }
 
-    bytes_view do_seal(segment_sequence segment_seq, std::optional<table_id> table);
+    bytes_view do_seal(log_segment_id segment_id, segment_sequence segment_seq, std::optional<table_id> table);
 };
 
 // A record of a mixed buffer, which the separator rewrites after the buffer is flushed.
@@ -401,8 +403,8 @@ public:
 
     future<record_location_with_holder> write(log_record_writer writer, write_target target = {});
 
-    bytes_view seal(segment_sequence segment_seq) {
-        return builder().seal(segment_seq);
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq) {
+        return builder().seal(segment_id, segment_seq);
     }
 
     // Returns the records of the buffer for the separator, after the chunk of the buffer is
@@ -426,8 +428,8 @@ public:
         return track(builder().append(writer));
     }
 
-    bytes_view seal(segment_sequence segment_seq, table_id table) {
-        return builder().seal(segment_seq, table);
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq, table_id table) {
+        return builder().seal(segment_id, segment_seq, table);
     }
 
     using write_buffer::abort_writes;

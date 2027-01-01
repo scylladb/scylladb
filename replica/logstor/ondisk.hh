@@ -48,6 +48,11 @@ static constexpr uint8_t min_read_version = 1;
 static constexpr uint16_t known_chunk_flags = 0;
 // known_record_flags holds the record frame header flags that this code defines.
 static constexpr uint16_t known_record_flags = 0;
+// required_flags holds the flag bits of the chunk header and of the record frame header that a reader
+// must know, so a reader fails on a chunk or a record with such a flag that it does not know.
+// A flag of bits 8 to 15 gives information that a reader can do without, so a reader ignores such a
+// flag that it does not know, and a later release can add such a flag with no new format version.
+static constexpr uint16_t required_flags = 0x00ff;
 static constexpr uint32_t chunk_header_magic = 0x4c475342;
 
 // max_key_size is the size of the largest partition key that a record can hold. CQL limits the
@@ -69,6 +74,9 @@ struct field<segment_kind> : enum_field<segment_kind, uint8_t> {};
 
 template <>
 struct field<segment_sequence> : projected_field<uint64_t, &segment_sequence::value> {};
+
+template <>
+struct field<log_segment_id> : projected_field<uint32_t, &log_segment_id::value> {};
 
 // A dht::token is written as its raw value only, and not in its IDL form, which also holds the
 // token kind.
@@ -122,7 +130,7 @@ static_assert(std::is_same_v<api::timestamp_type, int64_t>, "The timestamp must 
 //       +-------------------+----+----+---------+---------------------------------------+
 //    0  |       magic       |ver |kind|  flags  |              segment_seq              |
 //       +-------------------+----+----+---------+-------------------+-------------------+
-//   16  |    records_size   |      body_crc     | schema_table_size |      reserved     |
+//   16  |    records_size   |      body_crc     | schema_table_size |     segment_id    |
 //       +-------------------+-------------------+-------------------+-------------------+
 //   32  |                                    reserved                                   |
 //       +-----------------------------------------------------------+-------------------+
@@ -138,6 +146,7 @@ struct chunk_header_common : fixed_layout {
     uint8_t version;
     segment_kind kind;
     // The flags give properties that a chunk can have in a format version. No flag is defined yet.
+    // required_flags gives the bits that a reader must know.
     uint16_t flags;
     segment_sequence segment_seq;
     uint32_t records_size; // size of the record frames following the header, padding included
@@ -147,9 +156,14 @@ struct chunk_header_common : fixed_layout {
     // whole one.
     uint32_t body_crc;
     uint32_t schema_table_size; // Size of the schema table that follows the record frames.
+    // segment_id is the segment that the chunk was written for. A reader fails on a chunk that is in
+    // another segment.
+    // The segment ids of each shard start from 0, so segment_id does not identify the shard or the
+    // node.
+    log_segment_id segment_id;
     // The writer sets these bytes to zero. A new field uses part of these bytes, so that the header
     // keeps its size.
-    std::array<char, 32> reserved;
+    std::array<char, 28> reserved;
     // crc is the CRC32 of the fields above it and, in a full segment, of chunk_header_full_part.
     // crc must stay the last field, because calculate_chunk_header_crc() covers the serialized
     // bytes before crc.
@@ -191,18 +205,21 @@ struct chunk_header_full_part : fixed_layout {
 //
 // The record frame header, little-endian:
 //
-//   0          2         4                     8
-//   +----------+---------+---------------------+
-//   | key_size |  flags  |     value_size      |
-//   +----------+---------+---------------------+
+//   0                    4         6          8                     12
+//   +--------------------+---------+----------+---------------------+
+//   |        crc         |  flags  | key_size |     value_size      |
+//   +--------------------+---------+----------+---------------------+
 struct record_frame_header : fixed_layout {
+    // crc is the CRC-32 of the frame without its padding, from the end of the crc field. The record
+    // CRC uses the polynomial of gzip, and not the CRC32C polynomial of the chunk CRCs.
+    // The crc field is first, so that the CRC covers one range of bytes.
+    uint32_t crc;
+    // flags gives properties of the record. No flag is defined yet. required_flags gives the bits
+    // that a reader must know.
+    uint16_t flags;
     // key_size is the size of the partition key in the record_header that follows. 16 bits are
     // enough for max_key_size.
     uint16_t key_size;
-    // flags gives properties of the record. No flag is defined yet. When write_record_frame()
-    // copies a record as bytes, it writes the frame header again from the sizes, so it drops the
-    // flags. Before a flag is defined, the byte-copy path must also copy the flags.
-    uint16_t flags;
     uint32_t value_size; // size of the record value that follows the record_header
 
     bool operator==(const record_frame_header& other) const noexcept = default;
@@ -211,21 +228,21 @@ struct record_frame_header : fixed_layout {
 static_assert(max_key_size == std::numeric_limits<decltype(record_frame_header::key_size)>::max(),
         "record_frame_header::key_size must hold every key size up to max_key_size");
 
-// A record header starts with the token, the timestamp, the table id and the schema version, as six
-// little-endian 64-bit words. The partition key follows them, in key_size bytes of its internal
-// representation:
+// A record header starts with the token, the timestamp and the schema version, as four little-endian
+// 64-bit words. The partition key follows them, in key_size bytes of its internal representation:
 //
-//   0         8             16           32                 48                 48 + key_size
-//   +---------+-------------+------------+------------------+-------------------+
-//   |  token  |  timestamp  |  table id  |  schema version  |   partition key   |
-//   +---------+-------------+------------+------------------+-------------------+
+//   0         8             16                 32                 32 + key_size
+//   +---------+-------------+------------------+-------------------+
+//   |  token  |  timestamp  |  schema version  |   partition key   |
+//   +---------+-------------+------------------+-------------------+
 //
 // The fixed fields come first so that they are at constant offsets. The key is the only variable
 // part, and the record_frame_header before the record header holds the key size.
+// The record header does not hold the table of the record, because a schema version belongs to one
+// table, and the schema table of the chunk gives the table of each version.
 struct record_header_fixed : fixed_layout {
     dht::token token;
     api::timestamp_type timestamp;
-    table_id table;
     table_schema_version schema_version;
 };
 
@@ -313,6 +330,7 @@ struct chunk_header {
     uint32_t records_size;
     uint32_t body_crc;
     uint32_t schema_table_size;
+    log_segment_id segment_id;
 
     segment_kind kind() const noexcept {
         return segment.kind();
@@ -345,11 +363,11 @@ std::optional<chunk_header> parse_chunk_header(const chunk_header_common& common
 // zero reserved bytes and the CRC.
 void write_chunk_header(seastar::simple_memory_output_stream& out, const chunk_header& ch);
 
-// Returns the flags of `ch` that are not in known_chunk_flags. A chunk with such a flag is from a
-// release that this code cannot read, and it does not mark the end of the segment, so recovery must
-// fail and not handle the segment as empty.
-inline uint16_t unknown_chunk_flags(const chunk_header& ch) noexcept {
-    return ch.flags & ~known_chunk_flags;
+// Returns the required flags of `ch` that are not in known_chunk_flags (see required_flags). A chunk
+// with such a flag is from a release that this code cannot read, and it does not mark the end of the
+// segment, so recovery must fail and not handle the segment as empty.
+inline uint16_t unknown_required_chunk_flags(const chunk_header& ch) noexcept {
+    return ch.flags & required_flags & ~known_chunk_flags;
 }
 
 // The CRC a chunk header carries in body_crc, over the chunk's body.
@@ -361,18 +379,31 @@ inline bool validate_chunk_body(const chunk_header& ch, std::span<const char> bo
     return calculate_body_crc(body) == ch.body_crc;
 }
 
-// Returns the flags of `frame_header` that are not in known_record_flags. A record with such a flag
-// is from a release that this code cannot read, so a read or a scan must fail. A scan must not stop
-// at that record as at the end of the chunk's frames, because the scan would then lose the records
-// after that record.
-inline uint16_t unknown_record_flags(const record_frame_header& frame_header) noexcept {
-    return frame_header.flags & ~known_record_flags;
+// Returns the required flags of `frame_header` that are not in known_record_flags (see
+// required_flags). A record with such a flag is from a release that this code cannot read, so a read
+// or a scan must fail. A scan must not stop at that record as at the end of the chunk's frames,
+// because the scan would then lose the records after that record.
+inline uint16_t unknown_required_record_flags(const record_frame_header& frame_header) noexcept {
+    return frame_header.flags & required_flags & ~known_record_flags;
 }
 
 // These functions are out of line, so that the formatting and the throw are not in the inlined read
 // path.
 [[noreturn]] void throw_invalid_record_frame(std::span<const char> frame);
 [[noreturn]] void throw_unknown_record_flags(uint16_t unknown);
+
+// Returns the CRC that the crc field of the record frame in `frame` must hold. `frame` holds the
+// frame without its padding.
+uint32_t calculate_record_crc(std::span<const char> frame) noexcept;
+
+// Writes the CRC of the record frame in `frame` to its crc field, and returns the CRC. `frame` holds
+// the frame without its padding, and the other bytes of the frame must already be written.
+uint32_t write_record_crc(std::span<char> frame) noexcept;
+
+// Throws std::runtime_error if the crc field of the record frame in `frame` does not hold the CRC of
+// the frame, or if `frame` is too short to hold the crc field. `frame` holds the frame without its
+// padding.
+void check_record_crc(std::span<const char> frame);
 
 constexpr size_t record_header_size(size_t key_size) noexcept {
     return record_header_fixed_size + key_size;
@@ -406,7 +437,6 @@ void write_record_header(Output& out, const record_header& h) {
     ser::serializer<record_header_fixed>::write(out, record_header_fixed {
         .token = h.key.token(),
         .timestamp = h.timestamp,
-        .table = h.table,
         .schema_version = h.schema_version,
     });
     for (bytes_view frag : fragment_range(managed_bytes_view(h.key.key().representation()))) {
@@ -422,18 +452,17 @@ inline record_header read_record_header(bytes_view header) {
     return record_header{
         .key = dht::decorated_key(fixed.token, partition_key::from_bytes(header.substr(record_header_fixed_size))),
         .timestamp = fixed.timestamp,
-        .table = fixed.table,
         .schema_version = fixed.schema_version,
     };
 }
 
 // A record frame, as write_record_frame() writes it and parse_record_frame() reads it:
 //
-//   0              8                    8 + header_size      frame_size
+//   0              12                   12 + header_size     frame_size
 //   +--------------+--------------------+--------------------+.............+
 //   | frame header |   record header    |    record value    |   padding   :
 //   +--------------+--------------------+--------------------+.............+
-//   |<- 8 bytes -->|<-- header_size --->|<--- value_size --->|
+//   |<- 12 bytes ->|<-- header_size --->|<--- value_size --->|
 //   |<--------------------- frame_size --------------------->|
 //
 // A record_location points at the start of the frame. The write buffer pads each frame to
@@ -453,69 +482,83 @@ constexpr size_t padded_frame_size(size_t frame_size) noexcept {
     return seastar::align_up(frame_size, record_alignment);
 }
 
-template <typename Output>
-void write_record_frame(Output& out, const record_header& header, const record_value& value) {
+// Writes the record frame of `header` and `value`, without its padding, and returns the CRC of the
+// frame.
+// When `crc` has a value, the function writes `crc` to the crc field and does not calculate the CRC.
+// Otherwise the function reads back the bytes that it wrote to `out` to calculate the CRC, so `out`
+// is a memory stream.
+// The caller must give as `crc` only the CRC of an earlier write of the same frame.
+inline uint32_t write_record_frame(seastar::simple_memory_output_stream& out, const record_header& header, const record_value& value,
+        std::optional<uint32_t> crc = std::nullopt) {
+    char* const frame = out.begin();
     const size_t header_size = record_header_size(header);
     ser::serializer<record_frame_header>::write(out, record_frame_header {
-        .key_size = static_cast<uint16_t>(record_key_size(header_size)),
+        .crc = crc.value_or(0),
         .flags = 0,
+        .key_size = static_cast<uint16_t>(record_key_size(header_size)),
         .value_size = static_cast<uint32_t>(value.size()),
     });
     write_record_header(out, header);
     for (bytes_view frag : value.representation().fragments()) {
         out.write(reinterpret_cast<const char*>(frag.data()), frag.size());
     }
+    if (crc) {
+        return *crc;
+    }
+    return write_record_crc(std::span(frame, record_frame_size(header_size, value.size())));
 }
 
-// The same frame for a record whose header and value are already serialized.
+// Writes a copy of a record frame that parse_record_frame() read. The function copies the frame
+// header as it is, so that the copy keeps the flags and a valid CRC.
 template <typename Output>
 void write_record_frame(Output& out, log_record_bytes_view record_view) {
-    static_assert(known_record_flags == 0, "A copied record must carry its flags before a record flag is defined");
-    ser::serializer<record_frame_header>::write(out, record_frame_header {
-        .key_size = static_cast<uint16_t>(record_key_size(record_view.header.size())),
-        .flags = 0,
-        .value_size = static_cast<uint32_t>(record_view.value.size()),
-    });
+    out.write(reinterpret_cast<const char*>(record_view.frame_header.data()), record_view.frame_header.size());
     out.write(reinterpret_cast<const char*>(record_view.header.data()), record_view.header.size());
     out.write(reinterpret_cast<const char*>(record_view.value.data()), record_view.value.size());
 }
 
 // Reads the record frame at the start of `in`, without its padding, and returns the bytes of its
-// record header and record value, which point into `in`. Returns nullopt, and leaves `in` as it
-// was, if the frame does not fit in `in`.
+// frame header, record header and record value, which point into `in`. Returns nullopt, and leaves
+// `in` as it was, if the frame does not fit in `in`.
 //
 // This function checks the sizes in the frame header before it uses them, because the chunk CRC
 // shows only that the bytes did not change after the write, and not that the writer wrote correct
 // sizes.
 //
-// Throws std::runtime_error at a frame with an unknown flag (see unknown_record_flags()). The
-// function checks the flags after the sizes, so that bytes that are not a frame do not cause the
-// unknown-flag error.
+// Throws std::runtime_error at a frame with an unknown required flag (see
+// unknown_required_record_flags()). The function checks the flags after the sizes, so that bytes that
+// are not a frame do not cause the unknown-flag error.
 inline std::optional<log_record_bytes_view> parse_record_frame(seastar::simple_memory_input_stream& in) {
     if (in.size() < min_record_frame_size) {
         return std::nullopt;
     }
     auto rest = in;
+    auto frame_header_bytes = rest;
     auto frame_header = ser::serializer<record_frame_header>::read(rest);
     const size_t header_size = record_header_size(frame_header);
     if (header_size + frame_header.value_size > rest.size()) {
         return std::nullopt;
     }
-    if (const auto unknown = unknown_record_flags(frame_header)) [[unlikely]] {
+    if (const auto unknown = unknown_required_record_flags(frame_header)) [[unlikely]] {
         throw_unknown_record_flags(unknown);
     }
     auto header = rest.read_substream(header_size);
     auto value = rest.read_substream(frame_header.value_size);
     in = rest;
     return log_record_bytes_view{
+        .frame_header = bytes_view(reinterpret_cast<const int8_t*>(frame_header_bytes.begin()), record_frame_header_size),
         .header = bytes_view(reinterpret_cast<const int8_t*>(header.begin()), header.size()),
         .value = bytes_view(reinterpret_cast<const int8_t*>(value.begin()), value.size()),
     };
 }
 
-// Reads a record frame that fills all of `in`, as a record_location gives it. Throws, and leaves
-// `in` as it was, if the frame is invalid or does not fill all of `in`.
+// Reads a record frame that fills all of `in`, as a record_location gives it.
+// Throws std::runtime_error, and leaves `in` as it was, if the CRC of the frame does not match, if
+// the frame is invalid or if the frame does not fill all of `in`.
+// The function checks the CRC before the sizes and the flags, so that corrupt bytes fail as
+// corruption and not as a frame from another release.
 inline log_record read_record_frame(seastar::simple_memory_input_stream& in) {
+    check_record_crc(std::span(in.begin(), in.size()));
     auto rest = in;
     auto bytes = parse_record_frame(rest);
     if (!bytes || rest.size() != 0) [[unlikely]] {
@@ -570,8 +613,9 @@ inline std::optional<parsed_record_frame> try_read_record_frame(seastar::simple_
 // The column mapping is a column_mapping in the IDL serialization of idl/mutation.idl.hh. The
 // table holds `count` entries and no bytes after them.
 //
-// Each record of a chunk has a schema version that the schema table lists, with the table id of the
-// record, and a scan checks that.
+// Each record of a chunk has a schema version that the schema table lists, and a scan fails at a
+// record whose version the schema table does not list.
+// The schema table entry of the version of a record gives the table of the record.
 struct schema_table_entry {
     table_id table;
     table_schema_version schema_version;

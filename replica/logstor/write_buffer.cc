@@ -24,11 +24,18 @@
 namespace replica::logstor {
 
 void log_record_writer::write_frame(seastar::simple_memory_output_stream& out) const {
-    ondisk::write_record_frame(out, _record.header, _record.value);
+    // The frame of the writer does not change, so a later write of the frame writes the CRC of the
+    // first write and does not calculate the CRC again.
+    _crc = ondisk::write_record_frame(out, _record.header, _record.value, _crc);
 }
 
 void log_record_bytes_writer::write_frame(seastar::simple_memory_output_stream& out) const {
-    ondisk::write_record_frame(out, log_record_bytes_view{_header_bytes, _value_bytes});
+    // A copy of a view without the frame header would write a frame without its header, and the sizes
+    // in the chunk would not match the bytes of the chunk.
+    if (_bytes.frame_header.size() != ondisk::record_frame_header_size) [[unlikely]] {
+        on_internal_error(logstor_logger, fmt::format("Copy of a record with a frame header of {} bytes", _bytes.frame_header.size()));
+    }
+    ondisk::write_record_frame(out, _bytes);
 }
 
 // chunk_schema_table
@@ -100,9 +107,9 @@ void chunk_builder::validate_append(const Writer& writer) const {
     }
     const auto& header = writer.header();
     const auto& mapping = writer.mapping();
-    if (mapping.schema_version != header.schema_version || mapping.table != header.table) {
-        on_internal_error(logstor_logger, fmt::format("Record of table {} schema version {} appended with the column mapping of table {} schema version {}",
-                header.table, header.schema_version, mapping.table, mapping.schema_version));
+    if (mapping.schema_version != header.schema_version) {
+        on_internal_error(logstor_logger, fmt::format("Record of schema version {} appended with the column mapping of schema version {}",
+                header.schema_version, mapping.schema_version));
     }
     const size_t frame_size = record_frame_size(writer);
     const size_t schema_table_growth = _schema_table.growth(mapping);
@@ -181,21 +188,21 @@ size_t chunk_builder::finish() {
     return _finished_body->chunk_size;
 }
 
-bytes_view chunk_builder::seal(segment_sequence segment_seq) {
+bytes_view chunk_builder::seal(log_segment_id segment_id, segment_sequence segment_seq) {
     if (_segment_kind != segment_kind::mixed) {
         on_internal_error(logstor_logger, "Cannot seal a chunk of a full segment without a table");
     }
-    return do_seal(segment_seq, std::nullopt);
+    return do_seal(segment_id, segment_seq, std::nullopt);
 }
 
-bytes_view chunk_builder::seal(segment_sequence segment_seq, table_id table) {
+bytes_view chunk_builder::seal(log_segment_id segment_id, segment_sequence segment_seq, table_id table) {
     if (_segment_kind != segment_kind::full) {
         on_internal_error(logstor_logger, "Cannot seal a chunk of a mixed segment with a table");
     }
-    return do_seal(segment_seq, table);
+    return do_seal(segment_id, segment_seq, table);
 }
 
-bytes_view chunk_builder::do_seal(segment_sequence segment_seq, std::optional<table_id> table) {
+bytes_view chunk_builder::do_seal(log_segment_id segment_id, segment_sequence segment_seq, std::optional<table_id> table) {
     if (_sealed) {
         on_internal_error(logstor_logger, "Cannot seal a chunk more than once");
     }
@@ -207,6 +214,7 @@ bytes_view chunk_builder::do_seal(segment_sequence segment_seq, std::optional<ta
         .records_size = _finished_body->records_size,
         .body_crc = _finished_body->body_crc,
         .schema_table_size = _finished_body->schema_table_size,
+        .segment_id = segment_id,
     };
 
     switch (_segment_kind) {
