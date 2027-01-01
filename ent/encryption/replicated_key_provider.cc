@@ -197,12 +197,12 @@ void replicated_key_provider::store_key(const key_id& id, const UUID& uuid, key_
 }
 
 opt_bytes replicated_key_provider::decode_id(const opt_bytes& b) {
-    if (b) {
+    if (b && b->size() == header_size) {
         auto i = b->begin();
         auto v = *i++;
-        if (v == version && b->size() == 33) {
-            bytes id(i + 1, i + 1 + 16);
-            bytes md(i + 1 + 16, b->end());
+        if (v == version) {
+            bytes id(i, i + 16);
+            bytes md(i + 16, b->end());
             if (calculate_md5(id) == md) {
                 return id;
             }
