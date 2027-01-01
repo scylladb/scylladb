@@ -90,7 +90,7 @@ private:
     // Note: if any member is added to this class
     // clone_async() must be updated to copy that member.
 
-    void sort_tokens();
+    future<> sort_tokens();
 
     const tablet_metadata& tablets() const { return _tablets; }
     tablet_metadata& tablets() { return _tablets; }
@@ -214,9 +214,10 @@ public:
             for (auto endpoint : _leaving_endpoints) {
                 all_left_metadata->remove_endpoint(endpoint);
             }
-            all_left_metadata->sort_tokens();
-
-            return all_left_metadata;
+            auto& all_left_metadata_ref = *all_left_metadata;
+            return all_left_metadata_ref.sort_tokens().then([all_left_metadata = std::move(all_left_metadata)] () mutable {
+                return std::move(all_left_metadata);
+            });
         });
     }
 
@@ -398,15 +399,18 @@ future<> token_metadata_impl::clear_gently() noexcept {
     co_return;
 }
 
-void token_metadata_impl::sort_tokens() {
+future<> token_metadata_impl::sort_tokens() {
+    // Sort a new vector and replace _sorted_tokens only when it is ready,
+    // as this function may yield.
     utils::chunked_vector<token> sorted;
     sorted.reserve(_token_to_endpoint_map.size());
 
     for (auto&& i : _token_to_endpoint_map) {
         sorted.push_back(i.first);
+        co_await coroutine::maybe_yield();
     }
 
-    std::sort(sorted.begin(), sorted.end());
+    co_await utils::sort_gently(sorted);
 
     _sorted_tokens = std::move(sorted);
 }
@@ -490,7 +494,7 @@ future<> token_metadata_impl::update_normal_tokens(std::unordered_set<token> tok
     // New tokens were added to _token_to_endpoint_map
     // so re-sort all tokens.
     if (should_sort_tokens) {
-        sort_tokens();
+        co_await sort_tokens();
     }
     co_return;
 }
@@ -733,17 +737,25 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
         for (const auto& endpoint: _leaving_endpoints) {
             target_token_metadata->remove_endpoint(endpoint);
         }
-        target_token_metadata->sort_tokens();
+        co_await target_token_metadata->sort_tokens();
     }
 
     // merge tokens from token_to_endpoint and bootstrap_tokens,
     // preserving tokens of leaving endpoints
-    auto all_tokens = sorted_tokens();
-    all_tokens.reserve(sorted_tokens().size() + get_bootstrap_tokens().size());
+    //
+    // _sorted_tokens is kept sorted, so it is enough to sort the bootstrap tokens
+    // and merge the two, which is linear in the number of tokens,
+    // rather than to sort all the tokens.
+    // A token that is both a normal token and a bootstrap token is taken once.
+    utils::chunked_vector<token> bootstrap_tokens;
+    bootstrap_tokens.reserve(get_bootstrap_tokens().size());
     for (const auto& p: get_bootstrap_tokens()) {
-        all_tokens.push_back(p.first);
+        bootstrap_tokens.push_back(p.first);
+        co_await coroutine::maybe_yield();
     }
-    std::sort(all_tokens.begin(), all_tokens.end());
+    co_await utils::sort_gently(bootstrap_tokens);
+
+    auto all_tokens = co_await utils::set_union_gently(sorted_tokens(), bootstrap_tokens);
 
     auto prev_value = std::move(_topology_change_info);
     _topology_change_info.emplace(make_lw_shared<token_metadata>(std::move(target_token_metadata)),
@@ -1067,10 +1079,10 @@ token_metadata::del_leaving_endpoint(host_id endpoint) {
     _impl->del_leaving_endpoint(endpoint);
 }
 
-void
+future<>
 token_metadata::remove_endpoint(host_id endpoint) {
     _impl->remove_endpoint(endpoint);
-    _impl->sort_tokens();
+    return _impl->sort_tokens();
 }
 
 bool

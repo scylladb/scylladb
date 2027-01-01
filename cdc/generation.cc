@@ -312,13 +312,20 @@ future<utils::chunked_vector<mutation>> get_cdc_generation_mutations_v3(
 }
 
 // Compute a set of tokens that split the token ring into vnodes.
-static auto get_tokens(const std::unordered_set<dht::token>& bootstrap_tokens, const locator::token_metadata_ptr tmptr) {
-    auto tokens = tmptr->sorted_tokens();
-    auto it = tokens.insert(tokens.end(), bootstrap_tokens.begin(), bootstrap_tokens.end());
-    std::sort(it, tokens.end());
-    std::inplace_merge(tokens.begin(), it, tokens.end());
-    tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
-    return tokens;
+//
+// The token metadata's sorted tokens are merged with the sorted bootstrap tokens
+// into a new vector, yielding as needed.
+static future<utils::chunked_vector<dht::token>> get_tokens(const std::unordered_set<dht::token>& bootstrap_tokens, const locator::token_metadata_ptr tmptr) {
+    utils::chunked_vector<dht::token> sorted_bootstrap_tokens;
+    sorted_bootstrap_tokens.reserve(bootstrap_tokens.size());
+    for (const auto& t : bootstrap_tokens) {
+        sorted_bootstrap_tokens.push_back(t);
+        co_await coroutine::maybe_yield();
+    }
+    co_await utils::sort_gently(sorted_bootstrap_tokens);
+
+    // A token that is in both sets is taken once
+    co_return co_await utils::set_union_gently(tmptr->sorted_tokens(), sorted_bootstrap_tokens);
 }
 
 static token_range_description create_token_range_description(
@@ -337,11 +344,11 @@ static token_range_description create_token_range_description(
     return desc;
 }
 
-cdc::topology_description make_new_generation_description(
+future<cdc::topology_description> make_new_generation_description(
         const std::unordered_set<dht::token>& bootstrap_tokens,
         const noncopyable_function<std::pair<size_t, uint8_t>(dht::token)>& get_sharding_info,
         const locator::token_metadata_ptr tmptr) {
-    const auto tokens = get_tokens(bootstrap_tokens, tmptr);
+    const auto tokens = co_await get_tokens(bootstrap_tokens, tmptr);
     if (tokens.empty()) {
         on_internal_error(cdc_log, "Attempted to create a CDC generation from an empty list of tokens");
     }
@@ -352,9 +359,10 @@ cdc::topology_description make_new_generation_description(
     vnode_descriptions.push_back(create_token_range_description(0, tokens.back(), tokens.front(), get_sharding_info));
     for (size_t idx = 1; idx < tokens.size(); ++idx) {
         vnode_descriptions.push_back(create_token_range_description(idx, tokens[idx - 1], tokens[idx], get_sharding_info));
+        co_await coroutine::maybe_yield();
     }
 
-    return {std::move(vnode_descriptions)};
+    co_return cdc::topology_description{std::move(vnode_descriptions)};
 }
 
 db_clock::time_point new_generation_timestamp(bool add_delay, std::chrono::milliseconds ring_delay) {

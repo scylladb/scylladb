@@ -4941,7 +4941,7 @@ future<size_t> count_finished_tablets(utils::chunked_vector<tablet_token_range> 
     }
 
     auto sort = [] (utils::chunked_vector<tablet_token_range>& ranges) {
-        std::sort(ranges.begin(), ranges.end(), [] (const auto& a, const auto& b) {
+        return utils::sort_gently(ranges, [] (const auto& a, const auto& b) {
             if (a.first_token != b.first_token) {
                 return a.first_token < b.first_token;
             }
@@ -4950,7 +4950,7 @@ future<size_t> count_finished_tablets(utils::chunked_vector<tablet_token_range> 
     };
 
     // First, merge overlapping and adjacent ranges in ranges2.
-    sort(ranges2);
+    co_await sort(ranges2);
     utils::chunked_vector<tablet_token_range> merged;
     merged.push_back(ranges2[0]);
     for (size_t i = 1; i < ranges2.size(); ++i) {
@@ -4967,7 +4967,7 @@ future<size_t> count_finished_tablets(utils::chunked_vector<tablet_token_range> 
     size_t covered_count = 0;
     auto it = merged.begin();
     auto end = merged.end();
-    sort(ranges1);
+    co_await sort(ranges1);
     for (const auto& r1 : ranges1) {
         co_await coroutine::maybe_yield();
         // Advance the merged iterator only if the current merged range ends

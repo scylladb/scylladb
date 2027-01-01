@@ -162,9 +162,9 @@ bool is_cdc_generation_optimal(const cdc::topology_description& gen, const locat
  * stream identifiers, such that if token T is owned by shard S in vnode V,
  * it gets mapped to the stream identifier generated for (S, V).
  *
- * Run in seastar::async context.
+ * The arguments must be kept alive until the returned future resolves.
  */
-cdc::topology_description make_new_generation_description(
+future<cdc::topology_description> make_new_generation_description(
     const std::unordered_set<dht::token>& bootstrap_tokens,
     const noncopyable_function<std::pair<size_t, uint8_t> (dht::token)>& get_sharding_info,
     const locator::token_metadata_ptr);
