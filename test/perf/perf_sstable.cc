@@ -35,6 +35,13 @@ future<> test_compaction(sharded<perf_sstable_test_env>& dt) {
     co_await time_runs(iterations, parallelism, dt, &perf_sstable_test_env::compaction, "input rows", "row");
 }
 
+future<> test_needs_cleanup(sharded<perf_sstable_test_env>& dt) {
+    co_await dt.invoke_on_all([] (perf_sstable_test_env &t) {
+        return t.prepare_needs_cleanup_input();
+    });
+    co_await time_runs(iterations, parallelism, dt, &perf_sstable_test_env::needs_cleanup, "gaps", "gap");
+}
+
 future<> test_index_read(sharded<perf_sstable_test_env>& dt) {
     return time_runs(iterations, parallelism, dt, &perf_sstable_test_env::read_all_indexes);
 }
@@ -59,6 +66,7 @@ enum class test_modes {
     compaction,
     full_scan_streaming,
     partitioned_streaming,
+    needs_cleanup,
 };
 
 static const std::unordered_map<sstring, test_modes> test_mode = {
@@ -69,6 +77,7 @@ static const std::unordered_map<sstring, test_modes> test_mode = {
     {"compaction", test_modes::compaction },
     {"full_scan_streaming", test_modes::full_scan_streaming },
     {"parititioned_streaming", test_modes::partitioned_streaming },
+    {"needs_cleanup", test_modes::needs_cleanup },
 };
 
 std::istream& operator>>(std::istream& is, test_modes& mode) {
@@ -111,12 +120,13 @@ int scylla_sstable_main(int argc, char** argv) {
         ("num_columns", bpo::value<unsigned>()->default_value(5), "number of columns per row")
         ("column_size", bpo::value<unsigned>()->default_value(64), "size in bytes for each column")
         ("sstables", bpo::value<unsigned>()->default_value(1), "number of sstables (valid only for compaction mode)")
-        ("mode", bpo::value<test_modes>()->default_value(test_modes::index_write), "one of: sequential_read, index_read, write, compaction, index_write, full_scan_streaming, partitioned_streaming")
+        ("mode", bpo::value<test_modes>()->default_value(test_modes::index_write), "one of: sequential_read, index_read, write, compaction, index_write, full_scan_streaming, partitioned_streaming, needs_cleanup")
         ("testdir", bpo::value<sstring>()->default_value("/var/lib/scylla/perf-tests"), "directory in which to store the sstables")
         ("compaction-strategy", bpo::value<sstring>()->default_value("IncrementalCompactionStrategy"), "compaction strategy to use, one of "
              "(IncrementalCompactionStrategy, LeveledCompactionStrategy, TimeWindowCompactionStrategy)")
         ("timestamp-range", bpo::value<api::timestamp_type>()->default_value(0), "Timestamp values to use, chosen uniformly from: [-x, +x]")
         ("memtable-size", bpo::value<size_t>()->default_value(0), "memory in MB a memtable may use while generating compaction input before it is flushed, 0 for a quarter of the shard's memory")
+        ("unowned-ranges", bpo::value<unsigned>()->default_value(130), "number of gaps between the owned ranges (valid only for needs_cleanup mode)")
         ("rows-per-partition", bpo::value<unsigned>()->default_value(1), "number of rows per partition (in each sstable, for compaction mode)")
         ("compaction-input-layout", bpo::value<sstring>()->default_value("identical"), "how the input sstables of compaction mode share data, one of: "
              "identical (all sstables hold the same data), interleaved-partitions (each sstable holds its own partitions), "
@@ -165,6 +175,7 @@ int scylla_sstable_main(int argc, char** argv) {
                 cfg.compression = compression_parameters(std::map<sstring, sstring>{
                     {compression_parameters::SSTABLE_COMPRESSION, app.configuration()["compression"].as<sstring>()}});
             }
+            cfg.unowned_ranges = app.configuration()["unowned-ranges"].as<unsigned>();
             auto scf = make_sstable_compressor_factory_for_tests_in_thread();
             test.start(std::move(cfg), std::ref(*scf)).get();
             auto stop_test = deferred_stop(test);
@@ -192,6 +203,8 @@ int scylla_sstable_main(int argc, char** argv) {
             case write:
                 [[fallthrough]];
             case compaction:
+                [[fallthrough]];
+            case needs_cleanup:
                 test_setup::create_empty_test_dir(dir).get();
                 break;
             }
@@ -217,6 +230,9 @@ int scylla_sstable_main(int argc, char** argv) {
                 break;
             case compaction:
                 test_compaction(test).get();
+                break;
+            case needs_cleanup:
+                test_needs_cleanup(test).get();
                 break;
             }
         });

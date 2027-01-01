@@ -328,7 +328,7 @@ void test_env::maybe_start_compaction_manager(bool enable) {
 future<> test_env::stop() {
     if (_impl->cmgr) {
         // Handles a manager which was never enabled, or which the test already stopped, too.
-        co_await _impl->cmgr->get_compaction_manager().stop();
+        co_await _impl->cmgr->stop();
     }
     co_await _impl->mgr.close();
     _impl->mgr.unplug_sstables_registry();
@@ -651,12 +651,12 @@ future<shared_sstable> test_env::reusable_sst(schema_ptr schema, sstring dir, ss
 }
 
 void test_env_compaction_manager::propagate_replacement(compaction::compaction_group_view& table_s, const std::vector<shared_sstable>& removed, const std::vector<shared_sstable>& added) {
-    _cm.propagate_replacement(table_s, removed, added);
+    _cm.local().propagate_replacement(table_s, removed, added);
 }
 
 // Test version of compaction_manager::perform_compaction<>()
 future<> test_env_compaction_manager::perform_compaction(shared_ptr<compaction::compaction_task_executor> task) {
-    _cm._tasks.push_back(*task);
+    _cm.local()._tasks.push_back(*task);
     auto unregister_task = defer([task] noexcept {
         if (!task->is_linked()) {
             testlog.error("compaction_manager_test: deregister_compaction uuid={}: task not found", task->compaction_data().compaction_uuid);
@@ -668,43 +668,40 @@ future<> test_env_compaction_manager::perform_compaction(shared_ptr<compaction::
 }
 
 future<> test_env_compaction_manager::perform_compaction_as_task(shared_ptr<compaction::compaction_task_executor> executor) {
-    _cm._tasks.push_back(*executor);
+    _cm.local()._tasks.push_back(*executor);
     auto unregister_task = defer([executor] noexcept {
         executor->release();
         executor->unlink();
         executor->switch_state(compaction::compaction_task_executor::state::none);
     });
-    auto task = co_await _cm.start_compaction_task(executor, {.type = "test compaction"}, tasks::make_empty_task_info());
+    auto task = co_await _cm.local().start_compaction_task(executor, {.type = "test compaction"}, tasks::make_empty_task_info());
     co_await task->done();
 }
 
 bool test_env_compaction_manager::is_compaction_state_gate_closed(compaction::compaction_group_view& table_s) {
-    return _cm.get_compaction_state(&table_s).gate.is_closed();
+    return _cm.local().get_compaction_state(&table_s).gate.is_closed();
 }
 
 future<> test_env_compaction_manager::close_compaction_state_gate(compaction::compaction_group_view& table_s) {
-    return _cm.close_compaction_state_gate(_cm.get_compaction_state(&table_s));
+    return _cm.local().close_compaction_state_gate(_cm.local().get_compaction_state(&table_s));
 }
 
 void test_env_compaction_manager::trigger_auto_scrub_timer() {
-    _cm.automatic_scrub_submission_callback()();
+    _cm.local().automatic_scrub_submission_callback()();
 }
 
 future<> test_env_compaction_manager::submit_automatic_scrub(compaction::compaction_group_view& t) {
-    return _cm.submit_automatic_scrub(t);
+    return _cm.local().submit_automatic_scrub(t);
 }
 
 future<> test_env_compaction_manager::reevaluate_automatic_scrub() {
-    return _cm.do_one_automatic_scrub_reevaluation();
+    return _cm.local().do_one_automatic_scrub_reevaluation();
 }
 
-void test_env_compaction_manager::mark_sstables_requiring_cleanup(compaction::compaction_group_view& t, const std::vector<shared_sstable>& sstables, compaction::owned_ranges_ptr owned_ranges) {
+future<> test_env_compaction_manager::mark_sstables_requiring_cleanup(compaction::compaction_group_view& t, const std::vector<shared_sstable>& sstables, compaction::owned_ranges_ptr owned_ranges) {
+    auto& cs = _cm.local().get_compaction_state(&t);
     for (const auto& sst : sstables) {
-        _cm.update_sstable_cleanup_state(t, sst, *owned_ranges);
-    }
-    auto& cs = _cm.get_compaction_state(&t);
-    if (cs.has_sstables_requiring_cleanup()) {
-        cs.set_cleanup_owned_ranges(std::move(owned_ranges));
+        co_await _cm.local().update_sstable_cleanup_state(cs, t, sst, owned_ranges);
     }
 }
 

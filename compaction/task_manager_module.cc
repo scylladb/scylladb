@@ -47,10 +47,12 @@ struct reshard_shard_descriptor {
 namespace compaction {
 
 // Collects shared SSTables from all shards and sstables that require cleanup and returns a vector containing them all.
+// If vnodes_resharding is set, owned_ranges_ptr holds the tablets, and sstables spanning several tablets are collected too.
 // This function assumes that the list of SSTables can be fairly big so it is careful to
 // manipulate it in a do_for_each loop (which yields) instead of using standard accumulators.
 future<sstables::sstable_directory::sstable_open_info_vector>
-collect_all_shared_sstables(sharded<sstables::sstable_directory>& dir, sharded<replica::database>& db, sstring ks_name, sstring table_name, compaction::owned_ranges_ptr owned_ranges_ptr) {
+collect_all_shared_sstables(sharded<sstables::sstable_directory>& dir, sharded<replica::database>& db, sstring ks_name, sstring table_name, compaction::owned_ranges_ptr owned_ranges_ptr,
+        bool vnodes_resharding) {
     auto info_vec = sstables::sstable_directory::sstable_open_info_vector();
 
     // We want to make sure that each distributed object reshards about the same amount of data.
@@ -67,8 +69,18 @@ collect_all_shared_sstables(sharded<sstables::sstable_directory>& dir, sharded<r
         auto shared_sstables = d.retrieve_shared_sstables();
         sstables::sstable_directory::sstable_open_info_vector need_cleanup;
         if (sorted_owned_ranges_ptr) {
+            auto& semaphore = db.local().find_column_family(ks_name, table_name).compaction_concurrency_semaphore();
             co_await d.filter_sstables([&] (sstables::shared_sstable sst) -> future<bool> {
-                if (needs_cleanup(sst, *sorted_owned_ranges_ptr)) {
+                bool reshard;
+                if (vnodes_resharding) {
+                    // The ranges are tablets here. They have no gaps between them, so there is nothing to clean up,
+                    // but an sstable which spans several tablets can't be loaded and has to be split.
+                    reshard = !is_contained_in_one_range(sst, *sorted_owned_ranges_ptr);
+                } else {
+                    auto permit = semaphore.make_tracking_only_permit(sst->get_schema(), "needs_cleanup", db::no_timeout, {});
+                    reshard = co_await needs_cleanup(sst, *sorted_owned_ranges_ptr, std::move(permit));
+                }
+                if (reshard) {
                     need_cleanup.push_back(co_await sst->get_open_info());
                     co_return false;
                 }
@@ -1107,7 +1119,7 @@ future<tasks::task_manager::task_ptr> task_manager_module::start_shard_reshaping
 }
 
 static future<> run_table_resharding_compaction(sharded<sstables::sstable_directory>& dir, sharded<replica::database>& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr owned_ranges_ptr, bool vnodes_resharding, std::optional<uint64_t>& expected_workload, tasks::task_info task_info) {
-    auto all_jobs = co_await collect_all_shared_sstables(dir, db, keyspace, table, owned_ranges_ptr);
+    auto all_jobs = co_await collect_all_shared_sstables(dir, db, keyspace, table, owned_ranges_ptr, vnodes_resharding);
     auto destinations = co_await distribute_reshard_jobs(std::move(all_jobs));
 
     uint64_t total_size = std::ranges::fold_left(destinations | std::views::transform(std::mem_fn(&replica::reshard_shard_descriptor::size)), uint64_t(0), std::plus{});

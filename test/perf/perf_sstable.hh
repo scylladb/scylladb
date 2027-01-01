@@ -132,6 +132,8 @@ public:
         size_t memtable_size;
         sstables::sstable_version_types version = sstables::get_highest_sstable_version();
         std::optional<compression_parameters> compression;
+        // Number of gaps between the owned ranges, for needs_cleanup mode.
+        unsigned unowned_ranges;
     };
 
 private:
@@ -163,6 +165,8 @@ private:
     std::vector<shared_sstable> _sst;
     // Input of compaction mode, built once and compacted by every run.
     std::vector<shared_sstable> _compaction_input;
+    // Partitions are generated only in these ranges. Empty means the whole ring.
+    dht::token_range_vector _owned_ranges;
 
     bool has_clustering_key() const {
         return _cfg.rows_per_partition > 1 || _cfg.compaction_layout == compaction_input_layout::interleaved_rows;
@@ -227,13 +231,37 @@ private:
         return dht::decorate_key(*s, partition_key::from_single_value(*s, std::move(key)));
     }
 
+    bool is_owned(const dht::token& t) const {
+        return _owned_ranges.empty() || std::ranges::any_of(_owned_ranges, [&] (const dht::token_range& r) {
+            return r.contains(t, dht::token_comparator());
+        });
+    }
+
+    // Cuts the ring at random tokens, like vnodes do, so that about a half of it is owned.
+    dht::token_range_vector make_owned_ranges() const {
+        std::mt19937_64 generator(1);
+        std::uniform_int_distribution<int64_t> distribution(std::numeric_limits<int64_t>::min() + 1);
+        std::set<dht::token> cuts;
+        while (cuts.size() < 2 * size_t(_cfg.unowned_ranges)) {
+            cuts.insert(dht::token::from_int64(distribution(generator)));
+        }
+        dht::token_range_vector ranges;
+        std::optional<dht::token_range::bound> start;
+        for (auto it = cuts.begin(); it != cuts.end(); ++it) {
+            ranges.emplace_back(std::move(start), dht::token_range::bound(*it, true));
+            start.emplace(*++it, false);
+        }
+        ranges.emplace_back(std::move(start), std::nullopt);
+        return ranges;
+    }
+
     // Calls func(n, key) for the first `count` partition keys owned by this shard,
     // with n counting them from 0. Must be called in a seastar thread.
     template <typename Func>
     void for_each_local_partition_key(uint64_t count, Func func) const {
         for (uint64_t index = 0, n = 0; n < count; ++index) {
             auto dk = make_partition_key(index);
-            if (dht::static_shard_of(*s, dk.token()) == this_shard_id()) {
+            if (dht::static_shard_of(*s, dk.token()) == this_shard_id() && is_owned(dk.token())) {
                 func(n++, std::move(dk));
                 thread::maybe_yield();
             }
@@ -455,6 +483,14 @@ public:
         });
     }
 
+    future<> prepare_needs_cleanup_input() {
+        _owned_ranges = make_owned_ranges();
+        co_await prepare_compaction_input();
+        const auto& sst = _compaction_input.at(0);
+        std::cout << format("shard {}: {} sstable, data {} MB, about {} partitions\n", this_shard_id(), sst->get_version(),
+                sst->ondisk_data_size() >> 20, sst->get_estimated_key_count());
+    }
+
     future<> load_sstables(unsigned iterations) {
         std::filesystem::path sst_dir_path{this->dir()};
         auto dir = co_await open_directory(sst_dir_path.native());
@@ -513,6 +549,35 @@ public:
             return counted_run{
                 .units_per_sec = input_rows / sample.time.count(),
                 .units = input_rows,
+                .sample = sample,
+            };
+        });
+    }
+
+    // The sstable has no partitions in the gaps, so needs_cleanup() has to check all of them.
+    future<counted_run> needs_cleanup(int idx) {
+        return seastar::async([this] {
+            // A new sstable object, so that nothing is cached by the previous run.
+            const auto& input = _compaction_input.at(0);
+            auto sst = _env.make_sstable(s, dir(), input->generation(), input->get_version());
+            sst->load(s->get_sharder()).get();
+
+            const auto& io_stats = engine().get_io_stats();
+            const auto reads = io_stats.aio_reads;
+            const auto read_bytes = io_stats.aio_read_bytes;
+            perf_sampler sampler;
+            bool found = false;
+            auto sample = sampler.measure([&] {
+                found = compaction::needs_cleanup(sst, _owned_ranges, _env.make_reader_permit()).get();
+            });
+            if (found) {
+                throw std::runtime_error("needs_cleanup() found a partition in an unowned range, but none was generated there");
+            }
+            std::cout << format("shard {}: {} gaps checked in {:.2f} ms, {} reads, {} KB\n", this_shard_id(), _cfg.unowned_ranges,
+                    sample.time.count() * 1000, io_stats.aio_reads - reads, (io_stats.aio_read_bytes - read_bytes) >> 10);
+            return counted_run{
+                .units_per_sec = _cfg.unowned_ranges / sample.time.count(),
+                .units = _cfg.unowned_ranges,
                 .sample = sample,
             };
         });

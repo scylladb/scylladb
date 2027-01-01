@@ -4267,36 +4267,46 @@ SEASTAR_FIXTURE_TEST_CASE(test_bug_6472_gcs, gcs_fixture, *tests::check_run_test
 }
 
 void sstable_needs_cleanup_fn(test_env& env) {
-    auto s = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family).with_column("p1", utf8_type, column_kind::partition_key).build();
-    const auto keys = tests::generate_partition_keys(10, s);
+    simple_schema ss;
+    auto s = ss.schema();
+    const auto keys = ss.make_pkeys(10);
 
-    auto sst_gen = [&env, s] (const dht::decorated_key& first, const dht::decorated_key& last) mutable {
-        return sstable_for_overlapping_test(env, s, first.key(), last.key());
-    };
-    auto token_range = [&] (size_t first, size_t last) -> dht::token_range {
+    auto token_range = [&] (size_t first, size_t last) {
         return dht::token_range::make(keys[first].token(), keys[last].token());
     };
 
-    {
-        auto local_ranges = { token_range(0, 9) };
-        auto sst = sst_gen(keys[0], keys[9]);
-        BOOST_REQUIRE(!compaction::needs_cleanup(sst, local_ranges));
-    }
+    for (const auto version : writable_sstable_versions) {
+        auto make_sst = [&] (std::initializer_list<size_t> key_indexes) {
+            utils::chunked_vector<mutation> muts;
+            for (auto i : key_indexes) {
+                mutation m(s, keys[i]);
+                ss.add_row(m, ss.make_ckey(0), "v");
+                muts.push_back(std::move(m));
+            }
+            return make_sstable_containing(env.make_sstable(s, version), std::move(muts)).get();
+        };
+        auto needs_cleanup = [&] (const shared_sstable& sst, dht::token_range_vector owned_ranges) {
+            return compaction::needs_cleanup(sst, owned_ranges, env.make_reader_permit()).get();
+        };
 
-    {
-        auto local_ranges = { token_range(0, 1), token_range(3, 4), token_range(5, 6) };
+        const dht::token_range_vector local_ranges = { token_range(0, 1), token_range(3, 4), token_range(5, 6) };
+        BOOST_REQUIRE(!needs_cleanup(make_sst({0, 1}), local_ranges));
+        BOOST_REQUIRE(needs_cleanup(make_sst({2}), local_ranges));
+        BOOST_REQUIRE(needs_cleanup(make_sst({7}), local_ranges));
+        BOOST_REQUIRE(needs_cleanup(make_sst({0, 2, 6}), local_ranges));
+        // Spans all the owned ranges, but has nothing between them.
+        BOOST_REQUIRE(!needs_cleanup(make_sst({0, 6}), local_ranges));
 
-        auto sst = sst_gen(keys[0], keys[1]);
-        BOOST_REQUIRE(!compaction::needs_cleanup(sst, local_ranges));
+        auto sst = make_sst({0, 1, 4, 5, 8, 9});
+        BOOST_REQUIRE(!needs_cleanup(sst, {token_range(0, 9)}));
+        BOOST_REQUIRE(!needs_cleanup(sst, {token_range(0, 1), token_range(4, 5), token_range(8, 9)}));
+        BOOST_REQUIRE(!needs_cleanup(sst, {token_range(0, 2), token_range(4, 6), token_range(7, 9)}));
 
-        auto sst2 = sst_gen(keys[2], keys[2]);
-        BOOST_REQUIRE(compaction::needs_cleanup(sst2, local_ranges));
-
-        auto sst3 = sst_gen(keys[0], keys[6]);
-        BOOST_REQUIRE(compaction::needs_cleanup(sst3, local_ranges));
-
-        auto sst5 = sst_gen(keys[7], keys[7]);
-        BOOST_REQUIRE(compaction::needs_cleanup(sst5, local_ranges));
+        BOOST_REQUIRE(needs_cleanup(sst, {}));
+        BOOST_REQUIRE(needs_cleanup(sst, {token_range(1, 1), token_range(4, 5), token_range(8, 9)}));
+        BOOST_REQUIRE(needs_cleanup(sst, {token_range(0, 1), token_range(4, 4), token_range(8, 9)}));
+        BOOST_REQUIRE(needs_cleanup(sst, {token_range(0, 1), token_range(4, 5), token_range(8, 8)}));
+        BOOST_REQUIRE(needs_cleanup(sst, {token_range(2, 3), token_range(6, 7)}));
     }
 }
 

@@ -184,19 +184,14 @@ public:
     compaction::owned_ranges_ptr cleanup_owned_ranges() const;
 
     // Mark an sstable as requiring cleanup, allocating the cleanup state on
-    // demand.
-    void insert_sstable_requiring_cleanup(const sstables::shared_sstable& sst);
+    // demand. The owned ranges are retained until the set becomes empty and
+    // replace the ones passed with the previous sstables.
+    void insert_sstable_requiring_cleanup(const sstables::shared_sstable& sst, compaction::owned_ranges_ptr owned_ranges);
 
     // Remove an sstable from the cleanup set if present, returning whether it
     // was present. Releases the cleanup state (including the owned ranges) once
     // the set becomes empty.
     bool erase_sstable_requiring_cleanup(const sstables::shared_sstable& sst);
-
-    // Record the owned ranges to retain while cleaning up. Precondition:
-    // has_sstables_requiring_cleanup() -- the ranges are released together with
-    // the cleanup state once the sstable set drains, so they must not be set
-    // without sstables to drain them.
-    void set_cleanup_owned_ranges(compaction::owned_ranges_ptr ranges);
 
     gc_clock::time_point last_regular_compaction;
 

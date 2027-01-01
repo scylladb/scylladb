@@ -83,14 +83,18 @@ public:
 
 class test_env_compaction_manager {
     tasks::task_manager _tm;
-    compaction::compaction_manager _cm;
+    // Has an instance only on shard 0. It's sharded, because compaction_manager uses container().
+    sharded<compaction::compaction_manager> _cm;
 
 public:
-    test_env_compaction_manager()
-        : _cm(_tm, compaction::compaction_manager::for_testing_tag{})
-    {}
+    // Must run in a thread on shard 0.
+    test_env_compaction_manager() {
+        _cm.start_single(std::ref(_tm), compaction::compaction_manager::for_testing_tag{}).get();
+    }
 
-    compaction::compaction_manager& get_compaction_manager() { return _cm; }
+    future<> stop() { return _cm.stop(); }
+
+    compaction::compaction_manager& get_compaction_manager() { return _cm.local(); }
 
     void propagate_replacement(compaction::compaction_group_view& table_s, const std::vector<shared_sstable>& removed, const std::vector<shared_sstable>& added);
 
@@ -108,14 +112,14 @@ public:
 
     // Marks those of the sstables which hold data outside of the owned ranges as requiring
     // cleanup, the way cleanup does before it compacts them.
-    void mark_sstables_requiring_cleanup(compaction::compaction_group_view& t, const std::vector<shared_sstable>& sstables, compaction::owned_ranges_ptr owned_ranges);
+    future<> mark_sstables_requiring_cleanup(compaction::compaction_group_view& t, const std::vector<shared_sstable>& sstables, compaction::owned_ranges_ptr owned_ranges);
 
     std::unordered_map<compaction::compaction_group_view*, compaction::compaction_state>& get_compaction_state() {
-        return _cm._compaction_state;
+        return _cm.local()._compaction_state;
     }
 
     std::unordered_set<compaction::compaction_group_view*>& get_awaiting_automatic_scrub() {
-        return _cm._awaiting_automatic_scrub;
+        return _cm.local()._awaiting_automatic_scrub;
     }
 };
 

@@ -23,6 +23,7 @@
 #include <seastar/core/metrics.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/all.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -33,6 +34,8 @@
 #include "db/compaction_history_entry.hh"
 #include "db/system_keyspace.hh"
 #include "db/config.hh"
+#include "readers/multi_range.hh"
+#include "readers/mutation_source.hh"
 #include "tombstone_gc-internals.hh"
 #include <cmath>
 #include "utils/labels.hh"
@@ -581,6 +584,32 @@ future<compaction_result> compaction_task_executor::compact_sstables(compaction_
         t.add_compacted_bytes(_progress_monitor.credit_up_to(input_data_size));
     }
     co_return res;
+}
+
+uint64_t compaction_task_executor::max_temporary_disk_space(const compaction_descriptor& descriptor) {
+    uint64_t input_size = 0;
+    std::unordered_map<sstables::run_id, uint64_t> largest_fragments;
+    for (const auto& sst : descriptor.sstables) {
+        const auto size = sst->bytes_on_disk();
+        input_size += size;
+        auto& largest = largest_fragments[sst->run_identifier()];
+        largest = std::max(largest, size);
+    }
+    const bool has_multi_fragment_runs = largest_fragments.size() < descriptor.sstables.size();
+    if (!has_multi_fragment_runs || descriptor.max_sstable_bytes == compaction_descriptor::default_max_sstable_bytes) {
+        return input_size;
+    }
+    // Each time compaction finishes an output sstable, it deletes the input fragments which are fully
+    // covered by the output. So only the fragment being read from each run and the sstable being written
+    // take extra space. Sstables with purged tombstones, which such compaction keeps until its end,
+    // are not counted, they are usually small.
+    return std::min(input_size,
+            std::ranges::fold_left(largest_fragments | std::views::values, descriptor.max_sstable_bytes, std::plus{}));
+}
+
+future<> compaction_task_executor::with_reserved_disk_space(const compaction_descriptor& descriptor, noncopyable_function<future<>()> func) {
+    return _cm.with_reserved_disk_space(max_temporary_disk_space(descriptor), format("{} of {}", _description, *_compacting_table),
+            _compaction_data.abort, std::move(func));
 }
 
 uint64_t compaction_task_executor::credit_compaction_progress() noexcept {
@@ -1241,11 +1270,12 @@ compaction::owned_ranges_ptr compaction::compaction_state::cleanup_owned_ranges(
     return _cleanup_state ? _cleanup_state->owned_ranges_ptr : compaction::owned_ranges_ptr{};
 }
 
-void compaction::compaction_state::insert_sstable_requiring_cleanup(const sstables::shared_sstable& sst) {
+void compaction::compaction_state::insert_sstable_requiring_cleanup(const sstables::shared_sstable& sst, compaction::owned_ranges_ptr owned_ranges) {
     if (!_cleanup_state) {
         _cleanup_state = std::make_unique<cleanup_state>();
     }
     _cleanup_state->sstables_requiring_cleanup.insert(sst);
+    _cleanup_state->owned_ranges_ptr = std::move(owned_ranges);
 }
 
 bool compaction::compaction_state::erase_sstable_requiring_cleanup(const sstables::shared_sstable& sst) {
@@ -1260,21 +1290,6 @@ bool compaction::compaction_state::erase_sstable_requiring_cleanup(const sstable
         _cleanup_state.reset();
     }
     return erased;
-}
-
-void compaction::compaction_state::set_cleanup_owned_ranges(compaction::owned_ranges_ptr ranges) {
-    // Owned ranges are only meaningful while there are sstables requiring
-    // cleanup: they are released together with the cleanup_state once the
-    // sstable set drains (see erase_sstable_requiring_cleanup). Storing ranges
-    // with no such sstables would create a cleanup_state that never drains,
-    // leaking the ranges and defeating the lazy-allocation memory saving. The
-    // sole caller already guards this with has_sstables_requiring_cleanup();
-    // report it so a future unguarded caller is caught rather than silently
-    // resurrecting that footgun.
-    if (!has_sstables_requiring_cleanup()) {
-        on_internal_error(cmlog, "set_cleanup_owned_ranges() called with no sstables requiring cleanup");
-    }
-    _cleanup_state->owned_ranges_ptr = std::move(ranges);
 }
 
 void sstables_task_executor::release() noexcept {
@@ -1818,6 +1833,7 @@ future<> compaction_manager::drain() {
 
 future<> compaction_manager::start(const db::config& cfg, utils::disk_space_monitor* dsm) {
     if (dsm && (this_shard_id() == 0)) {
+        _disk_space_limiter.emplace(*dsm, cfg.critical_disk_utilization_level);
         _out_of_space_subscription = dsm->subscribe(cfg.critical_disk_utilization_level, [this] (auto threshold_reached) {
             if (threshold_reached) {
                 return container().invoke_on_all([] (compaction_manager& cm) {
@@ -3181,8 +3197,10 @@ private:
             std::exception_ptr ex;
             try {
                 setup_new_compaction(descriptor.run_identifier);
-                co_await utils::get_local_injector().inject("sstable_cleanup_wait", utils::wait_for_message(std::chrono::seconds(60)));
-                co_await compact_sstables_and_update_history(descriptor, _compaction_data, on_replace);
+                co_await with_reserved_disk_space(descriptor, [&] () -> future<> {
+                    co_await utils::get_local_injector().inject("sstable_cleanup_wait", utils::wait_for_message(std::chrono::seconds(60)));
+                    co_await compact_sstables_and_update_history(descriptor, _compaction_data, on_replace);
+                });
                 finish_compaction();
                 _cm.reevaluate_postponed_compactions();
                 co_return;  // done with current job
@@ -3202,13 +3220,7 @@ private:
     }
 };
 
-bool needs_cleanup(const sstables::shared_sstable& sst,
-                   const dht::token_range_vector& sorted_owned_ranges) {
-    // Finish early if the keyspace has no owned token ranges (in this data center)
-    if (sorted_owned_ranges.empty()) {
-        return true;
-    }
-
+bool is_contained_in_one_range(const sstables::shared_sstable& sst, const dht::token_range_vector& sorted_owned_ranges) {
     auto first_token = sst->get_first_decorated_key().token();
     auto last_token = sst->get_last_decorated_key().token();
     dht::token_range sst_token_range = dht::token_range::make(first_token, last_token);
@@ -3219,27 +3231,56 @@ bool needs_cleanup(const sstables::shared_sstable& sst,
         return a.after(b, dht::token_comparator());
     });
 
-    // return true iff sst partition range isn't fully contained in any of the owned ranges.
+    // return true iff sst partition range is fully contained in one of the owned ranges.
     if (r != sorted_owned_ranges.end()) {
         if (r->contains(sst_token_range, dht::token_comparator())) {
-            return false;
+            return true;
         }
     }
-    return true;
+    return false;
 }
 
-bool compaction_manager::update_sstable_cleanup_state(compaction_group_view& t, const sstables::shared_sstable& sst, const dht::token_range_vector& sorted_owned_ranges) {
-    auto& cs = get_compaction_state(&t);
+future<bool> needs_cleanup(sstables::shared_sstable sst, const dht::token_range_vector& sorted_owned_ranges, reader_permit permit) {
+    // Finish early if the keyspace has no owned token ranges (in this data center)
+    if (sorted_owned_ranges.empty()) {
+        co_return true;
+    }
+
+    if (is_contained_in_one_range(sst, sorted_owned_ranges)) {
+        co_return false;
+    }
+
+    // The sstable spans several owned ranges. Use the index to check if it has partitions between them.
+    // sharding_metadata can't tell that. It's calculated from the first and the last key and the sharder,
+    // so it includes the parts of the unowned ranges which map to this shard, even if there are no partitions there.
+    const auto s = sst->get_schema();
+    utils::chunked_vector<dht::partition_range> sst_range;
+    sst_range.push_back(dht::partition_range::make({sst->get_first_decorated_key(), true}, {sst->get_last_decorated_key(), true}));
+    auto owned_ranges = co_await dht::to_partition_ranges_chunked(sorted_owned_ranges);
+    const auto unowned_ranges = co_await dht::subtract_ranges(*s, std::move(sst_range), std::move(owned_ranges));
+
+    // Don't let a one-off scan of the index evict what user reads have cached.
+    auto slice = s->full_slice();
+    slice.options.set<query::partition_slice::option::bypass_cache>();
+
+    auto it = unowned_ranges.begin();
+    auto reader = make_multi_range_reader(s, std::move(permit), sst->as_mutation_source(),
+            [&] { return it != unowned_ranges.end() ? std::make_optional(*it++) : std::nullopt; },
+            slice);
+    auto first_fragment = co_await coroutine::as_future(reader.peek());
+    co_await reader.close();
+    co_return first_fragment.get() != nullptr;
+}
+
+future<> compaction_manager::update_sstable_cleanup_state(compaction_state& cs, compaction_group_view& t, const sstables::shared_sstable& sst, const owned_ranges_ptr& sorted_owned_ranges) {
     if (sst->is_shared()) {
         throw std::runtime_error(format("Shared SSTable {} cannot be marked as requiring cleanup, as it can only be processed by resharding",
                                         sst->get_filename()));
     }
-    if (needs_cleanup(sst, sorted_owned_ranges)) {
-        cs.insert_sstable_requiring_cleanup(sst);
-        return true;
+    if (co_await needs_cleanup(sst, *sorted_owned_ranges, t.make_compaction_reader_permit())) {
+        cs.insert_sstable_requiring_cleanup(sst, sorted_owned_ranges);
     } else {
         cs.erase_sstable_requiring_cleanup(sst);
-        return false;
     }
 }
 
@@ -3256,6 +3297,62 @@ bool compaction_manager::requires_cleanup(compaction_group_view& t, const sstabl
 const std::unordered_set<sstables::shared_sstable>& compaction_manager::sstables_requiring_cleanup(compaction_group_view& t) const {
     const auto& cs = get_compaction_state(&t);
     return cs.sstables_requiring_cleanup();
+}
+
+disk_space_limiter::disk_space_limiter(const utils::disk_space_monitor& monitor, utils::updateable_value<float> critical_utilization_level)
+    : _monitor(monitor)
+    , _critical_utilization_level(std::move(critical_utilization_level))
+{ }
+
+uint64_t disk_space_limiter::budget() const {
+    const auto space = _monitor.space();
+    const auto used = space.capacity - space.available;
+    const auto critical = uint64_t(space.capacity * std::clamp<double>(_critical_utilization_level(), 0, 1));
+    // Leave the other half to everything that writes to the disk without a reservation, for example to user writes.
+    // `used` includes what the running jobs have already written, although it's a part of _reserved too.
+    // We don't know how much it is. The error is on the safe side: a job can wait longer than necessary.
+    return critical > used ? (critical - used) / 2 : 0;
+}
+
+future<bool> disk_space_limiter::try_reserve(uint64_t bytes) {
+    // A job which is larger than the budget runs alone, waiting longer wouldn't free any space for it.
+    if (_reserved == 0 || _reserved + bytes <= budget()) {
+        _reserved += bytes;
+        co_return true;
+    }
+    // The timeout is needed because the disk usage also changes without a release,
+    // and because the caller has to check from time to time if it was aborted.
+    (co_await coroutine::as_future(_released.wait(1s))).ignore_ready_future();
+    co_return false;
+}
+
+void disk_space_limiter::release(uint64_t bytes) noexcept {
+    _reserved -= bytes;
+    _released.broadcast();
+}
+
+future<> compaction_manager::with_reserved_disk_space(uint64_t bytes, sstring description, abort_source& as, noncopyable_function<future<>()> func) {
+    auto try_reserve = [bytes] (compaction_manager& cm) {
+        return cm._disk_space_limiter ? cm._disk_space_limiter->try_reserve(bytes) : make_ready_future<bool>(true);
+    };
+
+    bool waiting = false;
+    as.check();
+    while (!co_await container().invoke_on(0, try_reserve)) {
+        if (!std::exchange(waiting, true)) {
+            cmlog.info("{}: waiting for {} bytes of disk space", description, bytes);
+        }
+        as.check();
+    }
+
+    auto result = co_await coroutine::as_future(futurize_invoke(func));
+
+    co_await container().invoke_on(0, [bytes] (compaction_manager& cm) {
+        if (cm._disk_space_limiter) {
+            cm._disk_space_limiter->release(bytes);
+        }
+    });
+    co_await std::move(result);
 }
 
 future<> compaction_manager::perform_cleanup(owned_ranges_ptr sorted_owned_ranges, compaction_group_view& t, tasks::task_info info) {
@@ -3316,8 +3413,13 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
     auto& cs = get_compaction_state(&t);
     co_await run_with_compaction_disabled(t, [&] () -> future<> {
         auto update_sstables_cleanup_state = [&] (lw_shared_ptr<const sstables::sstable_set> set) -> future<> {
+            // Checking if an sstable needs cleanup reads from the disk.
+            co_await coroutine::switch_to(maintenance_sg());
             co_await set->for_each_sstable_gently([&] (const sstables::shared_sstable& sst) {
-                update_sstable_cleanup_state(t, sst, *sorted_owned_ranges);
+                // Some sstables may remain in sstables_requiring_cleanup
+                // for later processing if they can't be cleaned up right now.
+                // They are erased from sstables_requiring_cleanup by compacting.release_compacting
+                return update_sstable_cleanup_state(cs, t, sst, sorted_owned_ranges);
             });
         };
         // No need to treat repaired and unrepaired sstables separately here,
@@ -3325,13 +3427,6 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
         // sstables_requiring_cleanup.
         co_await update_sstables_cleanup_state(co_await t.main_sstable_set());
         co_await update_sstables_cleanup_state(co_await t.maintenance_sstable_set());
-
-        // Some sstables may remain in sstables_requiring_cleanup
-        // for later processing if they can't be cleaned up right now.
-        // They are erased from sstables_requiring_cleanup by compacting.release_compacting
-        if (cs.has_sstables_requiring_cleanup()) {
-            cs.set_cleanup_owned_ranges(std::move(sorted_owned_ranges));
-        }
     }, "cleanup");
 
     if (!cs.has_sstables_requiring_cleanup()) {
@@ -3356,7 +3451,9 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
         co_return get_candidates(t, cs.sstables_requiring_cleanup());
     };
 
-    co_await perform_task_on_all_files<cleanup_sstables_compaction_task_executor>({.type = cleanup_compaction_task_type}, "cleanup", info, t, compaction_type_options::make_cleanup(), std::move(sorted_owned_ranges),
+    // Pass null owned ranges, so that compact_sstables() takes them from the compaction state, like it does for
+    // other compactions which pick sstables requiring cleanup, and logs which sstables are cleaned up.
+    co_await perform_task_on_all_files<cleanup_sstables_compaction_task_executor>({.type = cleanup_compaction_task_type}, "cleanup", info, t, compaction_type_options::make_cleanup(), nullptr,
                                                                          std::move(get_sstables), throw_if_stopping::yes);
 
 }
