@@ -1239,6 +1239,17 @@ settings from ``scylla.yaml``, such as the key or key length.
    built-in default, **not** to the value defined in ``user_info_encryption`` in
    ``scylla.yaml``.
 
+.. warning:: If the options name a key provider host (``kmip_host``,
+   ``kms_host``, ``gcp_host``, ``azure_host``, or a ``kmip://`` system key),
+   define that host in the ``scylla.yaml`` of **every** node. A node without it
+   does not write the table's SSTables: it logs an error and stops communicating
+   with clients and other nodes. To recover, add the host to ``scylla.yaml`` and
+   restart the node. The node can't stop cleanly in this state, so stopping it may
+   take until the service's stop timeout (15 minutes). The unwritten data is
+   replayed from the commitlog. Older releases wrote such SSTables in plain text,
+   so check every node's configuration before you upgrade. After the upgrade, run
+   ``nodetool upgradesstables --include-all-sstables`` on the node to encrypt them.
+
 Allow Per-Table Encryption
 ==========================
 
@@ -1246,15 +1257,14 @@ ScyllaDB offers the ``allow_per_table_encryption`` configuration option to
 enable or disable per-table encryption on a particular node. The default value
 is ``true``, i.e., per-table encryption is enabled.
 
-With per-table encryption disabled in your cluster:
+The option has an effect only on nodes which also enable ``user_info_encryption``.
+With per-table encryption disabled on such nodes:
 
 * ``CREATE TABLE`` and ``ALTER TABLE`` statements that include
   ``scylla_encryption_options`` will be rejected.
 
 * ``scylla_encryption_options`` from existing tables will be ignored, falling
-  back to the ``user_info_encryption`` settings from ``scylla.yaml``, or leaving
-  the table unencrypted if no default encryption settings are provided in the
-  configuration.
+  back to the ``user_info_encryption`` settings from ``scylla.yaml``.
 
 If you want to disable per-table encryption in your cluster, run the following
 commands on each node:

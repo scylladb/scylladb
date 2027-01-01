@@ -60,6 +60,7 @@
 #include "db/commitlog/commitlog_extensions.hh"
 #include "encrypted_file_impl.hh"
 #include "encryption_config.hh"
+#include "encryption_exceptions.hh"
 #include "utils/UUID_gen.hh"
 #include "init.hh"
 #include "key_cache.hh"
@@ -830,9 +831,20 @@ public:
         // (See schema_tables.cc::prepare_builder_from_table_row - if an extension
         //  is unavailable/non-creatable at load time a dummy object is inserted
         // )
-        if (e != s->extensions().end() && !e->second->is_placeholder()) {
-            esx = static_pointer_cast<encryption_schema_extension>(e->second);
-        } else if (!is_system_keyspace(s->ks_name())) {
+        if (e != s->extensions().end()) {
+            if (!e->second->is_placeholder()) {
+                esx = static_pointer_cast<encryption_schema_extension>(e->second);
+            } else if (_ctxt->allow_per_table_encryption() || !_ctxt->get_global_user_encryption()) {
+                // SCYLLADB-7677: never fall back to plain text or to another key when the table's own options are unusable here.
+                try {
+                    esx = encryption_schema_extension::create(*_ctxt, e->second->serialize());
+                } catch (...) {
+                    std::throw_with_nested(configuration_error(fmt::format("Cannot encrypt sstables of {}.{}, its {} can't be used on this node: {}",
+                            s->ks_name(), s->cf_name(), encryption_attribute, std::current_exception())));
+                }
+            }
+        }
+        if (!esx && !is_system_keyspace(s->ks_name())) {
             esx = _ctxt->get_global_user_encryption();
         }
         if (esx) {

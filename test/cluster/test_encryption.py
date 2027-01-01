@@ -655,3 +655,71 @@ async def test_keycache_does_not_expire_when_active(manager, tmpdir, suite_log_d
                         await do_prepare_write_workload(cql, table_name, keys0)
                     finally:
                         error_state.enter_error_state(False)
+
+
+@pytest.mark.parametrize("user_info_encryption", [True, False])
+@pytest.mark.parametrize("allow_per_table_encryption", [True, False])
+async def test_table_key_host_missing_in_config(manager: ScyllaClusterManager, tmpdir, suite_log_dir, scylla_binary, allow_per_table_encryption, user_info_encryption):
+    """A node whose scylla.yaml lacks the key provider host of a table must not write the table in plain text.
+
+    The data must stay in the commitlog until the host is configured. Only allow_per_table_encryption: false
+    together with user_info_encryption makes the node ignore the table's options, and use its own key.
+    Reproduces SCYLLADB-7677.
+    """
+    async def files_with_marker(table: str) -> list[str]:
+        workdir = await manager.server_get_workdir(server.server_id)
+        found = []
+        for name in glob.glob(os.path.join(workdir, "data", f"{table.replace('.', '/')}-*", "**", "*.db"), recursive=True):
+            # The files of a failed flush are removed in the background
+            with contextlib.suppress(FileNotFoundError), open(name, "rb") as f:
+                if b"plain_text_marker" in f.read():
+                    found.append(name)
+        return found
+
+    async with make_key_provider_factory(KeyProvider.azure, tmpdir, suite_log_dir, scylla_binary) as key_provider:
+        cfg = key_provider.configuration_parameters()
+        server = await manager.server_add(config=cfg | {"commitlog_sync": "batch"}, cmdline=["--smp=1"])
+        # Without compression, so that the marker can be found in the files
+        no_compression = "WITH compression = {'sstable_compression': ''}"
+        async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks, \
+                new_test_table(manager, ks, "pk int PRIMARY KEY, v text",
+                               f"{no_compression} AND scylla_encryption_options = {key_provider.additional_cf_options()}") as encrypted, \
+                new_test_table(manager, ks, "pk int PRIMARY KEY, v text", no_compression) as plain:
+            await manager.server_stop_gracefully(server.server_id)
+            await manager.server_remove_config_option(server.server_id, "azure_hosts")
+            await manager.server_update_config(server.server_id, "allow_per_table_encryption", allow_per_table_encryption)
+            if user_info_encryption:
+                await manager.server_update_config(server.server_id, "user_info_encryption", {
+                    "enabled": True, "key_provider": "LocalFileSystemKeyProviderFactory", "secret_key_file": os.path.join(tmpdir, "node_key")})
+            await manager.server_start(server.server_id)
+            cql, _ = await manager.get_ready_cql([server])
+
+            for table in [plain, encrypted]:
+                cql.execute(f"INSERT INTO {table} (pk, v) VALUES (1, 'plain_text_marker')")
+            await manager.api.keyspace_flush(server.ip_addr, ks, plain.split('.')[1])
+            assert bool(await files_with_marker(plain)) != user_info_encryption
+
+            log = await manager.server_open_log(server.server_id)
+            flush = asyncio.create_task(manager.api.keyspace_flush(server.ip_addr, ks, encrypted.split('.')[1]))
+            if user_info_encryption and not allow_per_table_encryption:
+                await flush
+                await validate_sstables_encryption(manager, server, encrypted, True)
+                assert not await files_with_marker(encrypted)
+                return
+
+            refused = asyncio.create_task(log.wait_for(r"Memtable flush failed.*not defined in scylla\.yaml", timeout=60))
+            await asyncio.wait([flush, refused], return_when=asyncio.FIRST_COMPLETED)
+            assert not await files_with_marker(encrypted)
+            await refused
+            await log.wait_for("Shutting down communications due to I/O errors", timeout=60)
+
+            # The flush is retried until the configuration is fixed, so the node can't stop gracefully.
+            await manager.server_stop(server.server_id, convict=False)
+            await asyncio.gather(flush, return_exceptions=True)
+            await manager.server_update_config(server.server_id, "azure_hosts", cfg["azure_hosts"])
+            await manager.server_start(server.server_id)
+            cql, _ = await manager.get_ready_cql([server])
+            await manager.api.keyspace_flush(server.ip_addr, ks, encrypted.split('.')[1])
+            assert [row.v for row in cql.execute(f"SELECT v FROM {encrypted}")] == ["plain_text_marker"]
+            await validate_sstables_encryption(manager, server, encrypted, True)
+            assert not await files_with_marker(encrypted)
