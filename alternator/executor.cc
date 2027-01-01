@@ -1054,6 +1054,10 @@ static std::pair<std::string, std::string> parse_key_schema(const rjson::value& 
         }
         validate_attr_name_length(supplementary_context, v->GetStringLength(), true, "RANGE key in KeySchema - ");
         range_key = v->GetString();
+        // Two schema columns of one name merge when the schema is reloaded.
+        if (range_key == hash_key) {
+            throw api_error::validation(fmt::format("KeySchema cannot have two key elements with the same name ('{}')", hash_key));
+        }
     }
     return {hash_key, range_key};
 }
@@ -2288,9 +2292,6 @@ create_table_params validate_create_table_request(const rjson::value& request, c
                 throw api_error::validation("LocalSecondaryIndex must specify a sort key");
             }
             unused_attribute_definitions.erase(view_range_key);
-            if (view_range_key == hash_key) {
-                throw api_error::validation("LocalSecondaryIndex sort key cannot be the same as hash key");
-            }
             add_column(view_builder, view_range_key, *attribute_definitions, column_kind::clustering_key, view_range_key != range_key);
             // Base key columns which aren't part of the index's key need to
             // be added to the view nonetheless, as (additional) clustering
