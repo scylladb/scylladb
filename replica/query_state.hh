@@ -18,7 +18,7 @@ struct query_state {
     explicit query_state(schema_ptr s,
                          const query::read_command& cmd,
                          query::result_options opts,
-                         const dht::partition_range_vector& ranges,
+                         dht::partition_ranges_view ranges,
                          query::result_memory_accounter memory_accounter)
             : schema(std::move(s))
             , cmd(cmd)
@@ -34,8 +34,8 @@ struct query_state {
     uint64_t limit;
     uint32_t partition_limit;
     bool range_empty = false;   // Avoid ubsan false-positive when moving after construction
-    dht::partition_range_vector::const_iterator current_partition_range;
-    dht::partition_range_vector::const_iterator range_end;
+    const dht::partition_range* current_partition_range;
+    const dht::partition_range* range_end;
     uint64_t remaining_rows() const {
         return limit - builder.row_count();
     }
