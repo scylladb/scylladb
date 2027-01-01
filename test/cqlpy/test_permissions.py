@@ -1976,3 +1976,26 @@ def test_search_indexing_permissions_are_isolated(cql, test_keyspace, skip_witho
         eventually_unauthorized(lambda: bob_session.execute(f'SELECT * FROM {t2}'))
         with pytest.raises(Unauthorized, match=none_of(bob, listed2)):
             bob_session.execute(f'SELECT * FROM {t2}')
+
+# In a role graph where each role is granted both roles of the previous layer,
+# the number of roles is small but the number of paths between them doubles with
+# each layer. Collecting the roles of a role must visit each role once, not
+# follow each path. Reproduces SCYLLADB-7418.
+def test_roles_with_shared_ancestors(cql):
+    layers = 30
+    prefix = unique_name()
+    roles = [[f'{prefix}_{layer}_{i}' for i in range(2)] for layer in range(layers)]
+    try:
+        for layer in roles:
+            for role in layer:
+                cql.execute(f'CREATE ROLE {role}')
+        for parents, children in zip(roles, roles[1:]):
+            for child in children:
+                for parent in parents:
+                    cql.execute(f'GRANT {parent} TO {child}', timeout=30)
+        listed = {r.role for r in cql.execute(f'LIST ROLES OF {roles[-1][0]}', timeout=30)}
+        assert listed == {roles[-1][0]} | {role for layer in roles[:-1] for role in layer}
+    finally:
+        for layer in roles:
+            for role in layer:
+                cql.execute(f'DROP ROLE IF EXISTS {role}')
