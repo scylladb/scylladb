@@ -9,15 +9,18 @@
 
 #pragma once
 
+#include <chrono>
 #include <ldap.h>
 #include <memory>
 #include <unordered_map>
 
 #include <seastar/core/gate.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/core/lowres_clock.hh>
 #include <seastar/core/posix.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/sstring.hh>
+#include <seastar/core/timer.hh>
 #include <seastar/net/api.hh>
 
 #include "utils/sequential_producer.hh"
@@ -59,6 +62,8 @@ class ldap_connection {
     /// When LDAP yields a result for one of these msgids, forward it to the corresponding promise:
     std::unordered_map<int, seastar::promise<ldap_msg_ptr>> _msgid_to_promise;
     bool _currently_polling; ///< True iff poll_results() is in progress.
+    std::chrono::milliseconds _response_timeout;
+    seastar::timer<seastar::lowres_clock> _response_timer; ///< Armed while waiting for the server's next bytes.
 
     /// Deallocates an LDAP structure.
     struct ldap_deleter {
@@ -67,8 +72,11 @@ class ldap_connection {
     std::unique_ptr<LDAP, ldap_deleter> _ldap;
 
   public:
-    /// Creates LDAP with custom Seastar networking.
-    ldap_connection(seastar::connected_socket&& socket);
+    static constexpr std::chrono::milliseconds default_response_timeout = std::chrono::seconds(10);
+
+    /// Creates LDAP with custom Seastar networking.  The connection fails if the server stays silent
+    /// for \p response_timeout while an operation is waiting for its result.
+    ldap_connection(seastar::connected_socket&& socket, std::chrono::milliseconds response_timeout = default_response_timeout);
 
     /// A pointer to the LDAP customized with Seastar IO.  *this keeps ownership.
     ///

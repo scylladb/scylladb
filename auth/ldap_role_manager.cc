@@ -12,8 +12,10 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <ldap.h>
+#include <seastar/core/lowres_clock.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/sstring.hh>
+#include <seastar/core/timer.hh>
 #include <seastar/net/dns.hh>
 #include <seastar/util/log.hh>
 #include <seastar/core/coroutine.hh>
@@ -280,8 +282,16 @@ future<conn_ptr> ldap_role_manager::connect() {
     }
     net::inet_address host = co_await net::dns::resolve_name(desc->lud_host);
     const socket_address addr(host, uint16_t(desc->lud_port));
-    connected_socket sock = co_await seastar::connect(addr);
-    auto conn = make_lw_shared<ldap_connection>(std::move(sock));
+    auto sock = seastar::make_socket();
+    // Limits the connect and the bind, to keep all attempts of reconnect() together
+    // below the timeout of group0 operations.
+    seastar::timer<seastar::lowres_clock> connect_timer([&sock] {
+        mylog.warn("timed out connecting or binding to the LDAP server");
+        sock.shutdown();
+    });
+    connect_timer.arm(std::chrono::seconds(5));
+    connected_socket connected = co_await sock.connect(addr);
+    auto conn = make_lw_shared<ldap_connection>(std::move(connected));
     sstring error;
     try {
         ldap_msg_ptr response = co_await conn->simple_bind(_bind_name.c_str(), _bind_password.c_str());
@@ -291,6 +301,7 @@ future<conn_ptr> ldap_role_manager::connect() {
     } catch (...) {
         error = format("connect error: {:t}", std::current_exception());
     }
+    connect_timer.cancel();
     if (!error.empty()) {
         co_await conn->close();
         co_return coroutine::exception(std::make_exception_ptr(std::runtime_error(std::move(error))));
@@ -318,6 +329,8 @@ future<conn_ptr> ldap_role_manager::reconnect() {
 future<> ldap_role_manager::stop() {
     _as.request_abort();
     return std::move(_cache_pruner).then([this] {
+        return _grants_queries.close();
+    }).then([this] {
         return _std_mgr.stop();
     }).then([this] {
         return _connection_factory.stop();
@@ -382,9 +395,11 @@ future<role_set> ldap_role_manager::query_granted(std::string_view grantee_name,
 
 future<role_to_directly_granted_map>
 ldap_role_manager::query_all_directly_granted(::service::query_state& qs) {
+    const auto holder = _grants_queries.hold();
     role_to_directly_granted_map result;
     auto roles = co_await query_all(qs);
     for (auto& role: roles) {
+        _as.check();
         auto granted_set = co_await query_granted(role, recursive_role_query::no);
         for (auto& granted: granted_set) {
             if (granted != role) {

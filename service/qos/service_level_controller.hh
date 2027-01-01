@@ -131,6 +131,15 @@ public:
 
         /// Mappings `role name` -> `service level options`.
         std::map<sstring, service_level_options> _cache;
+        /// The last known role grants. Used only on shard 0.
+        auth::role_to_directly_granted_map _role_grants;
+        /// The last fetch of the role grants failed.
+        bool _role_grants_stale = false;
+        bool _role_grants_retry_pending = false;
+        /// Another reload queried the grants after the retry started its query.
+        bool _retried_grants_outdated = false;
+        /// Aborts the retry when `stop` is called.
+        abort_source _abort_source;
         /// This gate is supposed to synchronize `stop` with other tasks that
         /// this interface performs. Because of that, EVERY coroutine function
         /// of this class should hold it throughout its execution.
@@ -168,9 +177,13 @@ public:
         future<std::vector<cql3::description>> describe_attached_service_levels();
 
         /// Must be executed on shard 0.
-        future<> reload_cache(qos::query_context ctx);
+        future<> reload_cache(qos::query_context ctx, std::optional<auth::role_to_directly_granted_map> retried_grants = std::nullopt);
 
         void clear_cache();
+
+    private:
+        /// Reloads the cache in the background until the role grants are fetched.
+        future<> retry_role_grants();
     };
 
 private:

@@ -104,6 +104,14 @@ Before Scylla attempts to query the LDAP server, it first performs an LDAP bind 
 Scylla executes a simple bind with credentials configured in scylla.yaml.
 The parameters ``ldap_bind_dn`` and ``ldap_bind_passwd`` must contain, respectively, the distinguished name and password that Scylla uses to perform the simple bind.
 
+The LDAP server must accept a connection and the bind that follows it within 5 seconds, and must not stay silent for 10 seconds while a query on that connection waits for its response.
+Otherwise the connection is dropped and the query fails.
+These limits can't be changed, so make sure that the directory can answer the query quickly, for example by indexing the attributes used in its filter.
+
+A node also starts, and applies schema and service level changes, while the LDAP server doesn't answer.
+Until it answers, the node chooses service levels by the roles it last got from LDAP. After a restart it has none, so only the service levels attached directly to a user's role apply.
+The node retries in the background, and logs a warning.
+
 .. _role-ldap:
 
 Enable LDAP Authorization

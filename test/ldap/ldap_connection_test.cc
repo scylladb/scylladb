@@ -14,6 +14,8 @@
 #include <exception>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/when_all.hh>
+#include <seastar/core/with_timeout.hh>
+#include <seastar/net/inet_address.hh>
 #include <seastar/util/log.hh>
 #include <seastar/util/defer.hh>
 #include <set>
@@ -100,6 +102,14 @@ void with_ldap_connection(seastar::connected_socket&& socket, std::function<void
 void with_ldap_connection(const seastar::socket_address& a, std::function<void(ldap_connection&)> f) {
     with_ldap_connection(connect(a).get(), f);
 }
+
+/// Accepts one connection and never answers on it.  Must be used from Seastar thread.
+struct silent_server {
+    server_socket listener = seastar::listen(socket_address(net::inet_address("127.0.0.1"), 0),
+            listen_options{.lba = server_socket::load_balancing_algorithm::fixed, .fixed_cpu = this_shard_id()});
+    connected_socket client = connect(listener.local_address()).get();
+    connected_socket peer = listener.accept().get().connection;
+};
 
 } // anonymous namespace
 
@@ -278,6 +288,23 @@ SEASTAR_THREAD_TEST_CASE(close_after_close) {
     ldap_connection c(connect(local_ldap_address).get());
     c.close().get();
     BOOST_REQUIRE_EXCEPTION(c.close().get(), std::runtime_error, message_contains("ldap_connection"));
+}
+
+// Reproduces SCYLLADB-7609
+SEASTAR_THREAD_TEST_CASE(close_with_silent_server) {
+    silent_server server;
+    ldap_connection c(std::move(server.client));
+    with_timeout(lowres_clock::now() + std::chrono::seconds(30), c.close()).get();
+}
+
+// Reproduces SCYLLADB-7609
+SEASTAR_THREAD_TEST_CASE(silent_server_fails_the_operation) {
+    silent_server server;
+    ldap_connection c(std::move(server.client), std::chrono::milliseconds(100));
+    BOOST_REQUIRE_EXCEPTION(with_timeout(lowres_clock::now() + std::chrono::seconds(30), bind(c)).get(),
+            std::runtime_error, message_contains("ldap_connection"));
+    BOOST_REQUIRE(!c.is_live());
+    with_timeout(lowres_clock::now() + std::chrono::seconds(30), c.close()).get();
 }
 
 SEASTAR_THREAD_TEST_CASE(severed_connection_yields_exceptional_future) {

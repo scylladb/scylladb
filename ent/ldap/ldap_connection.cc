@@ -12,6 +12,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <stdexcept>
 #include <string>
@@ -70,7 +71,7 @@ void ldap_connection::ldap_deleter::operator()(LDAP* ld) {
     mylog.trace("ldap_deleter done");
 }
 
-ldap_connection::ldap_connection(seastar::connected_socket&& socket) :
+ldap_connection::ldap_connection(seastar::connected_socket&& socket, std::chrono::milliseconds response_timeout) :
         _fd(file_desc::eventfd(0, EFD_NONBLOCK)) // Never ready for read, always ready for write.
     , _socket(std::move(socket))
     , _input_stream(_socket.input())
@@ -79,7 +80,13 @@ ldap_connection::ldap_connection(seastar::connected_socket&& socket) :
     , _read_consumer(now())
     , _read_in_progress(false)
     , _outstanding_write(now())
-    , _currently_polling(false) {
+    , _currently_polling(false)
+    , _response_timeout(response_timeout)
+    , _response_timer([this] {
+        mylog.error("no response from the LDAP server for {}, dropping the connection", _response_timeout);
+        set_status(status::err);
+        _socket.shutdown_output(); // A write blocked by the silent server would block close().
+    }) {
     // Proactively initiate Seastar read, before ldap_connection::read() is first called.
     read_ahead();
 
@@ -136,6 +143,7 @@ future<> ldap_connection::close() {
         return make_exception_future<>(std::runtime_error("double close() of ldap_connection"));
     }
     _ldap.reset(); // Sends one last message to the server before reclaiming memory.
+    _socket.shutdown_input(); // The server may never answer or hang up, so end the pending read here.
     return when_all(
             _read_consumer.finally([this] { return _input_stream.close(); })
             .handle_exception([] (std::exception_ptr ep) {
@@ -161,7 +169,11 @@ future<ldap_msg_ptr> ldap_connection::await_result(int msgid) {
     }
 
     try {
-        return _msgid_to_promise[msgid].get_future();
+        auto result = _msgid_to_promise[msgid].get_future();
+        if (!_response_timer.armed()) {
+            _response_timer.arm(_response_timeout);
+        }
+        return result;
     } catch (...) {
         auto ex = std::current_exception();
         mylog.error("await_result({}) error: {}", msgid, ex);
@@ -316,6 +328,9 @@ void ldap_connection::read_ahead() {
         }
         _read_buffer = std::move(b);
         _read_in_progress = false;
+        if (_response_timer.armed()) {
+            _response_timer.rearm(seastar::lowres_clock::now() + _response_timeout);
+        }
         poll_results();
     }).handle_exception([this] (std::exception_ptr ep) {
         mylog.error("Seastar read failed: {}", ep);
@@ -440,6 +455,9 @@ void ldap_connection::poll_results() {
             } else {
                 found->second.set_value(std::move(result_ptr));
                 _msgid_to_promise.erase(found);
+                if (_msgid_to_promise.empty()) {
+                    _response_timer.cancel();
+                }
             }
         } else if (status < 0) {
             mylog.error("poll_results: ldap_result returned status {}, error: {}", status, get_error());
@@ -452,6 +470,7 @@ void ldap_connection::poll_results() {
 void ldap_connection::set_status(ldap_connection::status s) {
     _status = s;
     if (s != status::up) {
+        _response_timer.cancel();
         mylog.trace("set_status: signal result-waiting futures");
         for (auto& e : _msgid_to_promise) {
             e.second.set_exception(std::runtime_error("ldap_connection status set to error"));
