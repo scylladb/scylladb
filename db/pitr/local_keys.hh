@@ -43,6 +43,14 @@ class extensions;
 /// warning, which also says which nodes have different keys now. This is not an
 /// error, because the user can still copy the file.
 ///
+/// There is a similar problem with any key if the nodes don't have the same
+/// user_info_encryption. In particular, a node where it isn't enabled uploads the
+/// tables in plain text. The warning says this too.
+///
+/// The configuration may change later, so the leader of group0 also compares the
+/// nodes from time to time, and if they are not the same, this is in its log and
+/// in a metric.
+///
 /// The keys are compared without sending them: the nodes get a random challenge,
 /// and each answers with an HMAC of it, whose key is derived from the table's
 /// key. Whoever sees the answers only learns which of them are equal.
@@ -62,12 +70,35 @@ future<std::optional<sstring>> local_keys_warning(cql3::query_processor& qp, con
 /// The same, for all the keyspaces.
 future<std::optional<sstring>> local_keys_warning(cql3::query_processor& qp);
 
+/// How the encryption of some tables is different between the nodes.
+struct encryption_differences {
+    // How many keys are not the same on all the nodes. If user_info_encryption
+    // isn't the same, this also counts as one.
+    size_t count = 0;
+    // Explains all of them. Empty if there are none.
+    sstring description;
+    // Some nodes were not checked, because they are down.
+    bool incomplete = false;
+    // Some nodes were not checked although they are up. Maybe they just started,
+    // so try again soon.
+    bool failed = false;
+};
+
+/// Compares the nodes now, for these tables, which have continuous backup.
+future<encryption_differences> find_encryption_differences(cql3::query_processor& qp, const utils::chunked_vector<open_period>& tables);
+
 /// What a node answers when it is asked to prove which keys it has, without
-/// telling them. For each of these options, which are as returned by
-/// data_key_provider::local_key_options(), nullopt if the node has no such key,
-/// and empty if the key is too short: trying all the possible keys would find
-/// the one that gives this answer.
-future<std::vector<std::optional<bytes>>> answer_key_challenge(const db::extensions& exts, bytes challenge, std::vector<std::map<sstring, sstring>> keys);
+/// telling them.
+struct key_challenge_answer {
+    // For each of the options in the request, which are as returned by
+    // data_key_provider::local_key_options(), nullopt if the node has no such
+    // key, and empty if the key is too short: trying all the possible keys would
+    // find the one that gives this answer.
+    std::vector<std::optional<bytes>> keys;
+    // See data_key_provider::describe_user_info_encryption().
+    std::optional<sstring> user_info_encryption;
+};
+future<key_challenge_answer> answer_key_challenge(const db::extensions& exts, bytes challenge, std::vector<std::map<sstring, sstring>> keys);
 
 /// The answer for one key.
 bytes answer_key_challenge(bytes_view key, bytes_view challenge);

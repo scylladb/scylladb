@@ -56,6 +56,10 @@ static constexpr auto MAX_RETRY_DELAY = std::chrono::minutes(5);
 // How often to look for snapshots that were not deleted.
 static constexpr auto CLEANUP_INTERVAL = std::chrono::minutes(10);
 
+// How often to compare the encryption of the nodes, when nothing tells that it
+// may have changed. For example, someone may have replaced a key file.
+static constexpr auto COMPARISON_INTERVAL = std::chrono::hours(1);
+
 static api::timestamp_type to_writetime(db_clock::time_point t) {
     return std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();
 }
@@ -122,7 +126,10 @@ future<> base_scheduler::start_scheduling() {
     _enabled_callback = _ccm.register_config_callback(sstring(reg::option_name::continuous_backup_enabled), on_option_change);
     _interval_callback = _ccm.register_config_callback(sstring(reg::option_name::continuous_backup_snapshot_interval_seconds), on_option_change);
     // For example, after a TRUNCATE.
-    _changed_periods.start(_group0.client(), [this] { wake_up(); });
+    _changed_periods.start(_group0.client(), [this] {
+        _compare_again = true;
+        wake_up();
+    });
     _leadership_observer.emplace(_group0.observe_leadership([this] (bool is_leader) {
         _is_leader = is_leader;
         // The previous leader may have left a snapshot.
@@ -156,6 +163,7 @@ future<> base_scheduler::stop() {
 }
 
 void base_scheduler::on_update_column_family(const sstring& ks_name, const sstring& cf_name, bool columns_changed) {
+    _compare_again = true;
     wake_up();
 }
 
@@ -180,6 +188,8 @@ future<> base_scheduler::fiber() {
             _open_periods.clear();
             _changed_periods.forget();
             _oldest_base.reset();
+            _encryption_differences = {};
+            _compared_nodes.clear();
             co_await _changed.when(something_changed);
         }
         if (_as.abort_requested()) {
@@ -243,16 +253,18 @@ future<> base_scheduler::round(abort_source& as) {
     if (!_qp.db().features().point_in_time_recovery) {
         co_return;
     }
+    // Also for the metrics, if this waits for a node that is down.
+    auto tables = co_await find_tables();
+    co_await compare_encryption(tables);
     if (_new_leader) {
         if (lowres_clock::now() < _next_attempt) {
             co_return;
         }
-        // For the metric, if this waits for a node that is down.
-        co_await find_tables();
         co_await continue_base(as);
         _new_leader = false;
         _next_delay = {};
         _last_warning.reset();
+        tables = co_await find_tables();
     }
     if (lowres_clock::now() >= _next_cleanup) {
         try {
@@ -264,7 +276,6 @@ future<> base_scheduler::round(abort_source& as) {
         }
         as.check();
     }
-    auto tables = co_await find_tables();
     if (std::erase_if(_failed, [&] (const auto& f) { return !std::ranges::contains(tables, f.first, &open_period::table); }) && _failed.empty() && _next_attempt > lowres_clock::now()) {
         // For example, they were all dropped.
         blogger.info("The tables whose last snapshot failed don't need it any more. Not waiting before the snapshot of other tables");
@@ -329,6 +340,45 @@ future<> base_scheduler::round(abort_source& as) {
     _last_warning.reset();
     // There may be more tables that need a base.
     wake_up();
+}
+
+future<> base_scheduler::compare_encryption(const utils::chunked_vector<open_period>& tables) {
+    std::unordered_map<locator::host_id, int32_t> nodes;
+    _stm.get()->get_topology().for_each_node([&] (const locator::node& node) {
+        if (const auto state = _gossiper.get_endpoint_state_ptr(node.host_id()); state && node.is_member() && _gossiper.is_alive(node.host_id())) {
+            nodes.emplace(node.host_id(), state->get_heart_beat_state().get_generation().value());
+        }
+    });
+    const auto since = lowres_clock::now() - _last_comparison;
+    if (nodes == _compared_nodes && since < (_compare_again ? check_interval() : COMPARISON_INTERVAL)) {
+        co_return;
+    }
+    _last_comparison = lowres_clock::now();
+    _compare_again = false;
+    try {
+        auto differences = co_await find_encryption_differences(_qp, tables);
+        const bool nodes_changed = nodes != _compared_nodes;
+        _compared_nodes = std::move(nodes);
+        _compare_again |= differences.failed;
+        if (!differences.count && differences.incomplete && _encryption_differences.count) {
+            // Maybe only because the node that was different is down now.
+            co_return;
+        }
+        if (differences.description != _encryption_differences.description) {
+            if (differences.count) {
+                // Maybe there is only another table with the same problem.
+                const bool warn = nodes_changed || differences.count != _encryption_differences.count;
+                blogger.log(warn ? log_level::warn : log_level::info, "The nodes don't encrypt the tables with continuous backup in the same way, "
+                        "so what some nodes back up may be impossible to restore, or may not be encrypted. {}", differences.description);
+            } else {
+                blogger.info("All the nodes encrypt the tables with continuous backup in the same way now");
+            }
+        }
+        _encryption_differences = std::move(differences);
+    } catch (...) {
+        blogger.info("Failed to compare the encryption of the nodes, will try again: {}", std::current_exception());
+        _compare_again = true;
+    }
 }
 
 void base_scheduler::on_failure(std::exception_ptr error) {
@@ -585,6 +635,10 @@ void base_scheduler::register_metrics() {
             return _oldest_base ? std::max(0.0, std::chrono::duration<double>(std::chrono::microseconds(to_writetime(db_clock::now()) - *_oldest_base)).count()) : 0;
         }, sm::description("On the group0 leader, how long ago the last such snapshot was taken, of the table for which this is the longest. "
                         "0 on the other nodes")),
+        sm::make_gauge("encryption_differences", [this] { return _encryption_differences.count; },
+                sm::description("On the group0 leader, how many encryption keys of tables with continuous backup are in a local file that isn't the same "
+                        "on all the nodes, and 1 more if the nodes don't have the same user_info_encryption. Then a part of the backup may be "
+                        "impossible to restore, or not encrypted. The log says what is different. 0 on the other nodes")),
     });
 }
 

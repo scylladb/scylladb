@@ -159,7 +159,8 @@ refreshed later):
   Scylla created to serve another table (views, indexes, CDC logs and `$paxos`
   tables), are not listed.
 * At any scope, the statement returns a CQL warning if the encryption key of a
-  table is [in a local file of each node](#keys-in-local-files)
+  table is in a local file of each node, or if the nodes [don't encrypt the
+  table in the same way](#comparing-the-encryption-of-the-nodes)
   (`db::pitr::local_keys_warning()`).
 
 Setting `continuous_backup_enabled` to `false`, or removing it with `= null`, is
@@ -476,6 +477,9 @@ Each shard has these metrics:
   on the other nodes, so use the maximum over all the nodes. If it is much
   longer than `continuous_backup_snapshot_interval_seconds`, the bases fail, and
   the log of the leader says why, for example which nodes are down.
+* `scylla_pitr_encryption_differences`: on the group0 leader, how many
+  encryption keys or settings [are not the same on all the
+  nodes](#comparing-the-encryption-of-the-nodes). It is 0 on the other nodes.
 * `scylla_pitr_restored_writes` and `scylla_pitr_restored_bytes`: what this shard
   replayed to restore tables. A write is counted once for each replica that
   received it. `scylla_pitr_restore_errors`: requests to replay that failed.
@@ -490,6 +494,7 @@ into alerts. These are good reasons for an alert:
   `scylla_pitr_archive_directory_max_bytes`.
 * The maximum of `scylla_pitr_oldest_snapshot_age_seconds` over the nodes is
   more than twice `continuous_backup_snapshot_interval_seconds`.
+* `scylla_pitr_encryption_differences > 0`.
 
 ### The status call
 
@@ -684,11 +689,13 @@ What an operator should know:
   has another key, the restore asks the other nodes. If none of them can, the
   restore [waits for 10 minutes](#errors-and-leader-changes), and then continues
   without it, with a warning. Also, a node without `user_info_encryption`
-  uploads what it has in plain text, as its sstables are.
+  uploads what it has in plain text, as its sstables are. The nodes [are
+  compared](#comparing-the-encryption-of-the-nodes) to find such mistakes.
 * `LocalFileSystemKeyProviderFactory`, the default provider, keeps the key in a
   file on the node, and a node without the file creates another key. So [the same
   file must be copied to all the nodes](../operating-scylla/security/encryption-at-rest.rst),
-  and kept as long as the backups. There is [a warning](#keys-in-local-files)
+  and kept as long as the backups. There is [a
+  warning](#comparing-the-encryption-of-the-nodes)
   about this.
 * `ReplicatedKeyProviderFactory`, which is deprecated, keeps the keys in a table
   of the cluster. If the cluster is lost, its backups can't be read.
@@ -720,7 +727,7 @@ deleted isn't noticed, an unencrypted section is accepted also for a table that
 is encrypted, and sstables have no such tags at all. So only Scylla should be
 allowed to write to the bucket.
 
-#### Keys in local files
+#### Comparing the encryption of the nodes
 
 Nothing else notices if nodes have different keys in the files of
 `LocalFileSystemKeyProviderFactory`, because each node reads only its own
@@ -767,13 +774,32 @@ This finds mistakes in the configuration. It isn't a protection against a
 malicious node, which could return the answer of another node: the nodes of a
 cluster trust each other.
 
-The keys are compared only at that time. A node that is added later, or a file
-that is changed later, isn't checked. Nodes that are down are not checked either,
-and the warning lists them.
+Nodes that are down are not checked, and the warning lists them.
 
 If a table has no encryption options of its own, all the nodes are asked for the
 key of `user_info_encryption`, also if this node doesn't use it, because the
-configuration of another node may be different.
+configuration of another node may be different. With any key provider, they also
+answer whether `user_info_encryption` is enabled, and with which key provider and
+which name of a key server in `scylla.yaml`. These aren't secret. If they aren't
+the same, the warning says so too, for example:
+
+> The nodes don't have the same user_info_encryption for ks.t: 10.0.0.3 doesn't
+> have it enabled, so what it backs up isn't encrypted, 10.0.0.1, 10.0.0.2 use
+> KmsKeyProviderFactory (kms_host = my_kms).
+
+The name of the key server should be the same on all the nodes, because it is
+written in the backup, and a node that doesn't have a server with this name
+can't read what the others encrypted. What the name means on each node may be
+different, for example the KMS of the node's own region.
+
+The configuration may also change later, or a new node may have another one. So
+the group0 leader repeats this comparison for the tables that have PITR: when a
+node starts, when one of these tables changes, and every hour
+(`base_scheduler::compare_encryption()`). When the result changes, it is written
+to the leader's log as a warning, and `scylla_pitr_encryption_differences` counts
+the differences. Backups continue meanwhile, because most of the nodes are
+probably right, and a backup that is only partly encrypted or readable is better
+than none.
 
 ### Reading the writes until a point in time
 

@@ -21,12 +21,13 @@ import pytest
 
 from test.cluster.test_alternator import alternator_config, get_alternator
 from test.cluster.test_pitr_archive import add_server, backup_objects, metric, sync
-from test.cluster.test_pitr_base import add_servers, restore, wait_for_base, wait_for_restore
-from test.cluster.util import new_test_keyspace
+from test.cluster.test_pitr_base import FAST_SCHEDULER, add_servers, get_metric, restore, wait_for_base, wait_for_restore
+from test.cluster.util import ensure_group0_leader_on, new_test_keyspace
 from test.pylib.encryption_provider import KeyProvider, KeyProviderFactory, make_key_provider_factory
 from test.pylib.object_storage import Storage
 from test.pylib.rest_client import HTTPError
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.util import wait_for
 
 TABLETS = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 4}"
 PITR = 'continuous_backup_enabled = true'
@@ -298,19 +299,22 @@ async def test_warning_about_different_local_keys(manager: ScyllaClusterManager,
     general = 'all the nodes should have the same key file'
     groups = [f'{x} {verb}' for x, verb in sorted([(', '.join(sorted([a, c])), 'have'), (b, 'has')], key=lambda g: g[0].split(', '))]
     different = f"Now the nodes don't have the same key for {{}}: {groups[0]} one key, {groups[1]} another key, {d} has no key."
+    not_encrypted = (f"The nodes don't have the same user_info_encryption for {{}}: {d} doesn't have it enabled, so what it backs up "
+                     f"isn't encrypted, {', '.join(sorted([a, b, c]))} use LocalFileSystemKeyProviderFactory.")
     async with new_test_keyspace(manager, TABLETS) as ks:
         # It is the same on any node that runs the statement, also the last.
         hosts = {host.address: host for host in cql.cluster.metadata.all_hosts()}
         for name, address in (('t1', a), ('t2', d)):
             warning = await warning_of(cql, f'CREATE TABLE {ks}.{name} (p int PRIMARY KEY) WITH {PITR}', hosts[address])
             assert general in warning and different.format(f'{ks}.{name}') in warning
+            assert not_encrypted.format(f'{ks}.{name}') in warning
             assert 'could not be checked' not in warning
 
         # All the nodes read this key from the same file, because they are on the
         # same computer.
         encryption = cql_map({'key_provider': KeyProvider.local.value, 'secret_key_file': f'{tmpdir}/shared'})
         warning = await warning_of(cql, f'CREATE TABLE {ks}.t3 (p int PRIMARY KEY) WITH {PITR} AND scylla_encryption_options = {encryption}', hosts[a])
-        assert general in warning and "don't have the same key" not in warning
+        assert general in warning and "don't have the same" not in warning
 
         # Alternator has no warnings, so it's only in the log.
         alternator = get_alternator(a).meta.client
@@ -334,3 +338,36 @@ async def test_warning_about_different_local_keys(manager: ScyllaClusterManager,
             for key in keys:
                 assert not await log.grep(key.replace('+', '[+]'))
                 assert not await log.grep(base64.b64decode(key).hex())
+
+
+# Check that a node without user_info_encryption, unlike the others, is noticed
+# also after continuous backup was enabled, and also if the key isn't in a local
+# file: such a node backs up in plain text. The leader of group0 writes this to
+# its log and shows it in a metric, until the configuration is fixed.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_node_without_user_info_encryption(manager: ScyllaClusterManager, s3_storage: Storage, tmpdir, suite_log_dir, scylla_binary) -> None:
+    async with make_key_provider_factory(KeyProvider.azure, tmpdir, suite_log_dir, scylla_binary) as azure:
+        hosts = azure.configuration_parameters() | FAST_SCHEDULER
+        encryption = {'user_info_encryption': {'enabled': True} | azure.additional_cf_options()}
+        [a] = await add_servers(manager, s3_storage, ['r1'], config=hosts | encryption)
+        cql = manager.get_cql()
+
+        async def wait_for_differences(count: int) -> None:
+            async def found():
+                return True if sum([await get_metric(manager, s, 'encryption_differences') for s in await manager.running_servers()]) == count else None
+            await wait_for(found, time.time() + 60, period=0.05)
+
+        async with new_test_keyspace(manager, TABLETS) as ks:
+            await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY) WITH {PITR}')
+            log = await manager.server_open_log(a.server_id)
+            await ensure_group0_leader_on(manager, a)
+            [b] = await add_servers(manager, s3_storage, ['r1'], config=hosts)
+            await wait_for_differences(1)
+            different = (f"The nodes don't have the same user_info_encryption for {ks}.t: {b.ip_addr} doesn't have it enabled, so what it backs up "
+                         f"isn't encrypted, {a.ip_addr} uses AzureKeyProviderFactory [(]azure_host = {azure.azure_host}[)][.]")
+            assert await log.grep(f"The nodes don't encrypt the tables .*{different}")
+
+            await manager.server_update_config(b.server_id, 'user_info_encryption', encryption['user_info_encryption'])
+            await manager.server_restart(b.server_id)
+            await wait_for_differences(0)
+            assert await log.grep('All the nodes encrypt the tables with continuous backup in the same way now')

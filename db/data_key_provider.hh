@@ -76,6 +76,12 @@ public:
     /// this node doesn't have such a key in a file, or can't read it.
     virtual future<std::optional<bytes>> existing_local_key(std::map<sstring, sstring> options) = 0;
 
+    /// Where this node's user_info_encryption says that the keys are: the name of
+    /// the key provider, and the name that scylla.yaml gives to the key server if
+    /// there is one. nullopt if it isn't enabled, so this node doesn't encrypt
+    /// tables without options of their own. This isn't secret.
+    virtual std::optional<sstring> describe_user_info_encryption() const = 0;
+
     /// Whether this error, from key_for_read() or from opening an encrypted
     /// sstable, says that the key server can't be reached or doesn't work now.
     /// Then nobody knows if the key still exists.

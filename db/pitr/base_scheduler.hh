@@ -21,6 +21,8 @@
 
 #include "db/cluster_config_manager.hh"
 #include "db/pitr/backup_period.hh"
+#include "db/pitr/local_keys.hh"
+#include "locator/host_id.hh"
 #include "seastarx.hh"
 #include "service/migration_listener.hh"
 #include "utils/chunked_vector.hh"
@@ -127,6 +129,9 @@ private:
     // Throws if a node is down.
     void check_nodes() const;
     void on_failure(std::exception_ptr error);
+    // Compares the encryption keys and the user_info_encryption of the nodes, if
+    // enough time passed or something changed. Doesn't fail.
+    future<> compare_encryption(const utils::chunked_vector<open_period>& tables);
     std::chrono::seconds interval() const;
     void register_metrics();
 
@@ -170,6 +175,14 @@ private:
     bool _new_leader = false;
     // When to look for snapshots that were not deleted.
     lowres_clock::time_point _next_cleanup;
+
+    // See compare_encryption(). The nodes that were alive the last time, and the
+    // gossip generation of each, which changes when a node restarts, perhaps with
+    // another configuration.
+    std::unordered_map<locator::host_id, int32_t> _compared_nodes;
+    lowres_clock::time_point _last_comparison;
+    bool _compare_again = false;
+    encryption_differences _encryption_differences;
 
     // The latest time that every table has a base of, if this node is the
     // leader and there are such tables.

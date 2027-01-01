@@ -1069,6 +1069,19 @@ public:
         }
         co_return std::nullopt;
     }
+    std::optional<sstring> describe_user_info_encryption() const override {
+        const auto global = _ctxt->get_global_user_encryption();
+        if (!global) {
+            return std::nullopt;
+        }
+        const auto& opts = global->get_options();
+        for (const auto& name : {HOST_NAME, sstring("kms_host"), sstring("gcp_host"), sstring("azure_host")}) {
+            if (const auto host = opts.find(name); host != opts.end()) {
+                return fmt::format("{} ({} = {})", provider_name(opts), name, host->second);
+            }
+        }
+        return provider_name(opts);
+    }
 
     bool is_key_server_error(std::exception_ptr error) const override {
         // An error may have other errors inside it. The first one that the
@@ -1096,14 +1109,17 @@ public:
     }
 
 private:
-    static bool is_local(const options& opts) {
+    static sstring provider_name(const options& opts) {
         opt_wrapper get_opt(opts);
         auto provider = get_opt(KEY_PROVIDER);
         if (!provider) {
             provider = get_opt(SECRET_KEY_PROVIDER_FACTORY_CLASS).value_or(LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
         }
-        const sstring name = unqualified_name(namespace_prefix, *provider);
-        return name == LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY;
+        return sstring(unqualified_name(namespace_prefix, *provider));
+    }
+
+    static bool is_local(const options& opts) {
+        return provider_name(opts) == LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY;
     }
 
     template <typename Func>
