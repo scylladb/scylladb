@@ -149,6 +149,8 @@ config option:
 * Determine if per-shard goal is exceeded in that DC.
 * Compute scale factor by which tablet count should be multiplied so that the goal is not exceeded in that DC.
 * Take the smallest scale factor among all DCs, which ensures that no DC is overloaded.
+* Limit the tablet count of a table without replicas, that is, in a keyspace with replication factor 0 in every DC,
+  to ``tablets_per_shard_goal``, unless the table already has more tablets.
 * Each table's tablet count is aligned to the nearest power of 2 post-scaling.
 
 Please note that because of this alignment, the scaling may not be effective and in the worst case may be

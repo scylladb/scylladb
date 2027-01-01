@@ -12,7 +12,9 @@
 # tests.
 #############################################################################
 
+
 import pytest
+from . import rest_api
 from .util import new_test_keyspace, new_test_table, new_materialized_view, unique_name, index_table_name
 from cassandra.protocol import ConfigurationException, InvalidRequest
 
@@ -347,6 +349,47 @@ def test_tablet_options(cql, skip_without_tablets):
             tablets = "tablets = {'min_per_shard_tablet_count': '3.14'}"
             cql.execute(f"ALTER TABLE {table} WITH {tablets}")
             assert tablets in describe_table(cql, table)
+
+
+# tablets_per_shard_goal limits the tablet count of a new and of an altered
+# table, both with replicas (RF=1) and without them. Reproduces SCYLLADB-7661.
+@pytest.mark.parametrize("rf", [1, 0])
+def test_tablet_count_is_limited(cql, this_dc, skip_without_tablets, rf):
+    goal = int(cql.execute("SELECT value FROM system.config WHERE name = 'tablets_per_shard_goal'").one().value)
+    shards = cql.execute("SELECT shard_count FROM system.topology").one().shard_count
+    # Rounding up to a power of two can exceed the goal by a factor of two
+    limit = 2 * goal * (shards if rf else 1)
+    tablets = f"tablets = {{'min_tablet_count': '{4 * limit}'}}"
+
+    def tablet_count(table):
+        ks, cf = table.split('.')
+        # Tombstones of dropped tables can make the first page empty, so read all pages
+        return list(cql.execute(f"SELECT tablet_count FROM system.tablets WHERE keyspace_name = '{ks}' AND table_name = '{cf}' LIMIT 1 ALLOW FILTERING"))[0].tablet_count
+
+    ksdef = f"WITH REPLICATION = {{'class': 'NetworkTopologyStrategy', '{this_dc}': {rf}}} AND TABLETS = {{'enabled': true}}"
+    with new_test_keyspace(cql, ksdef) as keyspace:
+        with new_test_table(cql, keyspace, "pk int PRIMARY KEY", extra=f" WITH {tablets}") as table:
+            assert 1 < tablet_count(table) <= limit
+        with new_test_table(cql, keyspace, "pk int PRIMARY KEY", extra=" WITH tablets = {'min_per_shard_tablet_count': '10000'}") as table:
+            # Without replicas, no DC asks for any tablets for this option.
+            assert tablet_count(table) <= limit if rf else tablet_count(table) == 1
+        with new_test_table(cql, keyspace, "pk int PRIMARY KEY", extra=" WITH tablets = {'min_tablet_count': '4'}") as table:
+            assert tablet_count(table) == 4
+            cql.execute(f"ALTER TABLE {table} WITH {tablets}")
+            rest_api.post_request(cql, "storage_service/quiesce_topology")
+            assert goal <= tablet_count(table) <= limit
+
+
+# Reproduces SCYLLADB-7661.
+@pytest.mark.parametrize("value", ["nan", "inf", "10001", "-1"])
+def test_out_of_range_min_per_shard_tablet_count_is_rejected(cql, test_keyspace, skip_without_tablets, value):
+    tablets = f"tablets = {{'min_per_shard_tablet_count': '{value}'}}"
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY") as table:
+        with pytest.raises(ConfigurationException, match="min_per_shard_tablet_count"):
+            cql.execute(f"ALTER TABLE {table} WITH {tablets}")
+    with pytest.raises(ConfigurationException, match="min_per_shard_tablet_count"):
+        with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY", extra=f" WITH {tablets}"):
+            pass
 
 
 def test_tablet_options_with_vnodes_based_keyspace(cql, skip_without_tablets):

@@ -6835,6 +6835,40 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_option_and_config_changes) {
     }, cfg).get();
 }
 
+// Without replicas, a table which already has more tablets than the per-shard goal keeps its count,
+// also if the count is not a power of two and pow2_count is enabled later. Reproduces SCYLLADB-7661.
+SEASTAR_THREAD_TEST_CASE(test_tablet_count_without_replicas_is_kept_above_goal) {
+    auto cfg = tablet_cql_test_config();
+    cfg.db_config->tablets_per_shard_goal.set(1000);
+
+    do_with_cql_env_thread(
+            [](auto& e) {
+                topology_builder topo(e);
+                topo.add_node(node_state::normal, 1);
+                auto ks_name = add_keyspace(e, {{topo.dc(), 0}});
+
+                auto& stm = e.shared_token_metadata().local();
+                std::map<size_t, table_id> tables;
+                for (size_t count : {120, 255}) {
+                    tables[count] = add_table(e, ks_name, {{"min_tablet_count", std::to_string(count)}, {"pow2_count", "false"}}).get();
+                    BOOST_REQUIRE_EQUAL(stm.get()->tablets().get_tablet_map(tables[count]).tablet_count(), count);
+                }
+
+                e.db_config().tablets_per_shard_goal(100);
+                for (auto [count, table] : tables) {
+                    set_tablet_opts(e, table, {{"min_tablet_count", "4000"}});
+                    // The planner skips a table without a size.
+                    topo.get_shared_load_stats().set_size(table, 0);
+                }
+                rebalance_tablets(e, &topo.get_shared_load_stats());
+                for (auto [count, table] : tables) {
+                    BOOST_REQUIRE_EQUAL(stm.get()->tablets().get_tablet_map(table).tablet_count(), count);
+                }
+            },
+            cfg)
+            .get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_creating_lots_of_tables_doesnt_overflow_metadata) {
     auto cfg = tablet_cql_test_config();
     cfg.db_config->tablets_initial_scale_factor(10.0);

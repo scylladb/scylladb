@@ -126,8 +126,8 @@ void tablet_options::validate(const map_type& map, const gms::feature_service& f
             }
             break;
         case tablet_option_type::min_per_shard_tablet_count:
-            if (auto value = std::atof(value_str.c_str()); value < 0) {
-                throw exceptions::configuration_exception(format("Invalid value '{}' for min_per_shard_tablet_count", value));
+            if (auto value = std::atof(value_str.c_str()); !(value >= 0 && value <= 10000)) { // also refuses nan
+                throw exceptions::configuration_exception(format("Invalid value '{}' for min_per_shard_tablet_count, must be between 0 and 10000", value));
             }
             break;
         case tablet_option_type::expected_data_size_in_gb:
