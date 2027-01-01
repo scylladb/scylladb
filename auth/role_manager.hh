@@ -189,6 +189,14 @@ public:
     virtual future<bool> exists(std::string_view role_name) = 0;
 
     ///
+    /// Called when a user who has just authenticated has no role: a role manager backed by an external directory may
+    /// create it. Starts a group0 operation, so it must run on shard 0, and the caller must not hold a group0 guard.
+    ///
+    /// \returns whether the role exists now, on all shards.
+    ///
+    virtual future<bool> auto_create(std::string_view role_name) { return make_ready_future<bool>(false); }
+
+    ///
     /// \returns an exceptional future with \ref nonexistant_role if the role does not exist.
     ///
     virtual future<bool> is_superuser(std::string_view role_name) = 0;

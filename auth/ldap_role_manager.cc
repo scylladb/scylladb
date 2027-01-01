@@ -400,37 +400,35 @@ future<role_set> ldap_role_manager::query_all(::service::query_state& qs) {
 }
 
 future<> ldap_role_manager::create_role(std::string_view role_name) {
-    return smp::submit_to(0, [this, role_name] () -> future<> {
-        int retries = 10;
-        while (true) {
-            auto guard = co_await _group0_client.start_operation(_as, ::service::raft_timeout{});
-            ::service::group0_batch batch(std::move(guard));
-            auto cfg = role_config{.can_login = true};
-            try {
-                co_await create(role_name, cfg, batch);
-                co_await std::move(batch).commit(_group0_client, _as, ::service::raft_timeout{});
-            } catch (const role_already_exists&) {
-                // ok
-            } catch (const ::service::group0_concurrent_modification& ex) {
-                mylog.warn("Failed to auto-create role \"{}\" due to guard conflict.{}.",
-                        role_name, retries ? " Retrying" : " Number of retries exceeded, giving up");
-                if (retries--) {
-                    continue;
-                }
-                throw;
+    int retries = 10;
+    while (true) {
+        auto guard = co_await _group0_client.start_operation(_as, ::service::raft_timeout{});
+        ::service::group0_batch batch(std::move(guard));
+        auto cfg = role_config{.can_login = true};
+        try {
+            co_await create(role_name, cfg, batch);
+            co_await std::move(batch).commit(_group0_client, _as, ::service::raft_timeout{});
+        } catch (const role_already_exists&) {
+            // ok
+        } catch (const ::service::group0_concurrent_modification& ex) {
+            mylog.warn("Failed to auto-create role \"{}\" due to guard conflict.{}.",
+                    role_name, retries ? " Retrying" : " Number of retries exceeded, giving up");
+            if (retries--) {
+                continue;
             }
-            break;
+            throw;
         }
-        // make sure to wait until create mutations are applied locally
-        (void)(co_await _group0_client.start_operation(_as, ::service::raft_timeout{}));
-    });
+        break;
+    }
+    // make sure to wait until create mutations are applied locally
+    (void)(co_await _group0_client.start_operation(_as, ::service::raft_timeout{}));
 }
 
 future<bool> ldap_role_manager::exists(std::string_view role_name) {
-    bool exists = co_await _std_mgr.exists(role_name);
-    if (exists) {
-        co_return true;
-    }
+    return _std_mgr.exists(role_name);
+}
+
+future<bool> ldap_role_manager::auto_create(std::string_view role_name) {
     role_set roles = co_await query_granted(role_name, recursive_role_query::yes);
     // A role will get auto-created if it's already assigned any permissions.
     // The role set will always contains at least a single entry (the role itself),
@@ -438,13 +436,13 @@ future<bool> ldap_role_manager::exists(std::string_view role_name) {
     if (roles.size() > 1) {
         mylog.info("Auto-creating user {}", role_name);
         try {
+            // If another login created it meanwhile, this still waits until all shards know the role.
             co_await create_role(role_name);
-            exists = true;
+            co_return true;
         } catch (...) {
             mylog.error("Failed to auto-create role {}: {:t}", role_name, std::current_exception());
-            exists = false;
+            co_return false;
         }
-        co_return exists;
     }
     mylog.debug("Role {} will not be auto-created", role_name);
     co_return false;

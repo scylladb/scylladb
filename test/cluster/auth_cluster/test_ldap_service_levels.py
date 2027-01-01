@@ -9,6 +9,8 @@ import logging
 import os
 import time
 
+import pytest
+from cassandra import InvalidRequest
 from cassandra.auth import PlainTextAuthProvider
 
 from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
@@ -43,8 +45,8 @@ def ldap_config():
     }
 
 
-async def start_server(manager: ScyllaClusterManager):
-    server = await manager.server_add(config=ldap_config())
+async def start_server(manager: ScyllaClusterManager, extra_config=None):
+    server = await manager.server_add(config=ldap_config() | (extra_config or {}))
     cql = manager.get_cql()
     await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
 
@@ -175,3 +177,77 @@ async def test_ldap_granted_role_service_level(manager: ScyllaClusterManager):
                                              time.time() + 60)
     finally:
         safe_driver_shutdown(cluster)
+
+
+async def test_ldap_auto_creation_only_at_login(manager: ScyllaClusterManager):
+    """Statements that hold the group0 guard must not auto-create an LDAP user:
+    that needs a second guard, so it blocked group0 on the node until it timed
+    out. The user's first login still creates the role. Reproduces SCYLLADB-7566."""
+    server, cql = await start_server(manager, {
+        "authenticator": "com.scylladb.auth.SaslauthdAuthenticator",
+        "saslauthd_socket_path": os.environ.get("SASLAUTHD_MUX_PATH", ""),
+    })
+    log = await manager.server_open_log(server.server_id)
+
+    async def jsmith_exists():
+        return bool(await cql.run_async("SELECT role FROM system.roles WHERE role = 'jsmith'"))
+
+    clusters = []
+    try:
+        # The first login of jdoe creates the role.
+        cluster, jdoe = await asyncio.to_thread(connect_as, manager, server, "jdoe", "pa55w0rd")
+        clusters.append(cluster)
+
+        for session, statement in [
+            (jdoe, "LIST EFFECTIVE SERVICE LEVEL OF jsmith"),
+            (jdoe, "GRANT ALTER ON ROLE jsmith TO jdoe"),
+            (cql, "GRANT SELECT ON demo.t TO jsmith"),
+            (cql, "REVOKE SELECT ON demo.t FROM jsmith"),
+            (cql, "ALTER ROLE jsmith WITH SUPERUSER = false"),
+        ]:
+            with pytest.raises(InvalidRequest, match="jsmith>? doesn't exist"):
+                await session.run_async(statement)
+
+        assert not await log.grep("Auto-creating user jsmith")
+        assert not await jsmith_exists()
+
+        cluster, _ = await asyncio.to_thread(connect_as, manager, server, "jsmith", "joeisgreat")
+        clusters.append(cluster)
+        assert await jsmith_exists()
+    finally:
+        for cluster in clusters:
+            safe_driver_shutdown(cluster)
+
+
+async def test_ldap_auto_creation_runs_on_shard_0(manager: ScyllaClusterManager):
+    """A first login on any shard creates the role with the role manager of
+    shard 0, where group0 operations run. Shard 0 must not use the state of
+    the shard which serves the login: a debug build aborts if it does.
+    Reproduces SCYLLADB-7461."""
+    server, cql = await start_server(manager, {
+        "authenticator": "com.scylladb.auth.SaslauthdAuthenticator",
+        "saslauthd_socket_path": os.environ.get("SASLAUTHD_MUX_PATH", ""),
+    })
+    log = await manager.server_open_log(server.server_id)
+
+    idle_connections = []
+    try:
+        for _ in range(10):
+            # The driver's first connection is the control connection, so its login creates the role.
+            cluster, _ = await asyncio.to_thread(connect_as, manager, server, "jdoe", "pa55w0rd")
+            shard = cluster.control_connection._connection.features.shard_id
+            safe_driver_shutdown(cluster)
+            await cql.run_async("DROP ROLE jdoe")
+            if shard != 0:
+                break
+            # The server gives a new connection to the shard with the fewest, so this shifts the next login.
+            _, writer = await asyncio.open_connection(server.ip_addr, manager.port)
+            idle_connections.append(writer)
+        else:
+            pytest.fail("all logins were served by shard 0")
+    finally:
+        for writer in idle_connections:
+            writer.close()
+
+    assert await log.grep(r"\[shard 0:.*Auto-creating user jdoe")
+    assert not await log.grep(r"\[shard [1-9]\d*:.*Auto-creating user jdoe")
