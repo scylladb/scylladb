@@ -126,6 +126,7 @@ future<> base_scheduler::start_scheduling() {
     _leadership_observer.emplace(_group0.observe_leadership([this] (bool is_leader) {
         _is_leader = is_leader;
         // The previous leader may have left a snapshot.
+        _new_leader = is_leader;
         _next_cleanup = {};
         if (!is_leader && _round_as) {
             _round_as->request_abort();
@@ -241,6 +242,17 @@ future<utils::chunked_vector<open_period>> base_scheduler::find_tables() {
 future<> base_scheduler::round(abort_source& as) {
     if (!_qp.db().features().point_in_time_recovery) {
         co_return;
+    }
+    if (_new_leader) {
+        if (lowres_clock::now() < _next_attempt) {
+            co_return;
+        }
+        // For the metric, if this waits for a node that is down.
+        co_await find_tables();
+        co_await continue_base(as);
+        _new_leader = false;
+        _next_delay = {};
+        _last_warning.reset();
     }
     if (lowres_clock::now() >= _next_cleanup) {
         try {
@@ -359,9 +371,13 @@ future<> base_scheduler::take_base(utils::chunked_vector<open_period> tables, ab
     std::exception_ptr error;
     try {
         co_await _snapshots.sp().local().snapshot_keyspace(std::move(names), tag, {}, &as);
-        co_await utils::get_local_injector().inject("pitr_base_pause_before_upload", utils::wait_for_message(std::chrono::minutes(5), &as));
-        co_await upload(tag, tables, as);
-        co_await record(tag, tables, as);
+        const auto with_base = co_await finish_base(tag, as);
+        for (const auto& t : tables) {
+            // If this isn't the period that it had, this is normal.
+            if (!with_base.contains(t.table) && co_await is_open(_qp, t)) {
+                throw std::runtime_error(fmt::format("The snapshot {} of {}.{} doesn't have the positions in the commitlog", tag, t.keyspace_name, t.table_name));
+            }
+        }
     } catch (...) {
         error = std::current_exception();
     }
@@ -379,9 +395,80 @@ future<> base_scheduler::take_base(utils::chunked_vector<open_period> tables, ab
     blogger.info("Backed up the snapshot {}", tag);
 }
 
-future<> base_scheduler::upload(const sstring& tag, const utils::chunked_vector<open_period>& tables, abort_source& as) {
+future<> base_scheduler::continue_base(abort_source& as) {
+    // The previous leader may have asked for a snapshot that wasn't taken yet.
+    // Its request is in group0, so the snapshot will be taken.
+    co_await _snapshots.sp().local().wait_for_snapshots([] (const sstring& tag) { return is_base_name(tag); }, as);
+    snapshot_table_helper sth(_qp);
+    std::optional<sstring> last;
+    for (const auto& tag : co_await sth.get_snapshot_tags()) {
+        // The names sort by time. Usually there is only one.
+        if (is_base_name(tag) && (!last || tag > *last) && co_await sth.find_committed_snapshot_name(tag)) {
+            last = tag;
+        }
+    }
+    if (!last) {
+        co_return;
+    }
+    // Each node uploads its own part, so if one of them is down, wait for it. A
+    // new snapshot would wait for it too.
+    check_nodes();
+    blogger.info("Continuing to back up the snapshot {}, which the previous leader took", *last);
+    try {
+        if ((co_await finish_base(*last, as)).empty()) {
+            blogger.info("None of the tables of the snapshot {} needs it any more", *last);
+            co_return;
+        }
+        ++_bases;
+        blogger.info("Backed up the snapshot {}", *last);
+    } catch (...) {
+        as.check();
+        ++_errors;
+        // For example, a node that had a part of it was removed.
+        blogger.warn("Failed to back up the snapshot {} of the previous leader. Deleting it, and a new one will be taken. The error: {}",
+                *last, std::current_exception());
+    }
+    // delete_old_snapshots() deletes it.
+}
+
+future<std::unordered_set<table_id>> base_scheduler::finish_base(const sstring& tag, abort_source& as) {
+    snapshot_table_helper sth(_qp);
+    const auto name = co_await sth.find_committed_snapshot_name(tag);
+    if (!name) {
+        throw std::runtime_error(fmt::format("The snapshot {} doesn't exist", tag));
+    }
+    const auto tables = co_await read_tables(*name);
+    co_await utils::get_local_injector().inject("pitr_base_pause_before_upload", utils::wait_for_message(std::chrono::minutes(5), &as));
+    co_await upload(tag, *name, tables, as);
+    co_await utils::get_local_injector().inject("pitr_base_pause_after_upload", utils::wait_for_message(std::chrono::minutes(5), &as));
+    co_await record(tag, tables, as);
+    co_return tables | std::views::transform([] (const table_in_snapshot& t) { return t.table.table; }) | std::ranges::to<std::unordered_set>();
+}
+
+future<utils::chunked_vector<base_scheduler::table_in_snapshot>> base_scheduler::read_tables(const sstring& snapshot_name) const {
+    snapshot_table_helper sth(_qp);
+    auto periods = co_await read_open_periods(_qp);
+    utils::chunked_vector<table_in_snapshot> ret;
+    for (const auto& t : co_await sth.get_snapshot_tables(snapshot_name)) {
+        const auto cut = co_await sth.get_snapshot_cut(snapshot_name, t.keyspace_name, t.table_name);
+        if (!cut || !cut->can_be_base()) {
+            continue;
+        }
+        const auto period = std::ranges::find_if(periods, [&] (const open_period& p) { return p.table == t.table_id && p.period.start == cut->period_start; });
+        if (period == periods.end()) {
+            continue;
+        }
+        const auto time = std::ranges::max(cut->nodes | std::views::values | std::views::transform(&snapshot_node_cut::cut_time));
+        // The nodes' clocks may differ, but the snapshot was taken after the
+        // period began.
+        ret.push_back({*period, std::max(to_writetime(time), period->period.start)});
+    }
+    co_return ret;
+}
+
+future<> base_scheduler::upload(const sstring& tag, const sstring& snapshot_name, const utils::chunked_vector<table_in_snapshot>& tables, abort_source& as) {
     if (const auto name = utils::get_local_injector().inject_parameter<std::string_view>("pitr_base_fail_table");
-            name && std::ranges::contains(tables, *name, &open_period::table_name)) {
+            name && std::ranges::contains(tables, *name, [] (const table_in_snapshot& t) -> const sstring& { return t.table.table_name; })) {
         throw std::runtime_error("Error injected by pitr_base_fail_table");
     }
     const auto location = co_await read_location(_qp);
@@ -392,6 +479,7 @@ future<> base_scheduler::upload(const sstring& tag, const utils::chunked_vector<
     for (const auto& dc : _stm.get()->get_topology().get_datacenters()) {
         locations.emplace(dc, snapshot_dc_location{.endpoint = location->endpoint, .bucket = location->bucket, .prefix = location->prefix});
     }
+    snapshot_table_helper sth(_qp);
     // The upload fails if one of the tables is dropped. Trying again continues
     // from the same place, without that table, so this is better than to begin
     // with a new snapshot.
@@ -399,11 +487,21 @@ future<> base_scheduler::upload(const sstring& tag, const utils::chunked_vector<
     for (int attempt = 1; ; ++attempt) {
         std::unordered_multimap<sstring, sstring> names;
         for (const auto& t : tables) {
-            if (_qp.db().try_find_table(t.table)) {
-                names.emplace(t.keyspace_name, t.table_name);
+            if (_qp.db().try_find_table(t.table.table)) {
+                names.emplace(t.table.keyspace_name, t.table.table_name);
             }
         }
         if (names.empty()) {
+            co_return;
+        }
+        // If the backup already ended, trying to continue it is an error.
+        for (const auto& done : co_await sth.get_snapshot_remote_locations(snapshot_name)) {
+            const auto it = locations.find(done.datacenter);
+            if (it != locations.end() && it->second == done.location && done.state >= snapshot_state::remote_and_local) {
+                locations.erase(it);
+            }
+        }
+        if (locations.empty()) {
             co_return;
         }
         std::exception_ptr error;
@@ -424,31 +522,14 @@ future<> base_scheduler::upload(const sstring& tag, const utils::chunked_vector<
     }
 }
 
-future<> base_scheduler::record(const sstring& tag, const utils::chunked_vector<open_period>& tables, abort_source& as) {
-    snapshot_table_helper sth(_qp);
-    const auto name = co_await sth.find_committed_snapshot_name(tag);
-    if (!name) {
-        throw std::runtime_error(fmt::format("The snapshot {} doesn't exist", tag));
-    }
-    std::vector<std::pair<const open_period*, api::timestamp_type>> cuts;
-    std::vector<const open_period*> without_cut;
-    for (const auto& t : tables) {
-        const auto cut = co_await sth.get_snapshot_cut(*name, t.keyspace_name, t.table_name);
-        if (cut && !cut->nodes.empty() && cut->is_complete()) {
-            const auto time = std::ranges::max(cut->nodes | std::views::values | std::views::transform(&snapshot_node_cut::cut_time));
-            // The nodes' clocks may differ, but the base was taken after the
-            // period began.
-            cuts.emplace_back(&t, std::max(to_writetime(time), t.period.start));
-        } else {
-            without_cut.push_back(&t);
-        }
-    }
+future<> base_scheduler::record(const sstring& tag, const utils::chunked_vector<table_in_snapshot>& tables, abort_source& as) {
     while (true) {
         try {
             service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
             utils::chunked_vector<mutation> mutations;
-            for (const auto& [t, time] : cuts) {
-                co_await record_base(_qp, *t, time, mutations, mc.write_timestamp());
+            for (const auto& t : tables) {
+                // Does nothing if the period ended after read_tables().
+                co_await record_base(_qp, t.table, t.time, mutations, mc.write_timestamp());
             }
             if (mutations.empty()) {
                 break;
@@ -459,13 +540,6 @@ future<> base_scheduler::record(const sstring& tag, const utils::chunked_vector<
             break;
         } catch (const service::group0_concurrent_modification&) {
             blogger.debug("Concurrent change of group0 while recording the snapshot {}, trying again", tag);
-        }
-    }
-    // This is right if the continuous backup of the table was disabled before
-    // the snapshot. Otherwise, wait before trying again.
-    for (const auto* t : without_cut) {
-        if (co_await is_open(_qp, *t)) {
-            throw std::runtime_error(fmt::format("The snapshot {} of {}.{} doesn't have the positions in the commitlog", tag, t->keyspace_name, t->table_name));
         }
     }
 }

@@ -846,18 +846,30 @@ fails. The next attempt is also of fewer tables, half of those that failed, and
 prefers other tables. So if only one table can't be backed up, for example
 because one of its files can't be read, soon only this table has no new bases.
 
-If the leader changes, the new leader doesn't continue the snapshot of the old
-one. It finds it by its name, deletes it, and takes a new one. The result is
-correct, but some of the work is repeated: the tables are flushed again, and
-sstables that compaction created meanwhile need to be uploaded. Files that the
-old leader already uploaded are not uploaded again, so also a long upload makes
-progress when the leader changes. In the future, the new leader should continue
-the old snapshot instead.
+If the leader changes, the new leader continues from where the old one stopped,
+and doesn't take another snapshot. Everything that it needs is already in the
+cluster, so the old leader doesn't need to save anything for this:
 
-The leader also looks for such snapshots every 10 minutes, because a snapshot
-that waited in the queue of topology operations may be taken long after the
-leader that asked for it stopped waiting. So a user's snapshot shouldn't have
-such a name.
+* If the snapshot is still in the queue of topology operations, or is being
+  taken, its request is in group0. The new leader waits until it ends.
+* When the snapshot exists, the new leader finds it by its name. The catalog of
+  snapshots in `system_distributed` has its tables, and says which sstables each
+  node already uploaded. Only the others are uploaded. A node that is still
+  uploading sstables for the old leader finishes this first.
+* `system_distributed.snapshot_cuts` has the backup period in which each table
+  was when the snapshot was taken. If the table was truncated since then, or was
+  dropped, this period has ended, so the snapshot isn't recorded for this table.
+  If the table exists, it gets another base.
+
+If a node is down, perhaps the old leader itself, the new one waits for it,
+because only this node has its part of the snapshot. If the new leader can't
+finish the snapshot, for example because this node was removed from the cluster,
+it deletes it, and takes a new one. Files that were already uploaded are not
+uploaded again in this case either.
+
+Every 10 minutes, the leader looks for snapshots that it didn't manage to delete
+before, and deletes them. It recognizes them by their names, so a user's
+snapshot shouldn't have such a name.
 
 The snapshot is a topology operation, so it waits until the previous one ends,
 for example a node that is joining the cluster, and tablets don't migrate during

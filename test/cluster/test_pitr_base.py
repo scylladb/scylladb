@@ -360,32 +360,117 @@ async def test_no_base_while_node_is_down(manager: ScyllaClusterManager, object_
         assert len(list_bases(object_storage, ks, 't')) == 1
 
 
-# Check that if the leader dies while it takes a base, the next leader deletes
-# the snapshot and takes another base. Also check that a base of several tables
-# succeeds although one of them was dropped after the snapshot.
+async def count_snapshots(manager: ScyllaClusterManager, servers) -> int:
+    """How many snapshots the nodes began to take for bases"""
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    return sum([len(await log.grep('pitr_base - Taking the snapshot')) for log in logs])
+
+
+# Check that if the leader dies before the snapshot it took is uploaded, the next
+# leader uploads the same snapshot. But it can't be used for a table that was
+# truncated after it, and this table needs another one. Also check that a base
+# of several tables succeeds although one of them was dropped after the snapshot.
 async def test_interrupted_base(manager: ScyllaClusterManager, object_storage: Storage) -> None:
     servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
-    await ensure_group0_leader_on(manager, servers[0])
     pause = 'pitr_base_pause_before_upload'
     cql = manager.get_cql()
     async with new_test_keyspace(manager, RF3) as ks:
         await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
         await cql.run_async(f'CREATE TABLE {ks}.dropped (p int PRIMARY KEY, v int)')
-        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (1, 1)')
+        await cql.run_async(f'CREATE TABLE {ks}.truncated (p int PRIMARY KEY, v int)')
+        for table in ['t', 'truncated']:
+            await cql.run_async(f'INSERT INTO {ks}.{table} (p, v) VALUES (1, 1)')
         await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
         await cql.run_async(f'ALTER KEYSPACE {ks} {PITR}')
-        await manager.api.wait_for_injection_enter(servers[0].ip_addr, pause)
-        await manager.server_stop(servers[0].server_id, convict=True)
-        await ensure_group0_leader_on(manager, servers[1])
-        await manager.server_start(servers[0].server_id, wait_others=2)
-        await manager.api.wait_for_injection_enter(servers[1].ip_addr, pause)
+        await wait_for_first_completed([manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+        leader = await get_coordinator_host(manager)
+        others = [s for s in servers if s != leader]
+        marks = await mark_logs(manager, others)
+        await manager.server_stop(leader.server_id, convict=True)
+        # Not the same node again.
+        await ensure_group0_leader_on(manager, others[0])
         assert (await get_period(manager, ks, 't')).last_base_writetime is None
+        before_truncate = now_us()
+        await manager.server_start(leader.server_id, wait_others=2)
+        # Another node continues, and also stops here.
+        await wait_for_any_log(manager, others, f'{pause}: waiting for message', marks)
         await cql.run_async(f'DROP TABLE {ks}.dropped')
-        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in servers[1:]])
+        await cql.run_async(f'TRUNCATE {ks}.truncated')
+        await cql.run_async(f'INSERT INTO {ks}.truncated (p, v) VALUES (2, 2)')
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in others])
         await wait_for_base(manager, ks, 't')
-        [manifest] = list_bases(object_storage, ks, 't').values()
+        [(name, manifest)] = list_bases(object_storage, ks, 't').items()
+        assert manifest['continuous_backup']['cut_time'] < before_truncate
         assert len(manifest['sstables']) >= 3
+        period = await wait_for_base(manager, ks, 'truncated')
+        assert period.first_base_writetime > period.start_writetime > before_truncate
+        assert max(list_bases(object_storage, ks, 'truncated')) > name
         await wait_for_no_snapshots(manager, servers)
+        assert await count_snapshots(manager, servers) == 2
+        for table, expected in [('t', [(1, 1)]), ('truncated', [(2, 2)])]:
+            await restore(cql, ks, table, f'restored_{table}')
+            assert await contents(cql, f'{ks}.restored_{table}') == expected
+
+
+# Check that a base is complete: that each sstable in its manifest has all its
+# components in the bucket, and the reference that keeps them there.
+def check_base_objects(object_storage: Storage, name: str, manifest) -> None:
+    for sst in manifest['sstables']:
+        prefix = f'/sstables/{sst["id"]}/'
+        objects = {o.key.split(prefix)[1]: o for o in backup_objects(object_storage, prefix[1:])}
+        toc = sst['toc_name']
+        assert toc in objects
+        components = objects[toc].get()['Body'].read().decode().split()
+        assert len(components) > 1
+        expected = {toc.replace('TOC.txt', component) for component in components}
+        # The generation is the second part of me-{generation}-big-TOC.txt
+        expected.add(f'refs/backups/{name}/{toc.split("-")[1]}')
+        assert expected <= objects.keys()
+
+
+# Check that if the leader changes while the snapshot of a base waits in the
+# queue of topology operations, is uploaded, or was just uploaded, the new leader
+# continues it, and doesn't take another one. When it continues an upload, the
+# nodes may still be uploading for the previous leader, especially if that leader
+# died and couldn't tell them to stop. The base must be complete anyway.
+@pytest.mark.parametrize('pause, leader_dies', [
+    ('snapshot_table_wait', False),
+    ('backup_task_pre_upload', False),
+    ('backup_task_pre_upload', True),
+    ('pitr_base_pause_after_upload', False),
+])
+async def test_new_leader_continues_base(manager: ScyllaClusterManager, object_storage: Storage, pause: str, leader_dies: bool) -> None:
+    servers = await add_servers(manager, object_storage, ['r1', 'r2', 'r3'], FAST_SCHEDULER)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF3) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (1, 1)')
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, pause, one_shot=False) for s in servers])
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        uploading = pause == 'backup_task_pre_upload'
+        if uploading:
+            await asyncio.gather(*[manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+        else:
+            await wait_for_first_completed([manager.api.wait_for_injection_enter(s.ip_addr, pause) for s in servers])
+        marks = await mark_logs(manager, servers)
+        if leader_dies:
+            old = await get_coordinator_host(manager)
+            await manager.server_stop(old.server_id, convict=True)
+            await ensure_group0_leader_on(manager, next(s for s in servers if s != old))
+            await manager.server_start(old.server_id, wait_others=2)
+        else:
+            await move_group0_leader(manager, servers)
+        if pause != 'snapshot_table_wait':
+            await wait_for_any_log(manager, servers, 'Continuing to back up the snapshot', marks)
+        if uploading:
+            await wait_for_any_log(manager, servers, 'Got backup request', marks)
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, pause) for s in servers])
+        await wait_for_base(manager, ks, 't')
+        await wait_for_no_snapshots(manager, servers)
+        assert await count_snapshots(manager, servers) == 1
+        [(name, manifest)] = list_bases(object_storage, ks, 't').items()
+        assert len(manifest['sstables']) >= 3
+        check_base_objects(object_storage, name, manifest)
 
 
 # Check that if a node dies in the middle of a snapshot for a base, it can be

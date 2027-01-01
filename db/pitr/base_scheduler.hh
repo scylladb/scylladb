@@ -41,7 +41,8 @@
 /// data, and then every continuous_backup_snapshot_interval_seconds. For each
 /// base, it takes a cluster snapshot, asks all the nodes to upload it to
 /// continuous_backup_location, records it in group0, and deletes the snapshot
-/// from the nodes. One base is usually of many tables.
+/// from the nodes. One base is usually of many tables. If the leader changes in
+/// the middle, the new leader continues from there.
 ///
 /// Only the group0 leader does this. For more details, see "When bases are
 /// taken" in docs/dev/point-in-time-recovery.md.
@@ -98,10 +99,27 @@ private:
     // Takes one base, if any table needs it.
     future<> round(abort_source& as);
     future<> take_base(utils::chunked_vector<open_period> tables, abort_source& as);
-    // Uploads the snapshot. A table that was dropped meanwhile is left out.
-    future<> upload(const sstring& tag, const utils::chunked_vector<open_period>& tables, abort_source& as);
+    // If the previous leader left a snapshot that it didn't finish to back up,
+    // finishes it.
+    future<> continue_base(abort_source& as);
+    // Makes this snapshot, which was already taken, a base of its tables:
+    // upload() and record(). Returns the tables that now have this base. This
+    // is all in the catalog of snapshots, so the snapshot may be of another
+    // node.
+    future<std::unordered_set<table_id>> finish_base(const sstring& tag, abort_source& as);
+    struct table_in_snapshot {
+        open_period table;
+        // The time of the base.
+        api::timestamp_type time;
+    };
+    // The tables that this snapshot can be a base of: if the table was dropped
+    // or truncated after the snapshot, it can't.
+    future<utils::chunked_vector<table_in_snapshot>> read_tables(const sstring& snapshot_name) const;
+    // Uploads the snapshot, unless it was already uploaded. A table that is
+    // dropped meanwhile is left out.
+    future<> upload(const sstring& tag, const sstring& snapshot_name, const utils::chunked_vector<table_in_snapshot>& tables, abort_source& as);
     // Writes to group0 that there is a base of these tables.
-    future<> record(const sstring& tag, const utils::chunked_vector<open_period>& tables, abort_source& as);
+    future<> record(const sstring& tag, const utils::chunked_vector<table_in_snapshot>& tables, abort_source& as);
     // Deletes the snapshots that this class took, on this or on another node,
     // and didn't delete.
     future<> delete_old_snapshots(abort_source& as);
@@ -148,6 +166,8 @@ private:
     std::unordered_map<table_id, uint64_t> _failed;
     uint64_t _attempts = 0;
 
+    // This node just became the leader, so see continue_base().
+    bool _new_leader = false;
     // When to look for snapshots that were not deleted.
     lowres_clock::time_point _next_cleanup;
 
