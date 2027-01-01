@@ -341,7 +341,7 @@ def test_restore_bad_snapshot(cql, keyspace, s3_server, problem, was_empty):
                     s3_server.put_object(key, bytes(len(body)))
         # If the manifest is damaged before the restore, it uses another snapshot.
         # In development builds, by default a malformed sstable crashes the node.
-        with rest_api.scylla_inject_error(cql, 'pitr_restore_base_patience_ms', parameters={'value': '0'}), \
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_patience_ms', parameters={'value': '0'}), \
                 config_value_context(cql, 'abort_on_malformed_sstable_error', 'false'):
             with rest_api.scylla_inject_error(cql, 'pitr_restore_pause', one_shot=True):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')

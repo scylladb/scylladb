@@ -71,6 +71,11 @@ class archiver;
 /// unusual characters, and limits the length.
 std::string printable_error(const std::exception& e);
 
+/// How long a restore tries again after a problem that the administrator may
+/// solve, such as a lost key, before it continues without some of the data and
+/// adds a warning. Long enough for a node or a key server to restart.
+lowres_clock::duration restore_patience();
+
 /// Restores the data of a table by its archived commitlog: writes again, to a
 /// new table and with the original write timestamps, what was written to the
 /// source table until the time to restore to. If the table already has the data
@@ -141,6 +146,18 @@ public:
         // Where `archives` and `left` were when all the nodes last flushed the
         // table. If a node restarts, we need to go back only to there.
         std::map<writer, flushed_writer> flushed_until;
+        struct waiting_for_key {
+            lowres_clock::time_point since;
+            // We waited long enough. What no node can read is skipped.
+            bool gave_up = false;
+        };
+        // The writers of which a part is encrypted with a key that no live node
+        // can use.
+        std::map<writer, waiting_for_key> without_key;
+        // What to show the users about this, although the restore makes progress
+        // with the other writers. Empty if there is no such problem now.
+        sstring key_problem;
+        db_clock::time_point key_problem_since;
         uint64_t writes = 0;
         // Each node that was alive since the replay began, and its gossip
         // generation then, which changes when a node restarts.

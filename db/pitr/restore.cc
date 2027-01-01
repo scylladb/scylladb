@@ -1601,14 +1601,6 @@ static bool append_warnings(restore& r, const std::set<sstring>& warnings) {
     return true;
 }
 
-// How long a restore tries to load a base before it suspects that the base is
-// damaged, if none of its files is missing. Long enough for a key server or a
-// node that is down to usually be up again.
-static lowres_clock::duration base_patience() {
-    const auto ms = utils::get_local_injector().inject_parameter<int64_t>("pitr_restore_base_patience_ms");
-    return ms ? std::chrono::milliseconds(*ms) : std::chrono::minutes(10);
-}
-
 // The nodes that the cluster waits for. A node that was excluded will not
 // return, so nothing waits for it.
 static std::vector<locator::host_id> nodes_down(const service::storage_service& ss) {
@@ -1737,7 +1729,7 @@ future<> restorer::load_base(restore& r, replayer::progress& progress, abort_sou
             if (!progress.base_fails_since) {
                 progress.base_fails_since = now;
             }
-            const bool also_damaged = now - *progress.base_fails_since >= base_patience();
+            const bool also_damaged = now - *progress.base_fails_since >= restore_patience();
             auto find = [&] () -> future<> {
                 bad.sstables = co_await find_bad_sstables(_ss, _qp, storage, *b, s, also_damaged, loaded, as);
             };
@@ -1988,6 +1980,10 @@ future<> restorer::add_warnings(const restore& r, const std::set<sstring>& warni
     }
 }
 
+static sstring waiting_text(db_clock::time_point since, std::string_view error) {
+    return fmt::format("Waiting since {:%Y-%m-%dT%H:%M:%SZ}, still trying: {}", fmt::gmtime(db_clock::to_time_t(since)), error);
+}
+
 future<> restorer::save_progress(const restore& r, replayer::progress& progress, abort_source& as) {
     // If this fails, replay_in_cluster() will save it the next time.
     progress.changed = true;
@@ -2003,7 +1999,8 @@ future<> restorer::save_progress(const restore& r, replayer::progress& progress,
                 // so run() will begin again.
                 throw std::runtime_error("the restore now uses another snapshot");
             }
-            const bool waited = !std::exchange(current->error, {}).empty();
+            const auto error = progress.key_problem.empty() ? sstring() : waiting_text(progress.key_problem_since, progress.key_problem);
+            const bool waited = std::exchange(current->error, error) != error;
             if (append_warnings(*current, progress.unreadable) || waited) {
                 co_await add_restore_mutation(_qp, *current, mc);
             }
@@ -2043,7 +2040,7 @@ future<> restorer::set_error(const restore& r, sstring error, abort_source& as) 
 
 future<> restorer::show_waiting(const restore& r, db_clock::time_point since, std::string_view error, abort_source& as) {
     try {
-        co_await set_error(r, fmt::format("Waiting since {:%Y-%m-%dT%H:%M:%SZ}, still trying: {}", fmt::gmtime(db_clock::to_time_t(since)), error), as);
+        co_await set_error(r, waiting_text(since, error), as);
     } catch (...) {
         // It is also in the log.
         rlogger.debug("Failed to show an error of the restore of {}.{}: {}", r.keyspace_name, r.table_name, std::current_exception());

@@ -216,7 +216,7 @@ section_cipher make_section_cipher(const table_section& section, bytes_view tabl
             return cipher;
         }
     }
-    throw malformed_archive_error(fmt::format("the section of table {} in an archive object was encrypted with another key, or was changed later", section.table));
+    throw section_key_error(fmt::format("the section of table {} in an archive object was encrypted with another key, or was changed later", section.table));
 }
 
 // Passes on only the beginning of what is written to it.

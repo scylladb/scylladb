@@ -1550,12 +1550,13 @@ The ``status`` is one of these:
 * ``ABORTED``: the restore was aborted.
 
 The column ``warnings`` is null unless something may be wrong with the restored data. When there is only a doubt, for example
-because a part of the backup is damaged or was written by a newer version of ScyllaDB in a format that this version does not know,
-or because some write has a timestamp in the future, the restore isn't refused, but this
+because a part of the backup is damaged, was written by a newer version of ScyllaDB in a format that this version does not know, or
+is encrypted with a key that was lost, or because some write has a timestamp in the future, the restore isn't refused, but this
 column says what the problem is. There is also a warning if the last snapshot of the table is damaged, although in this case the
-restore uses an earlier one, and restores the same data. The statement also returns a warning if this is already known when it
-starts. Unlike ``error``, which is cleared when a stuck restore continues, warnings are never removed, so check this column also
-when the ``status`` is ``DONE``.
+restore uses an earlier one, and restores the same data. If a key was lost, the restore first waits for 10 minutes, and ``error``
+says why, so that you can bring back the missing key. Then it continues without this data. The statement also returns a warning if
+this is already known when it starts. Unlike ``error``, which is cleared when a stuck restore continues, warnings are never removed,
+so check this column also when the ``status`` is ``DONE``.
 
 A temporary problem that lasts more than 10 minutes, for example a key server that is down, can look like a damaged snapshot. Then
 the restore also uses an earlier snapshot. It restores the same data, but may take much longer. If you know that there was such a

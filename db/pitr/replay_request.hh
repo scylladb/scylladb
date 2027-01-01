@@ -61,6 +61,10 @@ struct replay_request {
     // The request returns when this time has passed, after the objects that it
     // is working on, even if there is more to do.
     uint32_t max_seconds;
+    // The request stops before writes that are encrypted with a key that the
+    // node can't get. But if this is true and the first object has such writes,
+    // they are added to `unreadable` like a damaged object.
+    bool skip_unusable_key = false;
 };
 
 struct replay_result {
@@ -72,6 +76,9 @@ struct replay_result {
     // Parts of the archive that can't be read, so what they had is missing from
     // the restored table.
     std::vector<sstring> unreadable;
+    // If not empty, nothing was done because the node can't get the key of the
+    // first writes.
+    sstring key_problem;
 };
 
 }

@@ -74,6 +74,14 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// This node can't get the key of an encrypted section, or the key that it got
+/// is another one. Another node may have the right key, or the administrator may
+/// restore it. But a damaged section may look like this too.
+class section_key_error : public malformed_archive_error {
+public:
+    using malformed_archive_error::malformed_archive_error;
+};
+
 struct archived_column {
     bytes name;
     // As in a schema: db::marshal::type_parser.

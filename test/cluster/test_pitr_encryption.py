@@ -159,6 +159,8 @@ async def test_dropped_encrypted_tables(manager: ScyllaClusterManager, s3_storag
 async def test_restore_with_lost_key(manager: ScyllaClusterManager, s3_storage: Storage, tmpdir) -> None:
     key_file = Path(tmpdir) / 'key'
     server = await add_server(manager, s3_storage, config={
+        # Otherwise, the restore waits for some time for the right key.
+        'error_injections_at_startup': [{'name': 'pitr_restore_patience_ms', 'value': '0'}],
         'user_info_encryption': {'enabled': True, 'key_provider': KeyProvider.local.value, 'secret_key_file': f'{tmpdir}/other_key'}})
     cql = manager.get_cql()
     rows, other_rows = new_rows(100), new_rows(50)

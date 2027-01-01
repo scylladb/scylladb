@@ -663,9 +663,10 @@ What an operator should know:
   more**, also after the table got another key or was dropped.
 * All the nodes should have the same configuration of encryption, because any of
   them may read what another one wrote. If a node can't decrypt it, because it
-  has another key, the restore doesn't ask another node, and continues without
-  it, with a warning. Also, a node without `user_info_encryption` uploads what
-  it has in plain text, as its sstables are.
+  has another key, the restore asks the other nodes. If none of them can, the
+  restore [waits for 10 minutes](#errors-and-leader-changes), and then continues
+  without it, with a warning. Also, a node without `user_info_encryption`
+  uploads what it has in plain text, as its sstables are.
 * `LocalFileSystemKeyProviderFactory`, the default provider, keeps the key in a
   file on the node, and a node without the file creates another key. So [the same
   file must be copied to all the nodes](../operating-scylla/security/encryption-at-rest.rst),
@@ -1550,9 +1551,9 @@ SELECT status, error, warnings FROM system.table_restores WHERE keyspace_name = 
 A restore that began should give the user as much of the data as it can. So what
 happens when there is a problem depends on whether waiting can solve it:
 
-* If it can, for example if a node is down or the object storage can't be
-  reached, the restore tries again until it succeeds, without a time limit.
-  Meanwhile `error` says what it is waiting for. This is temporary: it is
+* If it can, for example if a node is down or the object storage or a key server
+  can't be reached, the restore tries again until it succeeds, without a time
+  limit. Meanwhile `error` says what it is waiting for. This is temporary: it is
   cleared when the restore continues.
 * If it can't, for example if an archive object is damaged, or was written by a
   newer version of Scylla in a format that this version doesn't know, the
@@ -1561,6 +1562,9 @@ happens when there is a problem depends on whether waiting can solve it:
   one](#if-the-base-cant-be-loaded), which is also a warning. This is permanent:
   warnings are never removed, also not when `error` is cleared, and they are
   still there when the restore is `DONE`.
+* If only an administrator may solve it, for example if a key was lost, the
+  restore first waits for 10 minutes, and `error` says
+  why. Then it continues without this data, and adds a warning.
 
 So no problem ends a restore that began without giving the user a table.
 
@@ -2082,6 +2086,16 @@ example, a checksum is wrong) or missing, it is read once more, and then skipped
 with a [warning](#which-times-a-table-can-be-restored-to), which is also in the
 leader's log. If only its download was cut, it isn't skipped but downloaded
 again. The other replicas usually have the same writes in their own archives.
+
+An encrypted section whose key a node can't use, because the key is missing,
+isn't the right one, or the key server refuses to give it, is tried on all the
+other nodes. If none of them can read it, the restore continues with the
+rest of the archive, and tries this part again in each round. `error`
+shows the problem from the end of the first round, also if the restore makes
+progress with the others. 10 minutes later, it skips what no node can decrypt in
+this part, with a warning. But not while any node is down,
+because this node may have the key. If the key server can't be reached, the
+restore waits for it without a time limit, as for the object storage.
 
 Only the leader has the progress of the whole restore, in its memory: the reply
 to each request says how far it got. The leader, and no other node, also saves

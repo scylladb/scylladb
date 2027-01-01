@@ -110,6 +110,11 @@ std::string printable_error(const std::exception& e) {
     return ret;
 }
 
+lowres_clock::duration restore_patience() {
+    const auto ms = utils::get_local_injector().inject_parameter<int64_t>("pitr_restore_patience_ms");
+    return ms ? std::chrono::milliseconds(*ms) : std::chrono::minutes(10);
+}
+
 // How many problems progress::unreadable can have. The log has all of them.
 static constexpr size_t max_unreadable = 100;
 
@@ -676,6 +681,18 @@ future<> replayer::replay_left(table_id table, progress& progress, abort_source&
     auto stopping = stop_if_lost();
 
     std::exception_ptr error;
+    // The writers that can't continue in this round because of a key, and whether
+    // all the nodes were asked. And one of the errors.
+    std::map<writer, bool> without_key;
+    sstring key_problem;
+    bool advanced = false;
+    const auto any_node_down = [&] {
+        bool down = false;
+        _stm.get()->get_topology().for_each_node([&] (const locator::node& node) {
+            down |= node.is_member() && !node.is_excluded() && !_gossiper.is_alive(node.host_id());
+        });
+        return down;
+    };
     auto work = [&] (worker w) -> future<> {
         co_await coroutine::maybe_yield();
         while (!progress.left.empty() && progress.lost == progress::loss::nothing && !as.abort_requested()) {
@@ -690,16 +707,51 @@ future<> replayer::replay_left(table_id table, progress& progress, abort_source&
             auto& archive = progress.archives.at(writer);
             // There may be a request for each shard of the cluster at the same
             // time. So don't keep here what is the same in many of them.
-            const auto send = [&] {
+            const auto send = [&] (locator::host_id host, bool skip_unusable_key = false) {
                 auto request = archive;
                 request.in_base = cut_in_base(progress, writer.first);
                 request.shard = w.shard;
                 request.targets = progress.up | std::views::keys | std::ranges::to<std::unordered_set>();
                 request.max_seconds = std::max<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(time_left()).count(), 1);
-                return ser::pitr_replay_rpc_verbs::send_pitr_replay(&_ms, w.host, as, request);
+                request.skip_unusable_key = skip_unusable_key;
+                return ser::pitr_replay_rpc_verbs::send_pitr_replay(&_ms, host, as, request);
             };
             try {
-                const auto result = co_await send();
+                auto result = co_await send(w.host);
+                if (!result.key_problem.empty()) {
+                    // The key may be in a file that only some of the nodes have.
+                    bool asked_all = !any_node_down();
+                    for (auto host : live) {
+                        if (host != w.host && !result.key_problem.empty() && progress.lost == progress::loss::nothing) {
+                            try {
+                                result = co_await send(host);
+                            } catch (...) {
+                                asked_all = false;
+                                rlogger.debug("Node {} failed to replay part {} of the commitlog of {}: {}", host, writer.second, writer.first, std::current_exception());
+                            }
+                        }
+                    }
+                    if (!result.key_problem.empty()) {
+                        auto it = progress.without_key.find(writer);
+                        if (!asked_all || it == progress.without_key.end()
+                                || (!it->second.gave_up && lowres_clock::now() - it->second.since < restore_patience())) {
+                            // Try again in the next round. Until then, continue
+                            // with the others.
+                            if (it == progress.without_key.end()) {
+                                rlogger.warn("The restore of table {} waits for an encryption key for what node {} wrote: {}", table, writer.first, result.key_problem);
+                            }
+                            key_problem = result.key_problem;
+                            without_key.emplace(writer, asked_all);
+                            continue;
+                        }
+                        it->second.gave_up = true;
+                        result = co_await send(w.host, true);
+                    }
+                }
+                if (auto it = progress.without_key.find(writer); it != progress.without_key.end() && !it->second.gave_up) {
+                    progress.without_key.erase(it);
+                }
+                advanced = true;
                 progress.writes += result.writes;
                 for (const auto& problem : result.unreadable) {
                     rlogger.warn("Restoring table {} without a part of the archive: {}", table, problem);
@@ -730,6 +782,32 @@ future<> replayer::replay_left(table_id table, progress& progress, abort_source&
     co_await std::move(stopping);
     working.get();
     as.check();
+    for (const auto& [w, asked_all] : without_key) {
+        progress.left.add(progress.archives.at(w));
+        // The users see the problem only from now on, so this is when we begin
+        // to wait for them to solve it. Not if a node that may have the key
+        // didn't answer.
+        auto [it, added] = progress.without_key.try_emplace(w, progress::waiting_for_key{.since = lowres_clock::now()});
+        if (!asked_all) {
+            it->second.since = lowres_clock::now();
+        }
+    }
+    if (key_problem.empty()) {
+        progress.key_problem = {};
+    } else {
+        if (progress.key_problem.empty()) {
+            progress.key_problem_since = db_clock::now();
+        }
+        progress.key_problem = fmt::format("{}. If this isn't solved, the restore will continue later without this data", key_problem);
+        if (advanced) {
+            // Save what was done, which also shows the problem. If all the
+            // others are done, the next round fails.
+            co_return;
+        }
+        if (!error) {
+            error = std::make_exception_ptr(std::runtime_error(progress.key_problem));
+        }
+    }
     if (!progress.left.empty() && progress.lost == progress::loss::nothing && !stopped) {
         std::rethrow_exception(error ? error : std::make_exception_ptr(std::runtime_error("no live nodes")));
     }
@@ -845,7 +923,7 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
     const auto start = lowres_clock::now();
     const bool stop_early = utils::get_local_injector().is_enabled("pitr_replay_short_requests");
     const auto storage = current_archive_storage(_ccm, _sstm);
-    replay_result result{.done_until = request.from, .done = false, .writes = 0, .unreadable = {}};
+    replay_result result{.done_until = request.from, .done = false, .writes = 0, .unreadable = {}, .key_problem = {}};
     const auto time_passed = [&] {
         return lowres_clock::now() - start >= std::chrono::seconds(request.max_seconds) || (stop_early && result.done_until != request.from);
     };
@@ -900,6 +978,9 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
                         o.error = {};
                         o.writes = co_await replay_object(storage, prefix + o.name.to_string(), o.name, request, large, as);
                         break;
+                    } catch (const section_key_error&) {
+                        o.error = std::current_exception();
+                        break;
                     } catch (const malformed_archive_error&) {
                         o.error = std::current_exception();
                     } catch (...) {
@@ -914,9 +995,22 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
                     try {
                         std::rethrow_exception(o.error);
                     } catch (const malformed_archive_error& e) {
-                        // It is better to restore the rest than nothing at all.
+                        const auto problem = fmt::format("cannot read the archive object {}: {}", key, printable_error(e));
                         ++_stats.errors;
-                        result.unreadable.push_back(fmt::format("cannot read the archive object {}: {}", key, printable_error(e)));
+                        if (dynamic_cast<const section_key_error*>(&e)) {
+                            const bool first = result.done_until == request.from;
+                            if (!first || !request.skip_unusable_key) {
+                                // Don't lose what was done. The next request
+                                // will report it.
+                                if (first) {
+                                    result.key_problem = problem;
+                                }
+                                result.done = false;
+                                co_return;
+                            }
+                        }
+                        // It is better to restore the rest than nothing at all.
+                        result.unreadable.push_back(problem);
                         result.done_until = o.name.number + 1;
                         continue;
                     } catch (...) {
@@ -957,6 +1051,10 @@ static uint64_t max_type_depth(const cluster_config_manager& ccm) {
     return std::max(default_max_type_depth, 2 * uint64_t(cql3::cql3_type::max_nesting(ccm)) + 1);
 }
 
+static section_key_error unusable_key(table_id table, std::exception_ptr reason) {
+    return section_key_error(fmt::format("the encryption key of the section of table {} can't be used: {:t}", table, reason));
+}
+
 future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring key, const archive_object_name& name, const replay_request& request,
         semaphore& large, abort_source& as) {
     archive_reader object(storage, std::move(key), name.size, as);
@@ -964,6 +1062,10 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
     const auto sections = footer.find(request.source_table);
     if (std::ranges::all_of(sections, [&] (const table_section& s) { return s.min_timestamp > request.until; })) {
         co_return 0;
+    }
+    if (const auto writer = utils::get_local_injector().inject_parameter<std::string_view>("pitr_replay_key_problem", "writer");
+            writer && (*writer == "all" || *writer == fmt::to_string(request.writer_host))) {
+        throw section_key_error("injected problem with a key");
     }
     const auto get_cipher = [&] (const table_section& section) -> future<std::optional<section_cipher>> {
         const auto& e = section.encryption;
@@ -978,9 +1080,11 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
         try {
             table_key = co_await keys->key_for_read(e->options, e->key_id, [&] { return read_all_schemas(_qp, request.source_table); });
         } catch (const data_key_unusable&) {
-            // Trying again won't help, as if the object was damaged.
-            throw malformed_archive_error(fmt::format("the encryption key of the section of table {} can't be used: {:t}",
-                    request.source_table, std::current_exception()));
+            throw unusable_key(request.source_table, std::current_exception());
+        } catch (const extension_storage_permission_error&) {
+            throw unusable_key(request.source_table, std::current_exception());
+        } catch (const extension_storage_misconfigured&) {
+            throw unusable_key(request.source_table, std::current_exception());
         }
         co_return make_section_cipher(section, table_key, {.host = request.writer_host, .number = name.number});
     };

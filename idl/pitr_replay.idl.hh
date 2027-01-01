@@ -37,6 +37,7 @@ struct replay_request {
     uint32_t shard;
     std::unordered_set<locator::host_id> targets;
     uint32_t max_seconds;
+    bool skip_unusable_key;
 };
 
 struct replay_result {
@@ -44,6 +45,7 @@ struct replay_result {
     bool done;
     uint64_t writes;
     std::vector<sstring> unreadable;
+    sstring key_problem;
 };
 
 struct archive_status {

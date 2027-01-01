@@ -562,6 +562,66 @@ async def test_restore_shows_stuck_step(manager: ScyllaClusterManager, s3_storag
         assert await restored_writes(manager, servers if step == 'repair' else servers[:2]) <= len(ROWS) * 3
 
 
+# Check what happens if a part of the backup is encrypted, and some of the nodes
+# don't have the right key: the others restore it, and if there are no others,
+# the restore waits, says why, and continues when a node has the key. But not
+# forever: after some time it continues without this part, and has a warning.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_key_problem(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 2)
+    problem, patience = 'pitr_replay_key_problem', 'pitr_restore_patience_ms'
+
+    async def enable_problem(server, writer='all'):
+        # Otherwise, if it is already enabled, this doesn't change the writer.
+        await manager.api.disable_injection(server.ip_addr, problem)
+        await manager.api.enable_injection(server.ip_addr, problem, one_shot=False, parameters={'writer': writer})
+    await ensure_group0_leader_on(manager, servers[0])
+    cql = manager.get_cql()
+    async with keyspace(manager, 2) as ks:
+        await enable_problem(servers[1])
+        await start_restore(cql, ks)
+        row = await wait_for_status(cql, ks, None, 'DONE')
+        assert row.warnings is None
+        assert await contents(cql, f'{ks}.dst') == ROWS
+        await cql.run_async(f'DROP TABLE {ks}.dst')
+
+        # The problem is shown also while the restore makes progress with what
+        # other nodes wrote.
+        pause = 'pitr_restore_pause_after_save'
+        await manager.api.enable_injection(servers[0].ip_addr, pause, one_shot=True)
+        for server in servers:
+            await enable_problem(server, await manager.get_host_id(servers[1].server_id))
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+        await wait_until_paused(manager, servers[0], pause)
+        await wait_for_error(cql, ks, None, 'injected problem with a key')
+        await manager.api.message_injection(servers[0].ip_addr, pause)
+
+        # It doesn't give up while a node that may have the key is down.
+        log = await manager.server_open_log(servers[0].server_id)
+        await manager.server_stop(servers[1].server_id, convict=True)
+        await manager.api.enable_injection(servers[0].ip_addr, patience, one_shot=False, parameters={'value': '0'})
+        mark = await log.mark()
+        for _ in range(2):
+            _, _ = await log.wait_for('Failed to restore .*will try again: ', from_mark=mark, timeout=60)
+            mark = await log.mark()
+        await manager.api.disable_injection(servers[0].ip_addr, patience)
+        # The node that started again has the key.
+        await manager.server_start(servers[1].server_id)
+        await manager.get_ready_cql(servers)
+        row = await wait_for_status(cql, ks, None, 'DONE')
+        assert row.warnings is None
+        assert await contents(cql, f'{ks}.dst') == ROWS
+        await cql.run_async(f'DROP TABLE {ks}.dst')
+
+        for server in servers:
+            await enable_problem(server)
+        await manager.api.enable_injection(servers[0].ip_addr, patience, one_shot=False, parameters={'value': '0'})
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+        row = await wait_for_status(cql, ks, None, 'DONE')
+        assert 'injected problem with a key' in row.warnings
+        assert await contents(cql, f'{ks}.dst') == []
+
+
 # Check that tablets can move while data is being restored. Each step of a move
 # waits until nothing on any node uses the older topology, so the restore must not
 # keep using it for long.
