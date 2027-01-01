@@ -908,3 +908,34 @@ async def test_read_repair_per_partition_limit(manager: ScyllaClusterManager, sc
         res = cql.execute(SimpleStatement(f"SELECT pk, ck FROM {ks}.t {where} PER PARTITION LIMIT 2 LIMIT {limit}",
                                           consistency_level=ConsistencyLevel.ALL, fetch_size=None))
         assert [(pks.index(row.pk), row.ck) for row in res] == expected
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("deleted", ["", "m"], ids=["partition", "collection"])
+async def test_prune_static_collection_index_when_replicas_disagree(manager: ScyllaClusterManager, deleted: str):
+    """PRUNE MATERIALIZED VIEW must keep an entry whose base data is missing on one replica
+
+    The coordinator has only a tombstone, the other replica also the live collection. Unless their digests
+    differ, the coordinator's empty result is used. Reproduces SCYLLADB-7594.
+    """
+    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int, ck int, a int STATIC, m set<int> STATIC, PRIMARY KEY (pk, ck))")
+        await cql.run_async(f"CREATE INDEX ON {ks}.t(m)")
+        await cql.run_async(SimpleStatement(f"DELETE {deleted} FROM {ks}.t WHERE pk = 1", consistency_level=ConsistencyLevel.ALL))
+        await write_dropped_by(manager, cql, nodes[1], ks,
+                               SimpleStatement(f"UPDATE {ks}.t SET m = {{7}} WHERE pk = 1", consistency_level=ConsistencyLevel.ONE))
+
+        view = f"{ks}.t_m_idx_index"
+        read_view = SimpleStatement(f"SELECT pk FROM {view}", consistency_level=ConsistencyLevel.ALL)
+
+        async def entry_written() -> bool | None:
+            return [row.pk for row in await cql.run_async(read_view)] == [1] or None
+
+        await wait_for(entry_written, time.time() + 60)
+        await cql.run_async(SimpleStatement(f"PRUNE MATERIALIZED VIEW {view}", consistency_level=ConsistencyLevel.ALL), host=hosts[1])
+        assert [row.pk for row in await cql.run_async(read_view)] == [1]
