@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -75,6 +76,26 @@ struct noop_space_accounting_subscriber final : replica::logstor::space_accounti
 };
 
 inline noop_space_accounting_subscriber noop_space_accounting{};
+
+// Returns the value of the counter or gauge `name` in the metric group `group` of this shard.
+inline double read_metric(std::string_view group, std::string_view name) {
+    const auto& family = seastar::metrics::impl::get_value_map().at(sstring(fmt::format("{}_{}", group, name)));
+    std::optional<double> value;
+    for (const auto& [labels, metric] : family) {
+        // The unregistration of a metric has two stages, so the family can hold a null metric.
+        if (metric) {
+            BOOST_REQUIRE(!value);
+            value = (*metric)().d();
+        }
+    }
+    BOOST_REQUIRE(value);
+    return *value;
+}
+
+// Returns the value of the counter or gauge `name` of the segment manager of this shard.
+inline double read_segment_manager_metric(std::string_view name) {
+    return read_metric("logstor_sm", name);
+}
 
 // Returns the location of the record of a key with its read guard, or nullopt when the index does
 // not have the key. It looks the key up the way a read that bypasses the cache does.
@@ -191,6 +212,7 @@ class test_logstor_group final : public replica::logstor::logstor_group {
     seastar::gate _non_empty_gate;
     seastar::gate _alive_gate;
     seastar::gate _write_targets;
+    bool _table_stopped{false};
 public:
     test_logstor_group(schema_ptr schema, replica::logstor::logstor& ls, bool cache_enabled = false)
         : logstor_group(ls.get_segment_manager().get_segment_size(), &ls.get_segment_manager().shard_segment_stats())
@@ -223,6 +245,21 @@ public:
 
     ::table_id table_id() const noexcept override {
         return _table_id;
+    }
+
+    bool table_stopped() const noexcept override {
+        return _table_stopped;
+    }
+
+    // Makes the group answer as the group of a table whose stop started.
+    void set_table_stopped() noexcept {
+        _table_stopped = true;
+    }
+
+    // A test group holds the whole ring.
+    const dht::token_range& token_range() const noexcept override {
+        static const dht::token_range full_ring;
+        return full_ring;
     }
 
     replica::logstor::primary_index& logstor_index() noexcept override {
@@ -421,6 +458,22 @@ inline void require_equal_indexes(const replica::logstor::primary_index& expecte
     };
     BOOST_FAIL(fmt::format("the expected index has {} entries, the actual index has {}:{}{}", expected_entries.size(), actual_entries.size(),
             describe(expected_entries, actual_entries, "expected"), describe(actual_entries, expected_entries, "actual")));
+}
+
+// Returns a lister that gives the same `groups` to an erase at each call.
+inline replica::logstor::erase_group_lister list_of(utils::chunked_vector<replica::logstor::logstor_group*> groups) {
+    return [groups = std::move(groups)] {
+        return groups;
+    };
+}
+
+// Requires that the index that recovery rebuilds from disk for the table of `schema` holds the
+// entries of the `live` index.
+// The same rules as for rebuild_index_from_disk() apply, so nothing may write, separate or compact
+// while it runs.
+inline void require_recovery_matches(replica::logstor::logstor& ls, schema_ptr schema, const replica::logstor::primary_index& live) {
+    null_space_accounting accounting;
+    require_equal_indexes(live, *rebuild_index_from_disk(ls, std::move(schema), accounting));
 }
 
 } // namespace tests::logstor

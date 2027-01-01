@@ -119,6 +119,7 @@ future<> logstor::stop() {
     }
     logstor_logger.info("Stopping logstor");
 
+    _segment_manager.begin_stop();
     co_await _async_gate.close();
     co_await _flush_to_separator_action.join();
     co_await _write_buffer.stop();
@@ -158,6 +159,9 @@ std::unique_ptr<primary_index> logstor::make_primary_index(schema_ptr table_sche
 
 future<> logstor::flush_to_separator() {
     auto gate_holder = _async_gate.hold();
+    utils::get_local_injector().inject("logstor_fail_flush_to_separator", [] {
+        throw std::bad_alloc();
+    });
     co_await _flush_to_separator_action.trigger();
 }
 
@@ -165,9 +169,34 @@ void logstor::drop_table_state(table_id table) noexcept {
     _segment_manager.drop_table_state(table);
 }
 
+future<> logstor::flush_group(logstor_group& group) noexcept {
+    return get_compaction_manager().flush_group_separator(group, [this] {
+        return flush_to_separator();
+    });
+}
+
 future<> logstor::do_flush_to_separator() {
     co_await _write_buffer.flush();
     co_await _segment_manager.await_pending_writes();
+}
+
+future<> logstor::erase(primary_index& index, dht::token_range range, erase_group_lister list_groups) {
+    auto gate_holder = _async_gate.hold();
+    if (!raw_token_bounds::of(range)) {
+        // The range holds no token, so the erase has nothing to do. The early return also skips the
+        // flush below, which seals the mixed buffer of the shard.
+        co_return;
+    }
+    // The flush puts every write that entered the write buffer before the erase into a separator
+    // buffer.
+    // The flush seals the mixed buffer of the whole shard, so the erase skips it when no group is
+    // registered. The stop of a group removes the group only after its gate closed, and the gate
+    // closed only after each write to the group and its separator task were done.
+    const auto& compaction_mgr = get_compaction_manager();
+    if (std::ranges::any_of(list_groups(), [&] (logstor_group* group) { return compaction_mgr.is_registered(*group); })) {
+        co_await flush_to_separator();
+    }
+    co_await _segment_manager.erase(index, std::move(range), std::move(list_groups));
 }
 
 future<> logstor::write(const mutation& m, write_target target, db::timeout_clock::time_point timeout) noexcept {

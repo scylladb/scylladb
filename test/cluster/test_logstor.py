@@ -9,7 +9,7 @@ import random
 import time
 from pathlib import Path
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import new_test_keyspace
+from test.cluster.util import create_new_test_keyspace, new_test_keyspace
 from cassandra import ConsistencyLevel, WriteFailure, WriteTimeout
 from cassandra.query import SimpleStatement
 from cassandra.protocol import ConfigurationException, ServerError
@@ -19,6 +19,7 @@ from test.pylib.tablets import get_tablet_count, get_tablet_replica
 from test.pylib.util import wait_for
 from test.pylib.rest_client import ScyllaMetricsLine
 from test.cluster.test_hints import await_sync_point, create_sync_point, get_hint_metrics
+from test.pylib.log_browsing import ScyllaLogFile
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,11 @@ segment_size = 128 * 1024
 async def count_logstor_data_files(manager: ScyllaClusterManager, server_id: int, shard: int) -> int:
     workdir = await manager.server_get_workdir(server_id)
     return len(list((Path(workdir) / "logstor").glob(f"logstor-{shard}-Data-*.db")))
+
+async def assert_no_dropped_records(server_log: ScyllaLogFile, from_mark: int):
+    """Asserts that each recovery after `from_mark` logged its completion and dropped no record."""
+    matches = await server_log.grep(r"Recovery complete: .*, (\d+) dropped records", from_mark=from_mark)
+    assert matches and all(int(m.group(1)) == 0 for _, m in matches)
 
 async def test_config_option_consistency(manager: ScyllaClusterManager):
     """
@@ -162,6 +168,11 @@ async def test_recovery_basic(manager: ScyllaClusterManager, fail_separator_flus
     4. Starts the server again
     5. Verifies all data is correctly recovered
     6. Performs additional writes and reads to verify system continues functioning
+
+    With fail_separator_flush, each attempt of a separator flush fails, so the records stay in
+    their mixed segments while the flush tries again, and recovery must separate them. A graceful
+    stop flushes the tables first and waits for a failing flush, as for a memtable flush, so this
+    variant kills the server.
     """
     cmdline = ['--logger-log-level', 'logstor=trace']
     servers = await manager.servers_add(1, cmdline=cmdline)
@@ -200,7 +211,10 @@ async def test_recovery_basic(manager: ScyllaClusterManager, fail_separator_flus
             assert rows[0].v == expected_v
 
         # restart the server
-        await manager.server_stop_gracefully(servers[0].server_id)
+        if fail_separator_flush:
+            await manager.server_stop(servers[0].server_id, convict=False)
+        else:
+            await manager.server_stop_gracefully(servers[0].server_id)
         await manager.server_start(servers[0].server_id)
         cql, _ = await manager.get_ready_cql(servers)
 
@@ -1114,6 +1128,39 @@ async def test_drop_table(manager: ScyllaClusterManager):
             assert len(rows) == 1, f"Expected 1 row for key {i} in test2 after all operations, but got {len(rows)}"
             assert rows[0].v == value, f"Expected value of size {value_size} for key {i} in test2 after all operations, but got {len(rows[0].v)}"
 
+async def test_create_table_with_the_id_of_a_dropped_table(manager: ScyllaClusterManager):
+    """
+    Test that a table that is created again with the id of a dropped table does not see the records
+    of the dropped table, also after the restarts before and after the create. A restore of the
+    schema creates a table with its old id in this way. One shard makes sure that the records of
+    the dropped table are on the shard that recovers the new table.
+    """
+    cmdline = ['--logger-log-level', 'logstor=debug', '--smp', '1']
+    servers = await manager.servers_add(1, cmdline=cmdline)
+    cql = manager.get_cql()
+
+    async def restart():
+        await manager.server_stop_gracefully(servers[0].server_id)
+        await manager.server_start(servers[0].server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+        return cql
+
+    async with new_test_keyspace(manager, "WITH tablets={'initial': 4}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+        for i in range(20):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, 'old_{i}')")
+        rows = await cql.run_async(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'test'")
+        table_id = rows[0].id
+        await cql.run_async(f"DROP TABLE {ks}.test")
+
+        cql = await restart()
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH ID = {table_id} AND storage_engine = 'logstor'")
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (1, 'new_1')")
+
+        cql = await restart()
+        rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test")
+        assert sorted((row.pk, row.v) for row in rows) == [(1, 'new_1')]
+
 @pytest.mark.requires_error_injection
 @pytest.mark.parametrize("operation", ["drop", pytest.param("truncate", marks=pytest.mark.skip_bug(
     link="https://scylladb.atlassian.net/browse/SCYLLADB-5484",
@@ -1284,6 +1331,191 @@ async def test_tablet_split_and_merge(manager: ScyllaClusterManager):
 
         await check()
 
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_tablet_merge_waits_for_a_failing_separator_flush(manager: ScyllaClusterManager):
+    """
+    A tablet merge stops the compaction groups of the merged tablets and then moves their segments
+    to the group of the new tablet. The stop of a group flushes its separator buffers. If the stop
+    went on after a failed flush, the records of the buffers would stay in mixed segments, in no
+    group, and a later migration of the tablet would lose them.
+
+    This test:
+    1. Splits the table into two tablets, and writes rows whose records stay in the separator
+       buffers of the two tablets
+    2. Makes each attempt of a separator flush fail, and starts a merge of the two tablets
+    3. Verifies that the merge on the replica waits while the flush fails
+    4. Lets the flush succeed, and verifies that the merge completes, that no segment is kept, and
+       that each row is readable
+    """
+    flush_failure = 'fail_flush_separator_buffer'
+    cmdline = ['--logger-log-level', 'logstor=debug', '--logger-log-level', 'table=debug', '--smp', '1']
+    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1}
+    server = await manager.server_add(config=cfg, cmdline=cmdline)
+    cql = manager.get_cql()
+    log = await manager.server_open_log(server.server_id)
+
+    async def get_metric(name: str) -> int:
+        metrics = await manager.metrics.query(server.ip_addr)
+        value = metrics.get(name)
+        assert value is not None
+        return int(value)
+
+    async def wait_for_tablet_count(ks: str, count: int):
+        async def tablet_count_reached():
+            return True if await get_tablet_count(manager, server, ks, 'test') == count else None
+        await wait_for(tablet_count_reached, time.time() + 60)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+        await wait_for_tablet_count(ks, 2)
+
+        expected = {pk: f"value_{pk}" for pk in range(40)}
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+        await asyncio.gather(*[cql.run_async(insert, [pk, v]) for pk, v in expected.items()])
+
+        # The injection makes the merge completion fiber log each time it has no more work.
+        await manager.api.enable_injection(server.ip_addr, 'replica_merge_completion_wait', one_shot=False)
+        await manager.api.enable_injection(server.ip_addr, flush_failure, one_shot=False)
+        failures_before = await get_metric("scylla_logstor_sm_separator_flush_failures")
+
+        mark = await log.mark()
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 1}}")
+
+        # The stop of each merged group flushes its separator buffers, and the flush fails.
+        async def flush_failed_again():
+            failures = await get_metric("scylla_logstor_sm_separator_flush_failures")
+            return True if failures >= failures_before + 2 else None
+        await wait_for_tablet_count(ks, 1)
+        await wait_for(flush_failed_again, time.time() + 60)
+        assert not await log.grep('Merge completion fiber finished', from_mark=mark)
+
+        await manager.api.disable_injection(server.ip_addr, flush_failure)
+        await log.wait_for('Merge completion fiber finished', from_mark=mark, timeout=60)
+
+        assert await get_metric("scylla_logstor_sm_kept_segments") == 0
+        for pk, v in expected.items():
+            rows = await cql.run_async(f"SELECT v FROM {ks}.test WHERE pk = {pk}")
+            assert len(rows) == 1, f"Key {pk} not found after the merge"
+            assert rows[0].v == v
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_shutdown_during_tablet_merge_with_logstor_compaction(manager: ScyllaClusterManager):
+    """
+    Test that a node shuts down cleanly when a tablet merge commits during the shutdown and a
+    logstor compaction of a merged tablet runs.
+    Reproduces SCYLLADB-7828.
+
+    The merge completion fiber stops each merging group, which waits for the compaction of the
+    group, and then moves the segments of the group to the main group. When the shutdown is the
+    first to stop the group, the stop by the fiber must wait for the stop by the shutdown.
+    Otherwise the fiber moves the segments while the compaction still runs. The compaction then
+    removes its input segments from a set that no longer owns them, and the node aborts with
+    "unlinking a segment from a set that is not its owner".
+
+    Two waits usually keep the shutdown from the merging groups until the fiber is done, so the
+    test needs a merge that avoids both:
+    - The shutdown waits for the barrier that the topology coordinator sends after the merge, and
+      the barrier waits for the fiber. The coordinator does not send the barrier if the shutdown
+      aborts it first.
+    - The stop of the main group waits for the compaction guard of the fiber. The guard holds
+      nothing if the merge commits after the compaction manager stopped, which is at the start of
+      the shutdown.
+
+    This test:
+    1. Starts a merge of two tablets, and pauses the coordinator before it commits the merge
+    2. Pauses a compaction of the second tablet before it frees its input segments
+    3. Starts the shutdown, and pauses it before it stops group0
+    4. Lets the merge commit, and pauses the coordinator before the barrier and the fiber in the
+       stop of the first merging group
+    5. Lets the shutdown continue until it stops the second merging group
+    6. Lets the fiber continue to the second merging group, and then lets the compaction continue
+    7. Verifies that the shutdown succeeds, and that all data is there after a restart
+    """
+    before_commit_wait = 'tablet_resize_finalization_post_barrier'
+    before_barrier_wait = 'tablet_resize_load_stats_before_install'
+    group_stop_wait = 'compaction_group_stop_wait'
+    compaction_wait = 'logstor_compaction_wait_before_remove_segments'
+    drain_wait = 'storage_service_drain_wait'
+
+    cmdline = [
+        '--logger-log-level', 'table=debug',
+        '--logger-log-level', 'logstor=trace',
+        '--logger-log-level', 'debug_error_injection=debug',
+        '--smp=1',
+    ]
+    server = await manager.server_add(cmdline=cmdline, config={'tablet_load_stats_refresh_interval_in_seconds': 1})
+    cql = manager.get_cql()
+    log = await manager.server_open_log(server.server_id)
+    await manager.disable_tablet_balancing()
+
+    # The keyspace is not dropped at the end, because the node is down if the test fails.
+    ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor' AND tablets = {{'min_tablet_count': 2}}")
+    assert await get_tablet_count(manager, server, ks, 'test') == 2
+    # Automatic compaction is off, so that only the compaction that the test pauses runs.
+    await manager.api.disable_autocompaction(server.ip_addr, ks, 'test')
+
+    expected = {pk: 0 for pk in range(20)}
+    await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, {v})") for pk, v in expected.items()])
+    await manager.api.keyspace_flush(server.ip_addr, ks, 'test')
+
+    # Overwrite the keys of the second tablet, so that it has a dead segment. The first tablet has
+    # nothing to compact.
+    rows = await cql.run_async(f"SELECT pk, token(pk) AS t FROM {ks}.test")
+    second_tablet_keys = [row.pk for row in rows if row.t >= 0]
+    assert 0 < len(second_tablet_keys) < len(expected)
+    for pk in second_tablet_keys:
+        expected[pk] = 1
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({pk}, 1)")
+    await manager.api.keyspace_flush(server.ip_addr, ks, 'test')
+
+    await manager.api.enable_injection(server.ip_addr, before_commit_wait, one_shot=True)
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 1}}")
+    await manager.enable_tablet_balancing()
+    await manager.api.wait_for_injection_enter(server.ip_addr, before_commit_wait)
+
+    await manager.api.enable_injection(server.ip_addr, compaction_wait, one_shot=True)
+    await manager.api.logstor_compaction(server.ip_addr)
+    await manager.api.wait_for_injection_enter(server.ip_addr, compaction_wait)
+
+    mark = await log.mark()
+    await manager.api.enable_injection(server.ip_addr, drain_wait, one_shot=True)
+    stop_task = asyncio.create_task(manager.server_stop_gracefully(server.server_id))
+    await manager.api.wait_for_injection_enter(server.ip_addr, drain_wait)
+
+    await manager.api.enable_injection(server.ip_addr, before_barrier_wait, one_shot=True)
+    await manager.api.enable_injection(server.ip_addr, group_stop_wait, one_shot=True)
+    await manager.api.message_injection(server.ip_addr, before_commit_wait)
+    await manager.api.wait_for_injection_enter(server.ip_addr, before_barrier_wait)
+    await manager.api.wait_for_injection_enter(server.ip_addr, group_stop_wait)
+
+    await manager.api.message_injection(server.ip_addr, drain_wait)
+    # After the shutdown aborts the group0 operations, the coordinator cannot start the barrier.
+    await log.wait_for("raft_state_monitor_fiber aborted", from_mark=mark, timeout=60)
+    await manager.api.message_injection(server.ip_addr, before_barrier_wait)
+    # The shutdown stops the main group and then the second merging group. The first merging group
+    # is in the stop of the fiber already.
+    for _ in range(2):
+        mark, _ = await log.wait_for(f"Stopping compaction group of table={ks}.test .* due to table removal", from_mark=mark, timeout=60)
+
+    await manager.api.message_injection(server.ip_addr, group_stop_wait)
+    # The fiber must not complete the merge while the compaction is paused, so a correct node gets
+    # to the timeout.
+    try:
+        await log.wait_for(f"Merge compaction groups for table={ks}.test .* finished", from_mark=mark, timeout=3)
+        logger.info("The merge completed while the compaction of a merging group is paused")
+    except TimeoutError:
+        pass
+    await manager.api.message_injection(server.ip_addr, compaction_wait)
+    await stop_task
+
+    await manager.server_start(server.server_id)
+    cql, _ = await manager.get_ready_cql([server])
+    rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test")
+    assert {row.pk: row.v for row in rows} == expected
+
 async def test_tablet_migration(manager: ScyllaClusterManager):
     """
     Test tablet migration
@@ -1394,10 +1626,17 @@ async def test_tablet_intranode_migration(manager: ScyllaClusterManager):
 
 async def test_recovery_after_tablet_migration(manager: ScyllaClusterManager):
     """
-    After a tablet migrates to another shard, the source shard still holds the tablet's records on
-    disk: the originals sit in the mixed segments they were written to, which the separator freed
-    without erasing once it had moved them. Recovery must neither fail the node on them nor revive
-    them - they belong to no compaction group of that shard - and it counts what it dropped.
+    Checks that the records of a tablet that moved between the shards of a node survive restarts,
+    and that the copies which a shard keeps after the tablet left it do not come back.
+
+    The test writes rows, moves the tablet to the other shard, and restarts the node. The test
+    expects that every row has its value, that recovery drops no record, and that recovery reports
+    the copies on the source shard as erased records.
+
+    Then the test writes to half of the rows on the destination shard, moves the tablet to the source
+    shard and back, and writes new values to the same rows. After a kill and a restart, and then
+    after a graceful restart, the test expects that every row has its latest value and that recovery
+    drops no record.
     """
     cmdline = ['--logger-log-level', 'logstor=trace', '--smp=2']
     s1 = await manager.server_add(cmdline=cmdline, property_file={"dc": "dc1", "rack": "rack1"})
@@ -1433,8 +1672,140 @@ async def test_recovery_after_tablet_migration(manager: ScyllaClusterManager):
             assert len(rows) == 1, f"Expected 1 row for key {i} after recovery, but got {len(rows)}"
             assert rows[0].v == f"{i}_{value}", f"Wrong value for key {i} after recovery"
 
-        matches = await server_log.grep(r"Recovery complete: .*, (\d+) dropped records", from_mark=log_mark)
+        await assert_no_dropped_records(server_log, log_mark)
+        matches = await server_log.grep(r"Recovery complete: .*, (\d+) erased records", from_mark=log_mark)
         assert sum(int(m.group(1)) for _, m in matches) >= nrows
+        metrics = await manager.metrics.query(s1.ip_addr)
+        assert (metrics.get("scylla_logstor_sm_erased_ranges") or 0) >= 1
+
+        dst_shard = 1 - src_shard
+        new_rows = nrows // 2
+        # These writes open an active segment on the destination shard before the tablet leaves it,
+        # so the writes after the tablet comes back can land in a segment from before the cleanup.
+        for i in range(new_rows):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, 'mid_{i}')")
+        await manager.api.move_tablet(s1.ip_addr, ks, "test", h1, dst_shard, h1, src_shard, tablet_token)
+        await manager.api.move_tablet(s1.ip_addr, ks, "test", h1, src_shard, h1, dst_shard, tablet_token)
+        # Small values, so that the separator buffer does not fill and write the copies out.
+        for i in range(new_rows):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, 'new_{i}')")
+
+        async def check_rows():
+            for i in range(nrows):
+                rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test WHERE pk = {i}")
+                assert len(rows) == 1, f"Expected 1 row for key {i} after recovery, but got {len(rows)}"
+                expected = f"new_{i}" if i < new_rows else f"{i}_{value}"
+                assert rows[0].v == expected, f"Wrong value for key {i} after recovery: {rows[0].v[:16]}"
+
+        log_mark = await server_log.mark()
+        await manager.server_stop(s1.server_id, convict=False)
+        await manager.server_start(s1.server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+        await check_rows()
+        await assert_no_dropped_records(server_log, log_mark)
+
+        log_mark = await server_log.mark()
+        await manager.server_stop_gracefully(s1.server_id)
+        await manager.server_start(s1.server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+        await check_rows()
+        await assert_no_dropped_records(server_log, log_mark)
+
+async def test_truncate_survives_restarts(manager: ScyllaClusterManager):
+    """
+    Checks that a truncate and the writes after it survive restarts.
+
+    The test writes rows, truncates the table, and writes new rows. One of the new rows has the key
+    of a row from before the truncate and an older timestamp, and it must still replace that row.
+    The test expects that the node reports an erased range after the truncate. After each of two
+    restarts, the test expects that the table holds only the new rows and that recovery drops no
+    record. The test does not check the erased range after a restart, because recovery drops the
+    erased range when no chunk at or below its sequence is left on disk.
+    """
+    cmdline = ['--logger-log-level', 'logstor=trace', '--smp=1']
+    servers = await manager.servers_add(1, cmdline=cmdline)
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH tablets={'initial': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+
+        value = 'x' * (30 * 1024)
+        for i in range(10):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, 'before_{value}') USING TIMESTAMP 1000")
+        # The flush moves the first rows into the tablets' own segments, and the rows after it
+        # stay in the shared mixed segments.
+        await manager.api.keyspace_flush(servers[0].ip_addr, ks, "test")
+        for i in range(10, 15):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, 'before_{value}') USING TIMESTAMP 1000")
+
+        await cql.run_async(f"TRUNCATE TABLE {ks}.test")
+        assert len(await cql.run_async(f"SELECT pk FROM {ks}.test")) == 0
+
+        expected = {}
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (0, 'after_{value}') USING TIMESTAMP 5")
+        expected[0] = f'after_{value}'
+        for i in range(20, 25):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, 'after_{value}')")
+            expected[i] = f'after_{value}'
+
+        async def check(when: str):
+            rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test")
+            assert {row.pk: row.v for row in rows} == expected, f"Wrong table content {when}"
+
+        await check("after the truncate")
+        metrics = await manager.metrics.query(servers[0].ip_addr)
+        assert (metrics.get("scylla_logstor_sm_erased_ranges") or 0) >= 1
+        server_log = await manager.server_open_log(servers[0].server_id)
+        for restart in range(1, 3):
+            log_mark = await server_log.mark()
+            await manager.server_stop_gracefully(servers[0].server_id)
+            await manager.server_start(servers[0].server_id)
+            cql, _ = await manager.get_ready_cql(servers)
+            await check(f"after restart {restart}")
+            await assert_no_dropped_records(server_log, log_mark)
+
+async def test_truncate_after_tablet_migration(manager: ScyllaClusterManager):
+    """
+    Checks that the copies which a shard keeps after a tablet left it do not come back when the
+    tablet returns to the shard after a truncate.
+
+    The test writes rows, moves the tablet to the other shard, truncates the table, and moves the
+    tablet back to the first shard. After a restart, the test expects that the table is empty and
+    that recovery drops no record.
+    """
+    cmdline = ['--logger-log-level', 'logstor=trace', '--smp=2']
+    s1 = await manager.server_add(cmdline=cmdline, property_file={"dc": "dc1", "rack": "rack1"})
+    servers = [s1]
+    cql, _ = await manager.get_ready_cql(servers)
+
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets={'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+
+        value = 'x' * (30 * 1024)
+        for i in range(10):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, '{value}')")
+        # Moves the records into the tablet's own segments, which is what the migration streams,
+        # and frees the mixed segments with the originals still in them.
+        await manager.api.keyspace_flush(s1.ip_addr, ks, "test")
+
+        tablet_token = 0
+        h1, src_shard = await get_tablet_replica(manager, s1, ks, 'test', tablet_token)
+        dst_shard = 1 - src_shard
+        await manager.api.move_tablet(s1.ip_addr, ks, "test", h1, src_shard, h1, dst_shard, tablet_token)
+        await cql.run_async(f"TRUNCATE TABLE {ks}.test")
+        await manager.api.move_tablet(s1.ip_addr, ks, "test", h1, dst_shard, h1, src_shard, tablet_token)
+        assert len(await cql.run_async(f"SELECT pk FROM {ks}.test")) == 0
+
+        server_log = await manager.server_open_log(s1.server_id)
+        log_mark = await server_log.mark()
+        await manager.server_stop_gracefully(s1.server_id)
+        await manager.server_start(s1.server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+        rows = await cql.run_async(f"SELECT pk FROM {ks}.test")
+        assert len(rows) == 0, f"Expected an empty table after the restart, but got the keys {sorted(row.pk for row in rows)}"
+        await assert_no_dropped_records(server_log, log_mark)
 
 @pytest.mark.requires_error_injection
 async def test_tablet_migration_with_compaction(manager: ScyllaClusterManager):

@@ -84,6 +84,8 @@ To compare the two records, the write reads the stored record from the disk. Two
 1. When a record is written to the active segment, it is also written to its compaction group's separator buffer. The separator buffer holds a reference to the original segment.
 2. The separator buffer is flushed when it's full, or requested to flush for other reason. It is written into a new segment in the compaction group, and it updates the location of the records from the original mixed segments to the new segments in the compaction group.
 3. After the separator buffer is flushed and all records from the original segment are moved, it releases the reference of the segment. When there are no more reference to the segment it is freed.
+4. A flush that fails with any error is tried again, after a sleep, until it succeeds, until the table or logstor stops, or until an erase discards the buffer. The buffer keeps its records between the attempts, and the index still points at the records in the mixed segments.
+5. The copy of a record to the separator buffer of its group (step 1) has the same policy. A failed write to a group is tried again, for each compaction group by itself, so the records of the other groups of the same mixed chunk go on. When the table of a record stops or its group closes, the separator gives up the record and does not release the reference of the mixed segment, so that segment is not freed until the node restarts.
 
 **Compaction:**
 1. The amount of live data is tracked for each segment in its (in-memory) segment_descriptor. The segment descriptors are stored in a histogram by live data. This histogram is called a `segment_set` and each compaction group owns one.
@@ -105,6 +107,76 @@ To compare the two records, the write reads the stored record from the disk. Two
 4. The CPU shares of the compaction scheduling group are 50, the floor of the sstable compaction controller, while the free level is at or above the anchor, and increase linearly to `logstor_compaction_max_shares` at the space floor. So when compaction does not keep up with the writes, the free level decreases below the anchor and compaction gets more CPU.
 5. A job that runs next to another job starts only if its batch reclaims at least 75% of what the best batch of the shard reclaims per byte copied.
 6. Automatic compaction skips the compaction groups of a table whose automatic compaction is off, for example after `nodetool disableautocompaction`. A compaction that is asked for through the logstor compaction API still runs.
+
+**Erase:**
+
+Tablet cleanup and truncate remove records from the index, and no newer record on disk shadows
+them. So the erase saves an erased range in the erased range file of the shard (see
+[Erased Ranges](#erased-ranges)) before it erases the index entries. The erased range holds the
+table, the token range of the erase and `S`, the last segment sequence that the shard issued.
+
+The table gives the groups that hold a record of the range: the registered groups that overlap the
+range, and the stopped groups that still hold segments. The erase does this work:
+- It drains the write path into the separator buffers. Then it takes the erase semaphore of the
+  index, takes the list of the groups and reads which of them are registered. The removal of a
+  group from the compaction manager holds the semaphore until the separator of the group is closed
+  and the compaction of the group ended. So during the rest of the erase a registered group stays
+  registered, and a group that is not registered is a stopped group with no separator flush and no
+  compaction, whose segments the erase only frees.
+- It disables the compaction of the registered groups and waits for its end. A tablet split can add a
+  group during the wait, and a split compaction that still runs can move a segment to it. So the
+  erase lists the groups again after the wait, until the list has no new group.
+- It then holds the separator flushes of the registered groups before it chooses `S`, so every
+  record of the range is in a segment at a sequence of at most `S`, and nothing copies one to a
+  segment above `S`. The hold ends a flush in flight that waits for a free segment. The erase aborts
+  the compaction of a group that the range covers in full, because the erase removes every record
+  that the compaction copies. It waits for the end of the compaction of a group that the range
+  covers in part.
+- It discards the separator buffers after the save of the erased range and before the erase of the
+  index range. When the save fails, the erase discards nothing, and the groups flush their buffers
+  as before.
+- It does not flush the separator buffers, because their records are copies of records in mixed
+  segments, which the erased range covers. So the erase does not wait for a free segment, also when
+  the disk is full. It holds the mixed segments of the discarded records until it has erased the
+  index range. The drain of the write path can still wait for a free segment, or
+  for a separator flush that keeps failing and is tried again.
+- It discards a separator buffer whole, so the range must cover in full each registered group that
+  has records in its separator buffers. A tablet cleanup gives only stopped groups, whose
+  separators are closed, and a truncate erases the range of every group of the table.
+- It updates and saves the erased ranges one erase at a time, because the erases of every table
+  share the erased range file of the shard.
+- It erases the index range, frees the segments of the groups that have no live record, and
+  raises the floor of the active segment to `S`, so that the next write to the range lands at a
+  sequence above `S`. The erase does not stop the active segment and does not wait for a new one.
+  The next write switches from an active segment at or below the floor.
+
+The erase does not hold the writes to the range, so its caller must allow no write to the range
+until the erase ends. The callers are in these cases:
+- A tablet cleanup stops the groups first, so no write reaches the range.
+- A drop removes the table and waits for its writes before the erase.
+- A truncate does not stop the writes to the table, which is a known limit (SCYLLADB-5484). A
+  write that runs during the truncate can get a wrong result at the next restart:
+  - When the truncate kept the write, reads return it until the restart, and the restart loses it,
+    because the write is in the active segment at a sequence of at most `S`.
+  - When the truncate erased the write, the restart brings it back when the copy of the write
+    reached its separator buffer after the erase discarded the buffers, because the separator
+    writes the copy to a segment above `S`.
+
+The table must also keep each group of the erase alive, and must merge none of them into another
+group, until the erase ends. The table holds its sstable list permit during the erase, and a tablet
+merge moves the segments of a group under the same permit.
+
+A group of the table that is not in the last list needs no step of the erase, for example a child
+of a tablet split that starts after the last list. Such a group holds no record of the range that is
+older than the erase, because a group gets a record only in these ways:
+- From a write to the group or from a stream into the group. The caller allows no write to the
+  range, and no tablet migrates into the range during the erase: the topology coordinator runs a
+  truncate only when no tablet transition runs, and a cleanup is a stage of the transition of its
+  tablet.
+- From its own compaction, which copies only the records that the group holds.
+- From a split compaction of another group. The erase disables the compaction of its registered
+  groups, and split compaction uses the same compaction state.
+- From a tablet merge, which the permit of the table stops.
 
 ## Usage
 
@@ -305,12 +377,43 @@ the exact layout, the field types and the encodings:
 - the `chunk_builder` comment in
   [replica/logstor/write_buffer.hh](../../replica/logstor/write_buffer.hh) for the layout of a
   chunk.
+- [replica/logstor/erased_ranges.hh](../../replica/logstor/erased_ranges.hh) and
+  [replica/logstor/erased_ranges.cc](../../replica/logstor/erased_ranges.cc) for the erased range
+  file.
 
 ### Files
 
 Each shard keeps its segments in large files (default 32MB), named
 `logstor-{shard}-Data-{file_id}.db`. A file holds a fixed number of segments, and logstor
 pre-formats the file (fills it with zeros) before use.
+
+### Erased Ranges
+
+Each shard keeps the erases whose records can still be on disk in
+`logstor-{shard}-Erase.db`, next to its segment files. The shard rewrites the file whole on every
+erase, through `logstor-{shard}-Erase.db.tmp`, which replaces it once it is durable, so a crash
+leaves either version.
+When the file is missing, the shard has no erased ranges. When the file does not parse, has a format
+version that this release does not read, has a CRC that does not match, or has erased ranges of a
+table that overlap or are not in order, the shard does not start.
+The file holds these parts, in this order:
+
+- the **header**, which identifies the file and its format version, and gives the number of erased
+  ranges and the sequence floor. The sequence floor is the highest sequence of every erased range
+  that the shard ever had, and the drop of an erased range does not lower it.
+- the **erased ranges**, in the order of their table and then of their tokens. An erased range
+  gives a table, an inclusive range of raw tokens and a segment sequence. It erases each record of
+  the table in the range that is in a chunk with a `segment_seq` of at most that sequence. The
+  erased ranges of a table do not overlap, because the shard keeps, for each token, only the
+  highest sequence of the erases that cover it. So an erase splits or replaces the erased ranges
+  under it, and the size of the file depends on the bounds of the erased token ranges and not on
+  the number of erases.
+- a **CRC32** of all the bytes before it.
+
+Recovery leaves out each record that an erased range covers. It does not read a full segment when
+the erased ranges cover the table and the tokens of its chunk header at the `segment_seq` of the
+segment, because then they cover every record of the segment. The segment still counts as a chunk
+on disk, so the erased ranges that cover it stay until the segment is written again.
 
 ### Segments
 

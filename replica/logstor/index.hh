@@ -10,6 +10,7 @@
 #include "dht/i_partitioner.hh"
 #include <functional>
 #include <limits>
+#include <seastar/core/semaphore.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <optional>
 #include "dht/token.hh"
@@ -29,8 +30,10 @@ namespace replica::logstor {
 
 extern seastar::logger logstor_logger;
 
-// Holds the first and the last raw token of a token range. Both bounds are inclusive. The index
-// orders its entries by raw token, so these are the bounds of the entries in the range.
+// Holds the first and the last raw token of a token range. Both bounds are inclusive.
+// The index orders its entries by raw token, so these are the bounds of the entries in the range.
+// An erased range keeps its tokens in this form in the erased range file, so a change to of()
+// changes which records a saved erased range covers.
 struct raw_token_bounds {
     int64_t first;
     int64_t last;
@@ -202,6 +205,10 @@ class primary_index final {
 
     // The current schema of the table.
     schema_ptr _table_schema;
+    // Serializes the erases of the index with each other and with the removal of the index's groups
+    // from the compaction manager.
+    seastar::semaphore _erase_sem{1};
+
     // Non-owning pointer to the cache tracker, which is null when the cache is not set up.
     cache_tracker* _cache_tracker = nullptr;
     // The caching option of the table, which controls only lookups and populates. Evicts depend
@@ -522,6 +529,16 @@ public:
     // the wait.
     future<> await_read_guards() {
         return _reads_phaser.advance_and_await();
+    }
+
+    seastar::semaphore& erase_semaphore() noexcept {
+        return _erase_sem;
+    }
+
+    bool has_keys_in(const dht::token_range& tr) const {
+        logalloc::reclaim_lock lock(_region);
+        auto [begin, end] = range_positions(tr);
+        return begin != end;
     }
 
     // The number of entries in one batch of a scan whose caller has no reason to choose another

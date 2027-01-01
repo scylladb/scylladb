@@ -19,7 +19,9 @@
 #include <seastar/core/queue.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/util/bool_class.hh>
+#include <seastar/util/noncopyable_function.hh>
 #include "bytes_fwd.hh"
+#include "dht/i_partitioner_fwd.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "replica/logstor/column_mapping_registry.hh"
 #include "replica/logstor/segment_scanner.hh"
@@ -27,6 +29,7 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_stats.hh"
 #include "types.hh"
+#include "utils/chunked_vector.hh"
 #include "utils/phased_barrier.hh"
 #include "utils/updateable_value.hh"
 
@@ -101,6 +104,10 @@ struct recovery_summary {
     uint64_t retired_segments{0};
     // The records of a tablet that is not on this shard, which recovery drops.
     uint64_t dropped_records{0};
+    // The records that an erased range covers, which recovery leaves out. The count does not
+    // include the records of the full segments that recovery skips because the erased ranges cover
+    // all their records.
+    uint64_t erased_records{0};
     // The full segments that fit no single compaction group of this shard. start() separates their
     // records one by one.
     uint64_t separated_segments{0};
@@ -136,6 +143,9 @@ struct segment_manager_usage {
 class segment_manager_impl;
 class log_index;
 
+// Returns the groups of a table that an erase works on, see segment_manager::erase().
+using erase_group_lister = noncopyable_function<utils::chunked_vector<logstor_group*>()>;
+
 class segment_manager : public space_accounting_subscriber {
     std::unique_ptr<segment_manager_impl> _impl;
 private:
@@ -162,6 +172,7 @@ public:
     future<> rebuild_index_from_disk(index_resolver);
 
     future<> start();
+    void begin_stop() noexcept;
     future<> stop();
 
     future<> write(mixed_write_buffer& wb);
@@ -223,10 +234,17 @@ public:
     // be called on the shard owning the segment.
     sstring get_segment_file_path(log_segment_id) const;
 
-    // Removes all the segments of the group and frees them. Waits for an ongoing compaction of
-    // the group and keeps compaction disabled while discarding, so the caller doesn't have to.
-    // The index must be cleared first, so that no record of the group is reachable.
-    future<> discard_segments(logstor_group&);
+    // Erases all the records of the table of `index` in `range`, so that reads do not find them.
+    // `list_groups` returns the groups of the table that hold a record of the range at the time of
+    // the call: the registered groups that overlap the range, and the stopped groups that still
+    // hold segments. The erase can call it more than one time.
+    // The caller must keep each group that `list_groups` returned alive, and must merge no group of
+    // the table, until the erase ends.
+    // The caller must pass a range that holds a token.
+    // The caller must allow no write to the range until the erase ends, and must drain the write
+    // path first.
+    // The range must cover in full each registered group that has records in its separator buffers.
+    future<> erase(primary_index&, dht::token_range, erase_group_lister list_groups);
 
     segment_manager_usage get_usage() const noexcept;
 
@@ -236,8 +254,8 @@ public:
     // if the group has no live record.
     // Compaction of `group` is disabled only while this function lists the segments. The source
     // owns a reference to each listed segment until it has read the segment.
-    // The caller must not discard the group while the source owns a reference, because
-    // discard_segments() fails with an internal error at a segment that has another reference.
+    // An erase of the group can run while the source owns a reference, and the last reference to a
+    // segment then frees it.
     future<std::unique_ptr<record_stream_source>> make_record_stream_source(logstor_group& group);
 
     // Makes a sink that receives a record stream of the table. The sink finds the compaction group
@@ -266,8 +284,6 @@ private:
     // Holds a reference to the segment during the read, so that the segment is not freed and used
     // again under the read.
     // Throws std::runtime_error if the segment is free.
-    // The caller must not discard the group of the segment during the read, because
-    // discard_segments() fails with an internal error at a segment that has another reference.
     future<> read_chunks(log_segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn);
 
     friend class segment_manager_impl;

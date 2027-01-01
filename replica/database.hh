@@ -1173,6 +1173,12 @@ private:
     future<> clear_inactive_reads_for_tablet(database& db, storage_group& sg);
     future<> stop_compaction_groups(storage_group& sg);
     future<> cleanup_compaction_groups(db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg);
+    // Erases the logstor records of the table in `range`.
+    // `list_cgs` returns the compaction groups that hold a record of the range at the time of the
+    // call, the stopped groups too. The erase can call it more than one time.
+    // The caller must hold the sstable list permit until the erase ends, so that no merge moves a
+    // segment between the groups during the erase.
+    future<> erase_logstor(const sstable_list_permit&, dht::token_range range, noncopyable_function<utils::chunked_vector<compaction_group_ptr>()> list_cgs);
 public:
     future<> cleanup_tablet(database&, db::system_keyspace&, locator::tablet_id);
     // For tests only.
@@ -1251,13 +1257,16 @@ public:
     void start();
     future<> stop() noexcept;
     future<> flush_memtables(std::optional<db::replay_position> = {});
-    // Flushes the memtables of the table, or the separator buffers of a logstor table, so that the
-    // recent writes of the table reach its storage.
+    // Flushes the memtables of the table, so that the recent writes of the table reach its storage.
+    // For a logstor table, it instead waits until each write that logstor accepted before the call
+    // is in a separator buffer, and then it flushes the separator buffers of the table.
     future<> flush();
     bool needs_flush() const;
     future<> clear(); // discards memtable(s) without flushing them to disk.
     future<db::replay_position> discard_sstables(db_clock::time_point);
-    future<> discard_logstor_segments();
+    // Erases all logstor records of the table on this shard.
+    // The caller must check that the table uses logstor.
+    future<> truncate_logstor();
 
     bool can_flush() const;
 
@@ -1352,9 +1361,6 @@ public:
     const logstor::segment_manager& get_logstor_segment_manager() const noexcept;
 
     logstor::compaction_manager& get_logstor_compaction_manager() noexcept;
-
-    // Flushes the separator buffers of the table. The table must use logstor.
-    future<> flush_separator();
 
     table_stats& get_stats() const {
         return _stats;
@@ -1558,6 +1564,9 @@ private:
             db::timeout_clock::time_point timeout) const;
 
     timer<lowres_clock> _flush_timer;
+
+    // Does the flush of a logstor table that flush() describes. The table must use logstor.
+    future<> flush_separator();
 
     // One does not need to wait on this future if all we are interested in, is
     // initiating the write.  The writes initiated here will eventually

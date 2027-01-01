@@ -12,9 +12,12 @@
 #include <cmath>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <map>
+#include <memory>
 #include <numeric>
+#include <random>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -29,14 +32,19 @@
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/format.hh>
 #include <seastar/core/temporary_buffer.hh>
+#include <seastar/core/shard_id.hh>
 #include <seastar/util/memory-data-source.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/core/with_timeout.hh>
+#include <seastar/core/sleep.hh>
+#include <seastar/core/when_all.hh>
+#include <seastar/util/file.hh>
 
 #include "exceptions/exceptions.hh"
 #include "mutation/canonical_mutation.hh"
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/column_mapping_registry.hh"
+#include "replica/logstor/erased_ranges.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/ondisk.hh"
@@ -59,7 +67,6 @@
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
 #include "init.hh"
-#include <seastar/core/metrics_api.hh>
 #include <seastar/core/simple-stream.hh>
 #include "partition_slice_builder.hh"
 #include "serializer_impl.hh"
@@ -71,10 +78,12 @@
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/tmpdir.hh"
+#include "utils/crc.hh"
 #include "utils/disk-error-handler.hh"
 #include "utils/signed_size.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+#include "utils/UUID_gen.hh"
 
 using namespace replica::logstor;
 using namespace tests::logstor;
@@ -1108,10 +1117,12 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_record_that_does_not_fit_a_segment
     BOOST_REQUIRE(!cg.separator_has_data());
 }
 
-// Checks that a compaction that fails after rewriting records into its buffer returns the buffer to
-// the pool, so that later compactions - and shutdown, which waits for the pool to drain - are not
-// blocked by it.
-SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_the_pool) {
+namespace {
+
+// Checks that a compaction that fails at the injection `failure`, after it rewrote records into its
+// buffer, returns the buffer to the pool, so that later compactions - and shutdown, which waits for
+// the pool to drain - are not blocked by it.
+void test_failed_compaction_returns_its_buffer_to_the_pool(std::string_view failure) {
     if constexpr (!std::is_same_v<utils::error_injection_type, utils::error_injection<true>>) {
         return;
     }
@@ -1147,9 +1158,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
     BOOST_REQUIRE(pk0_before);
     BOOST_REQUIRE(pk1_before);
 
-    // The first compaction fails right after rewriting a record, leaving records in its buffer that
-    // will never be flushed.
-    utils::get_local_injector().enable("logstor_compaction_fail_after_rewrite", true /* one shot */);
+    // The first compaction fails with records in its buffer that will never be flushed.
+    utils::get_local_injector().enable(failure, true);
 
     setup_guard.reset();
     ls.get_compaction_manager().submit(cg);
@@ -1157,7 +1167,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
 
     // Nothing was flushed, so the index is unchanged, and the group lost only the segment of the
     // overwritten pk0_v0, which the compaction freed before it copied anything, because it is dead.
+    BOOST_REQUIRE(!utils::get_local_injector().is_enabled(failure));
     BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
     BOOST_REQUIRE(*lookup_location(cg.logstor_index(), pk0, *schema) == *pk0_before);
     BOOST_REQUIRE(*lookup_location(cg.logstor_index(), pk1, *schema) == *pk1_before);
 
@@ -1178,6 +1190,30 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
     assert_that(*read_mutation(ls, schema, cg.logstor_index(), pk0_v1.decorated_key(), schema->full_slice()).get()).is_equal_to(pk0_v1);
     assert_that(*read_mutation(ls, schema, cg.logstor_index(), pk1_v0.decorated_key(), schema->full_slice()).get()).is_equal_to(pk1_v0);
 }
+
+}
+
+// The compaction fails right after it rewrote a record.
+SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_the_pool) {
+    test_failed_compaction_returns_its_buffer_to_the_pool("logstor_compaction_fail_after_rewrite");
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+
+// The write of the chunk of the buffer to its segment fails. The write of a full segment leaves the
+// writes of the buffer to its caller then, so the compaction must abort them when it closes the
+// buffer.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_with_a_failed_chunk_write_returns_its_buffer_to_the_pool) {
+    test_failed_compaction_returns_its_buffer_to_the_pool("logstor_fail_segment_write");
+}
+
+// The reservation of the room for the new segment in the segment set of the group fails, before the
+// compaction writes the segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_with_a_failed_room_reservation_returns_its_buffer_to_the_pool) {
+    test_failed_compaction_returns_its_buffer_to_the_pool("logstor_fail_segment_room_reservation");
+}
+
+#endif // SCYLLA_ENABLE_ERROR_INJECTION
 
 // Checks that a compaction whose index updates fail returns its buffer to the pool. This failure
 // surfaces only after the output segment was written, so it lands after flush() handed the pending
@@ -2094,26 +2130,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_write_io_error_signals_disk_error)
     BOOST_REQUIRE_EQUAL(signalled, 1u);
 }
 
-// Returns the value of the counter or gauge `name` in the metric group `group` of this shard.
-static double read_metric(std::string_view group, std::string_view name) {
-    const auto& family = seastar::metrics::impl::get_value_map().at(sstring(fmt::format("{}_{}", group, name)));
-    std::optional<double> value;
-    for (const auto& [labels, metric] : family) {
-        // The unregistration of a metric has two stages, so the family can hold a null metric.
-        if (metric) {
-            BOOST_REQUIRE(!value);
-            value = (*metric)().d();
-        }
-    }
-    BOOST_REQUIRE(value);
-    return *value;
-}
-
-// Returns the value of the counter or gauge `name` of the segment manager of this shard.
-static double read_segment_manager_metric(std::string_view name) {
-    return read_metric("logstor_sm", name);
-}
-
 // Checks that a group can end right after a write to it. The write returns before the separator
 // gets the record of the write, so the group waits for the separator, and the separator does not
 // use a destroyed group.
@@ -2724,6 +2740,65 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_discarded_group_does_not_free_its_unflushe
     assert_that(*actual).is_equal_to(expected);
 }
 
+// Discards the separator buffers of the group of `hold`, and returns the guards of both buffers in
+// one vector.
+utils::chunked_vector<segment_keep_guard> discard_separator(logstor_group::separator_hold hold) {
+    auto source_segments = hold.discard().get();
+    utils::chunked_vector<segment_keep_guard> joined;
+    for (auto& guards : source_segments) {
+        std::ranges::move(guards, std::back_inserter(joined));
+    }
+    return joined;
+}
+
+// A discard of the separator buffers of a group drops the copies of the records and writes none of
+// them. The index still points at the records in their mixed segment, so the discard gives the
+// guard of that segment to its caller, and a guard that the caller destroys keeps the segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_discard_gives_the_source_segments_to_its_caller) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    auto expected = make_kv_mutation(schema, "pk0", "separator-value");
+    auto key = expected.decorated_key();
+    ls.write(expected, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE(cg.separator_has_data());
+    const auto location = lookup_location(cg.logstor_index(), make_index_key(*schema, key), *schema);
+    BOOST_REQUIRE(location);
+
+    auto source_segments = discard_separator(cg.hold_separator().get());
+
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(source_segments.size(), 1u);
+    BOOST_REQUIRE_EQUAL(source_segments.front().ref().id().value, location->segment.value);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+
+    // A flush has nothing to write after the discard.
+    cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+
+    source_segments.clear();
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1);
+    BOOST_REQUIRE(lookup_location(cg.logstor_index(), make_index_key(*schema, key), *schema) == location);
+    auto actual = read_mutation(ls, schema, cg.logstor_index(), key, schema->full_slice()).get();
+    BOOST_REQUIRE(actual);
+    assert_that(*actual).is_equal_to(expected);
+
+    // The group takes separator writes and flushes after the discard.
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "separator-value"));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+}
+
 // Checks that a group whose separator was closed takes no separator writes at all. Nothing can flush
 // what such a group buffers, so a record handed to it afterwards - which is what a write that was
 // already in flight when the group was closed amounts to - has to be refused rather than buffered.
@@ -2845,9 +2920,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
     injector.enable(allocated);
     auto disable = seastar::defer([&injector, allocated] noexcept { injector.disable(allocated); });
 
-    auto separate = [&] (const sstring& pk) {
-        auto record = make_log_record(schema, pk, value);
-        auto key = record.header.index_key();
+    // The write does not take the writer, so the writers live until the writes complete.
+    const auto& mapping = ls.get_segment_manager().column_mappings().add(*schema);
+    const auto writers = std::array<log_record_writer, 2>{
+        log_record_writer(make_log_record(schema, keys[0], value), mapping),
+        log_record_writer(make_log_record(schema, keys[1], value), mapping),
+    };
+    auto separate = [&] (const log_record_writer& writer) {
+        auto key = writer.header().index_key();
         auto entry = lookup_location(cg.logstor_index(), key, *schema);
         BOOST_REQUIRE(entry);
         auto update = separator_index_update{
@@ -2855,17 +2935,15 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
             .key = key,
             .prev_location = *entry,
         };
-        const auto& mapping = ls.get_segment_manager().column_mappings().add(*schema);
-        return cg.write_to_separator(log_record_writer(std::move(record), mapping), seg_ref,
-                std::nullopt, std::move(update));
+        return cg.write_to_separator(writer, seg_ref, std::nullopt, std::move(update));
     };
 
-    auto first = separate(keys[0]);
+    auto first = separate(writers[0]);
     BOOST_REQUIRE(eventually_true([&] { return injector.waiters(allocated) == 1; }));
 
     // The pool has a buffer for each group and a reserve, so a second allocation would get a buffer
     // at once and wait at the injection too.
-    auto second = separate(keys[1]);
+    auto second = separate(writers[1]);
     for (int i = 0; i < 10; ++i) {
         seastar::thread::yield();
     }
@@ -2961,7 +3039,1203 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
     }
 }
 
+namespace {
+
+// Checks that the flush wrote the records of `mutations` to the one segment of the group, that the
+// index points at each record there, that the segment holds no other live record, and that the
+// separator kept no segment.
+void require_separated(logstor& ls, test_logstor_group& cg, schema_ptr schema, std::span<const mutation> mutations) {
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+
+    const auto segments = segment_ids(ls, cg);
+    BOOST_REQUIRE_EQUAL(segments.size(), 1u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_at(0).record_count, mutations.size());
+    for (const auto& m : mutations) {
+        auto entry = lookup_location(cg.logstor_index(), make_index_key(*schema, m.decorated_key()), *schema);
+        BOOST_REQUIRE(entry);
+        BOOST_REQUIRE_EQUAL(entry->segment.value, segments.begin()->value);
+
+        auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+    }
+}
+
+void require_separated(logstor& ls, test_logstor_group& cg, schema_ptr schema, const mutation& m) {
+    require_separated(ls, cg, schema, std::span(&m, 1));
+}
+
+// The time at which a test enables the injection that fails a step of the separator.
+enum class failure_start {
+    // The injection fails a step of the separator task, which runs when a write completes.
+    before_the_writes,
+    // The injection fails a step of the flush. It starts when the records are in the separator
+    // buffer, so it can be an injection that also fails the write of a mixed segment.
+    before_the_flush,
+};
+
+// Checks that the separator tries a step again that fails one time at the injection `failure`, in
+// the separator task or in the flush, and that each record is then in the segment of the group one
+// time.
+void test_separator_tries_a_failed_step_again(std::string_view failure, failure_start start) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    auto& injector = utils::get_local_injector();
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+    if (start == failure_start::before_the_writes) {
+        injector.enable(failure, true);
+    }
+
+    // The writes start before the first of them completes, so one separator task has the records.
+    std::vector<mutation> mutations;
+    std::vector<future<>> writes;
+    for (auto pk : {"pk0", "pk1", "pk2"}) {
+        mutations.push_back(make_kv_mutation(schema, pk, "separator-value"));
+        writes.push_back(ls.write(mutations.back(), cg.target(), db::no_timeout));
+    }
+    when_all_succeed(writes.begin(), writes.end()).get();
+    ls.flush_to_separator().get();
+    if (start == failure_start::before_the_flush) {
+        injector.enable(failure, true);
+    }
+    cg.flush_separator().get();
+    if (start == failure_start::before_the_flush) {
+        BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_flush_failures"), 1u);
+    }
+
+    // The one-shot injection is off after it failed one attempt.
+    BOOST_REQUIRE(!injector.is_enabled(failure));
+    require_separated(ls, cg, schema, mutations);
+}
+
+}
+
+// The task fails before it writes a record to a group, so it runs again with all its records.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_tries_a_failed_start_again) {
+    test_separator_tries_a_failed_step_again("logstor_fail_separator_task", failure_start::before_the_writes);
+}
+
+// The write of one record to its group fails. The record stays with the task, and the task writes
+// it again and then the records after it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_tries_a_failed_write_again) {
+    test_separator_tries_a_failed_step_again("logstor_fail_separator_write", failure_start::before_the_writes);
+}
+
+// A failed chunk write frees its segment, and the next attempt seals the buffer again for a new
+// segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_tries_a_failed_chunk_write_again) {
+    test_separator_tries_a_failed_step_again("logstor_fail_segment_write", failure_start::before_the_flush);
+}
+
+// The reservation of the room for the new segment in the segment set of the group fails, before the
+// flush takes a segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_tries_a_failed_room_reservation_again) {
+    test_separator_tries_a_failed_step_again("logstor_fail_segment_room_reservation", failure_start::before_the_flush);
+}
+
+// Checks that a separator flush that keeps failing waits, and that it succeeds when the cause of the
+// failure goes away.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_waits_while_it_fails) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    BOOST_REQUIRE(!flush.available());
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+
+    injector.disable(failure);
+    flush.get();
+    require_separated(ls, cg, schema, m);
+}
+
+// Checks that a separator flush that does not start, for example because the allocation of its
+// shared future fails, leaves the records in the buffer that the next flush takes. The flush call
+// fails, and the next flush call writes the records.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_that_does_not_start_leaves_its_records_for_the_next_flush) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "logstor_fail_separator_flush_start";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure, true);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    BOOST_REQUIRE_THROW(cg.flush_separator().get(), std::bad_alloc);
+    BOOST_REQUIRE(cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+
+    cg.flush_separator().get();
+    require_separated(ls, cg, schema, m);
+}
+
+// Checks that a separator flush that retries while the other buffer of its group is full completes
+// when the failure ends, and that the separator then goes on for all the groups.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_with_both_buffers_of_the_group_busy) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group retrying(schema, ls);
+    test_logstor_group other(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    // Each value takes most of a separator buffer, so each record needs a buffer of its own.
+    const auto large_value = sstring(ls.get_segment_manager().get_segment_size() * 5 / 8, 'x');
+    std::vector<mutation> retrying_records;
+    for (auto pk : {"a0", "a1", "a2"}) {
+        retrying_records.push_back(make_kv_mutation(schema, pk, large_value));
+    }
+
+    // The second record switches the buffers of the group, and the flush of the first record starts
+    // and fails. The third record finds both buffers busy.
+    ls.write(retrying_records[0], retrying.target(), db::no_timeout).get();
+    ls.write(retrying_records[1], retrying.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    ls.write(retrying_records[2], retrying.target(), db::no_timeout).get();
+
+    auto other_record = make_kv_mutation(schema, "b0", "other-value");
+    ls.write(other_record, other.target(), db::no_timeout).get();
+    auto separated = ls.flush_to_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+
+    injector.disable(failure);
+    separated.get();
+    other.flush_separator().get();
+    retrying.flush_separator().get();
+
+    require_separated(ls, other, schema, other_record);
+    BOOST_REQUIRE_EQUAL(retrying.logstor_segments().segment_count(), retrying_records.size());
+    for (const auto& m : retrying_records) {
+        auto read = read_mutation(ls, schema, retrying.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+    }
+}
+
+// Checks that the stop of the table of a group ends the retry of a separator flush of the group,
+// whose chunk write fails at each attempt. The index still points at the record in its mixed
+// segment, so the flush fails and keeps that segment, and the close of the group, which waits for
+// the flush, completes.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_ends_when_the_table_stops) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "logstor_fail_segment_write";
+    auto& injector = utils::get_local_injector();
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    // The record is in its mixed segment, so the injection fails only the writes of the flush.
+    injector.enable(failure);
+
+    auto flush = cg.flush_separator();
+    auto remove = ls.get_compaction_manager().remove(cg);
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    BOOST_REQUIRE(!flush.available());
+    BOOST_REQUIRE(!remove.available());
+
+    cg.set_table_stopped();
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+    remove.get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
+    auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+    BOOST_REQUIRE(read);
+    assert_that(*read).is_equal_to(m);
+}
+
+// Checks that the stop of the table ends the sleep between two attempts of a separator flush, so
+// that the stop does not wait for the rest of a long sleep.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_sleep_ends_when_the_table_stops) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    ls.write(make_kv_mutation(schema, "pk0", "separator-value"), cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    // The sleep starts at 100 ms and doubles, so the sleep after the sixth attempt takes 3.2 s.
+    // The loop polls at a fixed rate, because eventually_true() can return late in that sleep.
+    auto flush = cg.flush_separator();
+    while (injector.enter_count(failure) < 6) {
+        BOOST_REQUIRE(!flush.available());
+        seastar::sleep(std::chrono::milliseconds(10)).get();
+    }
+
+    const auto stop_time = std::chrono::steady_clock::now();
+    cg.set_table_stopped();
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+    BOOST_REQUIRE_LT((std::chrono::steady_clock::now() - stop_time) / std::chrono::milliseconds(1), 1600);
+}
+
+// Checks that each flush call after a separator flush of the group failed reports the failure, also
+// a call that has no buffer to flush, because the records of the failed flush are in no segment of
+// the group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_call_after_a_failed_flush_reports_the_failure) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    cg.set_table_stopped();
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_THROW(cg.flush_separator().get(), std::runtime_error);
+}
+
+// Checks a separator task that has records of more compaction groups than it writes to at one
+// time. One write of the task fails one time, and each record still goes to its group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_writes_to_more_groups_than_it_writes_to_at_one_time) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    // The task writes to at most 4 groups at one time.
+    constexpr size_t group_count = 6;
+    test_logstor_group first_group(schema, ls);
+    std::vector<std::unique_ptr<test_logstor_group>> other_groups;
+    std::vector<test_logstor_group*> groups{&first_group};
+    for (size_t i = 1; i < group_count; ++i) {
+        other_groups.push_back(std::make_unique<test_logstor_group>(schema, ls, first_group.logstor_index()));
+        groups.push_back(other_groups.back().get());
+    }
+
+    // The injection holds the task before its first step, and a message releases only one task.
+    constexpr std::string_view task_wait = "logstor_separator_task_wait";
+    constexpr std::string_view failure = "logstor_fail_separator_write";
+    auto& injector = utils::get_local_injector();
+    injector.enable(task_wait);
+    // The injection fails one time.
+    injector.enable(failure, true);
+    auto disable = seastar::defer([&injector, task_wait, failure] noexcept {
+        injector.disable(task_wait);
+        injector.disable(failure);
+    });
+
+    // The writes start before the first of them completes, so one separator task has all the
+    // records.
+    std::vector<mutation> records;
+    std::vector<future<>> writes;
+    for (size_t i = 0; i < group_count; ++i) {
+        records.push_back(make_kv_mutation(schema, seastar::format("pk{}", i), "separator-value"));
+        writes.push_back(ls.write(records.back(), groups[i]->target(), db::no_timeout));
+    }
+    when_all_succeed(writes.begin(), writes.end()).get();
+
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(task_wait) == 1; }));
+    injector.receive_message(task_wait);
+    // A second task would wait for a message of its own, so this wait also checks that one task
+    // has all the records.
+    BOOST_REQUIRE(eventually_true([&] {
+        return std::ranges::all_of(groups, [] (const test_logstor_group* cg) { return cg->separator_has_data(); });
+    }));
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_task_failures"), 1u);
+
+    for (size_t i = 0; i < group_count; ++i) {
+        groups[i]->flush_separator().get();
+        require_separated(ls, *groups[i], schema, records[i]);
+    }
+}
+
+// Checks that the stop of a table ends the retry of a separator task for the records of that table
+// only. The task has a record of each of two tables, and the writes to the first table fail. The
+// record of the second table goes to its group while the task tries again. When the first table
+// stops, the task gives up the record of that table and ends, and it keeps its segment, because the
+// index still points at that record there.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_retry_ends_for_the_table_that_stops) {
+    auto stopping_schema = make_kv_schema();
+    auto other_schema = schema_builder(1, "ks", "other_cf")
+            .with_column("pk", utf8_type, column_kind::partition_key)
+            .with_column("v", utf8_type)
+            .build();
+    BOOST_REQUIRE(stopping_schema->id() != other_schema->id());
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group stopping(stopping_schema, ls);
+    test_logstor_group other(other_schema, ls);
+
+    constexpr std::string_view failure = "logstor_fail_separator_write";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure, false, {{"table", fmt::to_string(stopping.table_id())}});
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    // The writes start before the first of them completes, so one separator task has both records.
+    auto stopping_record = make_kv_mutation(stopping_schema, "pk0", "stopping-value");
+    auto other_record = make_kv_mutation(other_schema, "pk0", "other-value");
+    auto stopping_write = ls.write(stopping_record, stopping.target(), db::no_timeout);
+    auto other_write = ls.write(other_record, other.target(), db::no_timeout);
+    stopping_write.get();
+    other_write.get();
+
+    auto separated = ls.flush_to_separator();
+    BOOST_REQUIRE(eventually_true([&] { return other.separator_has_data() && injector.enter_count(failure) >= 3; }));
+    BOOST_REQUIRE(!separated.available());
+    BOOST_REQUIRE(!stopping.separator_has_data());
+
+    other.flush_separator().get();
+    require_separated(ls, other, other_schema, other_record);
+
+    stopping.set_table_stopped();
+    separated.get();
+    BOOST_REQUIRE(!stopping.separator_has_data());
+    BOOST_REQUIRE_EQUAL(stopping.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
+    auto read = read_mutation(ls, stopping_schema, stopping.logstor_index(), stopping_record.decorated_key(), stopping_schema->full_slice()).get();
+    BOOST_REQUIRE(read);
+    assert_that(*read).is_equal_to(stopping_record);
+}
+
+// Checks that a separator task lets go of the group of a record that it moved to a separator buffer,
+// while it tries again the writes to another group. The stop of a compaction group waits for each
+// write that holds the group, so the stop of the first group must not wait for the task. The task
+// has a record of each of two tables, and the writes to the second table fail.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_lets_go_of_the_group_of_a_moved_record) {
+    auto moved_schema = make_kv_schema();
+    auto failing_schema = schema_builder(1, "ks", "other_cf")
+            .with_column("pk", utf8_type, column_kind::partition_key)
+            .with_column("v", utf8_type)
+            .build();
+    BOOST_REQUIRE(moved_schema->id() != failing_schema->id());
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group moved(moved_schema, ls);
+    test_logstor_group failing(failing_schema, ls);
+
+    constexpr std::string_view failure = "logstor_fail_separator_write";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure, false, {{"table", fmt::to_string(failing.table_id())}});
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    // The gate stands for the gate of the compaction group, which the write holds until its record
+    // is in a separator buffer of the group.
+    seastar::gate moved_group_gate;
+    // The writes start before the first of them completes, so one separator task has both records.
+    auto moved_write = ls.write(make_kv_mutation(moved_schema, "pk0", "moved-value"),
+            write_target(&moved, {}, moved_group_gate.hold()), db::no_timeout);
+    auto failing_write = ls.write(make_kv_mutation(failing_schema, "pk0", "failing-value"),
+            failing.target(), db::no_timeout);
+    moved_write.get();
+    failing_write.get();
+
+    auto separated = ls.flush_to_separator();
+    BOOST_REQUIRE(eventually_true([&] { return moved.separator_has_data() && injector.enter_count(failure) >= 2; }));
+
+    auto moved_group_closed = moved_group_gate.close();
+    BOOST_REQUIRE(eventually_true([&] { return moved_group_closed.available(); }));
+    BOOST_REQUIRE(!separated.available());
+    moved_group_closed.get();
+
+    failing.set_table_stopped();
+    separated.get();
+}
+
+// Checks that the stop of logstor ends the retry of a separator task, so that the stop does not
+// wait for a task that keeps failing. The task keeps its segment, and recovery separates the record
+// at the next start.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_retry_ends_when_logstor_stops) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "logstor_fail_separator_write";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    ls.write(make_kv_mutation(schema, "pk0", "separator-value"), cg.target(), db::no_timeout).get();
+    auto separated = ls.flush_to_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    BOOST_REQUIRE(!separated.available());
+
+    ls.stop().get();
+    separated.get();
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
+}
+
+// Checks a separator task against a failed allocation at each of its allocation points, one point
+// in each round. The task moves its record to the separator buffer of the group, the separator
+// fiber goes on with the next task, and no segment is kept.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_survives_allocation_failures) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    // Each round adds one segment to the group, and the checks count the segments, so no compaction
+    // may merge them.
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // The injection holds each task before its first step, so that the failed allocation is one
+    // of the task and not one of the write.
+    constexpr std::string_view task_wait = "logstor_separator_task_wait";
+    auto& injector = utils::get_local_injector();
+    injector.enable(task_wait);
+    auto disable = seastar::defer([&injector, task_wait] noexcept { injector.disable(task_wait); });
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        auto m = make_kv_mutation(schema, seastar::format("pk{}", round), "separator-value");
+        ls.write(m, cg.target(), db::no_timeout).get();
+        BOOST_REQUIRE(eventually_true([&] { return injector.waiters(task_wait) == 1; }));
+
+        alloc_injector.fail_after(round);
+        injector.receive_message(task_wait);
+        // This wait makes no allocation, so the failed allocation is one of the task.
+        while (!cg.separator_has_data()) {
+            seastar::thread::yield();
+        }
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+        testlog.debug("round {}: injected {}", round, injected);
+
+        ls.flush_to_separator().get();
+        cg.flush_separator().get();
+        BOOST_REQUIRE(!cg.separator_has_data());
+        BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+        BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), round + 1);
+        auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+
+        if (!injected) {
+            break;
+        }
+    }
+}
+
+// Checks a separator task against a failed allocation at each of its allocation points up to the
+// point where the allocation of the separator buffer of the group waits for the pool, one point in
+// each round. A write that fails while that allocation waits runs again, and it must not start a
+// second allocation of a buffer, because the group can keep only one buffer.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_survives_allocation_failures_while_a_buffer_allocation_waits) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    // Each round adds one segment to the group, and the checks count the segments, so no compaction
+    // may merge them.
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // The test takes all the buffers of the pool of separator buffers, so that the allocation of the
+    // buffer of the group waits. A wait injection cannot hold the allocation here, because the wait
+    // of an injection allocates in a function that must not fail.
+    std::vector<owned_write_buffer> pool_buffers;
+    auto give_back_pool_buffers = [&pool_buffers] {
+        for (auto& buf : pool_buffers) {
+            buf->close().get();
+        }
+        pool_buffers.clear();
+    };
+    auto give_back = seastar::defer([&give_back_pool_buffers] noexcept { give_back_pool_buffers(); });
+
+    // The first injection holds each task before its first step, so that the failed allocation is
+    // one of the task and not one of the write.
+    // The second injection counts the ends of the backoffs of the separator retries.
+    constexpr std::string_view task_wait = "logstor_separator_task_wait";
+    constexpr std::string_view retry_resumed = "logstor_separator_retry_resumed";
+    auto& injector = utils::get_local_injector();
+    injector.enable(task_wait);
+    injector.enable(retry_resumed);
+    auto disable = seastar::defer([&injector, task_wait, retry_resumed] noexcept {
+        injector.disable(task_wait);
+        injector.disable(retry_resumed);
+    });
+    // Returns the failed attempts of all the separator retries, because all of them end their
+    // backoffs in the same injection.
+    auto separator_failures = [] {
+        return uint64_t(read_segment_manager_metric("separator_task_failures") + read_segment_manager_metric("separator_flush_failures"));
+    };
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        const auto pool_capacity = size_t(read_segment_manager_metric("separator_buffer_pool_capacity"));
+        while (pool_buffers.size() < pool_capacity) {
+            pool_buffers.push_back(ls.get_compaction_manager().allocate_separator_buffer().get());
+        }
+
+        auto m = make_kv_mutation(schema, seastar::format("pk{}", round), "separator-value");
+        ls.write(m, cg.target(), db::no_timeout).get();
+        BOOST_REQUIRE(eventually_true([&] { return injector.waiters(task_wait) == 1; }));
+
+        const auto pool_waits_before = read_segment_manager_metric("separator_buffer_allocation_waits");
+        const auto failures_before = separator_failures();
+        const auto resumes_before = injector.enter_count(retry_resumed);
+
+        alloc_injector.fail_after(round);
+        injector.receive_message(task_wait);
+        // The loop ends when an allocation of the buffer waits for the pool and no retry waits for
+        // its backoff, so a second allocation of a buffer, if a retry starts one, also waits.
+        // A retry waits for its backoff while the failures are more than the ends of the backoffs.
+        // The two counts only increase, so the result does not depend on when the loop reads them.
+        // The loop makes no allocation that can fail, so the failed allocation is one of the task.
+        while (true) {
+            {
+                // The read of a metric allocates.
+                memory::scoped_critical_alloc_section metric_reads;
+                const auto failures = separator_failures() - failures_before;
+                const auto resumes = injector.enter_count(retry_resumed) - resumes_before;
+                if (failures == resumes
+                        && read_segment_manager_metric("separator_buffer_allocation_waits") > pool_waits_before) {
+                    break;
+                }
+            }
+            seastar::thread::yield();
+        }
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+        testlog.debug("round {}: injected {}", round, injected);
+
+        // Each allocation that waits gets a buffer now. A second allocation for the group ends in
+        // an internal error.
+        give_back_pool_buffers();
+        BOOST_REQUIRE(eventually_true([&] { return cg.separator_has_data(); }));
+
+        ls.flush_to_separator().get();
+        cg.flush_separator().get();
+        BOOST_REQUIRE(!cg.separator_has_data());
+        BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+        BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), round + 1);
+        auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+
+        if (!injected) {
+            break;
+        }
+    }
+}
+
+// Checks that the stop of logstor ends the retry of a separator flush, so that the stop does not
+// wait for a flush that keeps failing. The flush keeps the segment of its record, and recovery
+// separates the record at the next start.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_ends_when_logstor_stops) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    ls.write(make_kv_mutation(schema, "pk0", "separator-value"), cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    BOOST_REQUIRE(!flush.available());
+
+    ls.stop().get();
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
+}
+
+// Checks that a discard of the separator buffers waits for at most the flush in flight. A
+// flush_separator() call that waits for the same flush resumes first, and it must not start a flush
+// of the other buffer before the discard ends, because writes to the group could then start one
+// flush after another and keep the discard waiting.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_discard_waits_for_at_most_the_flush_in_flight) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view flush_wait = "logstor_separator_flush_wait";
+    auto& injector = utils::get_local_injector();
+    injector.enable(flush_wait);
+    auto disable = seastar::defer([&injector, flush_wait] noexcept { injector.disable(flush_wait); });
+
+    auto write_to_separator_buffer = [&] (const mutation& m) {
+        ls.write(m, cg.target(), db::no_timeout).get();
+        ls.flush_to_separator().get();
+    };
+
+    // The first flush takes the first record, and it waits at the injection.
+    auto m0 = make_kv_mutation(schema, "pk0", "value0");
+    write_to_separator_buffer(m0);
+    auto first_flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(flush_wait) == 1; }));
+
+    // The second record goes into the other buffer. The second flush and then the hold wait for
+    // the first flush.
+    auto m1 = make_kv_mutation(schema, "pk1", "value1");
+    write_to_separator_buffer(m1);
+    const auto m1_location = lookup_location(cg.logstor_index(), make_index_key(*schema, m1.decorated_key()), *schema);
+    BOOST_REQUIRE(m1_location);
+    auto second_flush = cg.flush_separator();
+    auto hold = cg.hold_separator();
+    BOOST_REQUIRE(!second_flush.available());
+    BOOST_REQUIRE(!hold.available());
+
+    // The first flush has a free segment, so it writes the first record although the hold requested
+    // the abort. The hold starts with no other message, so it waits for no other flush.
+    injector.receive_message(flush_wait);
+    auto held = hold.get();
+    for (int i = 0; i < 100; ++i) {
+        seastar::thread::yield();
+    }
+    BOOST_CHECK_EQUAL(injector.waiters(flush_wait), 0u);
+    BOOST_CHECK(!second_flush.available());
+    auto source_segments = discard_separator(std::move(held));
+    // The first flush call waits for the end of the hold too.
+    first_flush.get();
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(source_segments.size(), 1u);
+    BOOST_REQUIRE_EQUAL(source_segments.front().ref().id().value, m1_location->segment.value);
+    source_segments.clear();
+
+    // The second flush starts a flush of the empty buffers after the discard, which writes nothing.
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(flush_wait) == 1; }));
+    injector.receive_message(flush_wait);
+    second_flush.get();
+    BOOST_CHECK_EQUAL(injector.enter_count(flush_wait), 2u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+}
+
+// Checks that a discard of the separator buffers ends a flush that keeps failing. The guard of the
+// source segment goes to the caller of the discard, the end of the flush does not count as a
+// failure, and the flush call completes with no error.
+// A later flush of the group succeeds, because the group does not keep the failure of the flush
+// that the discard ended.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_discard_ends_a_flush_that_keeps_failing) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m0 = make_kv_mutation(schema, "pk0", "value0");
+    ls.write(m0, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    const auto location = lookup_location(cg.logstor_index(), make_index_key(*schema, m0.decorated_key()), *schema);
+    BOOST_REQUIRE(location);
+
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return read_segment_manager_metric("separator_flush_failures") >= 2; }));
+    BOOST_REQUIRE(!flush.available());
+
+    const auto failures = read_segment_manager_metric("separator_flush_failures");
+    auto source_segments = discard_separator(cg.hold_separator().get());
+    flush.get();
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_flush_failures"), failures);
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(source_segments.size(), 1u);
+    BOOST_REQUIRE_EQUAL(source_segments.front().ref().id().value, location->segment.value);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+
+    injector.disable(failure);
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "value1"));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+}
+
+// Checks that a hold of the separator flushes that ends without a discard loses no record. The hold
+// ends a flush that keeps failing, and the end of the hold starts that flush again.
+// A flush_separator() call that waited before the hold or that comes during the hold must not return
+// before the records are in a segment of the group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_hold_without_a_discard_flushes_the_records) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto write_to_separator_buffer = [&] (const mutation& m) {
+        ls.write(m, cg.target(), db::no_timeout).get();
+        ls.flush_to_separator().get();
+    };
+
+    write_to_separator_buffer(make_kv_mutation(schema, "pk0", "value0"));
+    auto flush_before_hold = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) > 0; }));
+
+    std::optional<logstor_group::separator_hold> hold(cg.hold_separator().get());
+    auto flush_of_held_buffer = cg.flush_separator();
+    write_to_separator_buffer(make_kv_mutation(schema, "pk1", "value1"));
+    auto flush_of_active_buffer = cg.flush_separator();
+    // A flush attempt during the hold would succeed now.
+    injector.disable(failure);
+    for (int i = 0; i < 100; ++i) {
+        seastar::thread::yield();
+    }
+    // A failed check does not stop the test, because the calls use the group.
+    BOOST_CHECK(!flush_before_hold.available());
+    BOOST_CHECK(!flush_of_held_buffer.available());
+    BOOST_CHECK(!flush_of_active_buffer.available());
+    BOOST_CHECK_EQUAL(cg.logstor_segments().segment_count(), 0u);
+
+    hold.reset();
+    flush_before_hold.get();
+    flush_of_held_buffer.get();
+    BOOST_CHECK_GE(cg.logstor_segments().segment_count(), 1u);
+    flush_of_active_buffer.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// Checks a second hold of the separator flushes, for example the one of an erase that is tried again.
+// The first hold ends without a discard, so the flush that it ended starts again and keeps failing.
+// The second hold must end that flush too, and its discard must drop the records of both buffers.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_second_hold_ends_the_flush_that_the_first_hold_restarted) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto write_to_separator_buffer = [&] (const mutation& m) {
+        ls.write(m, cg.target(), db::no_timeout).get();
+        ls.flush_to_separator().get();
+    };
+
+    write_to_separator_buffer(make_kv_mutation(schema, "pk0", "value0"));
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) > 0; }));
+
+    {
+        auto first_hold = cg.hold_separator().get();
+    }
+    const auto attempts = injector.enter_count(failure);
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) > attempts; }));
+    BOOST_REQUIRE(!flush.available());
+    write_to_separator_buffer(make_kv_mutation(schema, "pk1", "value1"));
+
+    auto source_segments = discard_separator(cg.hold_separator().get());
+    flush.get();
+    // Each buffer had one record.
+    BOOST_REQUIRE_EQUAL(source_segments.size(), 2u);
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+
+    // The group flushes new records after the discard.
+    injector.disable(failure);
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk2", "value2"));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+}
+
+// Checks a stop of the table during a hold of the separator flushes that ends without a discard. The
+// flush that starts again at the end of the hold fails because the table stopped, so its records are
+// in no segment of the group. The flush_separator() calls must report that failure, and the source
+// segment of the records is kept.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_reports_a_table_stop_during_a_hold) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    ls.write(make_kv_mutation(schema, "pk0", "value0"), cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) > 0; }));
+
+    {
+        auto hold = cg.hold_separator().get();
+        BOOST_REQUIRE(cg.separator_has_data());
+        cg.set_table_stopped();
+    }
+
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+    BOOST_REQUIRE_THROW(cg.flush_separator().get(), std::runtime_error);
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
+}
+
+// Checks a discard of the separator buffers against a failed allocation at each of its allocation
+// points, one point in each round. In each round, a flush that keeps failing holds one record, and
+// the active buffer holds another record.
+// A discard that fails leaves both records in the group, so a later flush writes them to segments of
+// the group. No round keeps a segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_discard_survives_allocation_failures) {
+    // Only an allocation in the scheduling group of the test fails, see
+    // test_logstor_separator_flush_survives_allocation_failures.
+    auto sg = create_scheduling_group("logstor_test", 100).get();
+    auto destroy_sg = seastar::defer([&sg] noexcept { destroy_scheduling_group(sg).get(); });
+    auto fail_in_group = [sg] {
+        if (current_scheduling_group() == sg) {
+            throw std::bad_alloc();
+        }
+    };
+
+    // The cache is created in the main group, because the destruction of its cache tracker does not
+    // wait for the worker fibers of the tracker, and no fiber may be left in `sg` when the test
+    // destroys it.
+    shared_logstor_cache cache;
+
+    seastar::async(thread_attributes{.sched_group = sg}, [&] {
+        auto schema = make_kv_schema();
+        tmpdir dir;
+
+        test_table_catalog no_tables;
+        logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+        ls.do_recovery().get();
+        ls.start().get();
+        auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+        test_logstor_group cg(schema, ls);
+
+        constexpr std::string_view failure = "fail_flush_separator_buffer";
+        auto& injector = utils::get_local_injector();
+        auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+        auto& alloc_injector = memory::local_failure_injector();
+        auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+        // Only a build with allocation failure injection reads the count.
+        [[maybe_unused]] size_t failed_discards = 0;
+        for (uint64_t round = 0; ; ++round) {
+            auto write_to_separator_buffer = [&] (const mutation& m) {
+                ls.write(m, cg.target(), db::no_timeout).get();
+                ls.flush_to_separator().get();
+            };
+
+            injector.enable(failure);
+            const auto failures_before = read_segment_manager_metric("separator_flush_failures");
+            auto flushing = make_kv_mutation(schema, seastar::format("pk{}-flushing", round), "value");
+            write_to_separator_buffer(flushing);
+            auto flush = cg.flush_separator();
+            BOOST_REQUIRE(eventually_true([&] { return read_segment_manager_metric("separator_flush_failures") > failures_before; }));
+            auto active = make_kv_mutation(schema, seastar::format("pk{}-active", round), "value");
+            write_to_separator_buffer(active);
+
+            separator_source_segments source_segments;
+            bool discard_failed = false;
+            try {
+                alloc_injector.run_with_callback(fail_in_group, [&] {
+                    alloc_injector.fail_after(round);
+                    auto hold = cg.hold_separator().get();
+                    source_segments = hold.discard().get();
+                });
+            } catch (const std::bad_alloc&) {
+                discard_failed = true;
+            }
+            const bool injected = alloc_injector.failed();
+            alloc_injector.cancel();
+            testlog.debug("round {}: injected {}, discard failed {}", round, injected, discard_failed);
+
+            injector.disable(failure);
+            flush.get();
+            if (discard_failed) {
+                ++failed_discards;
+                cg.flush_separator().get();
+                for (const auto& m : {flushing, active}) {
+                    auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+                    BOOST_REQUIRE(read);
+                    assert_that(*read).is_equal_to(m);
+                }
+                BOOST_REQUIRE_GT(cg.logstor_segments().segment_count(), 0u);
+            }
+            BOOST_REQUIRE(!cg.separator_has_data());
+            BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+
+            // The guards can be cancelled only when the index does not point at the records.
+            cg.logstor_index().erase(dht::token_range()).get();
+            cg.logstor_index().await_read_guards().get();
+            for (auto& guards : source_segments) {
+                BOOST_REQUIRE_EQUAL(guards.empty(), discard_failed);
+                for (auto& guard : guards) {
+                    guard.cancel();
+                }
+            }
+            BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+            BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_buffers_in_use"), 0u);
+
+            if (!injected) {
+                break;
+            }
+        }
+#ifdef SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+        BOOST_REQUIRE_GT(failed_discards, 0u);
+#endif
+    }).get();
+}
+
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
+
+// Checks a separator flush against a failed allocation at each of its allocation points, one point
+// in each round. The flush call succeeds, or it fails and the next call succeeds. In both cases the
+// record is in a segment of the group, and no segment is kept.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_survives_allocation_failures) {
+    // The store and the flush run in a scheduling group of their own, and only an allocation in this
+    // group fails.
+    // A failed allocation in the main group can end the process, because the fiber of the reactor that
+    // submits a disk write again allocates in a noexcept function.
+    auto sg = create_scheduling_group("logstor_test", 100).get();
+    auto destroy_sg = seastar::defer([&sg] noexcept { destroy_scheduling_group(sg).get(); });
+    auto fail_in_group = [sg] {
+        if (current_scheduling_group() == sg) {
+            throw std::bad_alloc();
+        }
+    };
+
+    // The cache is created in the main group. Each mutation cleaner of its tracker starts a worker
+    // fiber in the scheduling group that it is created in, and the destruction of the tracker does
+    // not wait for the fibers to end. destroy_scheduling_group() frees the task queue of the group
+    // even when tasks are still queued in it, and the reactor then uses the freed queue.
+    shared_logstor_cache cache;
+
+    seastar::async(thread_attributes{.sched_group = sg}, [&] {
+        auto schema = make_kv_schema();
+        tmpdir dir;
+
+        test_table_catalog no_tables;
+        logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+        ls.do_recovery().get();
+        ls.start().get();
+        auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+        test_logstor_group cg(schema, ls);
+        // Each round adds one segment to the group, and the checks count the segments, so no compaction
+        // may merge them.
+        auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+        auto& alloc_injector = memory::local_failure_injector();
+        auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+        for (uint64_t round = 0; ; ++round) {
+            auto m = make_kv_mutation(schema, seastar::format("pk{}", round), "separator-value");
+            ls.write(m, cg.target(), db::no_timeout).get();
+            ls.flush_to_separator().get();
+
+            bool call_failed = false;
+            try {
+                alloc_injector.run_with_callback(fail_in_group, [&] {
+                    alloc_injector.fail_after(round);
+                    cg.flush_separator().get();
+                });
+            } catch (const std::bad_alloc&) {
+                call_failed = true;
+            }
+            const bool injected = alloc_injector.failed();
+            alloc_injector.cancel();
+            testlog.debug("round {}: injected {}, call failed {}", round, injected, call_failed);
+            if (call_failed) {
+                cg.flush_separator().get();
+            }
+
+            BOOST_REQUIRE(!cg.separator_has_data());
+            BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+            BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+            BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), round + 1);
+            auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+            BOOST_REQUIRE(read);
+            assert_that(*read).is_equal_to(m);
+
+            if (!injected) {
+                break;
+            }
+        }
+    }).get();
+}
 
 // The live bytes of a segment set are maintained as segments are linked, freed from and unlinked,
 // rather than computed by walking it, so every one of those paths has to keep them in step with the
@@ -3066,6 +4340,61 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_set_move_survives_allocation_failu
     BOOST_REQUIRE(source.empty());
     BOOST_REQUIRE_EQUAL(target.stats().live_record_bytes, target.recompute_stats_for_test().live_record_bytes);
 }
+
+#ifdef SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+
+// Checks that a segment set keeps the rooms of reserve_room() free while it gets other segments, so
+// that the add of a segment in a room makes no allocation. The test holds two rooms at one time,
+// because a set can have a room for each of two writes that run at the same time.
+// The counts of the other segments include the sizes at which the list of the set is full, while
+// the list is smaller than one chunk and at the end of its first chunk.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_set_keeps_reserved_rooms_free) {
+    constexpr uint64_t segment_size = 128 * 1024;
+    constexpr size_t chunk_capacity = utils::chunked_vector<segment_descriptor*>::max_chunk_capacity();
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+
+    auto check = [&] (size_t other_segments) {
+        // The set links its descriptors, so the set must be destroyed before them.
+        std::deque<segment_descriptor> descs;
+        segment_set segments{segment_size};
+        auto new_segment = [&] () -> segment_descriptor& {
+            auto& desc = descs.emplace_back();
+            desc.reset(segment_size);
+            return desc;
+        };
+
+        auto first_room = segments.reserve_room();
+        for (size_t i = 0; i < other_segments / 2; ++i) {
+            segments.add_segment(new_segment());
+        }
+        auto second_room = segments.reserve_room();
+        for (size_t i = other_segments / 2; i < other_segments; ++i) {
+            segments.add_segment(new_segment());
+        }
+
+        auto& first = new_segment();
+        auto& second = new_segment();
+        // The add in a room is noexcept, so an allocation in it ends the test with std::terminate.
+        alloc_injector.fail_after(0);
+        segments.add_segment(first, std::move(first_room));
+        segments.add_segment(second, std::move(second_room));
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+        BOOST_REQUIRE(!injected);
+        BOOST_REQUIRE_EQUAL(segments.segment_count(), other_segments + 2);
+    };
+
+    for (size_t other_segments = 0; other_segments <= 70; ++other_segments) {
+        check(other_segments);
+    }
+    for (size_t other_segments = chunk_capacity - 4; other_segments <= chunk_capacity + 2; ++other_segments) {
+        check(other_segments);
+    }
+}
+
+#endif // SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
 
 // A segment set does not walk its segments to get its statistics. It updates them when it links or
 // unlinks a segment, and when a record is freed. Thus, each of these paths must keep the statistics
@@ -3659,8 +4988,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mapping
     const auto other_estimate = estimates.schema_table_size_estimate(other->id());
     BOOST_REQUIRE_GT(other_estimate, 0u);
 
-    // The table is dropped as a table is: its index is cleared, its segments are discarded and its
-    // group is removed before the state of the table is dropped.
+    // The table is dropped as a table is: its whole range is erased and its group is removed before
+    // the state of the table is dropped.
     {
         test_logstor_group cg(schema, ls);
         auto guard = ls.get_compaction_manager().disable_compaction(cg).get();
@@ -3670,8 +4999,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mapping
         };
         write_and_flush_segment(ls, cg, two_versions);
         BOOST_REQUIRE_GT(estimates.schema_table_size_estimate(schema->id()), 0u);
-        cg.logstor_index().clear().get();
-        ls.get_segment_manager().discard_segments(cg).get();
+        ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
     }
     BOOST_REQUIRE_EQUAL(mappings.size(), 3u);
 
@@ -4981,11 +6309,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_fails_when_segment_allocation_fails)
     // Each write takes most of a segment, so each write takes at least one segment from the pool.
     // The pool cannot replace them, thus a write must wait for a segment after some writes. That
     // write gets the error of the failed allocation.
+    // The loop does not wait for the separator, because the separator tries a failed flush again
+    // until the allocation works again.
     const auto value = sstring(segment_size * 5 / 8, 'x');
     std::exception_ptr write_error;
     for (size_t i = 0; i < 1000 && !write_error; ++i) {
         try {
-            write_and_flush_segment(ls, cg, make_kv_mutation(schema, seastar::format("pk{}", i), value));
+            ls.write(make_kv_mutation(schema, seastar::format("pk{}", i), value), cg.target(), db::no_timeout).get();
         } catch (...) {
             write_error = std::current_exception();
         }
@@ -5135,8 +6465,8 @@ class started_logstor {
     test_table_catalog _no_tables;
     logstor _ls;
 public:
-    started_logstor()
-        : _ls(make_test_logstor_config(_dir.path()), _cache.shared_tracker, _no_tables) {
+    explicit started_logstor(logstor_params params = {})
+        : _ls(make_test_logstor_config(_dir.path(), std::move(params)), _cache.shared_tracker, _no_tables) {
         _ls.do_recovery().get();
         _ls.start().get();
     }
@@ -5147,6 +6477,10 @@ public:
 
     logstor& ls() noexcept {
         return _ls;
+    }
+
+    const std::filesystem::path& dir() const noexcept {
+        return _dir.path();
     }
 };
 
@@ -5583,3 +6917,1215 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_holds_its_target_until_it_ends)
 }
 
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
+
+namespace {
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// Waits until `ready` returns true, and returns false when it does not within 30 seconds.
+// A test that holds a fiber at an injection checks the result without a stop of the test, because
+// the fiber can use the objects of the test, so the test must release the fiber and wait for it first.
+// The deadline is shorter than the 60 second timeout of the injections that hold the fibers, because
+// an injection that times out raises an internal error, which ends the test process.
+bool wait_for(std::function<bool()> ready) {
+    const auto deadline = seastar::lowres_clock::now() + std::chrono::seconds(30);
+    while (!ready()) {
+        if (seastar::lowres_clock::now() >= deadline) {
+            return false;
+        }
+        seastar::sleep(std::chrono::milliseconds(1)).get();
+    }
+    return true;
+}
+
+// Waits until `ready` returns true, and fails the test when it does not within 30 seconds, so that a
+// regression fails the test and does not hang it.
+void wait_until(std::function<bool()> ready, std::string_view what) {
+    BOOST_REQUIRE_MESSAGE(wait_for(std::move(ready)), fmt::format("Timed out waiting for {}", what));
+}
+#endif
+
+} // anonymous namespace
+
+// The erased range of an erase covers the range of the erase and nothing else, so the keys outside
+// it stay, on disk and in the rebuilt index alike.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_covers_only_its_range) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // Each key is written twice, first to a segment of the group, and then to the shared mixed
+    // segment.
+    constexpr size_t key_count = 8;
+    const auto keys = make_token_ordered_keys(schema, key_count);
+    std::vector<mutation> ms;
+    for (const auto& key : keys) {
+        ms.push_back(make_kv_mutation(schema, key, "v1", api::timestamp_type(1)));
+    }
+    write_and_flush_segment(ls, cg, ms);
+    for (const auto& key : keys) {
+        ls.write(make_kv_mutation(schema, key, "v2", api::timestamp_type(2)), cg.target(), db::no_timeout).get();
+    }
+    ls.flush_to_separator().get();
+    require_recovery_matches(ls, schema, cg.logstor_index());
+    // The range covers only a part of the group, so the erase needs the separator buffers of the
+    // group to hold no record.
+    cg.flush_separator().get();
+
+    // The range is the lower half, with an exclusive start and an inclusive end, as the range of a
+    // tablet has.
+    const auto range = dht::token_range::make({dht::minimum_token(), false}, {ms[key_count / 2 - 1].token(), true});
+    ls.erase(cg.logstor_index(), range, list_of({&cg})).get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count / 2);
+    for (size_t i = 0; i < key_count; ++i) {
+        const auto found = lookup_location(cg.logstor_index(), make_index_key(*schema, ms[i].decorated_key()), *schema).has_value();
+        BOOST_REQUIRE_EQUAL(found, i >= key_count / 2);
+    }
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// A range that holds no token has nothing to erase, so the erase returns before it drains anything,
+// saves no erased range and leaves the index as it was.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_of_an_empty_range_does_nothing) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), cg.target(), db::no_timeout).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+
+    const auto token = dht::token::from_int64(10);
+    for (const auto& range : {
+            dht::token_range::make({token, false}, {dht::token::from_int64(11), false}),
+            dht::token_range::make({token, true}, {dht::token::from_int64(9), true}),
+            dht::token_range::make_starting_with({dht::token::from_int64(std::numeric_limits<int64_t>::max()), false})}) {
+        ls.erase(cg.logstor_index(), range, list_of({&cg})).get();
+    }
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    BOOST_REQUIRE(erased_ranges::load(store.dir(), this_shard_id()).get().empty());
+    ls.flush_to_separator().get();
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// The caller of an erase gives the groups of the range. A group that the compaction manager no
+// longer has is a stopped group, and one erase frees the segments of a registered group and of a
+// stopped group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_frees_the_segments_of_a_stopped_group) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group stopped_cg(schema, ls, cg.logstor_index());
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0"));
+    write_and_flush_segment(ls, stopped_cg, make_kv_mutation(schema, "pk1", "v1"));
+    ls.get_compaction_manager().remove(stopped_cg).get();
+    BOOST_REQUIRE(ls.get_compaction_manager().is_registered(cg));
+    BOOST_REQUIRE(!ls.get_compaction_manager().is_registered(stopped_cg));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    BOOST_REQUIRE_EQUAL(stopped_cg.logstor_segments().segment_count(), 1u);
+    const auto segments_freed = read_segment_manager_metric("segments_freed");
+
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg, &stopped_cg})).get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("segments_freed"), segments_freed + 2);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+    BOOST_REQUIRE(stopped_cg.logstor_segments().empty());
+}
+
+// An erase does not free a segment that has another reference, as when a migration streams the
+// segment out. The erased range covers the records of the segment, so the erase only takes the
+// segment out of the group, the reader can still read it, and the last reference frees it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_leaves_a_referenced_segment_to_its_reference) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v0", api::timestamp_type(1)));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+
+    // A record stream source holds such references to the segments of its group.
+    segment_manager_test_access access(sm);
+    std::vector<segment_ref> refs;
+    for (const auto segment_id : segment_ids(ls, cg)) {
+        refs.push_back(access.make_segment_ref(segment_id));
+    }
+    BOOST_REQUIRE_EQUAL(refs.size(), 2u);
+
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+
+    // The holder of the references can still read the segments.
+    for (const auto& ref : refs) {
+        size_t chunk_count = 0;
+        access.read_chunks(ref.id(), [&chunk_count] (const scanned_chunk& chunk) {
+            ++chunk_count;
+            BOOST_REQUIRE(chunk.body_valid());
+            BOOST_REQUIRE(chunk.info().kind() == segment_kind::full);
+            return make_ready_future<>();
+        }).get();
+        BOOST_REQUIRE_EQUAL(chunk_count, 1u);
+    }
+    require_recovery_matches(ls, schema, cg.logstor_index());
+
+    // The release of the last references frees the segments, and the store goes on.
+    const auto in_use_before_release = sm.get_usage().segment_bytes_in_use;
+    refs.clear();
+    BOOST_REQUIRE_EQUAL(in_use_before_release - sm.get_usage().segment_bytes_in_use, 2 * sm.get_segment_size());
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk2", "v0", api::timestamp_type(1)));
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// make_record_stream_source() reads the segments of its group by their positions in the group, and an
+// erase that takes a segment out of the group moves another segment to a new position.
+// An erase that runs while the source lists the segments of the same group must not change the list,
+// so the source gets a reference to each segment of the group, and the erase leaves each of these
+// segments to that reference.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_leaves_a_new_record_source_its_segments) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    constexpr size_t segment_count = 3;
+    for (size_t i = 0; i < segment_count; ++i) {
+        write_and_flush_segment(ls, cg, make_kv_mutation(schema, seastar::format("pk{}", i), "v0", api::timestamp_type(1)));
+    }
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), segment_count);
+    const auto freed_before = read_segment_manager_metric("segments_freed");
+
+    // The function stops after it has a reference to the first segment of the list.
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_make_record_source_after_segment";
+    injector.enable(hold, true);
+    auto source_future = sm.make_record_stream_source(cg);
+    wait_for_waiter(hold);
+
+    // The erase either ends while the function stops, or waits for the function at the erase
+    // semaphore.
+    // A failed check does not stop the test, because the function and the erase use the group, so
+    // they must end before the test destroys the group.
+    auto erase = ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg}));
+    BOOST_CHECK_MESSAGE(wait_for([&] { return erase.available() || cg.logstor_index().erase_semaphore().waiters() > 0; }),
+            "Timed out waiting for the erase to end or to wait for the source");
+
+    injector.receive_message(hold);
+    // The test waits for both fibers before it checks their results, so that a failed fiber does not
+    // stop the test while the other fiber still uses the group.
+    auto [source_result, erase_result] = seastar::when_all(std::move(source_future), std::move(erase)).get();
+    auto source = source_result.get();
+    erase_result.get();
+    BOOST_REQUIRE(source);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+
+    // The source holds the last reference to each segment, and releases it after the read of the
+    // segment. The read fails at a segment that holds no chunk of the group. The source sends no
+    // record, because the erase removed the keys.
+    // The erase frees none of the segments, so the source does not free a segment a second time.
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("segments_freed") - freed_before, 0);
+    BOOST_REQUIRE(source->get().get().empty());
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("segments_freed") - freed_before, segment_count);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+#endif
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A switch of the active segment takes the new segment's sequence first and makes the segment
+// active later.
+// An erase that chooses its sequence between the two does not wait for the switch, so the switch
+// makes a segment at or below the sequence of the erase active.
+// The next write switches away from that segment. Otherwise the write would land at or below the
+// sequence of the erase, and the next recovery would drop it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_an_erase_skips_a_running_switch_below_its_sequence) {
+    auto schema = make_kv_schema();
+    auto other_schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other_cg(other_schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // Writes of another table fill the active segment until one of them needs a new segment. That
+    // switch then waits with the new segment's sequence issued.
+    auto& injector = utils::get_local_injector();
+    const auto hold_switch = "logstor_switch_wait_after_get_segment";
+    injector.enable(hold_switch, true);
+    const sstring filler(16 * 1024, 'x');
+    // More writes than fit in one segment always need a new segment.
+    const size_t max_writes = ls.get_segment_manager().get_segment_size() / filler.size() + 2;
+    std::optional<future<>> held_write;
+    for (size_t i = 0; !held_write; ++i) {
+        BOOST_REQUIRE_MESSAGE(i < max_writes, fmt::format("No write of {} reached {}", i, hold_switch));
+        auto write = ls.write(make_kv_mutation(other_schema, fmt::format("pk{}", i), filler), other_cg.target(), db::no_timeout);
+        wait_until([&] { return write.available() || injector.waiters(hold_switch) > 0; }, "the write to end or to wait for the switch");
+        if (write.available()) {
+            write.get();
+        } else {
+            held_write = std::move(write);
+        }
+    }
+
+    // The test calls segment_manager::erase() directly, because logstor::erase() drains the write
+    // path, and the drain waits for the held write.
+    // The sequence of the erase is above the sequence of the held switch, and the erase ends while
+    // the switch is still held.
+    ls.get_segment_manager().erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
+    BOOST_REQUIRE_EQUAL(injector.waiters(hold_switch), 1u);
+
+    injector.receive_message(hold_switch);
+    held_write->get();
+
+    auto after = make_kv_mutation(schema, "pk0", "v0");
+    ls.write(after, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// An erase that fails after its erased range is durable still raises the floor of the active
+// segment before it returns. Otherwise the next write lands in the active segment, at or below the
+// sequence of the erase, and the next recovery drops it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_a_failed_erase_lands_above_its_sequence) {
+    auto schema = make_kv_schema();
+    auto other_schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other_cg(other_schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // A record of another table makes an active segment, so the erase takes the sequence of that
+    // segment and not 0, at which the erase would save nothing.
+    // The record is of another table, because the failed erase leaves the records of its range in
+    // the index, and the next recovery drops them.
+    ls.write(make_kv_mutation(other_schema, "pk0", "v0"), other_cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    utils::get_local_injector().enable("logstor_erase_after_save", true, {{"action", "fail"}});
+    BOOST_REQUIRE_THROW(ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(erased_ranges::load(store.dir(), this_shard_id()).get().size(), 1u);
+
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// An erase whose save fails erases nothing, and still raises the floor of the active segment
+// before it returns, because a failed sync of the directory can leave the erased range in the file.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_an_erase_with_a_failed_save_lands_above_its_sequence) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    auto location_of = [&] (const mutation& m) {
+        return *lookup_location(cg.logstor_index(), make_index_key(*schema, m.decorated_key()), *schema);
+    };
+    const auto before = make_kv_mutation(schema, "pk0", "v0");
+    ls.write(before, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    const auto before_location = location_of(before);
+
+    utils::get_local_injector().enable("logstor_erased_ranges_save_fail", true);
+    BOOST_REQUIRE_THROW(ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    // The group still has the copy of the record in its separator buffer.
+    BOOST_REQUIRE(cg.separator_has_data());
+    BOOST_REQUIRE(location_of(before) == before_location);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+
+    const auto after = make_kv_mutation(schema, "pk1", "v0");
+    ls.write(after, cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE(location_of(after).segment != before_location.segment);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 2u);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+
+    // The group flushes the records after the failed erase.
+    cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// Checks an erase that fails after its erased range is durable, while a separator buffer holds a
+// record of the range. The group flushes the record to a segment above the sequence of the erase, so
+// the erased range does not cover that copy. A second erase must remove it, also for recovery.
+SEASTAR_THREAD_TEST_CASE(test_logstor_retry_of_an_erase_removes_the_records_flushed_after_the_failure) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), cg.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    utils::get_local_injector().enable("logstor_erase_after_save", true, {{"action", "fail"}});
+    BOOST_REQUIRE_THROW(ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(erased_ranges::load(store.dir(), this_shard_id()).get().size(), 1u);
+    BOOST_REQUIRE(cg.separator_has_data());
+
+    cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+#endif
+
+// An erase discards the separator buffers of each group that it gets.
+// A record left in the buffer of a group would be written out later, in a segment above the
+// sequence of the erase, and the next recovery would bring it back.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_discards_the_separator_buffers_of_each_group_that_it_gets) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other(schema, ls, cg.logstor_index());
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+    auto other_compaction_guard = ls.get_compaction_manager().disable_compaction(other).get();
+
+    // The record is in the separator buffer of the second group, and in no segment of a group.
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), other.target(), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE(other.separator_has_data());
+
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg, &other})).get();
+
+    // The erase wrote no copy of the record, and it kept no segment.
+    BOOST_REQUIRE(!other.separator_has_data());
+    BOOST_REQUIRE_EQUAL(other.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(other.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+    other.flush_separator().get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// An erase completes on a store that has no free segment for the separator, where a flush of a
+// separator buffer waits with no bound. Such a store is where a truncate is needed to free space.
+// The erase ends the flush of the group that already waits for a segment, writes no record, and
+// frees the segments of the group and the mixed segment of the discarded record.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_on_a_full_store_does_not_wait_for_a_segment) {
+    auto schema = make_kv_schema();
+    auto other_schema = make_kv_schema();
+    constexpr size_t segment_size = 128 * 1024;
+    constexpr size_t segment_count = 32;
+    started_logstor store(logstor_params{
+        .segment_size = segment_size,
+        .disk_size = segment_count * segment_size,
+    });
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other_cg(other_schema, ls);
+    // Nothing frees a segment before the erase.
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+    auto other_compaction_guard = ls.get_compaction_manager().disable_compaction(other_cg).get();
+
+    // The segments that a write or a separator flush can still take.
+    // The refill of the segment pool takes a segment out of this count while it opens the segment,
+    // so the count is exact only while the refill has nothing to open. After the refill opened
+    // every segment of the disk, it opens a segment again only when one is freed, which nothing
+    // does before the erase.
+    auto takeable_segments = [] {
+        return read_segment_manager_metric("free_segments") - compaction_segment_reserve;
+    };
+    BOOST_REQUIRE(eventually_true([&] { return read_segment_manager_metric("segment_pool_size") == segment_count; }));
+    auto write_to_separator_buffer = [&] (test_logstor_group& group, schema_ptr s, size_t key) {
+        ls.write(make_kv_mutation(s, fmt::format("pk{}", key), "v0"), group.target(), db::no_timeout).get();
+        ls.flush_to_separator().get();
+    };
+
+    // Each flush takes one segment for the group. The records are small, so all of them fit in
+    // the first active segment, and no write takes a segment after the first one.
+    size_t key_count = 0;
+    while (takeable_segments() > 1) {
+        write_to_separator_buffer(cg, schema, key_count++);
+        cg.flush_separator().get();
+    }
+    BOOST_REQUIRE_EQUAL(takeable_segments(), 1);
+    const auto group_segments = cg.logstor_segments().segment_count();
+    BOOST_REQUIRE_GT(group_segments, 0u);
+
+    // Each group has a record in its separator buffer. The flush of the other table takes the last
+    // segment, so the flush of the group waits for a segment that nothing frees.
+    write_to_separator_buffer(cg, schema, key_count++);
+    write_to_separator_buffer(other_cg, other_schema, 0);
+    other_cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(takeable_segments(), 0);
+    const auto flush_failures = read_segment_manager_metric("separator_flush_failures");
+    auto waiting_flush = cg.flush_separator();
+    BOOST_REQUIRE(!waiting_flush.available());
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count);
+
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
+    waiting_flush.get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    // The erase freed the segments of the group. The mixed segment of the discarded record is
+    // still the active segment, so it is not free, and it is not kept.
+    BOOST_REQUIRE(eventually_true([&] { return takeable_segments() == group_segments; }));
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+    // The flush that the erase ended does not count as a failure of the separator.
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_flush_failures"), flush_failures);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+
+    // The group takes writes and separator flushes after the erase.
+    const auto after = make_kv_mutation(schema, "after", "v1");
+    write_and_flush_segment(ls, cg, after);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    auto read = read_mutation(ls, schema, cg.logstor_index(), after.decorated_key(), schema->full_slice()).get();
+    BOOST_REQUIRE(read);
+    assert_that(*read).is_equal_to(after);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// The discard of a separator buffer drops all its records. So an erase of a part of a group that
+// has records in its separator buffers fails with an internal error before it changes anything,
+// and it passes after a flush of the group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_of_a_part_of_a_group_needs_empty_separator_buffers) {
+    const auto abort_on_internal_error = set_abort_on_internal_error(false);
+    auto reset_abort_on_internal_error = seastar::defer([abort_on_internal_error] noexcept {
+        set_abort_on_internal_error(abort_on_internal_error);
+    });
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    constexpr size_t key_count = 4;
+    const auto keys = make_token_ordered_keys(schema, key_count);
+    std::vector<mutation> ms;
+    for (const auto& key : keys) {
+        ms.push_back(make_kv_mutation(schema, key, "v0"));
+        ls.write(ms.back(), cg.target(), db::no_timeout).get();
+    }
+    ls.flush_to_separator().get();
+
+    // The group holds the whole ring, and the range is its lower half.
+    const auto range = dht::token_range::make({dht::minimum_token(), false}, {ms[key_count / 2 - 1].token(), true});
+    BOOST_REQUIRE_THROW(ls.erase(cg.logstor_index(), range, list_of({&cg})).get(), std::runtime_error);
+    BOOST_REQUIRE(cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count);
+    BOOST_REQUIRE(erased_ranges::load(store.dir(), this_shard_id()).get().empty());
+
+    cg.flush_separator().get();
+    ls.erase(cg.logstor_index(), range, list_of({&cg})).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count / 2);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// An erase lists the groups of the table after it takes the erase semaphore.
+// A tablet split can add a group while the erase waits, and a split compaction can move a segment
+// with an old record to that group. The erase must also disable the compaction of that group.
+// Otherwise the compaction writes a copy of the record above the sequence of the erase, and the
+// next recovery brings the record back.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_covers_a_group_that_a_split_adds_while_it_waits) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    auto& cm = ls.get_compaction_manager();
+
+    test_logstor_group src(schema, ls);
+    test_logstor_group child(schema, ls, src.logstor_index());
+    auto& index = src.logstor_index();
+    // Each segment holds one small record, so a compaction can put both in one segment.
+    auto src_guard = std::make_optional(cm.disable_compaction(src).get());
+    auto child_guard = std::make_optional(cm.disable_compaction(child).get());
+    write_and_flush_segment(ls, src, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, src, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    src_guard.reset();
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_erase_after_save";
+    injector.enable(hold, true, {{"action", "wait"}});
+
+    // The test holds the erase semaphore, so the erase waits for it.
+    auto units = std::make_optional(get_units(index.erase_semaphore(), 1).get());
+    utils::chunked_vector<logstor_group*> table_groups;
+    table_groups.push_back(&src);
+    auto erase = ls.erase(index, dht::token_range(), [&table_groups] { return table_groups; });
+    // A failed check does not stop the test, because the erase uses the groups, so it must end
+    // before the test destroys them.
+    BOOST_CHECK_MESSAGE(wait_for([&index] { return index.erase_semaphore().waiters() == 1; }),
+            "Timed out waiting for the erase to wait for the semaphore");
+
+    table_groups.push_back(&child);
+    cm.submit_split_compaction(src, [] (dht::token) -> mutation_writer::token_group_id { return 0; },
+            [&child] (log_segment_id, dht::token, dht::token) -> logstor_group& { return child; }).get();
+    BOOST_CHECK(src.logstor_segments().empty());
+    BOOST_CHECK_EQUAL(child.logstor_segments().segment_count(), 2u);
+    child_guard.reset();
+
+    units.reset();
+    BOOST_CHECK_MESSAGE(wait_for([&] { return injector.waiters(hold) > 0; }), "Timed out waiting for the erase to save its range");
+    // The erase chose its sequence. The compaction manager refuses this compaction, or else the
+    // compaction ends before disable_compaction() returns.
+    cm.submit(child);
+    child_guard = cm.disable_compaction(child).get();
+
+    injector.receive_message(hold);
+    erase.get();
+    BOOST_REQUIRE_EQUAL(index.get_usage().key_count, 0u);
+    require_recovery_matches(ls, schema, index);
+    BOOST_REQUIRE(child.logstor_segments().empty());
+}
+
+// A tablet split can add a group while an erase waits for the end of a split compaction that it found
+// running, and that split compaction can still move a segment to the new group.
+// The erase lists the groups again after the wait, so it also disables the compaction of the new group,
+// and no copy of an erased record gets above the sequence of the erase.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_covers_a_group_that_a_running_split_compaction_fills) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    auto& cm = ls.get_compaction_manager();
+
+    test_logstor_group src(schema, ls);
+    test_logstor_group child(schema, ls, src.logstor_index());
+    auto& index = src.logstor_index();
+    // Each segment holds one small record, so a compaction can put both in one segment.
+    auto src_guard = std::make_optional(cm.disable_compaction(src).get());
+    auto child_guard = std::make_optional(cm.disable_compaction(child).get());
+    write_and_flush_segment(ls, src, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, src, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    src_guard.reset();
+    child_guard.reset();
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_erase_after_save";
+    injector.enable(hold, true, {{"action", "wait"}});
+
+    // The split compaction starts in the first list that the erase makes under the semaphore. It adds
+    // `child` to the table when it places its first segment, which is after that list.
+    utils::chunked_vector<logstor_group*> table_groups;
+    table_groups.push_back(&src);
+    std::optional<future<>> split;
+    auto units = std::make_optional(get_units(index.erase_semaphore(), 1).get());
+    auto erase = ls.erase(index, dht::token_range(), [&] {
+        auto groups = table_groups;
+        if (!units && !split) {
+            split = cm.submit_split_compaction(src, [] (dht::token) -> mutation_writer::token_group_id { return 0; },
+                    [&] (log_segment_id, dht::token, dht::token) -> logstor_group& {
+                if (table_groups.size() == 1) {
+                    table_groups.push_back(&child);
+                }
+                return child;
+            });
+        }
+        return groups;
+    });
+    // A failed check does not stop the test, because the erase uses the groups, so it must end
+    // before the test destroys them.
+    BOOST_CHECK_MESSAGE(wait_for([&index] { return index.erase_semaphore().waiters() == 1; }),
+            "Timed out waiting for the erase to wait for the semaphore");
+    units.reset();
+    BOOST_CHECK_MESSAGE(wait_for([&] { return injector.waiters(hold) > 0; }), "Timed out waiting for the erase to save its range");
+    BOOST_CHECK(split);
+    BOOST_CHECK_EQUAL(child.logstor_segments().segment_count(), 2u);
+
+    // The compaction manager refuses this compaction, or else the compaction ends before
+    // disable_compaction() returns.
+    cm.submit(child);
+    child_guard = cm.disable_compaction(child).get();
+
+    injector.receive_message(hold);
+    erase.get();
+    if (split) {
+        split->get();
+    }
+    BOOST_REQUIRE_EQUAL(index.get_usage().key_count, 0u);
+    require_recovery_matches(ls, schema, index);
+    BOOST_REQUIRE(child.logstor_segments().empty());
+}
+
+// An erase uses the compaction state of the registered groups that it got until it ends. So the
+// removal of one of them, which the stop of a compaction group does, waits for the erase.
+SEASTAR_THREAD_TEST_CASE(test_logstor_group_removal_waits_for_an_erase) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other(schema, ls, cg.logstor_index());
+    write_and_flush_segment(ls, other, make_kv_mutation(schema, "pk0", "v0"));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_erase_after_save";
+    injector.enable(hold, true, {{"action", "wait"}});
+    auto erase = ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg, &other}));
+    wait_for_waiter(hold);
+
+    // The removal waits for the erase semaphore of the index, which the erase holds.
+    // A failed check does not stop the test, because the erase and the removal use the groups, so
+    // they must end before the test destroys the groups.
+    auto removal = ls.get_compaction_manager().remove(other);
+    BOOST_CHECK_MESSAGE(wait_for([&cg] { return cg.logstor_index().erase_semaphore().waiters() == 1; }),
+            "Timed out waiting for the removal to wait for the erase");
+    BOOST_CHECK(!removal.available());
+
+    injector.receive_message(hold);
+    // The test waits for both fibers before it checks their results, so that a failed fiber does not
+    // stop the test while the other fiber still uses the groups.
+    auto [erase_result, removal_result] = seastar::when_all(std::move(erase), std::move(removal)).get();
+    erase_result.get();
+    removal_result.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(other.logstor_segments().empty());
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// An erase frees the segments of a group that is not registered, and it does not wait for the
+// compaction of such a group. So the removal of a group keeps the erase semaphore until the
+// compaction of the group ends, and an erase that starts during the removal waits for it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_group_removal_keeps_the_erase_semaphore_until_its_compaction_ends) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    auto& cm = ls.get_compaction_manager();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other(schema, ls, cg.logstor_index());
+    // The third write makes the record of the first segment dead, so compaction has a batch.
+    auto setup_guard = std::make_optional(cm.disable_compaction(other).get());
+    write_and_flush_segment(ls, other, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, other, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    write_and_flush_segment(ls, other, make_kv_mutation(schema, "pk0", "v0-new", api::timestamp_type(3)));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_compaction_wait_before_remove_segments";
+    injector.enable(hold, true);
+    setup_guard.reset();
+    cm.submit(other);
+    wait_for_waiter(hold);
+
+    // A failed check does not stop the test, because the compaction, the removal and the erase use
+    // the groups, so they must end before the test destroys the groups.
+    auto& erase_semaphore = cg.logstor_index().erase_semaphore();
+    auto removal = cm.remove(other);
+    BOOST_CHECK_MESSAGE(wait_for([&] { return erase_semaphore.available_units() == 0; }),
+            "Timed out waiting for the removal to take the erase semaphore");
+
+    // The group is not registered, and the erase waits for the removal.
+    auto erase = ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg, &other}));
+    BOOST_CHECK_MESSAGE(wait_for([&] { return erase_semaphore.waiters() == 1; }),
+            "Timed out waiting for the erase to wait for the removal");
+    BOOST_CHECK(!removal.available());
+
+    injector.receive_message(hold);
+    // The test waits for both fibers before it checks their results, so that a failed fiber does not
+    // stop the test while the other fiber still uses the groups.
+    auto [removal_result, erase_result] = seastar::when_all(std::move(removal), std::move(erase)).get();
+    removal_result.get();
+    erase_result.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(other.logstor_segments().empty());
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// An erase removes every record of a group that its range covers in full, so it does not wait for
+// the end of a compaction of such a group. It aborts the compaction, and frees the segments of the
+// group, the inputs of the compaction too.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_aborts_the_compaction_of_a_group_that_it_covers) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    auto& cm = ls.get_compaction_manager();
+
+    test_logstor_group cg(schema, ls);
+    // The third write makes the record of the first segment dead, so compaction has a batch.
+    auto setup_guard = std::make_optional(cm.disable_compaction(cg).get());
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0-new", api::timestamp_type(3)));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_compaction_wait_for_abort";
+    injector.enable(hold, true);
+    const auto failures = read_segment_manager_metric("compaction_failures");
+    setup_guard.reset();
+    cm.submit(cg);
+    wait_for_waiter(hold);
+
+    // The test sends no message to the injection, so the erase ends only if it aborts the
+    // compaction.
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
+
+    BOOST_REQUIRE_EQUAL(injector.waiters(hold), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("compaction_failures"), failures + 1);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+    require_recovery_matches(ls, schema, cg.logstor_index());
+
+    // The compaction of the group runs again after the erase.
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk2", "v2", api::timestamp_type(4)));
+    injector.disable(hold);
+    cm.submit(cg);
+    auto compaction_guard = cm.disable_compaction(cg).get();
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("compaction_failures"), failures + 1);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+}
+
+// A group that joins the registry during an erase is not in the list of the erase. The erase does
+// not fail, and a record that is written to the group after the erase stays after a recovery.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_takes_no_step_for_a_group_that_joins_during_the_erase) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0"));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_erase_after_save";
+    injector.enable(hold, true, {{"action", "wait"}});
+    auto erase = ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg}));
+    wait_for_waiter(hold);
+
+    test_logstor_group joined(schema, ls, cg.logstor_index());
+
+    injector.receive_message(hold);
+    erase.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+
+    write_and_flush_segment(ls, joined, make_kv_mutation(schema, "pk1", "v1"));
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+#endif
+
+namespace {
+
+dht::token raw_token(int64_t raw) {
+    return dht::token::from_int64(raw);
+}
+
+dht::token_range raw_token_range(int64_t first, bool first_inclusive, int64_t last, bool last_inclusive) {
+    return dht::token_range::make({dht::token::from_int64(first), first_inclusive}, {dht::token::from_int64(last), last_inclusive});
+}
+
+// Returns a set that holds the erases `ranges`, added in order. The set saves each erase to a file
+// in a directory that the function removes at its end.
+erased_ranges make_erased_ranges(std::initializer_list<erased_range> ranges) {
+    tmpdir dir;
+    erased_ranges erased;
+    for (const auto& r : ranges) {
+        erased.insert_and_save(r, dir.path(), this_shard_id()).get();
+    }
+    return erased;
+}
+
+// Three erases of two tables: two overlapping ranges of table_a, and the whole ring of table_b.
+// Nothing erases table_c.
+struct erased_ranges_example {
+    const table_id table_a = table_id(utils::UUID_gen::get_time_UUID());
+    const table_id table_b = table_id(utils::UUID_gen::get_time_UUID());
+    const table_id table_c = table_id(utils::UUID_gen::get_time_UUID());
+    const erased_range a1 = erased_ranges::make(table_a, raw_token_range(10, false, 20, false), segment_sequence(5));
+    const erased_range a2 = erased_ranges::make(table_a, raw_token_range(15, true, 30, true), segment_sequence(9));
+    const erased_range b = erased_ranges::make(table_b, dht::token_range(), segment_sequence(3));
+    const erased_ranges set = make_erased_ranges({a1, a2, b});
+
+    // Requires that `erased` covers what `set` covers.
+    void require_coverage(const erased_ranges& erased) const {
+        // Only a1 covers token 12.
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(12), segment_sequence(5)));
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(12), segment_sequence(6)));
+        // Both a1 and a2 cover token 17, and the higher sequence counts.
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(17), segment_sequence(9)));
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(17), segment_sequence(10)));
+        // Only a2 covers tokens 25 and 30.
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(25), segment_sequence(7)));
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(30), segment_sequence(9)));
+        // Neither a1 nor a2 covers tokens 10 and 31.
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(10), segment_sequence(1)));
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(31), segment_sequence(1)));
+        // b covers the whole ring of table_b, and nothing covers table_c.
+        BOOST_REQUIRE(erased.covers(table_b, raw_token(std::numeric_limits<int64_t>::min()), segment_sequence(3)));
+        BOOST_REQUIRE(erased.covers(table_b, raw_token(std::numeric_limits<int64_t>::max()), segment_sequence(3)));
+        BOOST_REQUIRE(!erased.covers(table_b, raw_token(0), segment_sequence(4)));
+        BOOST_REQUIRE(!erased.covers(table_c, raw_token(0), segment_sequence(1)));
+        // a1 and a2 together cover the tokens from 11 to 30 at sequence 5, and only a2 covers the
+        // tokens from 15 to 30 at sequence 9.
+        BOOST_REQUIRE(erased.covers_all(table_a, raw_token(11), raw_token(30), segment_sequence(5)));
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(11), raw_token(30), segment_sequence(6)));
+        BOOST_REQUIRE(erased.covers_all(table_a, raw_token(15), raw_token(30), segment_sequence(9)));
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(15), raw_token(30), segment_sequence(10)));
+        // A span that reaches a token that no erased range covers is not covered.
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(10), raw_token(30), segment_sequence(1)));
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(11), raw_token(31), segment_sequence(1)));
+        BOOST_REQUIRE(erased.covers_all(table_b, raw_token(std::numeric_limits<int64_t>::min()), raw_token(std::numeric_limits<int64_t>::max()),
+                segment_sequence(3)));
+        BOOST_REQUIRE(!erased.covers_all(table_c, raw_token(0), raw_token(0), segment_sequence(1)));
+    }
+};
+
+} // anonymous namespace
+
+// The bounds of an erased range are the inclusive raw tokens that the index reads a range as.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_range_bounds) {
+    const auto table = table_id(utils::UUID_gen::get_time_UUID());
+    const auto r = erased_ranges::make(table, raw_token_range(10, false, 20, false), segment_sequence(5));
+    BOOST_REQUIRE_EQUAL(r.first_token, 11);
+    BOOST_REQUIRE_EQUAL(r.last_token, 19);
+    const auto whole = erased_ranges::make(table, dht::token_range(), segment_sequence(3));
+    BOOST_REQUIRE_EQUAL(whole.first_token, std::numeric_limits<int64_t>::min());
+    BOOST_REQUIRE_EQUAL(whole.last_token, std::numeric_limits<int64_t>::max());
+}
+
+// An erased range covers a record of its table in its range at its sequence or below, and where
+// erased ranges overlap, the highest sequence counts.
+// The erased ranges cover a span of tokens when they cover each token of the span.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_coverage) {
+    const erased_ranges_example example;
+    example.require_coverage(example.set);
+    BOOST_REQUIRE(example.set.seq_floor() == segment_sequence(9));
+
+    // For many nested, overlapping and adjacent ranges of one table, covers() gives the same result
+    // as a direct check of each range.
+    std::mt19937_64 rng(42);
+    std::uniform_int_distribution<int64_t> bound(-50, 50);
+    std::uniform_int_distribution<uint64_t> sequence(1, 20);
+    tmpdir dir;
+    std::vector<erased_range> added;
+    erased_ranges many;
+    for (int i = 0; i < 200; ++i) {
+        auto first = bound(rng);
+        auto last = bound(rng);
+        if (first > last) {
+            std::swap(first, last);
+        }
+        added.push_back(erased_range{.table = example.table_c, .first_token = first, .last_token = last, .seq = segment_sequence(sequence(rng))});
+        many.insert_and_save(added.back(), dir.path(), this_shard_id()).get();
+    }
+    // `highest` holds the highest sequence that covers each token from -60 to 60.
+    std::vector<segment_sequence> highest;
+    for (int64_t raw = -60; raw <= 60; ++raw) {
+        highest.push_back(segment_sequence{0});
+        for (const auto& r : added) {
+            if (r.first_token <= raw && raw <= r.last_token) {
+                highest.back() = std::max(highest.back(), r.seq);
+            }
+        }
+        for (uint64_t seq = 1; seq <= 21; ++seq) {
+            BOOST_REQUIRE_EQUAL(many.covers(example.table_c, raw_token(raw), segment_sequence(seq)), segment_sequence(seq) <= highest.back());
+        }
+    }
+
+    // For each span of these tokens, covers_all() gives the same result as covers() on each token of
+    // the span.
+    const auto raw_of = [] (size_t i) { return int64_t(i) - 60; };
+    for (size_t first = 0; first < highest.size(); ++first) {
+        auto lowest = highest[first];
+        for (size_t last = first; last < highest.size(); ++last) {
+            lowest = std::min(lowest, highest[last]);
+            for (uint64_t seq = 1; seq <= 21; ++seq) {
+                BOOST_REQUIRE_EQUAL(many.covers_all(example.table_c, raw_token(raw_of(first)), raw_token(raw_of(last)), segment_sequence(seq)),
+                        segment_sequence(seq) <= lowest);
+            }
+        }
+    }
+}
+
+// The set keeps, for each token, the highest sequence of the erases that cover it. So an erase
+// splits or replaces the erased ranges under it, the erased ranges of a table do not overlap, and
+// the number of erases does not change the size of the set.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_keep_the_highest_sequence) {
+    const erased_ranges_example example;
+    auto r = [&] (int64_t first, int64_t last, uint64_t seq) {
+        return erased_range{.table = example.table_c, .first_token = first, .last_token = last, .seq = segment_sequence(seq)};
+    };
+    using list = std::vector<erased_range>;
+    tmpdir dir;
+    erased_ranges set;
+    auto insert = [&] (erased_range added) {
+        set.insert_and_save(added, dir.path(), this_shard_id()).get();
+        return set.all();
+    };
+    // A wider later erase replaces the erased range under it.
+    insert(r(100, 300, 100));
+    BOOST_REQUIRE((insert(r(50, 500, 200)) == list{r(50, 500, 200)}));
+    // A narrower later erase splits the erased range under it.
+    BOOST_REQUIRE((insert(r(100, 300, 300)) == list{r(50, 99, 200), r(100, 300, 300), r(301, 500, 200)}));
+    // Two later erases together replace every erased range under them.
+    insert(r(50, 200, 400));
+    BOOST_REQUIRE((insert(r(201, 500, 500)) == list{r(50, 200, 400), r(201, 500, 500)}));
+    // An erase at a lower sequence changes only the tokens where its sequence is the highest.
+    BOOST_REQUIRE((insert(r(0, 600, 450)) == list{r(0, 200, 450), r(201, 500, 500), r(501, 600, 450)}));
+    // Adjacent erases at one sequence are one erased range, and an erase inside it, or a retry of
+    // the same erase, adds nothing.
+    for (const auto& erased : {make_erased_ranges({r(0, 100, 5), r(101, 200, 5)}),
+                               make_erased_ranges({r(0, 200, 5), r(10, 20, 5)}),
+                               make_erased_ranges({r(10, 20, 5), r(0, 200, 5), r(0, 200, 5)})}) {
+        BOOST_REQUIRE((erased.all() == list{r(0, 200, 5)}));
+    }
+    // An erase of the whole ring leaves only itself for its table, and the other tables alone.
+    const auto whole = erased_ranges::make(example.table_c, dht::token_range(), segment_sequence(600));
+    insert(example.b);
+    BOOST_REQUIRE(std::ranges::is_permutation(insert(whole), list{example.b, whole}));
+    BOOST_REQUIRE(set.covers(example.table_c, raw_token(0), segment_sequence(600)));
+    BOOST_REQUIRE(!set.covers(example.table_c, raw_token(0), segment_sequence(601)));
+}
+
+// The erased ranges survive a save and a load, and insert_and_save() adds an erased range to the
+// file and to the set in memory.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_save_and_load) {
+    tmpdir dir;
+    const erased_ranges_example example;
+
+    // A missing file loads as an empty set.
+    const auto empty = erased_ranges::load(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(empty.empty());
+    BOOST_REQUIRE(!empty.covers(example.table_a, raw_token(0), segment_sequence(1)));
+
+    example.set.save(dir.path(), this_shard_id()).get();
+    auto loaded = erased_ranges::load(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(loaded.all() == example.set.all());
+    BOOST_REQUIRE(loaded.seq_floor() == segment_sequence(9));
+    example.require_coverage(loaded);
+
+    const auto c = erased_ranges::make(example.table_c, dht::token_range(), segment_sequence(12));
+    loaded.insert_and_save(c, dir.path(), this_shard_id()).get();
+    for (const auto& erased : {loaded, erased_ranges::load(dir.path(), this_shard_id()).get()}) {
+        BOOST_REQUIRE(erased.covers(example.table_c, raw_token(0), segment_sequence(12)));
+        BOOST_REQUIRE(erased.seq_floor() == segment_sequence(12));
+        BOOST_REQUIRE_EQUAL(erased.size(), 4u);
+        BOOST_REQUIRE(erased.covers(example.table_a, raw_token(17), segment_sequence(9)));
+        BOOST_REQUIRE(!erased.covers(example.table_a, raw_token(17), segment_sequence(10)));
+    }
+}
+
+// A file of more erased ranges than the streams of a load and a save buffer, of more tables than
+// one, loads, and the save of the loaded set writes the same bytes.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_save_and_load_many) {
+    tmpdir dir;
+    std::vector<table_id> tables;
+    for (int i = 0; i < 3; ++i) {
+        tables.push_back(table_id(utils::UUID_gen::get_time_UUID()));
+    }
+    std::ranges::sort(tables);
+
+    // 3 tables of 2000 disjoint ranges each give 6000 erased ranges, 240000 bytes.
+    // The test writes the file in the layout that test_logstor_erased_ranges_file_layout checks,
+    // with the tables in the order of their ids and the ranges of a table in the order of their
+    // tokens.
+    constexpr int64_t ranges_per_table = 2000;
+    std::string contents;
+    auto put = [&contents] (auto value) {
+        std::array<char, sizeof(value)> bytes;
+        seastar::write_le(bytes.data(), value);
+        contents.append(bytes.data(), bytes.size());
+    };
+    put(uint32_t(0x4c475345));
+    put(uint8_t(1));
+    put(uint8_t(0));
+    put(uint16_t(0));
+    put(uint32_t(tables.size() * ranges_per_table));
+    put(uint64_t(ranges_per_table));
+    for (const auto& table : tables) {
+        for (int64_t i = 0; i < ranges_per_table; ++i) {
+            put(table.uuid().get_most_significant_bits());
+            put(table.uuid().get_least_significant_bits());
+            put(10 * i);
+            put(10 * i + 4);
+            put(uint64_t(i + 1));
+        }
+    }
+    utils::crc32 crc;
+    crc.process(reinterpret_cast<const uint8_t*>(contents.data()), contents.size());
+    put(crc.get());
+    const auto path = erased_ranges::file_path(dir.path(), this_shard_id()).string();
+    auto out = seastar::make_file_output_stream(seastar::open_file_dma(path, seastar::open_flags::wo | seastar::open_flags::create).get()).get();
+    out.write(contents.data(), contents.size()).get();
+    out.close().get();
+
+    const auto loaded = erased_ranges::load(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE_EQUAL(loaded.size(), 6000u);
+    BOOST_REQUIRE(loaded.seq_floor() == segment_sequence(ranges_per_table));
+    for (const auto& table : tables) {
+        BOOST_REQUIRE(loaded.covers(table, raw_token(10 * 1999 + 4), segment_sequence(2000)));
+        BOOST_REQUIRE(!loaded.covers(table, raw_token(10 * 1999 + 5), segment_sequence(1)));
+    }
+
+    loaded.save(dir.path(), this_shard_id()).get();
+    const auto saved = seastar::util::read_entire_file_contiguous(path).get();
+    BOOST_REQUIRE(saved == contents);
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// An insert_and_save() whose save fails leaves the set in memory and the file as they were, also
+// for a table that had no erased range.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_failed_save_changes_nothing) {
+    tmpdir dir;
+    const erased_ranges_example example;
+    auto erased = example.set;
+    erased.save(dir.path(), this_shard_id()).get();
+
+    for (const auto& r : {erased_ranges::make(example.table_a, dht::token_range(), segment_sequence(20)),
+                          erased_ranges::make(example.table_c, dht::token_range(), segment_sequence(20))}) {
+        utils::get_local_injector().enable("logstor_erased_ranges_save_fail", true);
+        BOOST_REQUIRE_THROW(erased.insert_and_save(r, dir.path(), this_shard_id()).get(), std::runtime_error);
+        BOOST_REQUIRE(erased.all() == example.set.all());
+        BOOST_REQUIRE(erased.seq_floor() == segment_sequence(9));
+        example.require_coverage(erased);
+        BOOST_REQUIRE(erased_ranges::load(dir.path(), this_shard_id()).get().all() == example.set.all());
+    }
+}
+#endif
+
+// Checks the exact bytes of the erased range file, so that a changed member order or field type
+// fails the test and does not silently change the format.
+// A change of the format must also change the expected bytes here.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_file_layout) {
+    tmpdir dir;
+    const auto erased = make_erased_ranges({erased_range{
+        .table = table_id(utils::UUID(int64_t(0x1122334455667788), int64_t(0x99aabbccddeeff00))),
+        .first_token = -0x0123456789abcdef,
+        .last_token = std::numeric_limits<int64_t>::max(),
+        .seq = segment_sequence{0x0102030405060708},
+    }});
+    erased.save(dir.path(), this_shard_id()).get();
+
+    const auto contents = seastar::util::read_entire_file_contiguous(erased_ranges::file_path(dir.path(), this_shard_id())).get();
+    BOOST_REQUIRE_EQUAL(to_hex(bytes_view(reinterpret_cast<const int8_t*>(contents.data()), contents.size())),
+            // The header holds the magic, the version, the reserved bytes, the count and the sequence floor.
+            "4553474c" "01" "000000" "01000000" "0807060504030201"
+            // The erased range holds the table, the first token, the last token and the sequence.
+            "8877665544332211" "00ffeeddccbbaa99" "1132547698badcfe" "ffffffffffffff7f" "0807060504030201"
+            // The CRC follows.
+            "aee69c7e");
+}
+
+// An erased range below the lowest sequence on disk is obsolete, and so is every erased range when
+// the shard holds no chunk.
+// The sequence floor stays when the erased ranges go, in memory and through the file, because the
+// recovered sequence counter must not go back to a sequence that an erase covered.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_drop_obsolete) {
+    tmpdir dir;
+    const erased_ranges_example example;
+    auto erased = example.set;
+
+    BOOST_REQUIRE(!erased.drop_obsolete(segment_sequence(3)).get());
+    BOOST_REQUIRE(erased.drop_obsolete(segment_sequence(6)).get());
+    BOOST_REQUIRE(erased.all() == std::vector<erased_range>{example.a2});
+    erased.insert_and_save(example.b, dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(erased.drop_obsolete(std::nullopt).get());
+    BOOST_REQUIRE(erased.empty());
+
+    BOOST_REQUIRE(erased.seq_floor() == segment_sequence(9));
+    erased.save(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(erased_ranges::load(dir.path(), this_shard_id()).get().seq_floor() == segment_sequence(9));
+}
+
+// load() refuses a file of a format version that this release does not read, and a corrupt file.
+// The save replaces the file by a rename, so a torn write does not leave a corrupt file, and these
+// checks find damage to the file itself.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_refuse_a_corrupt_file) {
+    tmpdir dir;
+    const erased_ranges_example example;
+    const auto path = erased_ranges::file_path(dir.path(), this_shard_id()).string();
+
+    // Saves the example set, calls `change` on the bytes of the file, and then cuts `cut` bytes from
+    // the end of the file.
+    auto save_and_change = [&] (std::function<void(std::span<char>)> change, size_t cut = 0) {
+        example.set.save(dir.path(), this_shard_id()).get();
+        auto f = seastar::open_file_dma(path, seastar::open_flags::rw).get();
+        const auto size = f.size().get();
+        auto buf = temporary_buffer<char>::aligned(ondisk::block_alignment, ondisk::block_alignment);
+        BOOST_REQUIRE_EQUAL(f.dma_read(0, buf.get_write(), buf.size()).get(), size);
+        change(std::span(buf.get_write(), size));
+        BOOST_REQUIRE_EQUAL(f.dma_write(0, buf.get(), buf.size()).get(), buf.size());
+        f.truncate(size - cut).get();
+        f.flush().get();
+        f.close().get();
+    };
+
+    // The version is the byte after the 4-byte magic.
+    save_and_change([] (std::span<char> contents) { contents[4] = 2; });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("has format version 2"));
+    // A file of a later version can have another size, and the load still reports the version.
+    save_and_change([] (std::span<char> contents) { contents[4] = 2; }, 1);
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("has format version 2"));
+    // A file of this version with a size that does not match its count is corrupt.
+    save_and_change([] (std::span<char>) {}, 1);
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("count"));
+
+    save_and_change([] (std::span<char> contents) { contents[contents.size() / 2] ^= 0x55; });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("crc"));
+
+    save_and_change([] (std::span<char> contents) { contents[0] ^= 0x55; });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("magic"));
+
+    // The erased ranges of a table must not overlap. The example set saves a2 as [15, 30], next to
+    // [11, 14] of a1, so a first token of 14 makes them overlap.
+    // The header has 20 bytes, an erased range has 40 bytes, and its first token is at byte 16.
+    // The change also writes a new CRC, so that the order is the only damage.
+    save_and_change([] (std::span<char> contents) {
+        const size_t crc_offset = contents.size() - sizeof(uint32_t);
+        for (size_t offset = 20; offset < crc_offset; offset += 40) {
+            if (seastar::read_le<int64_t>(contents.data() + offset + 16) == 15) {
+                seastar::write_le<int64_t>(contents.data() + offset + 16, 14);
+            }
+        }
+        utils::crc32 crc;
+        crc.process(reinterpret_cast<const uint8_t*>(contents.data()), crc_offset);
+        seastar::write_le<uint32_t>(contents.data() + crc_offset, crc.get());
+    });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("out of order"));
+
+    // A file that ends inside the header is corrupt before the load reads the version.
+    example.set.save(dir.path(), this_shard_id()).get();
+    auto f = seastar::open_file_dma(path, seastar::open_flags::rw).get();
+    f.truncate(4).get();
+    f.flush().get();
+    f.close().get();
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("size 4"));
+}
