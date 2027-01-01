@@ -218,6 +218,9 @@ bytes_ostream serialize_for_cql(const abstract_type&, collection_mutation_view);
 // [per-element: (key-len as int32)(key bytes)(timestamp as int64)(expiry as int64 in gc_clock ticks, -1 if none)]
 bytes_ostream serialize_for_cql_with_timestamps(const abstract_type&, collection_mutation_view);
 
+// Whether cells of this type use the format above if send_collection_timestamps is set.
+bool is_sent_with_collection_timestamps(const abstract_type&);
+
 template <>
 struct fmt::formatter<collection_mutation_view::printer> : fmt::formatter<string_view> {
     auto format(const collection_mutation_view::printer&, fmt::format_context& ctx) const
