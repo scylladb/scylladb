@@ -33,7 +33,7 @@ namespace streaming {
  * You can attach {@link StreamEventHandler} to this object to listen on {@link StreamEvent}s to
  * track progress of the streaming.
  */
-class stream_result_future {
+class stream_result_future : public enable_shared_from_this<stream_result_future> {
 public:
     streaming::plan_id plan_id;
     sstring description;

@@ -103,16 +103,21 @@ void stream_result_future::maybe_complete() {
             *stats = format("tx={:d} KiB, {} KiB/s, rx={:d} KiB, {} KiB/s", sbytes.bytes_sent / 1024, tx_bw, sbytes.bytes_received / 1024, rx_bw);
         }).handle_exception([plan_id] (auto ep) {
             sslog.warn("[Stream #{}] Fail to get progress on all shards: {}", plan_id, ep);
-        }).finally([this, plan_id, stats] () {
+        }).finally([this, self = shared_from_this(), plan_id, stats] () {
             _mgr.remove_stream(plan_id);
             auto final_state = get_current_state();
             if (final_state.has_failed_session()) {
                 sslog.warn("[Stream #{}] Streaming plan for {} failed, peers={}, {}", plan_id, description, _coordinator->get_peers(), *stats);
-                _done.set_exception(stream_exception(final_state, "Stream failed"));
+                // Only the sending side waits for the result. The receiving side would log an ignored exception.
+                if (!_coordinator->is_receiving()) {
+                    _done.set_exception(stream_exception(final_state, "Stream failed"));
+                }
             } else {
                 sslog.info("[Stream #{}] Streaming plan for {} succeeded, peers={}, {}", plan_id, description, _coordinator->get_peers(), *stats);
                 _done.set_value(final_state);
             }
+            // The sessions hold references to this object, so they would keep each other alive.
+            _coordinator->drop_all_stream_sessions();
         });
     }
 }
