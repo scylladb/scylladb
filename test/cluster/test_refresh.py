@@ -194,8 +194,9 @@ async def wait_for_row_count_on_host(cql, host, ks, table, expected, timeout=120
         pytest.fail(f"Expected {expected} rows in {ks}.{table} on {host}, got {last}")
 
 
+@pytest.mark.parametrize("scope", ["all", "node"])
 @pytest.mark.parametrize("tablets", [False, True])
-async def test_refresh_generates_view_updates(manager: ScyllaClusterManager, tablets):
+async def test_refresh_generates_view_updates(manager: ScyllaClusterManager, tablets, scope):
     '''
     Check that load-and-stream generates view updates for the data it brings in.
 
@@ -204,6 +205,7 @@ async def test_refresh_generates_view_updates(manager: ScyllaClusterManager, tab
     update generator populate the views. The interesting case is a view that is
     already fully built: there is nothing left for the view builder to pick up, so if
     the sstable goes to the normal directory instead, the view stays empty forever.
+    The node scope with tablets reproduces SCYLLADB-7732.
     '''
     node_count = 2
     expected_rows = 64
@@ -255,12 +257,14 @@ async def test_refresh_generates_view_updates(manager: ScyllaClusterManager, tab
         await wait_for_view(cql, f'{idx}_index', node_count, timeout=300)
 
         logger.info('Copy the sstables to the upload dir and refresh')
-        upload_dir = os.path.join(await table_dir(servers[0], ks), 'upload')
-        os.makedirs(upload_dir, exist_ok=True)
-        for item in os.listdir(snapshot_dir):
-            if item not in ('manifest.json', 'schema.cql'):
-                shutil.copy2(os.path.join(snapshot_dir, item), os.path.join(upload_dir, item))
-        await manager.api.load_new_sstables(servers[0].ip_addr, ks, cf, scope='all', load_and_stream=True)
+        # With the node scope a node loads only into itself, so every node has to refresh.
+        for server in servers if scope == 'node' else servers[:1]:
+            upload_dir = os.path.join(await table_dir(server, ks), 'upload')
+            os.makedirs(upload_dir, exist_ok=True)
+            for item in os.listdir(snapshot_dir):
+                if item not in ('manifest.json', 'schema.cql'):
+                    shutil.copy2(os.path.join(snapshot_dir, item), os.path.join(upload_dir, item))
+            await manager.api.load_new_sstables(server.ip_addr, ks, cf, scope=scope, load_and_stream=True)
 
         # The base table getting the rows proves the load itself worked; the views are
         # what the regression broke.
