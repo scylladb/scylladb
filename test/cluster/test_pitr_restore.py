@@ -527,6 +527,41 @@ async def test_restore_stops_requests(manager: ScyllaClusterManager, s3_storage:
         assert await contents(cql, f'{ks}.dst') == ROWS
 
 
+# Check that if the restore waits for other nodes in one of its last steps, it
+# shows this: if a node is down, which one. This isn't a failure, so nothing
+# appears in the log, and the restore continues without doing anything again.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize('step', ['repair', 'build'])
+async def test_restore_shows_stuck_step(manager: ScyllaClusterManager, s3_storage: Storage, step: str) -> None:
+    pause = {'repair': PAUSE_REPAIR, 'build': PAUSE_BUILD_VIEW}[step]
+    # If all the nodes are up, it is shown only after 10 times longer.
+    servers = await add_servers(manager, s3_storage, 3, [pause, {'name': 'pitr_restore_stuck_after_ms', 'value': '200'}])
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    async with keyspace(manager, 3) as ks:
+        await create_source(cql, ks)
+        await write(cql, f'{ks}.src', ROWS)
+        if step == 'build':
+            await cql.run_async(f'CREATE INDEX ON {ks}.src (v)')
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+        if step == 'repair':
+            await wait_for_error(cql, ks, hosts[0], 'to repair the restored table. All the nodes are up')
+        else:
+            await wait_for_any_log(manager, servers, BUILDING_INDEXES)
+            down = servers[2]
+            await manager.server_stop(down.server_id, convict=True)
+            await wait_for_error(cql, ks, hosts[0], 'to build the indexes and the materialized views. It may be waiting for the nodes that are down: '
+                                 + await manager.get_host_id(down.server_id))
+            await manager.server_start(down.server_id)
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, pause)
+        cql, hosts = await manager.get_ready_cql(servers)
+        row = await wait_for_status(cql, ks, hosts[0], 'DONE')
+        assert row.error is None and row.warnings is None
+        assert await contents(cql, f'{ks}.dst') == ROWS
+        assert await restored_writes(manager, servers if step == 'repair' else servers[:2]) <= len(ROWS) * 3
+
+
 # Check that tablets can move while data is being restored. Each step of a move
 # waits until nothing on any node uses the older topology, so the restore must not
 # keep using it for long.

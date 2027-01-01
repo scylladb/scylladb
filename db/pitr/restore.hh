@@ -349,6 +349,11 @@ private:
     // Shows the users that the restore makes no progress since this time, and
     // why. Doesn't fail. save_progress() clears it.
     future<> show_waiting(const restore& r, db_clock::time_point since, std::string_view error, abort_source& as);
+    // Waits for `step`, a part of the restore that other nodes do and that may
+    // wait for a node that is down without failing. If `count_left`, the number
+    // of things that are left to do, doesn't change for a long time, shows the
+    // users that the restore waits. `what` is, for example, "repair the table".
+    future<> show_if_stuck(const restore& r, std::string_view what, noncopyable_function<future<size_t>()> count_left, future<> step, abort_source& as);
     // Changes the schema of the table to what `make_schema` returns for the
     // current one, unless the restore ended.
     future<> update_schema(const restore& r, std::string_view what, noncopyable_function<schema_ptr(const schema_ptr&)> make_schema, abort_source& as);
@@ -363,6 +368,8 @@ private:
     // Creates the indexes that the table should have, if it doesn't have them
     // yet, and waits until they are built.
     future<> build_indexes(const restore& r, abort_source& as);
+    // Waits until all the nodes built them. Takes out each one that was built.
+    future<> wait_for_views(std::vector<view_ptr>& views, abort_source& as);
     // Adds to the command the indexes that a CQL table should have, and returns
     // their views and the materialized views, for the caller to add.
     future<std::vector<view_ptr>> add_views(const restore& r, schema_ptr base, service::group0_batch& mc, std::set<sstring>& warnings);

@@ -1579,9 +1579,21 @@ The values of `status` are:
   two failures in a row, because usually the next attempt succeeds, and isn't
   written again as long as the reason is the same.
 
-  If `error` is null, the restore usually makes progress. But for now there are
-  cases where it is stuck and this isn't shown: if a node goes down while the
-  base is loaded, while the table is repaired, or while its indexes are built.
+  Some steps don't fail when a node is down, but wait for it: the load of the
+  base, the repair, and the build of the indexes and views. So during these
+  steps the leader counts what is left to do (tablets, or parts of the views),
+  and if this number doesn't change for a minute while any node is down, `error`
+  says so:
+
+  ```
+  Waiting since 2027-01-01T14:20:03Z, still trying: to repair the restored
+  table. It may be waiting for the nodes that are down: 6f1c.... Then it will
+  continue when they are up, removed from the cluster, or excluded
+  ```
+
+  It says "may", because the leader doesn't know what these steps wait for. If
+  all the nodes are up, this takes 10 minutes, because then the step is probably
+  only slow, for example with very large tablets.
 * `DONE`: the table is ready.
 * `FAILED`: trying again can't help, and `error` describes why. The table was
   dropped, so the same statement can be used again. Currently the only such case

@@ -17,8 +17,11 @@
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <fmt/std.h>
+#include <seastar/core/condition-variable.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 
 #include "alternator/error.hh"
 #include "alternator/executor.hh"
@@ -49,9 +52,11 @@
 #include "db/tags/utils.hh"
 #include "db/view/base_info.hh"
 #include "db/view/view.hh"
+#include "db/view/view_building_state.hh"
 #include "alternator/ttl_tag.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
+#include "gms/gossiper.hh"
 #include "index/secondary_index_manager.hh"
 #include "replica/database.hh"
 #include "schema/schema_builder.hh"
@@ -1558,8 +1563,20 @@ future<> restorer::restore_data(restore& r, replayer::progress& progress, abort_
     check_base_nodes(progress);
     // The previous leader may also have made the table ready just now.
     if (const auto table = _qp.db().try_find_table(r.table); table && is_being_restored(*table->schema())) {
-        co_await repair_restored_table(_ss, r.table, make_ready_schema(_qp.db(), table->schema())->tombstone_gc_options().mode(),
+        // The tablets whose repair was requested and didn't end.
+        const auto count_left = [&] -> future<size_t> {
+            size_t count = 0;
+            if (const auto tm = _ss.get_token_metadata_ptr(); tm->tablets().has_tablet_map(r.table)) {
+                co_await tm->tablets().get_tablet_map(r.table).for_each_tablet([&] (locator::tablet_id, const locator::tablet_info& info) -> future<> {
+                    count += bool(info.repair_task_info.get());
+                    co_await coroutine::maybe_yield();
+                });
+            }
+            co_return count;
+        };
+        auto repair = repair_restored_table(_ss, r.table, make_ready_schema(_qp.db(), table->schema())->tombstone_gc_options().mode(),
                 [&] (locator::host_id host) { return !progress.base && _replayer.has_no_data(progress, host); }, progress.repair, save, as);
+        co_await show_if_stuck(r, "repair the restored table", count_left, std::move(repair), as);
     }
     check_base_nodes(progress);
 }
@@ -1597,6 +1614,80 @@ static lowres_clock::duration base_patience() {
     return ms ? std::chrono::milliseconds(*ms) : std::chrono::minutes(10);
 }
 
+// The nodes that the cluster waits for. A node that was excluded will not
+// return, so nothing waits for it.
+static std::vector<locator::host_id> nodes_down(const service::storage_service& ss) {
+    std::vector<locator::host_id> ret;
+    ss.get_token_metadata_ptr()->get_topology().for_each_node([&] (const locator::node& node) {
+        if (node.is_member() && !node.is_excluded() && !ss.gossiper().is_alive(node.host_id())) {
+            ret.push_back(node.host_id());
+        }
+    });
+    return ret;
+}
+
+future<> restorer::show_if_stuck(const restore& r, std::string_view what, noncopyable_function<future<size_t>()> count_left, future<> step, abort_source& as) {
+    // While all the nodes are up it is probably only slow.
+    const auto ms = utils::get_local_injector().inject_parameter<int64_t>("pitr_restore_stuck_after_ms");
+    const lowres_clock::duration stuck_after = ms ? std::chrono::milliseconds(*ms) : std::chrono::minutes(1);
+    const auto stuck_after_if_all_up = stuck_after * 10;
+    const auto check_interval = stuck_after / 6;
+
+    bool ended = false;
+    condition_variable end;
+    bool shown = false;
+    auto watch = [&] () -> future<> {
+        std::optional<size_t> last_left;
+        auto since = lowres_clock::now();
+        auto shown_since = db_clock::now();
+        while (!ended) {
+            try {
+                co_await end.when(check_interval);
+            } catch (const condition_variable_timed_out&) {
+            }
+            if (ended) {
+                break;
+            }
+            try {
+                if (const auto left = co_await count_left(); left != last_left) {
+                    last_left = left;
+                    since = lowres_clock::now();
+                    shown_since = db_clock::now();
+                    if (std::exchange(shown, false)) {
+                        co_await set_error(r, "", as);
+                    }
+                    continue;
+                }
+                const auto down = nodes_down(_ss);
+                if (lowres_clock::now() - since < (down.empty() ? stuck_after_if_all_up : stuck_after)) {
+                    continue;
+                }
+                shown = true;
+                co_await show_waiting(r, shown_since, fmt::format("to {}. {}", what, down.empty()
+                        ? "All the nodes are up, so it may just be slow"
+                        : fmt::format("It may be waiting for the nodes that are down: {}. Then it will continue when they are up, removed from the cluster, or excluded",
+                                fmt::join(down, ", "))), as);
+            } catch (...) {
+                rlogger.debug("Failed to check if the restore of {}.{} is stuck: {}", r.keyspace_name, r.table_name, std::current_exception());
+            }
+        }
+    };
+    auto watching = watch();
+    auto f = co_await coroutine::as_future(std::move(step));
+    ended = true;
+    end.signal();
+    co_await std::move(watching);
+    if (shown) {
+        // If the step failed, this isn't what the restore waits for now.
+        try {
+            co_await set_error(r, "", as);
+        } catch (...) {
+            rlogger.debug("Failed to clear an error of the restore of {}.{}: {}", r.keyspace_name, r.table_name, std::current_exception());
+        }
+    }
+    f.get();
+}
+
 future<> restorer::load_base(restore& r, replayer::progress& progress, abort_source& as) {
     const auto storage = co_await open_storage(_qp);
     loaded_sstables loaded;
@@ -1628,8 +1719,14 @@ future<> restorer::load_base(restore& r, replayer::progress& progress, abort_sou
                 }
             });
             std::exception_ptr error;
+            const auto what = fmt::format("load the snapshot {}", r.base_name);
+            // The tablets that don't have yet what they should have.
+            const auto count_left = [&] -> future<size_t> {
+                const auto& tablets = _ss.get_token_metadata().tablets();
+                co_return tablets.has_tablet_map(r.table) ? tablets.get_tablet_map(r.table).transitions().size() : 0;
+            };
             try {
-                co_await db::pitr::load_base(_ss, _qp, storage, *b, s, loaded, as);
+                co_await show_if_stuck(r, what, count_left, db::pitr::load_base(_ss, _qp, storage, *b, s, loaded, as), as);
             } catch (...) {
                 error = std::current_exception();
             }
@@ -1646,7 +1743,10 @@ future<> restorer::load_base(restore& r, replayer::progress& progress, abort_sou
                 progress.base_fails_since = now;
             }
             const bool also_damaged = now - *progress.base_fails_since >= base_patience();
-            bad.sstables = co_await find_bad_sstables(_ss, _qp, storage, *b, s, also_damaged, loaded, as);
+            auto find = [&] () -> future<> {
+                bad.sstables = co_await find_bad_sstables(_ss, _qp, storage, *b, s, also_damaged, loaded, as);
+            };
+            co_await show_if_stuck(r, what, count_left, find(), as);
             if (bad.sstables.empty()) {
                 std::rethrow_exception(std::move(error));
             }
@@ -1812,6 +1912,23 @@ future<> restorer::build_indexes(const restore& r, abort_source& as) {
         }
     }
     co_await set_error(r, "", as);
+    // The pieces of work that are left. The coordinator gives them to the nodes.
+    const auto count_left = [&] -> future<size_t> {
+        size_t count = views.size();
+        const auto& tasks = _qp.proxy().view_building_state_machine().building_state.tasks_state;
+        if (const auto it = tasks.find(r.table); it != tasks.end()) {
+            for (const auto& [replica, replica_tasks] : it->second) {
+                for (const auto& [view, view_tasks] : replica_tasks.view_tasks) {
+                    count += view_tasks.size();
+                }
+            }
+        }
+        co_return count;
+    };
+    co_await show_if_stuck(r, "build the indexes and the materialized views", count_left, wait_for_views(views, as), as);
+}
+
+future<> restorer::wait_for_views(std::vector<view_ptr>& views, abort_source& as) {
     // Checking is cheap, because this node has the status of all the nodes.
     for (auto delay = std::chrono::milliseconds(10); ; delay = std::min(delay * 3 / 2, std::chrono::milliseconds(1000))) {
         // The restore is aborted if the table is dropped.

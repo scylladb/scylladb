@@ -979,6 +979,33 @@ async def test_crash_while_loading_base(manager: ScyllaClusterManager, object_st
                 assert await contents(cql, f'{ks}.restored{i}', host, ConsistencyLevel.ONE) == sorted((rows | {p: 2 for p in range(100, 110)}).items())
 
 
+# Check that if the load of the snapshot is stuck, the restore shows this, and
+# not after it continued.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_stuck_while_loading_base(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    pause = 'pause_tablet_restore'
+    config = {'error_injections_at_startup': FAST_SCHEDULER['error_injections_at_startup'] + [{'name': 'pitr_restore_stuck_after_ms', 'value': '100'}]}
+    [server] = await add_servers(manager, s3_storage, ['r1'], config)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, RF1) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        rows = {p: 1 for p in range(100)}
+        await write(cql, f'{ks}.t', rows)
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        await manager.api.enable_injection(server.ip_addr, pause, one_shot=False)
+        await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+
+        async def error():
+            [row] = await cql.run_async(f"SELECT error FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = 'restored'")
+            return row.error
+        assert 'still trying: to load the snapshot continuous_backup-' in await wait_for(error, time.time() + 60)
+        await manager.api.disable_injection(server.ip_addr, pause)
+        row = await wait_for_restore(cql, ks, 'restored')
+        assert row.status == 'DONE' and row.error is None
+        assert await contents(cql, f'{ks}.restored') == sorted(rows.items())
+
+
 # Check that dropping the new table while a base is being loaded into it aborts
 # the restore, and that the table can be restored again with the same name.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
