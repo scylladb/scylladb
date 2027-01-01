@@ -477,9 +477,12 @@ public:
 
     // Maybe wait before adding more sstables
     // if there are too many sstables.
+    // Only a compaction job that includes an sstable matching filter is waited for,
+    // i.e. one that absorbs the kind of sstables the caller is about to add.
     // before_wait is called before waiting, if it waits, so the caller can
     // release resources which it shouldn't hold while waiting.
-    future<> maybe_wait_for_sstable_count_reduction(compaction::compaction_group_view& t, noncopyable_function<void()> before_wait);
+    future<> maybe_wait_for_sstable_count_reduction(compaction::compaction_group_view& t,
+            std::function<bool(const sstables::shared_sstable&)> filter, noncopyable_function<void()> before_wait);
 
     // Submit a table to be off-strategy compacted.
     // Returns true iff off-strategy compaction was required and performed.
