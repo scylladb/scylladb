@@ -11,8 +11,13 @@
 #include "auth/saslauthd_authenticator.hh"
 
 #include <algorithm>
-#include <seastar/core/reactor.hh>
+#include <limits>
+#include <fmt/chrono.h>
+#include <seastar/core/abort_source.hh>
+#include <seastar/core/lowres_clock.hh>
+#include <seastar/core/seastar.hh>
 #include <seastar/core/temporary_buffer.hh>
+#include <seastar/core/timer.hh>
 #include <seastar/net/api.hh>
 #include <seastar/net/socket_defs.hh>
 #include <seastar/util/log.hh>
@@ -20,6 +25,7 @@
 #include "auth/config.hh"
 #include "common.hh"
 #include "cql3/query_processor.hh"
+#include "utils/error_injection.hh"
 #include "utils/log.hh"
 #include "seastarx.hh"
 
@@ -27,8 +33,9 @@ namespace auth {
 
 static logging::logger mylog("saslauthd_authenticator");
 
-saslauthd_authenticator::saslauthd_authenticator(cql3::query_processor& qp, ::service::raft_group0_client&, ::service::migration_manager&, cache&, const config& cfg)
+saslauthd_authenticator::saslauthd_authenticator(cql3::query_processor& qp, ::service::raft_group0_client&, ::service::migration_manager&, cache& cache, const config& cfg)
     : _socket_path(cfg.saslauthd_socket_path)
+    , _as(cache.get_abort_source())
 {}
 
 future<> saslauthd_authenticator::start() {
@@ -93,13 +100,38 @@ future<bool> as_authentication_exception(std::exception_ptr ex) {
 
 } // anonymous namespace
 
-future<bool> authenticate_with_saslauthd(sstring saslauthd_socket_path, const saslauthd_credentials& creds) {
+future<bool> authenticate_with_saslauthd(sstring saslauthd_socket_path, const saslauthd_credentials& creds, std::chrono::milliseconds timeout,
+        abort_source* as) {
+    // The protocol has 16 bits for each length.
+    constexpr size_t max_size = std::numeric_limits<uint16_t>::max();
+    if (creds.username.size() > max_size || creds.password.size() > max_size || creds.service.size() > max_size || creds.realm.size() > max_size) {
+        return make_exception_future<bool>(
+                exceptions::authentication_exception(format("saslauthd credentials are longer than {} bytes", max_size)));
+    }
     socket_address addr((unix_domain_addr(saslauthd_socket_path)));
-    // TODO: switch to seastar::connect() when it supports Unix domain sockets.
-    return engine().net().connect(addr).then([creds = std::move(creds)] (connected_socket s) {
+    return seastar::connect(addr).then([creds = std::move(creds), timeout, as] (connected_socket s) {
+        // A client can send more logins while one waits, and shutdown waits for all of them.
+        // Not an authentication error: drivers may stop reconnecting after one.
+        if (as && as->abort_requested()) {
+            return make_exception_future<bool>(exceptions::overloaded_exception("login aborted by shutdown"));
+        }
+        auto in = s.input();
+        auto out = s.output();
+        // Shutting the socket down ends any pending read or write, so that the streams can be closed.
+        auto shutdown_socket = [s = make_lw_shared(std::move(s))] () noexcept {
+            s->shutdown_input();
+            s->shutdown_output();
+        };
+        optimized_optional<abort_source::subscription> sub;
+        if (as) {
+            sub = as->subscribe(shutdown_socket);
+        }
+        seastar::timer<lowres_clock> timer(std::move(shutdown_socket));
+        timer.arm(timeout);
         return do_with(
-                s.input(), s.output(),
-                [creds = std::move(creds)] (input_stream<char>& in, output_stream<char>& out) {
+                std::move(in), std::move(out), std::move(timer), std::move(sub),
+                [creds = std::move(creds), timeout, as] (input_stream<char>& in, output_stream<char>& out, seastar::timer<lowres_clock>& timer,
+                        optimized_optional<abort_source::subscription>&) {
                     return out.write(make_saslauthd_message(creds)).then([&in, &out] () mutable {
                         return out.flush().then([&in] () mutable {
                             return in.read_exactly(2).then([&in] (temporary_buffer<char> len) mutable {
@@ -126,9 +158,21 @@ future<bool> authenticate_with_saslauthd(sstring saslauthd_socket_path, const sa
                         }).handle_exception(as_authentication_exception).finally([&out] () mutable {
                             return out.close();
                         });
+                    }).handle_exception([&timer, timeout, as] (std::exception_ptr ex) {
+                        if (as && as->abort_requested()) {
+                            ex = std::make_exception_ptr(exceptions::overloaded_exception("login aborted by shutdown"));
+                        } else if (!timer.armed()) {
+                            mylog.warn("saslauthd did not answer within {}", timeout);
+                            ex = std::make_exception_ptr(exceptions::authentication_exception("saslauthd did not answer in time"));
+                        }
+                        return make_exception_future<bool>(std::move(ex));
                     });
                 });
-    }).handle_exception_type([] (std::system_error& e) {
+    }).handle_exception_type([as] (std::system_error& e) {
+        // saslauthd may stop together with the node.
+        if (as && as->abort_requested()) {
+            return make_exception_future<bool>(exceptions::overloaded_exception("login aborted by shutdown"));
+        }
         return make_exception_future<bool>(
                 exceptions::authentication_exception(format("saslauthd socket connection error: {}", e.what())));
     });
@@ -146,10 +190,16 @@ future<authenticated_user> saslauthd_authenticator::authenticate(const credentia
     const auto service_found = credentials.find(SERVICE_KEY);
     const auto realm_found = credentials.find(REALM_KEY);
 
+    std::chrono::milliseconds timeout = default_saslauthd_timeout;
+    // Tests shorten the limit to reach it quickly.
+    if (auto ms = utils::get_local_injector().inject_parameter<uint32_t>("saslauthd_timeout_ms")) {
+        timeout = std::chrono::milliseconds(*ms);
+    }
+
     sstring username = username_found->second;
     return authenticate_with_saslauthd(_socket_path, {username, password_found->second,
             service_found == credentials.end() ? "" : service_found->second,
-            realm_found == credentials.end() ? "" : realm_found->second}).then([username] (bool ok) {
+            realm_found == credentials.end() ? "" : realm_found->second}, timeout, &_as).then([username] (bool ok) {
                 if (!ok) {
                     throw exceptions::authentication_exception("Incorrect credentials");
                 }

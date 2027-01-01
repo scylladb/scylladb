@@ -24,6 +24,7 @@
 #include "seastarx.hh"
 #include "auth/service.hh"
 #include <seastar/core/when_all.hh>
+#include <seastar/core/with_timeout.hh>
 
 const auto sockpath = std::getenv("SASLAUTHD_MUX_PATH");
 
@@ -147,6 +148,63 @@ SEASTAR_THREAD_TEST_CASE(ok_response_wrong_length) {
             authentication_exception, message_contains("response length different"));
     // Extra payload beyond advertised size is not read.  No exception is expected:
     BOOST_REQUIRE(!authorize_against_this_response(make_saslauthd_response("OK", 1), tmpfile("3")));
+}
+
+SEASTAR_THREAD_TEST_CASE(too_long_credentials) {
+    const auto path = "/a/nonexistent/path";
+    const sstring longest(65535, 'x'), too_long(65536, 'x');
+    for (const auto& creds : std::vector<auth::saslauthd_credentials>{
+            {too_long, "p", "", ""}, {"u", too_long, "", ""}, {"u", "p", too_long, ""}, {"u", "p", "", too_long}}) {
+        BOOST_REQUIRE_EXCEPTION(auth::authenticate_with_saslauthd(path, creds).get(),
+                authentication_exception, message_contains("longer than 65535 bytes"));
+    }
+    // This length passes the check, so the connection is tried.
+    BOOST_REQUIRE_EXCEPTION(auth::authenticate_with_saslauthd(path, {longest, longest, longest, longest}).get(),
+            authentication_exception, message_contains("socket connection error"));
+}
+
+// Reproduces SCYLLADB-7759.
+SEASTAR_THREAD_TEST_CASE(silent_saslauthd) {
+    const auto path = tmpfile("silent");
+    auto socket = seastar::listen(socket_address(unix_domain_addr(path)));
+    auto accepted = socket.accept();
+    // Part of an answer doesn't extend the limit.
+    auto result = auth::authenticate_with_saslauthd(path, {"jdoe", "pa55w0rd", "", ""}, std::chrono::seconds(1));
+    auto connection = accepted.get().connection;
+    auto out = connection.output();
+    out.write("\0", 1).get();
+    out.flush().get();
+    BOOST_REQUIRE_EXCEPTION(with_timeout(lowres_clock::now() + std::chrono::seconds(30), std::move(result)).get(),
+            authentication_exception, message_contains("did not answer in time"));
+    // The other side is gone already.
+    out.close().handle_exception([] (std::exception_ptr) {}).get();
+    remove_file(path).get();
+}
+
+// Reproduces SCYLLADB-7759.
+SEASTAR_THREAD_TEST_CASE(silent_saslauthd_at_shutdown) {
+    const auto path = tmpfile("shutdown");
+    auto socket = seastar::listen(socket_address(unix_domain_addr(path)));
+    auto accepted = socket.accept();
+    abort_source as;
+    auto login = [&] {
+        return with_timeout(lowres_clock::now() + std::chrono::seconds(30),
+                auth::authenticate_with_saslauthd(path, {"jdoe", "pa55w0rd", "", ""}, std::chrono::minutes(10), &as));
+    };
+    auto pending = login();
+    auto connection = accepted.get().connection;
+    auto in = connection.input();
+    // The request has arrived, so the login waits for the answer.
+    BOOST_REQUIRE(!in.read().get().empty());
+    BOOST_REQUIRE(!pending.available());
+    as.request_abort();
+    BOOST_REQUIRE_EXCEPTION(pending.get(), exceptions::overloaded_exception, message_contains("aborted by shutdown"));
+    // A login that starts later doesn't wait either.
+    BOOST_REQUIRE_EXCEPTION(login().get(), exceptions::overloaded_exception, message_contains("aborted by shutdown"));
+    in.close().get();
+    remove_file(path).get();
+    // Nor does it get a different error if saslauthd is gone.
+    BOOST_REQUIRE_EXCEPTION(login().get(), exceptions::overloaded_exception, message_contains("aborted by shutdown"));
 }
 
 SEASTAR_TEST_CASE(require_authentication) {
