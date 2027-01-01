@@ -227,7 +227,10 @@ struct vector_serializer {
     static Vector read(Input& in) {
         auto sz = deserialize(in, std::type_identity<uint32_t>());
         Vector v;
-        v.reserve(sz);
+        // If the data is wrong, sz can be huge. Then reading the elements will
+        // fail, but don't take all the memory before that. Each element takes
+        // at least one byte.
+        v.reserve(std::min<size_t>(sz, in.size()));
         deserialize_array<value_type>(in, v, sz);
         return v;
     }
