@@ -1649,6 +1649,13 @@ the same name. It can't have ``null``, because the table needs all its types::
 
   RESTORE TABLE ks.new FROM TABLE ks.old WITH types = {'address': 'old_address'};
 
+**Encryption.** The backup of a table with :doc:`encryption at rest </operating-scylla/security/encryption-at-rest>` is encrypted
+with the same key as its SSTables, and the new table has the encryption options that the source table had at the given time. If
+the source wasn't encrypted then but is encrypted now, the new table isn't encrypted, and there is a warning. The
+restore needs every key that encrypted the table since the last snapshot before the given time. If a key doesn't exist any more,
+what it encrypted is missing from the new table, and there is a warning in ``system.table_restores``. If the key is in a local file
+(``LocalFileSystemKeyProviderFactory``), all the nodes must have the same file.
+
 **Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
 STORAGE``. The user gets all the permissions on the new table.
 

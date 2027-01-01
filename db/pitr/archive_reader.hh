@@ -55,8 +55,9 @@ public:
     /// are next to each other in the object. Returns whether they are small. Then
     /// they were all downloaded, so reading them doesn't hold a connection.
     future<bool> prepare(uint64_t offset, uint64_t size);
-    /// The reader must stay alive until the section is closed.
-    section_reader section(const table_section& section);
+    /// The reader must stay alive until the section is closed. `cipher` must be
+    /// set if the section is encrypted.
+    section_reader section(const table_section& section, std::optional<section_cipher> cipher, uint64_t max_type_depth);
 private:
     // Ends only after it gave all that was asked for. Otherwise it fails.
     input_stream<char> open(uint64_t offset, uint64_t size);

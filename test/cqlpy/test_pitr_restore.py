@@ -33,7 +33,7 @@ from test.pylib.skip_types import skip_env
 from . import nodetool, rest_api
 from .test_permissions import ensure_updated_permissions, eventually_authorized, grant
 from .test_pitr_option import cluster_configs, cluster_options_unset, location, new_tablets_keyspace, table_configs
-from .util import new_cql, new_function, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type, new_user, sleep_till_whole_second, unique_name
+from .util import eventually, new_cql, new_function, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type, new_user, sleep_till_whole_second, unique_name
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -320,6 +320,42 @@ def test_restore_damaged_backup(cql, keyspace, s3_server):
             s3_server.put_object(key, body)
         assert restore_and_wait(cql, target, source, more_warnings=True).table_id != row.table_id
         assert contents(cql, target) == [(1,), (2,)]
+
+
+# The types of an archived write's columns are checked before they are parsed,
+# because parsing very deep types can crash the node. Check that the limit
+# follows max_type_nesting: if the table has deeper types than it allows now, a
+# warning says what to do, and then everything can be restored.
+def test_restore_deep_types(cql, keyspace, s3_location):
+    previous = cluster_configs(cql).get('max_type_nesting', 'null')
+    def set_limit(limit):
+        cql.execute(f'ALTER CLUSTER WITH max_type_nesting = {limit}')
+    deep = 'frozen<list<' * 60 + 'int' + '>>' * 60
+    def create_table():
+        with new_test_table(cql, keyspace, f'p int PRIMARY KEY, v {deep}'):
+            pass
+    try:
+        set_limit(60)
+        # CQL requests can see the new limit a little later.
+        eventually(create_table)
+        with new_test_table(cql, keyspace, f'p int PRIMARY KEY, a int, v {deep}', PITR) as source, new_name(cql, keyspace) as target:
+            # The CQL parser doesn't accept a literal that is nested so deeply.
+            value = 3
+            for _ in range(60):
+                value = [value]
+            cql.execute(cql.prepare(f'INSERT INTO {source} (p, a, v) VALUES (1, 2, ?)'), [value])
+            expected = [(1, 2, value)]
+            assert contents(cql, source) == expected
+            set_limit(32)
+            row = restore_and_wait(cql, target, source, more_warnings=True)
+            assert 'raise the cluster config option max_type_nesting' in row.warnings
+            assert contents(cql, target) == []
+            cql.execute(f'DROP TABLE {target}')
+            set_limit(60)
+            restore_and_wait(cql, target, source)
+            assert contents(cql, target) == expected
+    finally:
+        set_limit(previous)
 
 
 # Check that a table can't be used while it is being restored, except for DROP
@@ -1842,3 +1878,59 @@ def test_rest_restorable_range(cql, location):
         for params in [{'keyspace': 'nonexistent'}, {'keyspace': ks, 'table': 'nonexistent'}, {'table': 'x'}]:
             with pytest.raises(requests.HTTPError, match='^400 '):
                 restore_api(cql, 'GET', 'restorable_range', **params)
+
+
+# Check that the encryption of a table can be changed while it has continuous
+# backup, in every way, and that what was written before each change can still be
+# restored. The new table is encrypted as the source was at the requested time.
+def test_restore_changed_encryption(cql, s3_location, tmp_path):
+    def encryption(name, strength=128):
+        return (f"{{'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{tmp_path}/{name}', "
+                f"'cipher_algorithm': 'AES/CBC/PKCS5Padding', 'secret_key_strength': '{strength}'}}")
+    none = "{'key_provider': 'none'}"
+    changes = [encryption('key1'), encryption('key1', 256), encryption('key2'), none, encryption('key1')]
+    with new_tablets_keyspace(cql) as ks, new_source_table(cql, ks, 'p int PRIMARY KEY, v int', PITR) as source:
+        rows = []
+        # The options that the restored table should have, its rows, and the time.
+        expected = []
+        for i, options in enumerate([None] + changes):
+            if options:
+                cql.execute(f'ALTER TABLE {source} WITH scylla_encryption_options = {options}')
+            rows.append((i, i * 10))
+            cql.execute(f'INSERT INTO {source} (p, v) VALUES ({i}, {i * 10})')
+            timestamp = cql.execute(f'SELECT writetime(v) AS t FROM {source} WHERE p = {i}').one().t
+            expected.append((options, list(rows), timestamp))
+            rest_api.post_request(cql, 'storage_service/continuous_backup/sync')
+        for options, rows, timestamp in expected[::2] + expected[-1:]:
+            with new_name(cql, ks) as target:
+                row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {timestamp}')
+                # Now the source is encrypted.
+                if options is None or options == none:
+                    assert 'had no scylla_encryption_options at the requested time' in row.warnings
+                else:
+                    assert not row.warnings
+                assert contents(cql, target) == rows
+                statement = cql.execute(f'DESCRIBE TABLE {target}').one().create_statement
+                if options is None or options == none:
+                    assert 'scylla_encryption_options' not in statement
+                else:
+                    for option in options.strip('{}').split(', '):
+                        assert option in statement
+
+
+# Check that after a table is encrypted, its new writes are never uploaded in
+# plain text, even if they were written immediately after the ALTER TABLE.
+def test_archive_is_encrypted_after_alter(cql, s3_server, s3_location, tmp_path):
+    encryption = f"{{'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{tmp_path}/key'}}"
+    with new_tablets_keyspace(cql) as ks, new_source_table(cql, ks, 'p int PRIMARY KEY, v blob', PITR) as source:
+        # Random values, so that compression doesn't change them.
+        before, after = random.randbytes(1000), random.randbytes(1000)
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 0x{before.hex()})')
+        rest_api.post_request(cql, 'storage_service/continuous_backup/sync')
+        cql.execute(f'ALTER TABLE {source} WITH scylla_encryption_options = {encryption}')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 0x{after.hex()})')
+        rest_api.post_request(cql, 'storage_service/continuous_backup/sync')
+        bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
+        archive = b''.join(o.get()['Body'].read() for o in bucket.objects.filter(Prefix=f'{s3_location}/commitlog/'))
+        assert before[:100] in archive
+        assert after[:100] not in archive

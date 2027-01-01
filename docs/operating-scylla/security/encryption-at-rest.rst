@@ -2309,6 +2309,38 @@ varies depending on the key provider you are using.
 
             nodetool upgradesstables --include-all-sstables
 
+Keys of Backups
+----------------------
+
+A backup of an encrypted table is encrypted with the same key as its SSTables.
+So keep each key until the last backup that uses it is deleted, also after you
+rotated the key, encrypted the table with another one, or dropped the table. In
+AWS KMS, for example, don't schedule the deletion of such a master key.
+
+This includes the continuous backup of tables with the option
+``continuous_backup_enabled``, which is kept for
+``continuous_backup_retention_seconds``. To restore it, each node may need to
+read what any other node wrote:
+
+* All the nodes should have the same configuration of encryption.
+* With the Local Key Provider, all the nodes must have the same key file, as
+  described in `Create Encryption Keys`_. If a node doesn't have the file,
+  ScyllaDB creates one with a new key. Other nodes can't read what this node
+  backed up, and if this node is lost, its backup is lost with it. Copy the
+  key file to a new node before you start it.
+
+  .. warning:: Don't replace a key file that a node already uses, because the
+     node needs it to read its existing SSTables. If the nodes have different
+     keys, copy a new key file to all of them under another name, and then
+     change ``secret_key_file`` to this name, as described in
+     `Rotate Encryption Keys`_.
+
+All this is also true for a backup made with :doc:`nodetool cluster backup
+</operating-scylla/nodetool-commands/cluster/backup>`. If
+the nodes have different keys, :doc:`nodetool cluster restore
+</operating-scylla/nodetool-commands/cluster/restore>` fails, and its error says
+that an SSTable is malformed.
+
 When a Key is Lost
 ----------------------
 

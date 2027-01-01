@@ -610,6 +610,12 @@ static api::timestamp_type known_since(const schema& s) {
     return version.is_timestamp() ? utils::UUID_gen::micros_timestamp(version) - 1'000'000 : api::min_timestamp;
 }
 
+// Has encryption options of its own. Whether user_info_encryption is enabled is
+// the same for the old and the new table.
+static bool is_encrypted(const schema& s) {
+    return s.extensions().contains("scylla_encryption_options");
+}
+
 // The definition of the table at the time `t`.
 static future<saved_table_definition> find_definition(cql3::query_processor& qp, const restore_source& source, api::timestamp_type t) {
     auto definition = co_await read_table_definition(qp, source.history.keyspace_name, source.history.table_name, source.history.table, t);
@@ -720,17 +726,13 @@ static bool is_valid_type_name(const user_type& type) {
 }
 
 // The same types, each after those that it uses.
-static future<std::vector<type_definition>> sort_types(const data_dictionary::keyspace_metadata& ks, const std::vector<type_definition>& types) {
-    // Without the types that the keyspace has now.
-    data_dictionary::keyspace_metadata empty(ks.name(), ks.strategy_name(), ks.strategy_options(), ks.initial_tablets(), ks.consistency_option(), ks.durable_writes());
-    db::cql_type_parser::raw_builder builder(empty);
+static future<std::vector<type_definition>> sort_types(const sstring& keyspace_name, const std::vector<type_definition>& types) {
     std::map<sstring, const type_definition*> by_name;
     for (const auto& t : types) {
-        builder.add(t.name, t.fields | std::views::keys | std::ranges::to<std::vector>(), t.fields | std::views::values | std::ranges::to<std::vector>());
         by_name.emplace(t.name, &t);
     }
     std::vector<type_definition> ret;
-    for (const auto& t : co_await builder.build("restored table")) {
+    for (const auto& t : co_await build_types(keyspace_name, types)) {
         ret.push_back(*by_name.at(t->get_name_as_string()));
     }
     co_return ret;
@@ -744,7 +746,7 @@ static future<restored_types> find_types(const data_dictionary::keyspace_metadat
     check_names_exist(source, "user-defined type", names, [&] (const sstring& name) { return std::ranges::contains(types, name, &type_definition::name); });
     restored_types ret{.all = ks.user_types()};
     std::map<sstring, sstring> old_names;
-    for (const auto& t : co_await sort_types(ks, types)) {
+    for (const auto& t : co_await sort_types(ks.name(), types)) {
         const auto chosen = find_chosen_name("user-defined type", names, t.name);
         if (chosen.is_chosen && !chosen.name) {
             throw cannot_restore(fmt::format("{} uses the user-defined type {}, so it can't be restored without it", source.name(), t.name));
@@ -1135,6 +1137,13 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
             warnings.push_back(fmt::format("the columns and options that the table had at the requested time are not known any more, because they were "
                     "changed later, and the retention period passed since then. The new table gets those that the table had at {}", format_time(since)));
         }
+    }
+    // Otherwise it is easy to miss that secrets are now also in a table that
+    // isn't encrypted.
+    if (!is_encrypted(*definition.schema) && is_encrypted(source.current ? *source.current
+            : *(co_await load_table_definition(db, co_await find_last_definition(qp, source), types.all)).schema)) {
+        warnings.push_back(fmt::format("the table {} had no scylla_encryption_options at the requested time, so the new table doesn't have them either. "
+                "To encrypt it, set them with ALTER TABLE after the restore, and then run nodetool upgradesstables -a on each node", source.name()));
     }
     const auto views = alternator ? restored_views() : choose_views(qp, source, definition, r, names, warnings);
     r.warnings = fmt::to_string(fmt::join(warnings, "\n"));

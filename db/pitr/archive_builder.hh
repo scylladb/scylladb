@@ -14,6 +14,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
 #include "db/commitlog/replay_position.hh"
+#include "db/data_key_provider.hh"
 #include "db/pitr/archive_format.hh"
 #include "mutation/timestamp.hh"
 #include "seastarx.hh"
@@ -49,10 +50,20 @@ struct commitlog_range {
     uint64_t archived_until = 0;
 };
 
+/// How to archive the writes of a table.
+struct section_key {
+    // Null if the table isn't encrypted.
+    lw_shared_ptr<const data_key> key;
+};
+
 struct archive_builder_config {
     // Which writes to a table are archived: those with a timestamp before the
     // returned one. None if it is unset.
     std::function<std::optional<api::timestamp_type>(table_id)> archive_before;
+    // Called once in each call of build_archive_parts() for each table with
+    // writes to archive. If it isn't known whether the table is encrypted, it
+    // returns nullopt, and then the writes aren't archived.
+    std::function<future<std::optional<section_key>>(table_id)> find_key;
     // Where the segment's file is now. It may be moved until it is opened.
     std::function<future<sstring>(segment_id_type)> segment_path;
     // Called with the parts that reached max_part_size, one by one, in order.

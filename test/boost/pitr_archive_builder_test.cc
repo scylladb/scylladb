@@ -65,6 +65,7 @@ struct test_env {
         cfg.use_o_dsync = false;
         log.emplace(commitlog::create_commitlog(cfg).get());
         config.archive_before = [this] (table_id id) { return archived.contains(id) ? std::make_optional(api::max_timestamp) : std::nullopt; };
+        config.find_key = [] (table_id) { return make_ready_future<std::optional<section_key>>(section_key()); };
         config.segment_path = [this] (segment_id_type id) { return make_ready_future<sstring>(path(id)); };
         config.store = [this] (archive_part part) {
             add_part(std::move(part));
@@ -404,6 +405,31 @@ SEASTAR_THREAD_TEST_CASE(test_unknown_end) {
     auto result = build_archive_parts(env.config, ranges).get();
     BOOST_REQUIRE_EQUAL(result.done, 1);
     env.add_part(std::move(result.rest));
+    env.check();
+}
+
+// Check that if it isn't known whether a table is encrypted, its writes aren't
+// archived, and that if its key isn't available, nothing is stored.
+SEASTAR_THREAD_TEST_CASE(test_archive_builder_without_key) {
+    test_env env;
+    const auto known = make_schema("known");
+    const auto unknown = make_schema("unknown");
+    env.archived = {known->id()};
+    env.config.archive_before = [] (table_id) { return std::make_optional(api::max_timestamp); };
+    bool fail = true;
+    env.config.find_key = [&] (table_id id) -> future<std::optional<section_key>> {
+        if (fail && id == known->id()) {
+            throw std::runtime_error("no key");
+        }
+        co_return id == known->id() ? std::make_optional(section_key()) : std::nullopt;
+    };
+    for (int i = 0; i < 10; ++i) {
+        env.write(i % 2 ? known : unknown, make_write(i % 2 ? known : unknown, i, 100));
+    }
+    BOOST_REQUIRE_THROW(env.archive(), std::runtime_error);
+    BOOST_REQUIRE(env.parts.empty());
+    fail = false;
+    env.archive();
     env.check();
 }
 

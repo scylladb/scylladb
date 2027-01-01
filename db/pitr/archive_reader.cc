@@ -154,13 +154,13 @@ future<bool> archive_reader::prepare(uint64_t offset, uint64_t size) {
     co_return _downloaded_size != 0;
 }
 
-section_reader archive_reader::section(const table_section& section) {
+section_reader archive_reader::section(const table_section& section, std::optional<section_cipher> cipher, uint64_t max_type_depth) {
     if (_downloaded_size) {
         return section_reader(input_stream<char>(data_source(std::make_unique<util::memory_data_source>(
                         share_range(_downloaded, section.offset - _downloaded_offset, section.size)))),
-                section, std::nullopt);
+                section, std::move(cipher), max_type_depth);
     }
-    return section_reader(open(section.offset, section.size), section, std::nullopt);
+    return section_reader(open(section.offset, section.size), section, std::move(cipher), max_type_depth);
 }
 
 }

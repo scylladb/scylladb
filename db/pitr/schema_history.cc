@@ -22,6 +22,8 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "db/config.hh"
+#include "db/cql_type_parser.hh"
+#include "db/pitr/backup_period.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/base_info.hh"
@@ -70,6 +72,57 @@ future<std::vector<bytes>> serialize_views(std::vector<view_ptr> views) {
     for (const auto& view : views) {
         ret.push_back(serialize_schema(view));
         co_await coroutine::maybe_yield();
+    }
+    co_return ret;
+}
+
+future<std::vector<user_type>> build_types(const sstring& keyspace_name, const std::vector<type_definition>& types) {
+    // Only its name and its types, of which it has none, matter.
+    data_dictionary::keyspace_metadata empty(keyspace_name, "NetworkTopologyStrategy", {}, std::nullopt, std::nullopt, true);
+    db::cql_type_parser::raw_builder builder(empty);
+    for (const auto& t : types) {
+        builder.add(t.name, t.fields | std::views::keys | std::ranges::to<std::vector>(), t.fields | std::views::values | std::ranges::to<std::vector>());
+    }
+    co_return co_await builder.build("continuous backup");
+}
+
+// The schema alone, with the types as they were.
+static future<schema_ptr> load_schema(cql3::query_processor& qp, const sstring& keyspace_name, const saved_table_definition& saved) {
+    data_dictionary::user_types_metadata types;
+    for (const auto& t : co_await build_types(keyspace_name, saved.types)) {
+        types.add_type(t);
+    }
+    co_return deserialize_schema(make_ctxt(qp.db().real_database(), types), saved.schema);
+}
+
+future<schema_ptr> read_dropped_schema(cql3::query_processor& qp, table_id table) {
+    for (const auto& h : co_await read_all_backup_histories(qp)) {
+        if (h.table != table || !h.dropped()) {
+            continue;
+        }
+        const auto saved = co_await read_table_definition(qp, h.keyspace_name, h.table_name, table, *h.periods.back().dropped - 1);
+        if (!saved) {
+            continue;
+        }
+        co_return co_await load_schema(qp, h.keyspace_name, *saved);
+    }
+    co_return nullptr;
+}
+
+future<std::vector<schema_ptr>> read_all_schemas(cql3::query_processor& qp, table_id table) {
+    std::vector<schema_ptr> ret;
+    if (const auto t = qp.db().try_find_table(table)) {
+        ret.push_back(t->schema());
+    }
+    for (const auto& h : co_await read_all_backup_histories(qp)) {
+        if (h.table != table) {
+            continue;
+        }
+        api::timestamp_type t = api::min_timestamp;
+        while (const auto saved = co_await read_table_definition(qp, h.keyspace_name, h.table_name, table, t)) {
+            ret.push_back(co_await load_schema(qp, h.keyspace_name, *saved));
+            t = saved->until;
+        }
     }
     co_return ret;
 }
@@ -190,13 +243,14 @@ future<std::optional<saved_table_definition>> read_table_definition(cql3::query_
     std::optional<saved_table_definition> ret;
     // The first change after `t` saved it.
     co_await qp.query_internal(
-            fmt::format("SELECT table_id, table_schema, views, types, replication FROM system.{} WHERE keyspace_name = ? AND table_name = ? AND end_writetime > ?",
+            fmt::format("SELECT table_id, end_writetime, table_schema, views, types, replication FROM system.{} WHERE keyspace_name = ? AND table_name = ? AND end_writetime > ?",
                     db::system_keyspace::CONTINUOUS_BACKUP_SCHEMAS),
             db::consistency_level::ONE, {keyspace_name, table_name, t}, 1, [&] (const cql3::untyped_result_set_row& row) {
         if (table_id(row.get_as<utils::UUID>("table_id")) != table) {
             return make_ready_future<stop_iteration>(stop_iteration::no);
         }
         ret.emplace();
+        ret->until = row.get_as<int64_t>("end_writetime");
         ret->schema = row.get_blob_unfragmented("table_schema");
         // An empty collection isn't stored.
         if (row.has("views")) {

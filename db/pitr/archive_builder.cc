@@ -24,6 +24,7 @@ namespace {
 class builder {
     const archive_builder_config& _config;
     std::unordered_map<table_schema_version, column_mapping> _mappings;
+    std::unordered_map<table_id, std::optional<section_key>> _keys;
     std::optional<archive_writer> _writer;
 public:
     explicit builder(const archive_builder_config& config)
@@ -61,10 +62,18 @@ public:
         if (*before != api::max_timestamp && (co_await write_timestamps(mutation->mutation())).min >= *before) {
             co_return;
         }
+        const auto table = mutation->mutation().column_family_id();
+        auto key = _keys.find(table);
+        if (key == _keys.end()) {
+            key = _keys.emplace(table, co_await _config.find_key(table)).first;
+        }
+        if (!key->second) {
+            co_return;
+        }
         if (_writer->size() >= _config.max_part_size || _writer->footer_size() >= enough_footer_bytes) {
             co_await _config.store(co_await finish_part(entry.position));
         }
-        co_await _writer->add(entry.position, mapping->second, std::move(*mutation).mutation(), nullptr);
+        co_await _writer->add(entry.position, mapping->second, std::move(*mutation).mutation(), key->second->key);
     }
 
     // Returns the current part, which has everything until `end`, and starts

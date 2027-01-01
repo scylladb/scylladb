@@ -235,8 +235,11 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   DescribeContinuousBackups doesn't return EarliestRestorableDateTime and
   LatestRestorableDateTime, and RestoreTableToPointInTime fails with
   PointInTimeRecoveryUnavailableException.
-* Only tables that use tablets, which is the default, can have PITR. Tables with
-  encryption at rest can't have it yet.
+* Only tables that use tablets, which is the default, can have PITR.
+* If Scylla is configured to encrypt the tables (`user_info_encryption`), the
+  backup is encrypted with the same key. If this key is in a local file
+  (`LocalFileSystemKeyProviderFactory`), all the nodes must have the same file. See [encryption at
+  rest](../operating-scylla/security/encryption-at-rest.rst).
 * A table can be restored to any time until the present. In DynamoDB the latest
   time is about 5 minutes ago: when we tried it, LatestRestorableDateTime was
   exactly 5 minutes before the request. In Alternator, LatestRestorableDateTime

@@ -179,6 +179,9 @@ private:
     // What isn't archived yet, by the shard that wrote it.
     std::map<shard_id, std::vector<commitlog_range>> pending_ranges() const;
     future<sstring> segment_path(segment_id_type id);
+    // Whether the table is encrypted at rest, and its key. Returns nullopt if
+    // that isn't known.
+    future<std::optional<section_key>> find_key(table_id id);
     void mark_archived(std::span<const commitlog_range> ranges);
     // Deletes the files of the archive directory that are fully archived.
     future<> delete_archived_files();

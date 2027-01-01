@@ -136,7 +136,8 @@ public:
     };
 
     replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
-            const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms);
+            const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms,
+            cql3::query_processor& qp);
     future<> stop();
 
     /// Restores into `table` what was written to `source_table` with a timestamp
@@ -235,6 +236,7 @@ private:
     gms::gossiper& _gossiper;
     archiver& _archiver;
     netw::messaging_service& _ms;
+    cql3::query_processor& _qp;
     std::unordered_map<table_id, lw_shared_ptr<table_replays>> _replays;
     stats _stats;
     seastar::metrics::metric_groups _metrics;

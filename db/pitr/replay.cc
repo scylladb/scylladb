@@ -25,10 +25,13 @@
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
 
+#include "cql3/cql3_type.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/pitr/archive_format.hh"
 #include "db/pitr/archive_reader.hh"
+#include "db/extensions.hh"
 #include "db/pitr/node_object.hh"
+#include "db/pitr/schema_history.hh"
 #include "db/pitr/archiver.hh"
 #include "db/pitr/restore_mark.hh"
 #include "db/pitr/trim.hh"
@@ -85,12 +88,22 @@ static uint32_t part_index(const replay_request& r) {
     return r.late ? r.parts + r.part : r.part;
 }
 
+// The error that reading an object gave, as a part of a warning that is stored in
+// a system table. It may quote what is in the object, which can be anything.
+static std::string printable_error(const std::exception& e) {
+    constexpr size_t max_size = 1000;
+    std::string ret(std::string_view(e.what()).substr(0, max_size));
+    std::ranges::replace_if(ret, [] (char c) { return c < 0x20 || c > 0x7e; }, '?');
+    return ret;
+}
+
 // How many problems progress::unreadable can have. The log has all of them.
 static constexpr size_t max_unreadable = 100;
 
 replayer::replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
-        const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms)
-    : _cfg(cfg), _db(db), _proxy(proxy), _sstm(sstm), _ccm(ccm), _stm(stm), _gossiper(gossiper), _archiver(archiver), _ms(ms)
+        const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms,
+        cql3::query_processor& qp)
+    : _cfg(cfg), _db(db), _proxy(proxy), _sstm(sstm), _ccm(ccm), _stm(stm), _gossiper(gossiper), _archiver(archiver), _ms(ms), _qp(qp)
 {
     namespace sm = seastar::metrics;
     _metrics.add_group("pitr", {
@@ -662,11 +675,11 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
                     try {
                         std::rethrow_exception(o.error);
                     } catch (const unknown_archive_version_error& e) {
-                        result.error = fmt::format("cannot read the archive object {}: {}", key, e.what());
+                        result.error = fmt::format("cannot read the archive object {}: {}", key, printable_error(e));
                     } catch (const malformed_archive_error& e) {
                         // It is better to restore the rest than nothing at all.
                         ++_stats.errors;
-                        result.unreadable.push_back(fmt::format("cannot read the archive object {}: {}", key, e.what()));
+                        result.unreadable.push_back(fmt::format("cannot read the archive object {}: {}", key, printable_error(e)));
                         result.done_until = o.name.number + 1;
                         continue;
                     } catch (...) {
@@ -701,6 +714,12 @@ static column_mapping with_user_types_in_keyspace(const column_mapping& mapping,
     return column_mapping(std::move(columns), mapping.n_static());
 }
 
+// An administrator who allowed deeper types than usual in CQL also needs to
+// restore them. In CQL's way of counting, frozen<> doesn't count.
+static uint64_t max_type_depth(const cluster_config_manager& ccm) {
+    return std::max(default_max_type_depth, 2 * uint64_t(cql3::cql3_type::max_nesting(ccm)) + 1);
+}
+
 future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring key, const archive_object_name& name, const replay_request& request,
         semaphore& large, abort_source& as) {
     archive_reader object(storage, std::move(key), name.size, as);
@@ -709,6 +728,25 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
     if (std::ranges::all_of(sections, [&] (const table_section& s) { return s.min_timestamp > request.until; })) {
         co_return 0;
     }
+    const auto get_cipher = [&] (const table_section& section) -> future<std::optional<section_cipher>> {
+        const auto& e = section.encryption;
+        if (!e) {
+            co_return std::nullopt;
+        }
+        auto* keys = _db.extensions().get_data_key_provider();
+        if (!keys) {
+            throw std::runtime_error("this node has no encryption at rest");
+        }
+        bytes table_key;
+        try {
+            table_key = co_await keys->key_for_read(e->options, e->key_id, [&] { return read_all_schemas(_qp, request.source_table); });
+        } catch (const data_key_unusable&) {
+            // Trying again won't help, as if the object was damaged.
+            throw malformed_archive_error(fmt::format("the encryption key of the section of table {} can't be used: {:t}",
+                    request.source_table, std::current_exception()));
+        }
+        co_return make_section_cipher(section, table_key, {.host = request.writer_host, .number = name.number});
+    };
     const auto& first = sections.front();
     const auto& last = sections.back();
     if (last.offset < first.offset) {
@@ -766,7 +804,7 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
     };
     for (const auto& section : sections) {
         if (section.min_timestamp <= request.until) {
-            co_await with_closeable(object.section(section), replay_section);
+            co_await with_closeable(object.section(section, co_await get_cipher(section), max_type_depth(_ccm)), replay_section);
         }
     }
     co_return writes;

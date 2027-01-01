@@ -528,9 +528,8 @@ archive object:
 * has only the writes of tables with PITR;
 * groups the writes by table, so a restore of one table reads only that table's
   part of the object;
-* will be able to encrypt the writes of each table with that table's own key, as
-  its sstables are, although the tables share the object. Encryption is not
-  implemented yet;
+* [encrypts](#encryption) the writes of each table with that table's own key, as
+  its sstables are, although the tables share the object;
 * has an index with the range of write timestamps of each table, so a restore
   can skip an object without reading it.
 
@@ -545,17 +544,23 @@ table 1, shard 0 | table 1, shard 5 | table 2, shard 0 | ... | footer | trailer
   position in the commitlog and its `frozen_mutation`. The first write in a
   section that uses a schema version also has the `column_mapping` of this
   version. So a section can be read without knowing the table's old schemas,
-  which may no longer exist anywhere else.
+  which may no longer exist anywhere else. Parsing a type is recursive, so types
+  that are nested too deeply are refused before they are parsed: more than 100
+  levels, where `frozen<>` is also a level, or more than CQL allows if the
+  cluster config option `max_type_nesting` was raised. If a table has deeper
+  types than that, its writes are skipped with a warning that says to raise the
+  option and restore again.
 
   The section is cut into blocks of 64 KiB, regardless of where a write begins
-  or ends, and each block is compressed with zstd. A block starts with a header
-  of three 4-byte integers: its compressed size, its uncompressed size, and a
-  CRC32C checksum.
+  or ends, and each block is compressed with zstd, and then encrypted if the
+  table is encrypted. A block starts with a header of three 4-byte integers: its
+  stored size, its uncompressed size, and a CRC32C checksum of these two and of
+  the block as it is stored.
 * The **footer** is an `archive_footer`: a list of the sections, sorted by table
   id and then by shard, so a restore reads one range of the object. For each it
   has the table's id, the shard, the section's offset and size, its
   size before compression, the number of writes, and the minimum and maximum
-  write timestamp.
+  write timestamp. For an encrypted section, it also has a `section_encryption`.
   The footer also has, for each shard of the node, the position until which its
   commitlog was archived, in this object or in earlier ones: see [After a
   restart](#after-a-restart).
@@ -587,6 +592,109 @@ in the header of a block. The trailer can never change, because the version is
 read from it. A reader refuses an object with a
 version it doesn't know, an object that is truncated, and a block or a footer
 whose checksum is wrong (`malformed_archive_error`).
+
+### Encryption
+
+If a table is encrypted at rest, its section is encrypted with the key that this
+node uses for new sstables of the table: by the table's
+`scylla_encryption_options`, or else by the node's `user_info_encryption`. So a
+restore needs only the keys of its own table. A table whose sstables aren't
+encrypted isn't encrypted in the archive either, even if the commitlog is
+(`system_info_encryption`). The snapshots need nothing more, because the
+sstables are uploaded as they are.
+
+The archiver gets the keys from `db::data_key_provider`, which `ent/encryption`
+implements (`sstable_key_provider`):
+
+* It asks for the key of each table after it synced the commitlog. So what was
+  written after the node knew that the table became encrypted is never uploaded
+  in plain text.
+* A dropped table is encrypted by the options that it had when it was dropped,
+  which are in `system.continuous_backup_schemas`.
+* If the key isn't available, nothing is uploaded in plain text instead: the
+  shard's archiving fails and is tried again, as when the object storage is
+  unreachable. This also delays the other tables of the shard. Only if the table
+  was dropped and its key can never be used, for example because the key was
+  deleted too, its last writes are skipped, with an error in the log.
+
+Each section is encrypted with a key of its own (`db::pitr::section_cipher`),
+which is derived from the table's key and 32 random bytes, the salt, with
+HKDF-SHA256. The cipher is always AES-256-GCM, whatever the table's
+`cipher_algorithm` is. But it isn't stronger than the table's key, which may be
+shorter. Each block is encrypted separately, with its number in the section as
+the nonce, which is unique because no other section has this key. GCM adds a
+16-byte tag to each block, which also authenticates the two sizes in its header.
+
+The `section_encryption` in the footer has what is needed to decrypt the section:
+
+* the encryption options, such as the name of the key provider and of the KMS
+  host, and the ID that the provider gave to the key. With KMS, GCP and Azure,
+  this is the key itself, encrypted by the master key. An unencrypted key is
+  never stored;
+* the salt;
+* a tag that authenticates all that the footer says about the section, and also
+  the node and shard that wrote it and the end of the object's range, which are
+  only in the object's name. So a section that was moved to another table or
+  object is not accepted. The reader checks this before it reads the section.
+
+A wrong key, or a section that was changed, is an error, and never wrong data.
+The restore treats it as [a damaged object](#errors-and-leader-changes), and
+also a key that doesn't exist any more: it continues without the section, with a
+warning. If the key only isn't available now, for example because of a network
+problem, it tries again until this is solved, or the new table is dropped. This
+includes what the administrator can solve, such as a missing key file or
+`kms_hosts` entry, if the encryption options of the section are still those of
+`user_info_encryption`, or of one of the schemas that the table had in the
+retention period. If not, waiting for this may be useless, so the restore
+continues without the section, and can be repeated after it is solved.
+
+The encryption options and the ID come from the object storage, so they are used
+carefully. Reading never creates a key or a key file. Options that decide which server or
+credentials to use are accepted only if the same are in `scylla.yaml`, or in one
+of the schemas that the table had in the retention period.
+
+What an operator should know:
+
+* **Each key is needed until the last backup that uses it is not needed any
+  more**, also after the table got another key or was dropped.
+* All the nodes should have the same configuration of encryption, because any of
+  them may read what another one wrote. If a node can't decrypt it, because it
+  has another key, the restore doesn't ask another node, and continues without
+  it, with a warning. Also, a node without `user_info_encryption` uploads what
+  it has in plain text, as its sstables are.
+* `LocalFileSystemKeyProviderFactory`, the default provider, keeps the key in a
+  file on the node, and a node without the file creates another key. So [the same
+  file must be copied to all the nodes](../operating-scylla/security/encryption-at-rest.rst),
+  and kept as long as the backups.
+* `ReplicatedKeyProviderFactory`, which is deprecated, keeps the keys in a table
+  of the cluster. If the cluster is lost, its backups can't be read.
+* The commitlog, and what waits in its `archive` directory until it is
+  uploaded, is encrypted only if `system_info_encryption` is enabled.
+* After a table becomes encrypted, what was uploaded before stays unencrypted
+  until the retention period passes. If encryption is disabled for a table, the
+  writes that weren't uploaded yet are uploaded unencrypted, as they would be
+  written to an unencrypted sstable. The same happens if the table is dropped and
+  created again `WITH ID` of the old one, but without encryption.
+* A snapshot has the sstables as they are. After a table becomes encrypted, or
+  gets another key, its old sstables stay as they were until they are compacted
+  or `nodetool upgradesstables -a` rewrites them, and until then new snapshots
+  have them too.
+
+What isn't encrypted, so anyone who can read the bucket can see it:
+
+* In the archive: table IDs, the number, sizes and time range of each table's
+  writes, the encryption options, and the IDs of nodes, and in the names of the
+  objects also their first write timestamp. The names and the contents of
+  columns are encrypted.
+* In the snapshots: the names of keyspaces and tables, tokens and sizes in the
+  manifest, and what sstables never encrypt: the components `TOC.txt` and
+  `Scylla.db`. If the table has large partitions, rows or cells, `Scylla.db` has
+  the keys of the largest ones, so these keys are not encrypted either.
+
+The tags don't make it safe to let others write to the bucket. An object that is
+deleted isn't noticed, an unencrypted section is accepted also for a table that
+is encrypted, and sstables have no such tags at all. So only Scylla should be
+allowed to write to the bucket.
 
 ### Reading the writes until a point in time
 
@@ -1103,8 +1211,9 @@ this is when PITR was enabled again, and `earliest` is the time of the first
 base after that.
 
 A table that has PITR but can't be restored yet has null times. Every user can
-read this table, so it shows the names of the tables to users that can't read
-them, as `system_schema.tables` does.
+read this table, so it shows the names of the tables, also of dropped ones, to
+users that can't read them. The names of the existing tables are visible to
+everyone anyway, in `system_schema.tables`.
 
 ### Which schema is restored
 
@@ -1384,7 +1493,9 @@ last 6 digits and use `date`, for example `date -d @1798365600`.
 
 The row is deleted 7 days after the restore ended, or replaced by the next
 restore into a table with this name. Every user can read
-`system.table_restores`. This table is specific to Scylla. Amazon Keyspaces
+`system.table_restores`, including the errors and warnings of the restores of
+other users, as every user can see the names of all the tables in
+`system_schema.tables`. This table is specific to Scylla. Amazon Keyspaces
 shows the status of a restored table in `system_schema_mcs.tables`, which Scylla
 doesn't have. Restores of snapshots into existing tables, such as
 `nodetool restore`, are not listed in `system.table_restores`.
@@ -1999,7 +2110,8 @@ table.
 permission on object storage can't be limited to a table, an endpoint or a
 bucket. A user that has it, even if it was given for another purpose, and that
 can create tables in any keyspace, can restore any table that has PITR and read
-the copy, including tables that this user has no permission to read. The
+the copy, including tables that this user has no permission to read. This is so
+for encrypted tables too, because Scylla decrypts them for everyone. The
 permissions on the source table are deliberately not checked: such a check would
 have no meaning for a table that no longer exists.
 
@@ -2045,5 +2157,3 @@ and a schema can be large and is read only by a restore.
   them continue and accept a gap in the backup.
 * Backups are never deleted, also when they are older than
   `continuous_backup_retention_seconds` or when PITR is disabled.
-* The archive format doesn't support encryption, so the writes of a table with
-  encryption at rest are uploaded unencrypted.

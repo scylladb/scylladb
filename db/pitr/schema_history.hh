@@ -61,6 +61,8 @@ struct saved_table_definition {
     // may have got more fields after the last change of the table.
     std::vector<type_definition> types;
     locator::replication_strategy_config_options replication;
+    // When it was changed. Unset for the current definition of a table.
+    api::timestamp_type until = api::max_timestamp;
 };
 
 /// What a table was at some time.
@@ -94,6 +96,18 @@ future<std::optional<saved_table_definition>> read_table_definition(cql3::query_
 /// and ID of the table that was saved. But they use the user-defined types that
 /// have the same names in `types`, which must have all of them.
 future<table_definition> load_table_definition(data_dictionary::database db, const saved_table_definition& saved, const data_dictionary::user_types_metadata& types);
+
+/// The types with these definitions, in a keyspace with this name, each after
+/// those that it uses.
+future<std::vector<user_type>> build_types(const sstring& keyspace_name, const std::vector<type_definition>& types);
+
+/// The schema that a dropped table had when it was dropped, or null if it isn't
+/// known.
+future<schema_ptr> read_dropped_schema(cql3::query_processor& qp, table_id table);
+
+/// All the schemas that this table has, or had while it had continuous backup,
+/// as far as they are known.
+future<std::vector<schema_ptr>> read_all_schemas(cql3::query_processor& qp, table_id table);
 
 /// Saves views, and loads them again, in the same way.
 future<std::vector<bytes>> serialize_views(std::vector<view_ptr> views);

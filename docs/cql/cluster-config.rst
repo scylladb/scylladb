@@ -334,7 +334,8 @@ Available options
      - Maximum nesting depth of a type in a client statement. Collections, tuples, vectors and
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
-       those types. A type nested much deeper can crash a node.
+       those types. A type nested much deeper can crash a node. ``RESTORE TABLE`` may also need
+       the higher limit, to restore a table with such types.
    * - ``lsa_background_reclaim_goal_in_mb``
      - integer
      - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``

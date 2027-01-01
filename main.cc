@@ -3041,7 +3041,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             static sharded<db::pitr::replayer> pitr_replayer;
             pitr_replayer.start(db::pitr::replayer::config{.sched_group = dbcfg.streaming_scheduling_group}, std::ref(db), std::ref(proxy),
-                    std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper), std::ref(archiver), std::ref(messaging)).get();
+                    std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper), std::ref(archiver), std::ref(messaging),
+                    std::ref(qp)).get();
             auto stop_pitr_replayer = defer_verbose_shutdown("point-in-time replay", [] {
                 pitr_replayer.stop().get();
             });

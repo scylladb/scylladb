@@ -20,11 +20,13 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/commitlog/commitlog_extensions.hh"
+#include "db/data_key_provider.hh"
 #include "db/pitr/archive_reader.hh"
 #include "db/extensions.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/node_object.hh"
 #include "db/pitr/restore.hh"
+#include "db/pitr/schema_history.hh"
 #include "db/system_keyspace.hh"
 #include "locator/token_metadata.hh"
 #include "replica/database.hh"
@@ -352,6 +354,36 @@ future<sstring> archiver::segment_path(segment_id_type id) {
     throw std::runtime_error(fmt::format("the file of commitlog segment {} is missing", id));
 }
 
+future<std::optional<section_key>> archiver::find_key(table_id id) {
+    const auto t = _db.get_tables_metadata().get_table_if_exists(id);
+    const auto s = t ? t->schema() : co_await read_dropped_schema(_sys_ks.query_processor(), id);
+    if (!s) {
+        // The table can't be restored without its schema anyway.
+        archiver_log.warn("The last writes of the dropped table {} are not backed up, because its schema is not known any more", id);
+        co_return std::nullopt;
+    }
+    section_key ret;
+    if (auto* keys = _db.extensions().get_data_key_provider()) {
+        try {
+            if (auto key = co_await keys->key_for_write(*s)) {
+                ret.key = make_lw_shared<const data_key>(std::move(*key));
+            }
+        } catch (const data_key_unusable&) {
+            if (!t) {
+                // This will never be solved, and the other tables should not
+                // wait for it. Writing the backup in plain text is worse.
+                archiver_log.error("The last writes of the dropped table {}.{} are not backed up, because its encryption key can't be used: {:t}",
+                        s->ks_name(), s->cf_name(), std::current_exception());
+                co_return std::nullopt;
+            }
+            std::throw_with_nested(std::runtime_error(fmt::format("cannot use the encryption key of table {}.{}", s->ks_name(), s->cf_name())));
+        } catch (...) {
+            std::throw_with_nested(std::runtime_error(fmt::format("cannot get the encryption key of table {}.{}", s->ks_name(), s->cf_name())));
+        }
+    }
+    co_return ret;
+}
+
 void archiver::mark_archived(std::span<const commitlog_range> ranges) {
     for (auto& r : ranges) {
         if (auto it = _segments.find(r.segment); it != _segments.end()) {
@@ -603,6 +635,9 @@ future<archiver::shard_writes> archiver::read_new_writes() {
             const auto it = archived_tables.find(id);
             return it == archived_tables.end() ? std::nullopt : std::make_optional(it->second);
         };
+        // The commitlog was synced before this, so a write that was made after
+        // encryption was enabled for its table is never archived unencrypted.
+        cfg.find_key = [this] (table_id id) { return find_key(id); };
         cfg.segment_path = [this] (segment_id_type id) { return segment_path(id); };
         cfg.extensions = &_db.extensions();
         cfg.store = [&] (archive_part part) { return store_one(std::move(part)); };
