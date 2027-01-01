@@ -57,6 +57,11 @@ public:
         }
         return _value.get_least_significant_bits();
     }
+    // The UUID encoding of the generation, valid for numerical generations too
+    // (encoded with a zero timestamp). generation_type(utils::UUID) converts it back.
+    constexpr utils::UUID to_uuid_encoding() const noexcept {
+        return _value;
+    }
     static generation_type from_string(const std::string& s);
 
     // return true if the generation holds a valid id
@@ -76,7 +81,7 @@ public:
     // timeuuid from a timeuuid converted from a bigint -- we just use zero
     // for its timestamp of the latter.
     explicit operator data_value() const noexcept {
-        return _value;
+        return to_uuid_encoding();
     }
     constexpr bool is_uuid_based() const noexcept {
         // if the value of generation_type should be an int64_t, its timestamp

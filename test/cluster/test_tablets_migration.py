@@ -16,7 +16,7 @@ from test.pylib.repair import create_table_insert_data_for_repair
 from test.pylib.util import start_writes, scale_timeout_by_mode
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import (
-    wait_for_cql_and_get_hosts, new_test_keyspace, reconnect_driver, wait_for,
+    wait_for_cql_and_get_hosts, new_test_keyspace, new_test_table, reconnect_driver, wait_for,
     wait_for_no_pending_topology_transition, get_topology_coordinator,
     FeatureConfig,
     feature_configs,
@@ -551,6 +551,46 @@ async def test_tablet_back_and_forth_migration(manager: ScyllaClusterManager, fe
         await assert_rows(2)
         await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({3}, {3});")
         await assert_rows(3)
+
+
+# Object storage rejects numerical generations, so this test is local-only.
+async def test_migrate_sstable_with_numerical_generation(manager: ScyllaClusterManager, scale_timeout):
+    """File streaming must work (and not terminate the source node) for an sstable that still has
+    a numerical (pre-UUID) generation. Reproduces SCYLLADB-7618."""
+    cfg = {'tablets_mode_for_new_keyspaces': 'enabled'}
+    servers = [await manager.server_add(config=cfg)]
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as ks, \
+            new_test_table(manager, ks, "pk int PRIMARY KEY, c int") as table:
+        cf = table.split('.')[1]
+        keys = range(10)
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {table} (pk, c) VALUES ({k}, {k})") for k in keys])
+        await manager.api.flush_keyspace(servers[0].ip_addr, ks)
+        servers.append(await manager.server_add(config=cfg))
+
+        # New sstables always get a UUID generation, so rename one to look like a legacy sstable.
+        await manager.server_stop_gracefully(servers[0].server_id)
+        workdir = await manager.server_get_workdir(servers[0].server_id)
+        table_dir = glob.glob(os.path.join(workdir, "data", ks, f"{cf}-*"))[0]
+        data_files = glob_data_files(table_dir)
+        assert len(data_files) == 1
+        version, generation, _ = os.path.basename(data_files[0]).split("-", 2)
+        for path in glob.glob(os.path.join(table_dir, f"{version}-{generation}-*")):
+            os.rename(path, path.replace(f"{version}-{generation}-", f"{version}-1-"))
+        await manager.server_start(servers[0].server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+        assert [sstable_prefix(f) for f in glob_data_files(table_dir)] == [os.path.join(table_dir, f"{version}-1-big-")]
+
+        src_host, src_shard = await get_tablet_replica(manager, servers[0], ks, cf, 0)
+        dst_host = await manager.get_host_id(servers[1].server_id)
+        await manager.api.move_tablet(servers[0].ip_addr, ks, cf, src_host, src_shard, dst_host, 0, 0, timeout=scale_timeout(60))
+
+        assert (await get_tablet_replica(manager, servers[0], ks, cf, 0))[0] == dst_host
+        rows = await cql.run_async(f"SELECT pk, c FROM {table}")
+        assert sorted((r.pk, r.c) for r in rows) == [(k, k) for k in keys]
+
 
 # This test moves SSTable files into the local staging directory by path,
 # which object storage has no equivalent of, so it stays local-only.
