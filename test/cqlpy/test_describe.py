@@ -637,10 +637,13 @@ def test_desc_index_column_quoting(cql, test_keyspace):
             assert create_stmt in desc or create_stmt.replace("(", " (", 1)
 
 def test_desc_local_secondary_index(scylla_only, cql, test_keyspace):
-    with new_test_table(cql, test_keyspace, "a int primary key, b int, c frozen<list<int>>") as tbl:
+    with new_test_table(cql, test_keyspace, 'a int primary key, b int, c frozen<list<int>>, "hEllo" int, "keys(m)" int') as tbl:
         indexes = [
             ("idx_1", f"CREATE INDEX idx_1 ON {tbl}((a), b)"),
             ("idx_2", f"CREATE INDEX idx_2 ON {tbl}((a), full(c))"),
+            # The name must be quoted, and not taken for a function. Refs SCYLLADB-7616.
+            ("idx_3", f'CREATE INDEX idx_3 ON {tbl}((a), "hEllo")'),
+            ("idx_4", f'CREATE INDEX idx_4 ON {tbl}((a), "keys(m)")'),
         ]
         
         for name, create_stmt in indexes:

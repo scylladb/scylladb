@@ -1039,7 +1039,8 @@ static void describe_index_columns(fragmented_ostringstream& os, bool is_local, 
     auto target_str = secondary_index::target_parser::get_target_column_name_from_string(
         index_metadata.options().at(cql3::statements::index_target::target_option_name)
     );
-    auto base_column_name = cql3::statements::index_target::column_name_from_target_string(target_str);
+    // A local index stores the bare column name, without quotes or a function.
+    auto base_column_name = is_local ? target_str : cql3::statements::index_target::column_name_from_target_string(target_str);
     auto base_column = base_schema->get_column_definition(to_bytes(base_column_name));
     if (!base_column) {
         on_internal_error(dblog, format("Couldn't find base column {} in table {} for index {}", base_column_name, base_schema->cf_name(), index_name));
@@ -1054,6 +1055,8 @@ static void describe_index_columns(fragmented_ostringstream& os, bool is_local, 
         // Since indexes on list are always printed with values() target (it's always added even if the index is created only with column name),
         // always add values() target to index to set
         os << "values(" << cql3::util::maybe_quote(base_column_name) << ")";
+    } else if (is_local) {
+        os << cql3::util::maybe_quote(base_column_name);
     } else {
         // Target string is already quoted if needed
         os << target_str;
