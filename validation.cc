@@ -16,6 +16,18 @@
 
 namespace validation {
 
+std::optional<sstring> is_key_length_invalid(const schema& schema, partition_key_view key) {
+    auto size = key.representation().size();
+    if (schema.partition_key_size() > 1) {
+        // In sstables, each component of a compound key also has an end-of-component byte.
+        size += schema.partition_key_size();
+    }
+    if (size > max_key_size) {
+        return format("Key length of {:d} is longer than maximum of {:d}", size, max_key_size);
+    }
+    return std::nullopt;
+}
+
 /**
  * Based on org.apache.cassandra.thrift.ThriftValidation#validate_key()
  */
@@ -27,9 +39,8 @@ std::optional<sstring> is_cql_key_invalid(const schema& schema, partition_key_vi
     }
 
     // check that key can be handled by FBUtilities.writeShortByteArray
-    auto b = key.representation();
-    if (b.size() > max_key_size) {
-        return format("Key length of {:d} is longer than maximum of {:d}", b.size(), max_key_size);
+    if (auto err = is_key_length_invalid(schema, key); err) {
+        return err;
     }
 
     try {

@@ -25,6 +25,8 @@ namespace validation {
 
 constexpr size_t max_key_size = std::numeric_limits<uint16_t>::max();
 
+// Returns an error string if the key is too long to be written to an sstable, a disengaged optional otherwise.
+std::optional<sstring> is_key_length_invalid(const schema& schema, partition_key_view key);
 // Returns an error string if key is invalid, a disengaged optional otherwise.
 std::optional<sstring> is_cql_key_invalid(const schema& schema, partition_key_view key);
 void validate_cql_key(const schema& schema, partition_key_view key);

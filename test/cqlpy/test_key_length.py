@@ -19,8 +19,9 @@
 #############################################################################
 
 import pytest
-from .util import new_test_table, random_string, unique_key_string, unique_key_int
+from .util import new_test_table, new_materialized_view, random_string, unique_key_string, unique_key_int
 from . import nodetool
+from cassandra import WriteFailure
 from cassandra.protocol import InvalidRequest
 from cassandra.util import SortedSet
 
@@ -189,17 +190,13 @@ def test_insert_65k_ck_composite(cql, table2):
 # limit with a *compound* partition key of two components. Unsurprisingly
 # (because of how partition keys are serialized), we see that what is limited
 # is the total size the compound partition key, not individual components.
-# In Scylla, we can reach 65535-4 bytes of keys, apparently two extra bytes
-# (lengths?) are used per component, but in Cassandra the limit we can reach
-# with two key components is 65535-6, perhaps there's an additional count
-# of components? 
-# 
-# of components?). It's not at all clear that this is
-# correct (see issue #16772) but we'll enshirine it for the moment because
+# With two key components the limit is 65535-6, as each component also takes a
+# two-byte length and an end-of-component byte. It's not at all clear that this
+# is correct (see issue #16772) but we'll enshrine it for the moment because
 # Cassandra is even more broken in this case :-(
 def test_insert_total_compound_pk_ok(cql, table2):
     stmt = cql.prepare(f'INSERT INTO {table2} (p1, p2, c1, c2) VALUES (?,?,?,?)')
-    # A total compound pk of size 65535-6 will work (in Scylla, even -4 works)
+    # A total compound pk of size 65535-6 will work
     length = 65535 - 6
     p1 = random_string(length=100)
     p2 = random_string(length=(length-len(p1)))
@@ -208,6 +205,63 @@ def test_insert_total_compound_pk_ok(cql, table2):
     cql.execute(stmt, [p1, p2, c1, c2])
     stmt = cql.prepare(f'SELECT * FROM {table2} WHERE p1=? AND p2=?')
     assert list(cql.execute(stmt, [p1, p2])) == [(p1, p2, c1, c2)]
+
+# In an sstable a compound partition key takes 3 more bytes per component, and
+# all of it must fit in 65535 bytes. So 65535-6 is the longest key of two
+# components that can be flushed, and longer ones must not be accepted.
+# Reproduces SCYLLADB-7447.
+def test_flush_longest_compound_pk(cql, table2, scylla_only):
+    insert = cql.prepare(f'INSERT INTO {table2} (p1, p2, c1, c2) VALUES (?,?,?,?)')
+    delete = cql.prepare(f'DELETE FROM {table2} WHERE p1=? AND p2=?')
+    p1 = random_string(length=100)
+    for length in [65535 - 5, 65535 - 4]:
+        p2 = random_string(length=length - len(p1))
+        with pytest.raises(InvalidRequest, match='Key length'):
+            cql.execute(insert, [p1, p2, 'c1', 'c2'])
+        with pytest.raises(InvalidRequest, match='Key length'):
+            cql.execute(delete, [p1, p2])
+    p2 = random_string(length=65535 - 6 - len(p1))
+    cql.execute(insert, [p1, p2, 'c1', 'c2'])
+    nodetool.flush(cql, table2)
+    select = cql.prepare(f'SELECT * FROM {table2} WHERE p1=? AND p2=? BYPASS CACHE')
+    assert list(cql.execute(select, [p1, p2])) == [(p1, p2, 'c1', 'c2')]
+
+# The same limit applies to the partition key of a materialized view, although
+# the base table's own keys are short.
+# Reproduces SCYLLADB-7447.
+def test_flush_longest_compound_view_pk(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c text, v text, PRIMARY KEY (p, c)') as table:
+        with new_materialized_view(cql, table, select='*', pk='(c, v), p',
+                where='c is not null and v is not null and p is not null') as mv:
+            insert = cql.prepare(f'INSERT INTO {table} (p, c, v) VALUES (?,?,?)')
+            c = random_string(length=100)
+            for length in [65535 - 5, 65535 - 4]:
+                # As for any oversized view key (issue #8627), it is the view update
+                # that fails, so the error isn't an InvalidRequest.
+                with pytest.raises(WriteFailure):
+                    cql.execute(insert, [1, c, random_string(length=length - len(c))])
+            v = random_string(length=65535 - 6 - len(c))
+            cql.execute(insert, [2, c, v])
+            nodetool.flush(cql, mv)
+            select = cql.prepare(f'SELECT p FROM {mv} WHERE c=? AND v=? BYPASS CACHE')
+            assert list(cql.execute(select, [c, v])) == [(2,)]
+
+# A base row written before the view was created may have a view key that is too
+# long. It must still be possible to correct or to delete this row.
+# Reproduces SCYLLADB-7447.
+def test_correct_too_long_compound_view_pk(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c text, v text, PRIMARY KEY (p, c)') as table:
+        insert = cql.prepare(f'INSERT INTO {table} (p, c, v) VALUES (?,?,?)')
+        c = random_string(length=100)
+        for p in [1, 2]:
+            cql.execute(insert, [p, c, random_string(length=65535 - 4 - len(c))])
+        with new_materialized_view(cql, table, select='*', pk='(c, v), p',
+                where='c is not null and v is not null and p is not null') as mv:
+            cql.execute(insert, [1, c, 'short'])
+            cql.execute(f"DELETE FROM {table} WHERE p=2 AND c='{c}'")
+            select = cql.prepare(f'SELECT p FROM {mv} WHERE c=? AND v=?')
+            assert list(cql.execute(select, [c, 'short'])) == [(1,)]
+            nodetool.flush(cql, mv)
 
 def test_insert_total_compound_pk_err(cql, table2):
     stmt = cql.prepare(f'INSERT INTO {table2} (p1, p2, c1, c2) VALUES (?,?,?,?)')
