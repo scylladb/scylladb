@@ -520,6 +520,35 @@ def test_rbac_deletetable_autorevoke(dynamodb, cql):
                         Select='ALL_PROJECTED_ATTRIBUTES',
                         KeyConditions={'x': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
 
+# An administrator can also give a role permissions on the keyspace of an
+# Alternator table - alternator_<table> - for example with GRANT SELECT ON
+# KEYSPACE. DeleteTable drops this keyspace together with the table, so it
+# should also remove all permissions on the keyspace and on the functions in
+# it - as CQL's DROP KEYSPACE does - otherwise they would apply to a table
+# re-created later with the same name.
+# Reproduces SCYLLADB-7920.
+def test_rbac_deletetable_autorevoke_keyspace(dynamodb, cql):
+    schema = {
+        'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
+    }
+    table_name = unique_table_name()
+    with new_role(cql) as (role, key):
+        with new_dynamodb(dynamodb, role, key) as d:
+            with new_named_table(dynamodb, table_name, **schema) as table:
+                # Don't use temporary_grant() here: it would revoke the
+                # permissions itself, and we want to check that DeleteTable
+                # does.
+                keyspace = cql_keyspace_name(table)
+                cql.execute(f'GRANT SELECT ON KEYSPACE {keyspace} TO {maybe_quote(role)}')
+                cql.execute(f'GRANT EXECUTE ON ALL FUNCTIONS IN KEYSPACE {keyspace} TO {maybe_quote(role)}')
+                authorized(lambda: d.Table(table_name).get_item(Key={'p': 'dog'}))
+            # Check that DeleteTable left the role without any permissions
+            assert [] == list(cql.execute(f'LIST ALL PERMISSIONS OF {maybe_quote(role)}'))
+            # Check that the role can't read a new table with the same name
+            with new_named_table(dynamodb, table_name, **schema):
+                unauthorized(lambda: d.Table(table_name).get_item(Key={'p': 'dog'}))
+
 # Test CreateTable's support for permissions. Because a CreateTable operation
 # creates a keyspace and a table, it requires the "CREATE" permission on
 # "ALL KEYSPACES" - nothing less is enough.
@@ -574,6 +603,78 @@ def test_rbac_createtable(dynamodb, cql):
                     # will be deleted under the new role, so this test also
                     # verifies that the role was correctly auto-granted the
                     # DROP permission.
+
+# If the keyspace alternator_<table> already exists - e.g., because it was
+# created with CQL to choose its options - CreateTable uses it. The permissions
+# that roles have on this keyspace then apply to the new table, so a role could
+# create the keyspace in advance, to be able to read or write a table which
+# another role will create. So CreateTable must refuse to use a keyspace which
+# other roles have permissions on.
+# Reproduces SCYLLADB-7919.
+def test_rbac_createtable_existing_keyspace(dynamodb, cql):
+    schema = {
+        'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
+    }
+    table_name = unique_table_name()
+    keyspace = maybe_quote('alternator_' + table_name)
+    with new_role(cql) as (role1, key1), new_role(cql) as (role2, key2), \
+            new_dynamodb(dynamodb, role1, key1) as d1, new_dynamodb(dynamodb, role2, key2) as d2, \
+            temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role2):
+        # Check that role2's CreateTable is refused because of the keyspace,
+        # not because role2 isn't allowed to create tables.
+        def check_refused():
+            with pytest.raises(ClientError, match='AccessDeniedException.*existing keyspace'):
+                d2.create_table(TableName=table_name, BillingMode='PAY_PER_REQUEST', **schema)
+        cql.execute(f"CREATE KEYSPACE {keyspace} WITH REPLICATION = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}")
+        try:
+            # Check that role2 can't create the table when role1 has any
+            # permission on the keyspace.
+            for permission in ['SELECT', 'MODIFY', 'DROP']:
+                with temporary_grant(cql, permission, f'KEYSPACE {keyspace}', role1):
+                    check_refused()
+            # Check that this is refused also if role2 itself has permissions
+            # on the keyspace, and if it is a member of role1: whoever created
+            # the keyspace could have arranged both.
+            with temporary_grant(cql, 'SELECT', f'KEYSPACE {keyspace}', role1), \
+                    temporary_grant(cql, 'ALL PERMISSIONS', f'KEYSPACE {keyspace}', role2), \
+                    temporary_grant_role(cql, role1, role2):
+                check_refused()
+            # Check that role2 can create the table when no other role has
+            # permissions on the keyspace, except the superuser which created
+            # it. It doesn't matter that role2 has such permissions.
+            cql.execute(f'GRANT SELECT ON KEYSPACE {keyspace} TO {maybe_quote(role2)}')
+            with new_named_table(d2, table_name, **schema) as table:
+                authorized(lambda: table.get_item(Key={'p': 'dog'}))
+                unauthorized(lambda: d1.Table(table_name).get_item(Key={'p': 'dog'}))
+        finally:
+            cql.execute(f'DROP KEYSPACE IF EXISTS {keyspace}')
+
+# In the test above, a role has permissions on the existing keyspace itself. But
+# it can also have permissions on tables inside this keyspace, even tables
+# which were dropped: When CQL drops a table with CDC enabled, it doesn't
+# revoke the permissions on its CDC log. If CreateTable allowed this, the role
+# could read the stream of the new table.
+# Reproduces SCYLLADB-7919.
+def test_rbac_createtable_existing_keyspace_dropped_table(dynamodb, cql):
+    table_name = unique_table_name()
+    keyspace = maybe_quote('alternator_' + table_name)
+    cql_table = keyspace + '.' + maybe_quote(table_name)
+    cdc_log = keyspace + '.' + maybe_quote(table_name + '_scylla_cdc_log')
+    with new_role(cql) as (role1, _), new_role(cql) as (role2, key2), \
+            new_dynamodb(dynamodb, role2, key2) as d2, \
+            temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role2):
+        cql.execute(f"CREATE KEYSPACE {keyspace} WITH REPLICATION = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}")
+        try:
+            cql.execute(f"CREATE TABLE {cql_table} (p int PRIMARY KEY) WITH cdc = {{'enabled': true}}")
+            cql.execute(f'GRANT SELECT ON {cdc_log} TO {maybe_quote(role1)}')
+            cql.execute(f'DROP TABLE {cql_table}')
+            with pytest.raises(ClientError, match='AccessDeniedException.*existing keyspace'):
+                d2.create_table(TableName=table_name, BillingMode='PAY_PER_REQUEST',
+                    KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                    AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+        finally:
+            cql.execute(f'DROP KEYSPACE IF EXISTS {keyspace}')
 
 # CreateTable checks the CREATE permission before validating the rest of the
 # request, so a role without it gets AccessDeniedException even for an

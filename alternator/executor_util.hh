@@ -198,6 +198,16 @@ future<> verify_permission(bool enforce_authorization, bool warn_authorization, 
 /// ALL KEYSPACES instead of any specific table.
 future<> verify_create_permission(bool enforce_authorization, bool warn_authorization, const service::client_state&, stats& stats);
 
+/// CreateTable uses the table's keyspace if it already exists, and then the
+/// permissions which roles have on this keyspace apply to the new table. Check
+/// that no role has permissions on the keyspace or on anything inside it,
+/// except superusers and the role which sent the request - otherwise it would
+/// create a table which another role can use, without knowing that.
+/// Must be called on shard 0 while holding the group0 guard used to create the
+/// table, so that permissions can't be added between this check and the
+/// table's creation.
+future<> verify_no_other_role_on_keyspace(bool enforce_authorization, bool warn_authorization, const service::client_state&, std::string_view keyspace_name, stats& stats);
+
 /// Similar to verify_create_permission() above, but for operations which read
 /// or write object storage, so require permissions on ALL OBJECT STORAGE.
 future<> verify_object_storage_permission(bool enforce_authorization, bool warn_authorization, const service::client_state&, auth::permission, stats& stats);

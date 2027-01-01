@@ -193,6 +193,15 @@ The following permissions are needed to run the following API operations:
                   DescribeContinuousBackups, ListStreams, DescribeStream,
                   GetShardIterator
 
+If the keyspace `alternator_xyz` already exists when the table "xyz" is
+created - for example, because it was created with CQL to choose its options -
+the permissions which roles have on this keyspace also apply to the new table.
+So that a role doesn't unknowingly create a table which another role can read
+or write, CreateTable fails with an AccessDeniedException if any role has
+permissions on the existing keyspace or on anything inside it, except
+superusers and the role which creates the table. If you want other roles to
+have permissions on the entire keyspace, GRANT them after creating the table.
+
 Note that the required permissions depend on the type of operation, not on
 what it does. For example, even though the PutItem operation can read the
 value of an item (when used with `ReturnValues=ALL_OLD`), it still requires
