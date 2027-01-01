@@ -7,7 +7,6 @@
  */
 
 #include <seastar/core/coroutine.hh>
-#include <seastar/core/when_all.hh>
 
 #include "readers/empty.hh"
 #include "readers/clustering_combined.hh"
@@ -430,9 +429,8 @@ future<mutation_reader_merger::needs_merge> mutation_reader_merger::prepare_one(
                 return r.close().then([this] { _pending_close--; });
             });
             if (reader_galloping) {
-                // Galloping reader iterator may have become invalid at this point, so - to be safe - clear it
-                auto fut = _galloping_reader.reader->close();
-                _to_close = when_all_succeed(std::move(_to_close), std::move(fut)).discard_result();
+                // The iterator points to the node erased above.
+                _galloping_reader.reader = {};
             }
         }
 

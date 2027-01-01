@@ -245,6 +245,69 @@ SEASTAR_THREAD_TEST_CASE(combined_reader_galloping_changing_multiple_partitions_
         .produces_end_of_stream();
 }
 
+// Only a malformed stream, with no partition_end, can get a galloping reader to end-of-stream.
+// Reproduces SCYLLADB-7615.
+SEASTAR_THREAD_TEST_CASE(test_combined_reader_galloping_reader_ends_inside_partition) {
+    class unterminated_reader : public mutation_reader::impl {
+        std::list<uintptr_t>& _node_reuse;
+
+    public:
+        unterminated_reader(
+                simple_schema& s, reader_permit permit, const dht::decorated_key& pk, std::span<const clustering_key> ckeys, std::list<uintptr_t>& node_reuse)
+            : impl(s.schema(), std::move(permit))
+            , _node_reuse(node_reuse) {
+            push_mutation_fragment(*_schema, _permit, partition_start(pk, {}));
+            for (const auto& ckey : ckeys) {
+                push_mutation_fragment(s.make_row_v2(_permit, ckey, "v"));
+            }
+            _end_of_stream = true;
+        }
+        virtual future<> fill_buffer() override {
+            return make_ready_future<>();
+        }
+        virtual future<> next_partition() override {
+            return make_exception_future<>(std::bad_function_call());
+        }
+        virtual future<> fast_forward_to(const dht::partition_range&) override {
+            return make_exception_future<>(std::bad_function_call());
+        }
+        virtual future<> fast_forward_to(position_range) override {
+            return make_exception_future<>(std::bad_function_call());
+        }
+        virtual future<> close() noexcept override {
+            // Reuse the merger's just erased list node, so that using it crashes without ASan too.
+            static_assert(sizeof(mutation_reader) == sizeof(uintptr_t));
+            _node_reuse.push_back(std::numeric_limits<uintptr_t>::max());
+            return make_ready_future<>();
+        }
+    };
+
+    simple_schema s;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+
+    const auto pk = s.make_pkey();
+    const auto ckeys = s.make_ckeys(6);
+    std::list<uintptr_t> node_reuse;
+
+    mutation last_row(s.schema(), pk);
+    s.add_row(last_row, ckeys[5], "v");
+
+    std::vector<mutation_reader> v;
+    v.push_back(make_mutation_reader<unterminated_reader>(s, permit, pk, std::span(ckeys).first(5), node_reuse));
+    v.push_back(make_mutation_reader_from_mutations(s.schema(), permit, last_row));
+    {
+        auto assertions =
+                assert_that(make_combined_reader(s.schema(), permit, std::move(v), streamed_mutation::forwarding::no, mutation_reader::forwarding::no));
+        assertions.produces_partition_start(pk);
+        for (const auto& ckey : ckeys) {
+            assertions.produces_row_with_key(ckey);
+        }
+        assertions.produces_partition_end().produces_end_of_stream();
+    }
+    BOOST_REQUIRE_EQUAL(node_reuse.size(), 1);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_combined_reader_range_tombstone_change_merging) {
     simple_schema s;
     const auto schema = s.schema();
