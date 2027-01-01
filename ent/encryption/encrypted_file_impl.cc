@@ -713,7 +713,9 @@ public:
             co_await send_buffer();
         }
         if (append != 0) {
-            co_await do_send(temporary_buffer<char>(append));
+            temporary_buffer<char> buf(append);
+            std::fill_n(buf.get_write(), append, 0);
+            co_await do_send(std::move(buf));
         }
         co_await _sink.flush();
         co_await _sink.close();
