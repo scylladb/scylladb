@@ -224,7 +224,7 @@ SEASTAR_THREAD_TEST_CASE(test_fragmenting_and_freezing) {
         std::optional<bool> fragmented;
         fragment_and_freeze(make_mutation_reader_from_mutations(m.schema(), semaphore.make_permit(), mutation(m)), [&] (auto fm, bool frag) {
             BOOST_REQUIRE(!fragmented || *fragmented == frag);
-            *fragmented = frag;
+            fragmented = frag;
             fms.emplace_back(std::move(fm));
             return make_ready_future<stop_iteration>(stop_iteration::no);
         }, 1).get();
