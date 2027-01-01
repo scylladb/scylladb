@@ -408,12 +408,13 @@ public:
     }
 
     /**
-     * Sets active user. Does _not_ validate anything
+     * Sets active user. Does _not_ validate anything: call check_user_can_login() first,
+     * so that a refused user never becomes active.
      */
     void set_login(auth::authenticated_user);
 
     /// \brief A user can login if it's anonymous, or if it exists and the `LOGIN` option for the user is `true`.
-    future<> check_user_can_login();
+    future<> check_user_can_login(const auth::authenticated_user&) const;
 
     future<> has_all_keyspaces_access(auth::permission) const;
     future<> has_keyspace_access(const sstring&, auth::permission) const;
