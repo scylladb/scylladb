@@ -99,6 +99,19 @@ inter-node encryption, follow
 * ``system_info_encryption`` and ``user_info_encryption``, if they are not a map, or
   have a key without a value, or with a list. Earlier versions log ``bad conversion``, ignore the whole
   option and write the data unencrypted.
+* ``system_info_encryption`` and ``user_info_encryption``, if they have one of the following
+  mistakes. Earlier versions do not report them.
+
+  * An unrecognized key. The names are case-sensitive, so ``Enabled`` is refused. Earlier versions
+    ignore the key, so a misspelled ``enabled`` leaves the data unencrypted, and a misspelled
+    ``key_provider`` selects the local key provider. If you correct ``key_provider`` instead of
+    removing it, keep the local key file, because the existing data still needs it.
+  * No ``enabled`` key. Earlier versions leave the data unencrypted.
+  * ``enabled`` with a value other than ``true`` or ``false`` (in any letter case), such as ``yes``, ``no`` or ``0``.
+    Earlier versions **encrypt** the data in this case, so set it to ``true`` to keep the encryption.
+  * ``enabled: true`` with ``key_provider`` set to ``none`` or to an empty string. Earlier versions
+    write user tables unencrypted, or crash at startup if it is set in ``system_info_encryption``.
+
 * ``server_encryption_options``, ``client_encryption_options`` and
   ``alternator_encryption_options``. ``internode_encryption`` must be ``none``,
   ``all``, ``dc``, ``rack`` or ``transitional``, the last four in lower case.
@@ -108,6 +121,13 @@ inter-node encryption, follow
   spellings of "off", such as ``disabled``. A key without a value, or with a list
   (for example ``cipher_suites: [...]``), is refused too, even if TLS is disabled:
   earlier versions log ``bad conversion`` and ignore the whole option.
+
+CQL statements such as ``CREATE TABLE`` and ``ALTER TABLE`` refuse an unrecognized key in
+``scylla_encryption_options``, which earlier versions ignore. Existing tables with such a key
+keep working, but the output of ``DESCRIBE`` for them includes the key and can no longer be replayed,
+for example to restore the schema from a backup. To remove the key from the table, set
+``scylla_encryption_options`` again without it, using ``ALTER TABLE``. In an output that you already
+saved, remove the key by hand.
 
 **Check Feature Updates**
 

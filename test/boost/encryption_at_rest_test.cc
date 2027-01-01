@@ -68,6 +68,8 @@
 #include "utils/azure/identity/service_principal_credentials.hh"
 #include "replica/database.hh"
 #include "service/client_state.hh"
+#include "serializer.hh"
+#include "serializer_impl.hh"
 #include "cql3/query_processor.hh"
 #include "debug.hh"
 
@@ -1757,6 +1759,85 @@ SEASTAR_TEST_CASE(test_user_info_encryption_dont_allow_per_table_encryption) {
     } catch (std::invalid_argument&) {
         // Ok. 
     }
+}
+
+// A misspelled option must fail the startup instead of silently leaving the data in plain text (SCYLLADB-7884).
+SEASTAR_THREAD_TEST_CASE(test_node_encryption_rejects_invalid_options) {
+    tmpdir tmp;
+
+    auto check = [&] (std::string_view section, std::string_view option, const std::string& message) {
+        testlog.info("Checking {} with {}", section, option);
+        db::extensions exts;
+        db::config cfg;
+        boost::program_options::options_description desc;
+        boost::program_options::options_description_easy_init init(&desc);
+        configurable::append_all(cfg, init);
+        cfg.read_from_yaml(fmt::format("{}:\n    {}\n    secret_key_file: {}\n", section, option, (tmp.path() / "secret_key").string()));
+        BOOST_REQUIRE_EXCEPTION(configurable::init_all(cfg, exts).get(), exceptions::configuration_exception, exception_predicate::message_equals(message));
+    };
+
+    for (auto section : {"system_info_encryption", "user_info_encryption"}) {
+        for (auto key : {"Enabled", "ENABLED", "enable"}) {
+            check(section, fmt::format("{}: true", key), fmt::format("Unrecognized {} option '{}'. It was ignored by earlier versions, "
+                    "so after correcting it, check that the existing data is encrypted as expected", section, key));
+        }
+        for (auto value : {"yes", "no"}) {
+            check(section, fmt::format("enabled: {}", value), fmt::format("The {} option 'enabled' must be true or false; found: '{}'. "
+                    "Earlier versions treated it as true", section, value));
+        }
+        check(section, "key_provider: LocalFileSystemKeyProviderFactory", fmt::format("The {} option 'enabled' is missing. Earlier versions treated it as false, "
+                "so after setting it, check that the existing data is encrypted as expected", section));
+        // Used to write plain text or crash the node (SCYLLADB-7963).
+        for (auto value : {"none", "None", ""}) {
+            check(section, fmt::format("enabled: true\n    key_provider: '{}'", value), fmt::format("The {} option 'key_provider' must name a key provider "
+                    "when encryption is enabled; found: '{}'. After correcting it, check that the existing data is encrypted as expected", section, value));
+        }
+    }
+}
+
+// CREATE and ALTER must reject a misspelled option, but a table that already has one must still load (SCYLLADB-7884).
+SEASTAR_TEST_CASE(test_table_encryption_rejects_unrecognized_options) {
+    tmpdir tmp;
+    auto ext = std::make_shared<db::extensions>();
+    auto cfg = seastar::make_shared<db::config>(ext);
+    cfg->data_file_directories({tmp.path().string()});
+    {
+        boost::program_options::options_description desc;
+        boost::program_options::options_description_easy_init init(&desc);
+        configurable::append_all(*cfg, init);
+    }
+
+    co_await do_with_cql_env_thread([&] (cql_test_env& env) {
+        auto options = fmt::format("'key_provder': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{}'", (tmp.path() / "secret_key").string());
+        auto is_rejected = exception_predicate::message_equals("Unrecognized scylla_encryption_options option 'key_provder'");
+
+        BOOST_REQUIRE_EXCEPTION(env.execute_cql(fmt::format("create table ks.t (pk text primary key) with scylla_encryption_options = {{{}}}", options)).get(),
+                exceptions::configuration_exception, is_rejected);
+        env.execute_cql("create table ks.t (pk text primary key)").get();
+        BOOST_REQUIRE_EXCEPTION(env.execute_cql(fmt::format("alter table ks.t with scylla_encryption_options = {{{}}}", options)).get(),
+                exceptions::configuration_exception, is_rejected);
+
+        // The form in which the schema tables keep the options.
+        std::map<sstring, sstring> stored{{"key_provder", "LocalFileSystemKeyProviderFactory"}, {"secret_key_file", (tmp.path() / "secret_key").string()}};
+        BOOST_REQUIRE(ext->schema_extensions().at("scylla_encryption_options")(ser::serialize_to_buffer<bytes>(stored, 0)));
+    }, cfg, {}, cql_test_init_configurables{ *ext });
+}
+
+// The offline tools must accept the schema.cql of an existing table that has a misspelled option (SCYLLADB-7884).
+SEASTAR_THREAD_TEST_CASE(test_offline_tool_accepts_unrecognized_table_options) {
+    tmpdir tmp;
+    db::extensions exts;
+    db::config cfg;
+    boost::program_options::options_description desc;
+    boost::program_options::options_description_easy_init init(&desc);
+    configurable::append_all(cfg, init);
+
+    // Like the tools, don't pass any services.
+    auto notify_set = configurable::init_all(cfg, exts).get();
+    auto stop = defer([&] () noexcept { notify_set.notify_all(configurable::system_state::stopped).get(); });
+
+    std::map<sstring, sstring> options{{"key_provder", "LocalFileSystemKeyProviderFactory"}, {"secret_key_file", (tmp.path() / "secret_key").string()}};
+    BOOST_REQUIRE(exts.schema_extensions().at("scylla_encryption_options")(options));
 }
 
 // Checks that a node with user_info_encryption rejects the creation of a logstor table, because logstor does not

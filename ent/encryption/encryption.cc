@@ -8,10 +8,12 @@
  */
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <tuple>
 #include <stdexcept>
 #include <regex>
 #include <algorithm>
+#include <ranges>
 #include <ios>
 
 #include <string.h>
@@ -58,6 +60,7 @@
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"
 #include "db/commitlog/commitlog_extensions.hh"
+#include "exceptions/exceptions.hh"
 #include "encrypted_file_impl.hh"
 #include "encryption_config.hh"
 #include "utils/UUID_gen.hh"
@@ -268,6 +271,11 @@ sstring encryption_context::maybe_decrypt_config_value(const sstring& s) const {
     return s;
 }
 
+// The name of a key provider that stands for no encryption.
+static bool is_no_provider(const sstring& name) {
+    return name.empty() || ::strcasecmp(name.c_str(), "none") == 0;
+}
+
 class encryption_schema_extension;
 namespace sm = seastar::metrics;
 
@@ -334,7 +342,7 @@ public:
         if (!provider_class) {
             provider_class = opts(SECRET_KEY_PROVIDER_FACTORY_CLASS).value_or(LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
         }
-        if (provider_class->empty() || ::strcasecmp(provider_class->c_str(), "none") == 0) {
+        if (is_no_provider(*provider_class)) {
             return {};
         }
         static const std::unordered_map<sstring, std::unique_ptr<key_provider_factory>> providers = [] {
@@ -531,6 +539,10 @@ public:
     shared_ptr<encryption_schema_extension> get_global_user_encryption() const {
         return _per_thread_global_user_extension[this_shard_id()];
     }
+    // The tools initialize the extensions without the services of a node.
+    bool is_offline_tool() const {
+        return _db == nullptr;
+    }
     bool allow_per_table_encryption() const {
         return _allow_per_table_encryption;
     }
@@ -545,6 +557,46 @@ std::ostream& operator<<(std::ostream& os, const encryption_schema_extension& ex
 template <> struct fmt::formatter<encryption::encryption_schema_extension> : fmt::ostream_formatter {};
 
 namespace encryption {
+
+// The options read by the key providers, accepted both for a table and for a node.
+static const std::unordered_set<sstring> common_options = {
+    KEY_PROVIDER,
+    SECRET_KEY_FILE,
+    CIPHER_ALGORITHM,
+    SECRET_KEY_STRENGTH,
+    HOST_NAME,
+    TEMPLATE_NAME,
+    KEY_NAMESPACE,
+    "kms_host",
+    "gcp_host",
+    "azure_host",
+    "master_key",
+    "aws_assume_role_arn",
+    "gcp_credentials_file",
+    "gcp_impersonate_service_account",
+    "gcp_iam_endpoint_override",
+};
+
+// Accepted only in system_info_encryption and user_info_encryption.
+static const std::unordered_set<sstring> node_only_options = {
+    "enabled",
+    "key_name",
+};
+
+// Accepted only in scylla_encryption_options of a table.
+static const std::unordered_set<sstring> table_only_options = {
+    SECRET_KEY_PROVIDER_FACTORY_CLASS,
+    SYSTEM_KEY_FILE,
+    "DEBUG",
+};
+
+static void validate_option_names(const options& opts, const std::unordered_set<sstring>& extra_options, std::string_view what, std::string_view hint = {}) {
+    for (auto& key : opts | std::views::keys) {
+        if (!common_options.contains(key) && !extra_options.contains(key)) {
+            throw exceptions::configuration_exception(fmt::format("Unrecognized {} option '{}'{}", what, key, hint));
+        }
+    }
+}
 
 class encryption_schema_extension : public schema_extension {
     key_info _info;
@@ -569,6 +621,12 @@ public:
                 throw std::invalid_argument("Malformed extension");
             }
             extension_ptr operator()(const std::map<sstring, sstring>& opts) const {
+                // The options come from a CQL statement. The ones of an existing table are read from bytes, and are not
+                // validated, so that a table created before this check still loads. For the same reason, don't validate
+                // in the offline tools, where the statement describes an existing table, e.g. schema.cql of a snapshot.
+                if (!_ctxt.is_offline_tool()) {
+                    validate_option_names(opts, table_only_options, encryption_attribute);
+                }
                 return create(_ctxt, opts);
             }
             extension_ptr operator()(const bytes& v) const {
@@ -1123,12 +1181,27 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
         auto maybe_get_options = [&](const utils::config_file::string_map& map, const sstring& what) -> std::optional<options> {
             options opts(map.begin(), map.end());
             opt_wrapper get_opt(opts);
-            if (!::strcasecmp(get_opt("enabled").value_or("false").c_str(), "false")) {
+            validate_option_names(opts, node_only_options, what,
+                    ". It was ignored by earlier versions, so after correcting it, check that the existing data is encrypted as expected");
+            auto enabled = get_opt("enabled");
+            if (!enabled) {
+                throw exceptions::configuration_exception(fmt::format("The {} option 'enabled' is missing. Earlier versions treated it as false, "
+                        "so after setting it, check that the existing data is encrypted as expected", what));
+            }
+            if (!::strcasecmp(enabled->c_str(), "false")) {
                 return std::nullopt;
+            }
+            if (::strcasecmp(enabled->c_str(), "true")) {
+                throw exceptions::configuration_exception(fmt::format("The {} option 'enabled' must be true or false; found: '{}'. "
+                        "Earlier versions treated it as true", what, *enabled));
             }
             // commitlog/system table encryption/global user encryption should not use replicated keys,
             // We default to local keys, but KMIP/KMS is ok as well (better in fact).
             opts[KEY_PROVIDER] = get_opt(KEY_PROVIDER).value_or(LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY);
+            if (is_no_provider(opts[KEY_PROVIDER])) {
+                throw exceptions::configuration_exception(fmt::format("The {} option 'key_provider' must name a key provider when encryption is enabled; "
+                        "found: '{}'. After correcting it, check that the existing data is encrypted as expected", what, opts[KEY_PROVIDER]));
+            }
             if (opts[KEY_PROVIDER] == LOCAL_FILE_SYSTEM_KEY_PROVIDER_FACTORY && !get_opt(SECRET_KEY_FILE)) {
                 // system encryption uses different key folder than user tables.
                 // explicitly set the key file path
@@ -1141,7 +1214,7 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             return opts;
         };
 
-        auto opts = maybe_get_options(cfg.system_info_encryption(), "system table encryption");
+        auto opts = maybe_get_options(cfg.system_info_encryption(), "system_info_encryption");
 
         if (opts) {
             logg.info("Adding system info encryption using {}", *opts);
@@ -1153,10 +1226,9 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
             // since schemas are duplicated across shards, we must call to each shard and augment
             // them all.
             // Since we are in pre-init phase, this should be safe.
-            co_await smp::invoke_on_all([&opts, &exts] () mutable {
-                auto& f = exts.schema_extensions().at(encryption_attribute);
+            co_await smp::invoke_on_all([&opts, &exts, &ctxt] () mutable {
                 for (auto& s : { db::system_keyspace::paxos(), db::system_keyspace::batchlog(), db::system_keyspace::dicts(), db::system_keyspace::raft() }) {
-                    exts.add_extension_to_schema(s, encryption_attribute, f(*opts));
+                    exts.add_extension_to_schema(s, encryption_attribute, encryption_schema_extension::create(*ctxt, *opts));
                 }
             });
         }
@@ -1200,7 +1272,7 @@ future<seastar::shared_ptr<encryption_context>> register_extensions(const db::co
 
         replicated_key_provider_factory::init(exts);
 
-        auto user_opts = maybe_get_options(cfg.user_info_encryption(), "user table encryption");
+        auto user_opts = maybe_get_options(cfg.user_info_encryption(), "user_info_encryption");
 
         if (user_opts) {
             logg.info("Adding user info encryption using {}", *user_opts);
