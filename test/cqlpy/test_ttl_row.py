@@ -431,6 +431,41 @@ def test_row_ttl_expiration_composite(cql, test_keyspace, ttl_period):
         # only them.
         assert p2_vals == {1, 3}
 
+# Test expiration in a table with a static column. The expiration-time column
+# can't be static itself, but the table can have other columns which are.
+# The expiration of a row deletes only this row: the static column belongs to
+# the whole partition, so it keeps its value even when the partition's last
+# row expires.
+# Reproduces SCYLLADB-7946, where nothing expired in such a table.
+def test_row_ttl_expiration_static_column(cql, test_keyspace, ttl_period):
+    typ = 'timestamp'
+    with new_test_table(cql, test_keyspace, f'p int, c int, s int static, e {typ} ttl, primary key (p, c)') as table:
+        expired = to_ttl(typ, time.time()-60)
+        # Partition 1 has a static value, one row that should expire ASAP,
+        # and one that should never expire because it has no value for "e".
+        cql.execute(f'INSERT INTO {table} (p, c, s, e) values (1, 1, 10, {expired})')
+        cql.execute(f'INSERT INTO {table} (p, c) values (1, 2)')
+        # Partition 2 has the same two rows, but no static value.
+        cql.execute(f'INSERT INTO {table} (p, c, e) values (2, 1, {expired})')
+        cql.execute(f'INSERT INTO {table} (p, c) values (2, 2)')
+        # Partition 3 has a static value and only one row, which should expire
+        # ASAP.
+        cql.execute(f'INSERT INTO {table} (p, c, s, e) values (3, 1, 30, {expired})')
+        # Partition 4 has just a static value, without any row.
+        cql.execute(f'INSERT INTO {table} (p, s) values (4, 40)')
+        # In partitions 1 and 2 only the row c=2 should remain. In partition 3
+        # no row should remain, but its static value should. For a partition
+        # which has a static value but no rows, like partitions 3 and 4, SELECT
+        # returns the static value with c=null.
+        expected = {(1, 2, 10), (2, 2, None), (3, None, 30), (4, None, 40)}
+        deadline = time.time() + 3*ttl_period + 2
+        while time.time() < deadline:
+            rows = {(row.p, row.c, row.s) for row in cql.execute(f'SELECT p, c, s FROM {table}')}
+            if rows == expected:
+                break
+            time.sleep(0.1)
+        assert rows == expected
+
 # Test how in a table with a materialized view or a secondary index,
 # expiring an item also removes it from the view and index.
 # We already tested above the various reasons for an item to expire or not,

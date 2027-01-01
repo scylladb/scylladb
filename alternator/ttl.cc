@@ -260,10 +260,11 @@ static future<> expire_item(service::storage_proxy& proxy,
                             schema_ptr schema,
                             api::timestamp_type ts) {
     // Prepare the row key to delete
-    // NOTICE: the order of columns is guaranteed by the fact that selection::wildcard
-    // is used, which indicates that columns appear in the order defined by
-    // schema::all_columns_in_select_order() - partition key columns goes first,
-    // immediately followed by clustering key columns
+    // NOTICE: the order of columns is guaranteed by the fact that
+    // selection::wildcard_columns() is used, which indicates that columns
+    // appear in the order defined by schema::all_columns_in_select_order() -
+    // partition key columns goes first, immediately followed by clustering
+    // key columns
     std::vector<bytes> exploded_pk;
     const unsigned pk_size = schema->partition_key_size();
     const unsigned ck_size = schema->clustering_key_size();
@@ -554,7 +555,12 @@ struct scan_ranges_context {
         auto regular_columns =
             s->regular_columns() | std::views::transform(&column_definition::id)
             | std::ranges::to<query::column_id_vector>();
-        selection = cql3::selection::selection::wildcard(s);
+        // Static columns are neither needed for the scan nor read by the
+        // partition_slice below, so they must not be in the selection.
+        // The remaining columns are in the order that expire_item() assumes.
+        auto columns = cql3::selection::selection::wildcard_columns(s);
+        std::erase_if(columns, [] (const column_definition* c) { return c->is_static(); });
+        selection = cql3::selection::selection::for_columns(s, std::move(columns));
         query::partition_slice::option_set opts = selection->get_query_options();
         opts.set<query::partition_slice::option::allow_short_read>();
         // It is important that the scan bypass cache to avoid polluting it:
