@@ -237,7 +237,8 @@ struct topology {
     // Updates the parts of `topology` derived from tablet placement: narrows
     // left_nodes_rs / excluded_tablet_nodes to nodes still holding a replica,
     // and rebuilds paused_requests. Yields while walking tablets.
-    future<> update_tablet_dependent_state(const locator::tablet_metadata& tablets, const gms::feature_service& features);
+    // Returns true if it dropped a node from left_nodes_rs.
+    future<bool> update_tablet_dependent_state(const locator::tablet_metadata& tablets, const gms::feature_service& features);
 
     // Returns false iff we can safely start a new topology change.
     bool is_busy() const;

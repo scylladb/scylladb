@@ -659,14 +659,19 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
     });
 
     rtlogger.debug("reload raft topology state");
-    std::unordered_set<raft::server_id> prev_normal = _topology_state_machine._topology.normal_nodes | std::views::keys | std::ranges::to<std::unordered_set>();
-    std::optional<std::unordered_set<locator::host_id>> prev_released;
-    if (!_topology_state_machine._topology.is_empty()) {
-        prev_released = get_released_nodes(_topology_state_machine._topology, get_token_metadata());
-    }
-
     using scope = topology_change_hint::scope;
     scope reload_kind = hint.topology_hint ? hint.topology_hint->reload_scope : scope::full;
+
+    // The normal and the released nodes before the reload. sync_raft_topology_nodes() compares
+    // the new ones with them. A non-full reload calls it only when it drops a left node.
+    std::unordered_set<raft::server_id> prev_normal;
+    std::optional<std::unordered_set<locator::host_id>> prev_released;
+    if (reload_kind == scope::full || !_topology_state_machine._topology.left_nodes_rs.empty()) {
+        prev_normal = _topology_state_machine._topology.normal_nodes | std::views::keys | std::ranges::to<std::unordered_set>();
+        if (!_topology_state_machine._topology.is_empty()) {
+            prev_released = get_released_nodes(_topology_state_machine._topology, get_token_metadata());
+        }
+    }
 
     if (reload_kind == scope::full) {
         std::unordered_set<locator::host_id> tablet_hosts = co_await replica::read_required_hosts(_qp);
@@ -702,7 +707,28 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         rtlogger.debug("topology_state_load: waiting for token metadata lock");
         auto tmlock = co_await get_token_metadata_lock();
         rtlogger.debug("topology_state_load: updating token metadata");
-        auto tmptr = _shared_token_metadata.make_token_metadata_ptr();
+        std::optional<locator::tablet_metadata> tablets;
+        if (hint.tablets_hint) {
+            // We want to update the tablet metadata incrementally, so copy it
+            // from the current token metadata and update only the changed parts.
+            tablets = co_await get_token_metadata().tablets().copy();
+            co_await replica::update_tablet_metadata(_db.local(), _qp, *tablets, *hint.tablets_hint);
+        } else {
+            tablets = co_await replica::read_tablet_metadata(_qp);
+        }
+        tablets->set_balancing_enabled(topology.tablet_balancing_enabled);
+        tablets->set_resize_enabled(topology.tablet_resize_enabled);
+
+        // left_nodes_rs must be narrowed before sync_raft_topology_nodes() reads it.
+        const bool left_node_dropped = co_await topology.update_tablet_dependent_state(*tablets, _feature_service);
+
+        // A non-full reload changes the nodes of the token_metadata only by dropping a left node
+        // which lost its last tablet replica. Unless that happens, it starts from the current
+        // token_metadata, with its ring, and skips rebuilding it from the topology.
+        const bool nodes_unchanged = reload_kind != scope::full && !left_node_dropped;
+        auto tmptr = nodes_unchanged
+                ? _shared_token_metadata.make_token_metadata_ptr(co_await get_token_metadata_ptr()->clone_async())
+                : _shared_token_metadata.make_token_metadata_ptr();
         tmptr->invalidate_cached_rings();
 
         tmptr->set_version(topology.version);
@@ -743,28 +769,15 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         }, topology.tstate);
         tmptr->set_read_new(read_new);
 
-        std::optional<locator::tablet_metadata> tablets;
-        if (hint.tablets_hint) {
-            // We want to update the tablet metadata incrementally, so copy it
-            // from the current token metadata and update only the changed parts.
-            tablets = co_await get_token_metadata().tablets().copy();
-            co_await replica::update_tablet_metadata(_db.local(), _qp, *tablets, *hint.tablets_hint);
-        } else {
-            tablets = co_await replica::read_tablet_metadata(_qp);
-        }
-        tablets->set_balancing_enabled(topology.tablet_balancing_enabled);
-        tablets->set_resize_enabled(topology.tablet_resize_enabled);
         tmptr->set_tablets(std::move(*tablets));
 
-        // left_nodes_rs must be narrowed before sync_raft_topology_nodes() reads it.
-        co_await topology.update_tablet_dependent_state(tmptr->tablets(), _feature_service);
-
-        auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
+        nodes_to_notify_after_sync nodes_to_notify;
+        if (!nodes_unchanged) {
+            nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
+        }
 
         rtlogger.debug("topology_state_load: replicating token metadata to all cores");
-        // A non-full reload builds tmptr from the same in-memory topology, but for the versions,
-        // as the current token_metadata. The vnode ring is the same, so the replicas of the
-        // current vnode maps are reused.
+        // A non-full reload keeps the vnode ring, so the replicas of the current vnode maps are reused.
         co_await replicate_to_all_cores(std::move(tmptr), vnode_ring_unchanged(reload_kind != scope::full));
         rtlogger.debug("topology_state_load: notifying nodes after token metadata replication");
         co_await notify_nodes_after_sync(std::move(nodes_to_notify));
