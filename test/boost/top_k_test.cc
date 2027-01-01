@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "test/lib/scylla_test_case.hh"
+#include <seastar/testing/test_case.hh>
 #include "utils/top_k.hh"
 #include "test/lib/test_utils.hh"
 #include <fmt/ranges.h>
@@ -109,6 +108,32 @@ BOOST_AUTO_TEST_CASE(test_top_k_single_value) {
 
 //---------------------------------------------------------------------------------------------
 
+// Reproduces SCYLLADB-7271: append() indexed its map with the item it had just moved into a counter.
+BOOST_AUTO_TEST_CASE(test_top_k_append_moved_item) {
+    // Long enough not to fit in the inline buffer, so moving it really empties it.
+    const std::string a(100, 'a');
+    const std::string b(100, 'b');
+    utils::space_saving_top_k<std::string> top(1);
+
+    top.append(a);
+    top.append(a);
+    BOOST_REQUIRE_EQUAL(top.size(), 1);
+    BOOST_REQUIRE_EQUAL(top.top(1)[0].item, a);
+    BOOST_REQUIRE_EQUAL(top.top(1)[0].count, 2);
+    BOOST_REQUIRE_EQUAL(top.top(1)[0].error, 0);
+
+    // At capacity: b replaces a in its counter.
+    top.append(b);
+    top.append(b);
+    auto res = top.top(1);
+    BOOST_REQUIRE_EQUAL(top.size(), 1);
+    BOOST_REQUIRE_EQUAL(res[0].item, b);
+    BOOST_REQUIRE_EQUAL(res[0].count, 4);
+    BOOST_REQUIRE_EQUAL(res[0].error, 2);
+}
+
+//---------------------------------------------------------------------------------------------
+
 struct bad_boy {
     unsigned n;
     bad_boy(unsigned n) : n(n) {}
@@ -151,3 +176,25 @@ BOOST_AUTO_TEST_CASE(test_top_k_fail) {
 }
 
 //---------------------------------------------------------------------------------------------
+
+std::vector<unsigned> items(const results_t& res) {
+    std::vector<unsigned> v;
+    for (auto& c : res) {
+        v.push_back(c.item);
+    }
+    return v;
+}
+
+// For SCYLLADB-7274: top_gently(), which keeps the toppartitions response from stalling, returns what top() does.
+SEASTAR_TEST_CASE(test_top_k_top_gently) {
+    top_k_t top(32);
+    for (unsigned i = 0; i < freq.size(); ++i) {
+        top.append(i, freq[i]);
+    }
+    for (unsigned k : {0u, 1u, 10u, unsigned(freq.size()), 32u}) {
+        auto gently = co_await top.top_gently(k);
+        auto plain = top.top(k);
+        BOOST_REQUIRE_EQUAL(count(gently), count(plain));
+        BOOST_REQUIRE_EQUAL(items(gently), items(plain));
+    }
+}
