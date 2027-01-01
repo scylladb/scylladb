@@ -153,9 +153,21 @@ std::vector<column_translation::column_info> column_translation::state::build(
                     throw_malformed_sstable_exception(format("Column {} appears more than once in the serialization header", def->name_as_text()));
                 }
                 seen[def->id] = true;
+                bool compatible = def->type->is_value_compatible_with(*type);
+                if (!compatible) {
+                    // The sstable may have been written in another keyspace,
+                    // and then copied to this one. A table uses only the
+                    // user-defined types of its own keyspace, so the keyspace
+                    // in the sstable's type names can be ignored.
+                    auto own_type = with_user_types_in_keyspace(type, s.ks_name());
+                    if (def->type->is_value_compatible_with(*own_type)) {
+                        type = std::move(own_type);
+                        compatible = true;
+                    }
+                }
                 schema_mismatch = def->is_multi_cell() != type->is_multi_cell() ||
                                   def->is_counter() != type->is_counter() ||
-                                  !def->type->is_value_compatible_with(*type);
+                                  !compatible;
             }
             cols.push_back(column_info{
                 &desc.name.value,
