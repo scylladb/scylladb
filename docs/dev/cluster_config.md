@@ -28,7 +28,7 @@ The easiest way to think about it is:
 - one schema-backed persistence path for all writes
 
 
-Registry metadata lives in `db/cluster_config_registry.{hh,cc}` and is the source of truth for which keys exist, which scopes they support, what types they accept, and the cluster feature advertised for each. Resolution and callback dispatch center on `db::cluster_config_manager`, which loads from schema-backed metadata.
+Registry metadata lives in `db/cluster_config_registry.{hh,cc}` and is the source of truth for which keys exist, which scopes they support, what types they accept, and the cluster feature that gates each. Resolution and callback dispatch center on `db::cluster_config_manager`, which loads from schema-backed metadata.
 
 Every option, regardless of category, uses the same stored-override model — overrides live in a `configs` map column in the schema tables (see Storage Model) — and the same scope-resolution model. The categories differ only in two things: the CQL syntax used to set and read an option at each scope, and how (or whether) the resolved value is applied to a running node. The schema-version, digest, and prepared-statement consequences of a write are uniform across options (see Schema-Backed Ownership).
 
@@ -228,18 +228,22 @@ The registry is the source of truth for:
 - a one-line description
 - declared value type, derived from the type of the built-in default
 - allowed scopes
-- the cluster feature advertised for it, derived from its name
+- the cluster feature that gates it, derived from its name unless the entry names a declared feature
 - validation of textual values before persistence
 
 An option's allowed scopes must belong to a single resolution domain: a scope set may combine `CLUSTER` with the table-oriented scopes (`KEYSPACE`, `TABLE`) or with the node-oriented scopes (`DATACENTER`, `RACK`, `NODE`), but never mix the two. A mixed-domain set is a registration error, rejected when the registry is built, so every option resolves through exactly one of the two precedence chains with no ambiguity about which one wins.
 
 ### Feature Gating
 
-Every node advertises a cluster feature per registered option, named `CLUSTER_CONFIG_<NAME>` after the option, and an option can be set or described only once that feature is enabled cluster-wide, that is, once every node knows the option. Nothing is declared on the entry for this and nothing is operator-set. `CLUSTER_CONFIG` is the base feature that creates the config tables and the CQL surface; every option requires it as well.
+Every node advertises a cluster feature per registered option, named `CLUSTER_CONFIG_<NAME>` after the option, and an option can be set or described only once that feature is enabled cluster-wide, that is, once every node knows the option. Nothing is declared on the entry for this, except as described below, and nothing is operator-set. `CLUSTER_CONFIG` is the base feature that creates the config tables and the CQL surface; every option requires it as well.
 
 Because each option is gated on its own, an option can be backported by cherry-picking its entry and its consumer into a release that has the registry: the patched nodes advertise the name, the option is accepted once every node in the cluster does, and a node upgraded from that release advertises the same name, so it can always join. A feature once enabled on a cluster must stay supported, or a node without it cannot join, so the feature name of an option that is removed or renamed goes to the registry's retired list, which the feature service advertises forever.
 
 The cost is one feature name per option, about fifty bytes, in gossip and in `system.topology`, sent once per peer per restart. If the number of options ever makes that matter, the names can move to a transport of their own without changing the registry or the CQL paths.
+
+Some options belong to a larger feature: they are useful only together with its other options and its code, which also needs a cluster feature of its own (for an RPC verb, say), and none of them would be backported alone. Such an option sets `feature` on its entry to the name of that feature, declared in `gms::feature_service`. The option then has no `CLUSTER_CONFIG_<NAME>` feature: it is accepted once the named feature and `CLUSTER_CONFIG` are enabled, so all of the larger feature's options become usable together, and removing the option retires nothing, since the named feature stays declared. Naming a feature that is not declared is a bug, reported as an internal error when the node starts.
+
+This is safe in a mixed cluster only if every node that advertises the named feature knows the option. So an option may name a feature only if it ships in the same release, and in the same backport, as that feature. An option added later to a feature that has already shipped must leave `feature` empty and get its own `CLUSTER_CONFIG_<NAME>`; otherwise a cluster that has the feature enabled would accept the option while some nodes don't know it. For the same reason, the named feature cannot be deprecated (moved to the list of features that are always assumed) while an option names it.
 
 ### Value Encoding And Type Validation
 
@@ -596,7 +600,7 @@ Use this path when the key is persisted in cluster config and consumed directly 
 
 1. Add the key to `db/cluster_config_registry.cc`.
 2. Define which scopes it supports.
-3. Nothing to declare for upgrades or backports: the feature service advertises `CLUSTER_CONFIG_<NAME>` for the entry, and the option is accepted once every node advertises it. If the option is later removed or renamed, move its old feature name to the retired list in the registry source (see [Feature Gating](#feature-gating)).
+3. Nothing to declare for upgrades or backports: the feature service advertises `CLUSTER_CONFIG_<NAME>` for the entry, and the option is accepted once every node advertises it. The exception is an option of a larger feature that sets `feature` instead (see [Feature Gating](#feature-gating)). If the option is later removed or renamed, move its old feature name to the retired list in the registry source (see [Feature Gating](#feature-gating)).
 4. Decide whether its consumer reads the value on demand or needs a callback.
 5. If it needs a callback, register one with the manager, keep the returned registration handle alive, and make the callback idempotent — `register_config_callback(name, on_change)` (see [Live Config Application](#live-config-application)).
 6. Define clear parsing, defaulting, and restore-on-unset behavior for that consumer. For a period, interval or threshold option, `0` means disabled and a positive value is the period, as with the corresponding `db/config.cc` options; do not introduce a negative sentinel.
@@ -708,7 +712,7 @@ The first migrated option, `tablets_per_shard_goal`, is covered in `test/boost/c
 ### Extending the Feature: Migrating a `db::config` Option
 
 1. Confirm the `db::config` entry is live-updateable (`liveness::LiveUpdate`). A `MustRestart` entry cannot be migrated.
-2. Add the registry entry in `db/cluster_config_registry.cc` with the entry's name, the scopes it supports (`node_oriented_scopes`, or `CLUSTER` only for a value one node consumes for the whole cluster), a `default_value` of the matching registry type, `.kind = option_kind::db_config`, and, for an integral entry narrower than `int64_t`, a `valid_range` that fits its native type. Nothing is declared for feature gating: the feature service advertises `CLUSTER_CONFIG_<NAME>` for the entry, as for a native option.
+2. Add the registry entry in `db/cluster_config_registry.cc` with the entry's name, the scopes it supports (`node_oriented_scopes`, or `CLUSTER` only for a value one node consumes for the whole cluster), a `default_value` of the matching registry type, `.kind = option_kind::db_config`, and, for an integral entry narrower than `int64_t`, a `valid_range` that fits its native type. Nothing is declared for feature gating: the feature service advertises `CLUSTER_CONFIG_<NAME>` for the entry, as for a native option, unless the entry sets `feature` (see [Feature Gating](#feature-gating)).
 3. Add `bind(cfg.<entry>)` to the bridge constructor.
 4. Check that every consumer of the entry follows it dynamically (through `observe()` or an `updateable_value`), not through a choice made once at boot.
 5. Add boost coverage for apply, the scopes the option registers and rejects, the refused node-local write, validation and restore, and cluster coverage for the override as reported by `system.config` on every node, restore, restart and join.
