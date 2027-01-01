@@ -327,10 +327,15 @@ private:
     future<> update_running();
     // Runs the restore until it ends, or until `as` is aborted.
     future<> run(restore r, abort_source& as);
-    future<> restore_data(const restore& r, replayer::progress& progress, abort_source& as);
+    future<> restore_data(restore& r, replayer::progress& progress, abort_source& as);
     // Loads the base into the table, unless a previous leader did, and tells
-    // `progress` that the replay begins after it.
-    future<> load_base(const restore& r, replayer::progress& progress, abort_source& as);
+    // `progress` that the replay begins after it. If a part of the base is
+    // missing or damaged, changes `r` to use an earlier base, and loads it.
+    future<> load_base(restore& r, replayer::progress& progress, abort_source& as);
+    // Changes `r` to use an earlier base, or none if the archived commitlog has
+    // everything, and adds a warning that says `why`. Fails if there is no
+    // other way to restore the table.
+    future<> replace_base(restore& r, replayer::progress& progress, const archive_storage& storage, const bad_base& bad, std::string_view why, abort_source& as);
     // If a node that may have had the only copy of a part of the base is lost,
     // throws, and then the base will be loaded again.
     void check_base_nodes(replayer::progress& progress) const;
@@ -370,7 +375,7 @@ private:
     // `dropped`, but there is a table.
     future<bool> end(const restore& r, restore_result result, sstring error, abort_source& as);
     // The current state of the restore, or nullopt if it ended. Called with a
-    // group0 guard.
+    // group0 guard, or after a read barrier.
     future<std::optional<restore>> find_unended(const restore& r);
     future<> commit(service::group0_batch mc, const restore& r, std::string_view what, abort_source& as);
 

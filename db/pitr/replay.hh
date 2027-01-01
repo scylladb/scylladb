@@ -132,6 +132,8 @@ public:
         // the table is repaired: all those that were in the cluster since the
         // load of the base began.
         std::unordered_set<locator::host_id> base_nodes;
+        // Since when every attempt to load the base fails.
+        std::optional<lowres_clock::time_point> base_fails_since;
         // The nodes that archived all their writes until the time to restore to.
         // A node that isn't here is down, or was when we last checked.
         std::unordered_set<locator::host_id> archived;

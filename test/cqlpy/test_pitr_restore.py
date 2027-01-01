@@ -33,7 +33,7 @@ from test.pylib.skip_types import skip_env
 from . import nodetool, rest_api
 from .test_permissions import ensure_updated_permissions, eventually_authorized, grant
 from .test_pitr_option import cluster_configs, cluster_options_unset, location, new_tablets_keyspace, table_configs
-from .util import eventually, new_cql, new_function, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type, new_user, sleep_till_whole_second, unique_name
+from .util import config_value_context, eventually, new_cql, new_function, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type, new_user, sleep_till_whole_second, unique_name
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -320,6 +320,66 @@ def test_restore_damaged_backup(cql, keyspace, s3_server):
             s3_server.put_object(key, body)
         assert restore_and_wait(cql, target, source, more_warnings=True).table_id != row.table_id
         assert contents(cql, target) == [(1,), (2,)]
+
+
+# Check what happens if the snapshot that the restore began with can't be used:
+# its manifest is damaged, a file is missing, or a file is damaged. If the table
+# was empty when its backup was enabled, the archived commitlog has everything,
+# so the restore continues without the snapshot, and has a warning. Otherwise it
+# waits, says why, and continues when the snapshot is good again.
+@pytest.mark.parametrize('problem,was_empty', [('bad manifest', True), ('missing file', True), ('damaged file', True), ('missing file', False)])
+def test_restore_bad_snapshot(cql, keyspace, s3_server, problem, was_empty):
+    with new_s3_location(cql, s3_server) as prefix, new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR if was_empty else '') as source, new_name(cql, keyspace) as target:
+        for i in range(10):
+            cql.execute(f'INSERT INTO {source} (p, v) VALUES ({i}, {i})')
+        # A table that was empty gets its first snapshot only when the interval passes.
+        with rest_api.scylla_inject_error(cql, 'pitr_base_interval_seconds', parameters={'value': '0' if was_empty else '1000'}):
+            # Any ALTER TABLE causes an immediate check if a snapshot is needed.
+            cql.execute(f'ALTER TABLE {source} {PITR}')
+            wait_for_snapshot(cql, source)
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (100, 100)')
+        suffix = {'bad manifest': '/manifest.json', 'missing file': '-Data.db', 'damaged file': '-Statistics.db'}[problem]
+        good = {}
+        # Damages these files of every snapshot that exists now.
+        def damage():
+            for o in s3_server.get_resource().Bucket(s3_server.bucket_name).objects.filter(Prefix=f'{prefix}/'):
+                if o.key.endswith(suffix):
+                    good[o.key] = o.get()['Body'].read()
+            assert good
+            for key, body in good.items():
+                if problem == 'missing file':
+                    s3_server.get_resource().Object(s3_server.bucket_name, key).delete()
+                else:
+                    s3_server.put_object(key, bytes(len(body)))
+        # If the manifest is damaged before the restore, it uses another snapshot.
+        # In development builds, by default a malformed sstable crashes the node.
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_base_patience_ms', parameters={'value': '0'}), \
+                config_value_context(cql, 'abort_on_malformed_sstable_error', 'false'):
+            with rest_api.scylla_inject_error(cql, 'pitr_restore_pause', one_shot=True):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+                name = restore_row(cql, target).snapshot_name
+                assert name
+                damage()
+                rest_api.message_injection(cql, 'pitr_restore_pause')
+            if not was_empty:
+                deadline = time.monotonic() + 60
+                while not (error := restore_row(cql, target).error):
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                assert f"the snapshot {name} can't be used, because " in error
+                assert 'there is no earlier snapshot without this problem' in error
+                for key, body in good.items():
+                    s3_server.put_object(key, body)
+            row = wait_until_ended(cql, target)
+        assert row.status == 'DONE', row.error
+        assert sorted(contents(cql, target)) == [(i, i) for i in [*range(10), 100]]
+        if was_empty:
+            assert not row.snapshot_name
+            assert f"the snapshot {name} can't be used, because " in row.warnings
+            assert 'Restoring only from the archived commitlog, which takes longer but restores the same data' in row.warnings
+        else:
+            assert row.snapshot_name == name
+            assert not row.warnings
 
 
 # The types of an archived write's columns are checked before they are parsed,
@@ -1748,9 +1808,9 @@ def test_rest_restore_errors(cql, keyspace, location):
 
 
 # Check that the parameter "snapshot" of this API chooses the snapshot that the
-# restore begins with. It is needed if the one that Scylla would choose is
-# damaged. We damage the last snapshot, so only a restore that doesn't use it
-# can end.
+# restore begins with. Some files of the last snapshot are missing. So also check
+# that a restore without this parameter begins with the last one, and then
+# continues with an earlier one that doesn't need these files, with a warning.
 def test_rest_restore_from_snapshot(cql, keyspace, s3_server):
     with new_s3_location(cql, s3_server) as prefix, new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int') as source, new_name(cql, keyspace) as target:
         bucket = s3_server.get_resource().Bucket(s3_server.bucket_name)
@@ -1773,6 +1833,8 @@ def test_rest_restore_from_snapshot(cql, keyspace, s3_server):
             used.add(row.last_base_writetime)
         used = {None}
 
+        for i in range(10, 20):
+            cql.execute(f'INSERT INTO {source} (p, v) VALUES ({i}, {i})')
         cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 1)')
         # Don't wait 10 seconds until it checks if a snapshot is needed.
         with rest_api.scylla_inject_error(cql, 'pitr_base_check_interval_ms', parameters={'value': '50'}):
@@ -1793,13 +1855,16 @@ def test_rest_restore_from_snapshot(cql, keyspace, s3_server):
         assert row.status == 'DONE', row.error
         assert row.snapshot_name == first
         assert not row.warnings
-        assert contents(cql, target) == [(1, 1), (2, 2), (3, 3)]
+        assert sorted(contents(cql, target)) == [(1, 1), (2, 2), (3, 3), *[(i, i) for i in range(10, 20)]]
         cql.execute(f'DROP TABLE {target}')
-        # Without this parameter, the last snapshot is used.
         rest_restore(cql, target, source, point_in_time='latest')
-        assert restore_row(cql, target).snapshot_name >= last
+        row = wait_until_ended(cql, target)
+        assert row.status == 'DONE', row.error
+        assert row.snapshot_name < last
+        assert re.fullmatch(f"the snapshot continuous_backup-.* can't be used, because .* are missing or damaged, .*Restoring from the snapshot {row.snapshot_name} "
+                'instead, which takes longer but restores the same data', row.warnings)
+        assert sorted(contents(cql, target)) == [(1, 1), (2, 2), (3, 3), *[(i, i) for i in range(10, 20)]]
         cql.execute(f'DROP TABLE {target}')
-        wait_until_ended(cql, target)
 
         for params, error in [
                 ({'point_in_time': 'latest', 'snapshot': 'x'}, 'x of .* is not one of the snapshots'),

@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include <map>
+#include <unordered_set>
+
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
 
@@ -26,7 +29,16 @@ class storage_service;
 
 namespace db::pitr {
 
-/// Loads the sstables of a base into a new table.
+/// The sstables of a base that were already loaded into a table, in case that
+/// the restore continues with another base that also has some of them.
+struct loaded_sstables {
+    // Different if any replica of the table is in another node.
+    sstring replicas_hash;
+    // By the datacenter and rack of the replicas.
+    std::map<std::pair<sstring, sstring>, std::unordered_set<sstables::sstable_id>> by_rack;
+};
+
+/// Loads the sstables of a base into a new table, except those in `loaded`.
 ///
 /// The sstables are not written again row by row. The new table has the same
 /// tablets as the base (see base_summary::max_tablets), so each sstable belongs
@@ -51,6 +63,21 @@ namespace db::pitr {
 /// if any node was lost before that, the caller must load the base again. Must
 /// be called on shard 0.
 future<> load_base(service::storage_service& ss, cql3::query_processor& qp, const archive_storage& storage, const base& b,
-        schema_ptr table, abort_source& as);
+        schema_ptr table, const loaded_sstables& loaded, abort_source& as);
+
+/// After load_base() failed, looks for the reason in the object storage: returns
+/// those of the base's sstables that were not loaded yet, and some of whose
+/// files don't exist. Fails if the reason may be another one, which isn't
+/// permanent: a node is down, or the object storage can't be reached.
+///
+/// With `also_damaged`, also tries to load each of the other sstables alone, and
+/// returns those that none of the replicas could load. This takes longer, and
+/// can't tell a damaged sstable from, for example, a key server that is down, so
+/// it should be used only if load_base() fails for a long time. If it finds no
+/// bad sstables, then now all of them are loaded.
+///
+/// Adds to `loaded` what was loaded.
+future<std::unordered_set<sstables::sstable_id>> find_bad_sstables(service::storage_service& ss, cql3::query_processor& qp, const archive_storage& storage,
+        const base& b, schema_ptr table, bool also_damaged, loaded_sstables& loaded, abort_source& as);
 
 }

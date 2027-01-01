@@ -1010,6 +1010,32 @@ static restored_views choose_views(cql3::query_processor& qp, const restore_sour
     return ret;
 }
 
+// After choosing the base, decides if it's better to restore without it, and adds
+// warnings about what it can't restore exactly. `is_requested` means that the
+// user chose it.
+static void check_base_of_plan(restore_plan& plan, const backup_period& period, bool is_requested) {
+    if (plan.from_base && plan.from_base->max_write_timestamp && *plan.from_base->max_write_timestamp > plan.until) {
+        if (is_requested) {
+            plan.warnings.push_back(fmt::format("the requested snapshot has writes with a later timestamp than the requested time, up to {}. The restored "
+                    "table will have such writes too, and may be missing data that they replaced or deleted", format_time(*plan.from_base->max_write_timestamp)));
+        } else if (period.starts_empty && !period.older_writes_until) {
+            // Slower, but exact.
+            plan.from_base.reset();
+        } else {
+            plan.warnings.push_back(fmt::format("every snapshot of the table that can be used has writes with a later timestamp than the requested time, "
+                    "up to {}. The restored table will have such writes too, and may be missing data that they replaced or deleted",
+                    format_time(*plan.from_base->max_write_timestamp)));
+        }
+    }
+    if (!plan.from_base && period.older_writes_until) {
+        plan.after = period.older_writes_until;
+        plan.warnings.push_back(fmt::format("the table was truncated (or created with the ID of an older table) at {}, and no snapshot of the table was "
+                "backed up between then and the requested time. Restoring only the writes whose timestamp is after {}. If data with older timestamps "
+                "was written to the table later, it is not restored, and writes that were made during the TRUNCATE are restored even if it deleted them",
+                format_time(period.start), format_time(*plan.after)));
+    }
+}
+
 future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
         std::optional<api::timestamp_type> restore_timestamp, abort_source& as, const std::optional<sstring>& base_name) {
     if (!qp.db().features().point_in_time_recovery) {
@@ -1071,26 +1097,7 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
                     source_keyspace_name, source_table_name, format_time(until));
         }
     }
-    if (plan.from_base && plan.from_base->max_write_timestamp && *plan.from_base->max_write_timestamp > until) {
-        if (base_name) {
-            plan.warnings.push_back(fmt::format("the requested snapshot has writes with a later timestamp than the requested time, up to {}. The restored "
-                    "table will have such writes too, and may be missing data that they replaced or deleted", format_time(*plan.from_base->max_write_timestamp)));
-        } else if (range.period.starts_empty && !range.period.older_writes_until) {
-            // Slower, but exact.
-            plan.from_base.reset();
-        } else {
-            plan.warnings.push_back(fmt::format("every snapshot of the table that can be used has writes with a later timestamp than the requested time, "
-                    "up to {}. The restored table will have such writes too, and may be missing data that they replaced or deleted",
-                    format_time(*plan.from_base->max_write_timestamp)));
-        }
-    }
-    if (!plan.from_base && range.period.older_writes_until) {
-        plan.after = range.period.older_writes_until;
-        plan.warnings.push_back(fmt::format("the table was truncated (or created with the ID of an older table) at {}, and no snapshot of the table was "
-                "backed up between then and the requested time. Restoring only the writes whose timestamp is after {}. If data with older timestamps "
-                "was written to the table later, it is not restored, and writes that were made during the TRUNCATE are restored even if it deleted them",
-                format_time(range.period.start), format_time(*plan.after)));
-    }
+    check_base_of_plan(plan, range.period, bool(base_name));
     co_return plan;
 }
 
@@ -1457,6 +1464,13 @@ future<> restorer::run(restore r, abort_source& as) {
             // A new leader may not have applied yet the last commands of the
             // previous one, which may have made the table ready.
             co_await _group0.group0_server_with_timeouts().read_barrier(&as, service::raft_timeout{});
+            if (auto current = co_await find_unended(r); current && current->base_name != r.base_name) {
+                // Another leader replaced the base. This can happen after we
+                // read `r`, because a command of the previous leader may
+                // succeed a little after it stopped being the leader.
+                r = std::move(*current);
+                progress.reset();
+            }
             const auto table = _qp.db().try_find_table(r.table);
             if (!table) {
                 result = restore_result::dropped;
@@ -1528,7 +1542,7 @@ future<> restorer::run(restore r, abort_source& as) {
     rlogger.info("Stopped restoring {}.{} on this node (table id {})", r.keyspace_name, r.table_name, r.table);
 }
 
-future<> restorer::restore_data(const restore& r, replayer::progress& progress, abort_source& as) {
+future<> restorer::restore_data(restore& r, replayer::progress& progress, abort_source& as) {
     co_await utils::get_local_injector().inject("pitr_restore_pause", utils::wait_for_message(std::chrono::minutes(5), &as));
     utils::get_local_injector().inject("pitr_restore_temporary_failure", [] { throw std::runtime_error("injected failure"); });
     // The nodes that replay need to know the table.
@@ -1550,29 +1564,154 @@ future<> restorer::restore_data(const restore& r, replayer::progress& progress, 
     check_base_nodes(progress);
 }
 
-future<> restorer::load_base(const restore& r, replayer::progress& progress, abort_source& as) {
-    const auto storage = co_await open_storage(_qp);
-    auto b = co_await read_base(storage, r.source_keyspace_name, r.source_table_name, r.base_name, as);
-    if (progress.base_loaded) {
-        // By a previous leader, and progress.base_nodes has the nodes since then.
-        progress.base = std::move(b.positions);
-        co_return;
-    }
-    const auto table = _qp.db().try_find_table(r.table);
-    if (!table) {
-        throw std::runtime_error("the restored table was dropped");
-    }
-    // Also those that don't have a replica now: a tablet may move to them.
-    progress.base_nodes.clear();
-    _ss.get_token_metadata_ptr()->get_topology().for_each_node([&] (const locator::node& node) {
-        if (node.is_member() && !node.is_excluded()) {
-            progress.base_nodes.insert(node.host_id());
+// Adds warnings to those that the restore already has. Returns false if there is
+// nothing to change.
+static bool append_warnings(restore& r, const std::set<sstring>& warnings) {
+    // Another leader may have already added some of them.
+    const auto old_lines = std::views::split(std::string_view(r.warnings), '\n')
+            | std::views::transform([] (auto line) { return std::string_view(line); })
+            | std::views::filter([] (auto line) { return !line.empty(); }) | std::ranges::to<std::vector<std::string>>();
+    auto lines = old_lines;
+    for (const auto& w : warnings) {
+        if (std::ranges::contains(lines, std::string_view(w))) {
+            continue;
         }
-    });
-    co_await db::pitr::load_base(_ss, _qp, storage, b, table->schema(), as);
-    co_await utils::get_local_injector().inject("pitr_restore_pause_after_base", utils::wait_for_message(std::chrono::minutes(5), &as));
-    progress.base = std::move(b.positions);
-    progress.base_loaded = true;
+        if (lines.size() >= max_warnings) {
+            // The log has all of them.
+            break;
+        }
+        lines.push_back(w);
+    }
+    if (lines.size() == old_lines.size()) {
+        return false;
+    }
+    r.warnings = fmt::to_string(fmt::join(lines, "\n"));
+    return true;
+}
+
+// How long a restore tries to load a base before it suspects that the base is
+// damaged, if none of its files is missing. Long enough for a key server or a
+// node that is down to usually be up again.
+static lowres_clock::duration base_patience() {
+    const auto ms = utils::get_local_injector().inject_parameter<int64_t>("pitr_restore_base_patience_ms");
+    return ms ? std::chrono::milliseconds(*ms) : std::chrono::minutes(10);
+}
+
+future<> restorer::load_base(restore& r, replayer::progress& progress, abort_source& as) {
+    const auto storage = co_await open_storage(_qp);
+    loaded_sstables loaded;
+    while (!r.base_name.empty()) {
+        bad_base bad{.name = r.base_name};
+        sstring why;
+        std::optional<base> b;
+        try {
+            b = co_await read_base(storage, r.source_keyspace_name, r.source_table_name, r.base_name, as);
+        } catch (const bad_base_error& e) {
+            why = e.what();
+        }
+        if (b && progress.base_loaded) {
+            // By a previous leader, and progress.base_nodes has the nodes since then.
+            progress.base = std::move(b->positions);
+            co_return;
+        }
+        const auto table = _qp.db().try_find_table(r.table);
+        if (!table) {
+            throw std::runtime_error("the restored table was dropped");
+        }
+        const auto s = table->schema();
+        if (b) {
+            // Also those that don't have a replica now: a tablet may move to them.
+            progress.base_nodes.clear();
+            _ss.get_token_metadata_ptr()->get_topology().for_each_node([&] (const locator::node& node) {
+                if (node.is_member() && !node.is_excluded()) {
+                    progress.base_nodes.insert(node.host_id());
+                }
+            });
+            std::exception_ptr error;
+            try {
+                co_await db::pitr::load_base(_ss, _qp, storage, *b, s, loaded, as);
+            } catch (...) {
+                error = std::current_exception();
+            }
+            if (!error) {
+                co_await utils::get_local_injector().inject("pitr_restore_pause_after_base", utils::wait_for_message(std::chrono::minutes(5), &as));
+                progress.base = std::move(b->positions);
+                progress.base_loaded = true;
+                progress.base_fails_since.reset();
+                co_return;
+            }
+            as.check();
+            const auto now = lowres_clock::now();
+            if (!progress.base_fails_since) {
+                progress.base_fails_since = now;
+            }
+            const bool also_damaged = now - *progress.base_fails_since >= base_patience();
+            bad.sstables = co_await find_bad_sstables(_ss, _qp, storage, *b, s, also_damaged, loaded, as);
+            if (bad.sstables.empty()) {
+                std::rethrow_exception(std::move(error));
+            }
+            if (also_damaged) {
+                // Checking this is slow. If there is no other base, don't do it
+                // again in each attempt.
+                progress.base_fails_since = now;
+            }
+            why = fmt::format("{} of its {} sstables are missing or damaged, for example {}", bad.sstables.size(), b->sstables.size(), *bad.sstables.begin());
+        }
+        bad.tablets = _ss.get_token_metadata_ptr()->tablets().get_tablet_map(r.table).tablet_count();
+        co_await replace_base(r, progress, storage, bad, why, as);
+    }
+}
+
+future<> restorer::replace_base(restore& r, replayer::progress& progress, const archive_storage& storage, const bad_base& bad, std::string_view why, abort_source& as) {
+    const auto problem = fmt::format("the snapshot {} can't be used, because {}", r.base_name, why);
+    // There may have been other tables with this name, even with the same ID.
+    std::optional<backup_history> source;
+    std::optional<backup_period> period;
+    for (const auto& history : co_await read_backup_histories(_qp, r.source_keyspace_name, r.source_table_name)) {
+        for (const auto& p : history.periods) {
+            if (history.table == r.source_table && p.start <= r.restore_timestamp) {
+                source = history;
+                period = p;
+            }
+        }
+    }
+    restore_plan plan{.source_table = r.source_table, .until = r.restore_timestamp};
+    if (period) {
+        plan.from_base = co_await find_base(storage, *source, *period, r.restore_timestamp, as, &bad);
+    }
+    if (!plan.from_base && (!period || !period->starts_empty)) {
+        throw std::runtime_error(fmt::format("{}, and there is no earlier snapshot without this problem", problem));
+    }
+    check_base_of_plan(plan, *period, false);
+    // What was already loaded can stay: it is a part of what the table should
+    // have.
+    std::set<sstring> warnings(plan.warnings.begin(), plan.warnings.end());
+    warnings.insert(fmt::format("{}. Restoring {}{}", problem,
+            plan.from_base ? fmt::format("from the snapshot {} instead", plan.from_base->name) : "only from the archived commitlog",
+            plan.warnings.empty() ? ", which takes longer but restores the same data" : ""));
+    rlogger.warn("The restore of {}.{} has problems: {}", r.keyspace_name, r.table_name, fmt::join(warnings, "\n"));
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            auto current = co_await find_unended(r);
+            if (!current) {
+                throw std::runtime_error("the restore ended");
+            }
+            current->base_name = plan.from_base ? plan.from_base->name : sstring();
+            current->restore_after = plan.after;
+            current->error = {};
+            append_warnings(*current, warnings);
+            co_await add_restore_mutation(_qp, *current, mc);
+            co_await add_progress_mutation(_qp, r, std::nullopt, mc);
+            co_await commit(std::move(mc), r, "Replace the snapshot used by the restore of", as);
+            r = std::move(*current);
+            break;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while changing the snapshot of the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
+        }
+    }
+    // It was relative to the previous base.
+    progress = {};
 }
 
 void restorer::check_base_nodes(replayer::progress& progress) const {
@@ -1601,31 +1740,6 @@ future<std::optional<restore>> restorer::find_unended(const restore& r) {
 future<> restorer::commit(service::group0_batch mc, const restore& r, std::string_view what, abort_source& as) {
     auto [muts, guard] = co_await std::move(mc).extract();
     co_await _mm.announce(std::move(muts), std::move(guard), fmt::format("{} {}.{}", what, r.keyspace_name, r.table_name), std::nullopt, &as);
-}
-
-// Adds warnings to those that the restore already has. Returns false if there is
-// nothing to change.
-static bool append_warnings(restore& r, const std::set<sstring>& warnings) {
-    // Another leader may have already added some of them.
-    const auto old_lines = std::views::split(std::string_view(r.warnings), '\n')
-            | std::views::transform([] (auto line) { return std::string_view(line); })
-            | std::views::filter([] (auto line) { return !line.empty(); }) | std::ranges::to<std::vector<std::string>>();
-    auto lines = old_lines;
-    for (const auto& w : warnings) {
-        if (std::ranges::contains(lines, std::string_view(w))) {
-            continue;
-        }
-        if (lines.size() >= max_warnings) {
-            // The log has all of them.
-            break;
-        }
-        lines.push_back(w);
-    }
-    if (lines.size() == old_lines.size()) {
-        return false;
-    }
-    r.warnings = fmt::to_string(fmt::join(lines, "\n"));
-    return true;
 }
 
 future<std::vector<view_ptr>> restorer::add_views(const restore& r, schema_ptr base, service::group0_batch& mc, std::set<sstring>& warnings) {
@@ -1771,6 +1885,11 @@ future<> restorer::save_progress(const restore& r, replayer::progress& progress,
             auto current = co_await find_unended(r);
             if (!current) {
                 co_return;
+            }
+            if (current->base_name != r.base_name) {
+                // By another leader. This progress is relative to the old base,
+                // so run() will begin again.
+                throw std::runtime_error("the restore now uses another snapshot");
             }
             const bool waited = !std::exchange(current->error, {}).empty();
             if (append_warnings(*current, progress.unreadable) || waited) {

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -98,13 +99,32 @@ struct base {
     base_positions positions;
 };
 
+/// Trying to read the base again will not help: its manifest is missing or
+/// damaged.
+struct bad_base_error : public std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+/// A base that could not be loaded into a table, when looking for another base
+/// for the same table.
+struct bad_base {
+    sstring name;
+    // Its sstables that are missing or damaged. Older bases may also have them.
+    std::unordered_set<sstables::sstable_id> sstables;
+    // The table already has this number of tablets.
+    size_t tablets;
+};
+
 /// Finds the base to use for restoring this table to its state at the time
 /// `until`, which is in this period of its backup: the latest one from before
 /// this time that doesn't have later writes. If they all have later writes,
 /// because the clocks or the timestamps that clients chose were wrong, returns
 /// the latest one from before this time. Returns nullopt if there is none.
+///
+/// If `bad` is given, returns instead the latest base which is older than `bad`
+/// and has none of its bad sstables. It may have later writes.
 future<std::optional<base_summary>> find_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
-        abort_source& as);
+        abort_source& as, const bad_base* bad = nullptr);
 
 /// Like find_base(), but returns the base with this name, which the user chose,
 /// also if it has later writes. Throws std::invalid_argument if a restore can't
@@ -112,7 +132,8 @@ future<std::optional<base_summary>> find_base(const archive_storage& storage, co
 future<base_summary> find_requested_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
         const sstring& base_name, abort_source& as);
 
-/// Reads the base with this name of a table that had this name.
+/// Reads the base with this name of a table that had this name. Throws
+/// bad_base_error if it can't be used.
 future<base> read_base(const archive_storage& storage, std::string_view keyspace_name, std::string_view table_name, const sstring& base_name, abort_source& as);
 
 /// The path of an sstable's directory, relative to the prefix of the location.

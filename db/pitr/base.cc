@@ -119,10 +119,8 @@ static locator::host_id parse_host_id(std::string_view s) {
 
 namespace {
 
-// The manifest itself is bad, so trying again won't help.
-class bad_manifest_error : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
+struct missing_base_error : public bad_base_error {
+    using bad_base_error::bad_base_error;
 };
 
 struct parsed_base : public base {
@@ -226,7 +224,7 @@ static future<parsed_base> read_manifest(const archive_storage& storage, std::st
         // The error of a missing object is different in each kind of storage.
         as.check();
         if (!co_await storage.client->object_exists(object, &as)) {
-            throw storage_io_error(ENOENT, fmt::format("{} doesn't exist", key));
+            throw missing_base_error(fmt::format("{} doesn't exist", key));
         }
         std::rethrow_exception(std::move(error));
     }
@@ -240,7 +238,7 @@ static future<parsed_base> read_manifest(const archive_storage& storage, std::st
     } catch (const std::bad_alloc&) {
         error = std::current_exception();
     } catch (...) {
-        error = std::make_exception_ptr(bad_manifest_error(fmt::format("cannot read {}: {}", key, std::current_exception())));
+        error = std::make_exception_ptr(bad_base_error(fmt::format("cannot read {}: {}", key, std::current_exception())));
     }
     co_await rjson::destroy_gently(std::move(manifest));
     if (error) {
@@ -292,60 +290,71 @@ static bool can_use(const parsed_base& b, const backup_history& source, const ba
     return b.table == source.table && b.period_start == period.start && period.last_base && b.summary.time <= std::min(until, *period.last_base);
 }
 
+static bool has_sstable_of(const base& b, const std::unordered_set<sstables::sstable_id>& ids) {
+    return std::ranges::any_of(b.sstables, [&] (const base::sstable& sst) { return ids.contains(sst.id); });
+}
+
 // find_base(), but only from these bases.
 static future<std::optional<base_summary>> choose_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
-        const utils::chunked_vector<sstring>& names, abort_source& as) {
+        const utils::chunked_vector<sstring>& names, abort_source& as, const bad_base* bad_base) {
     if (!period.last_base) {
         co_return std::nullopt;
     }
+    struct candidate {
+        base_summary summary;
+        // Prefer an older one: this one has later writes, or a bad sstable.
+        bool is_bad;
+    };
     // Reads the last of the first `n` bases that can be used, regardless of
-    // later writes, and reduces `n` so that it is the last one. Returns nullopt
-    // if there is none.
-    const auto read_last = [&] (size_t& n) -> future<std::optional<base_summary>> {
+    // is_bad, and reduces `n` so that it is the last one. Returns nullopt if
+    // there is none.
+    const auto read_last = [&] (size_t& n) -> future<std::optional<candidate>> {
         for (; n > 0; --n) {
             try {
-                const auto b = co_await read_manifest(storage, source.keyspace_name, source.table_name, names[n - 1], as);
-                if (can_use(b, source, period, until)) {
-                    co_return b.summary;
+                auto b = co_await read_manifest(storage, source.keyspace_name, source.table_name, names[n - 1], as);
+                if (can_use(b, source, period, until) && (!bad_base || (b.summary.name < bad_base->name && b.summary.max_tablets >= bad_base->tablets))) {
+                    const bool is_bad = bad_base ? has_sstable_of(b, bad_base->sstables) : has_writes_after(b.summary, until);
+                    co_return candidate{std::move(b.summary), is_bad};
                 }
-            } catch (const bad_manifest_error& e) {
-                blogger.warn("Ignoring a base of {}.{}: {}", source.keyspace_name, source.table_name, e.what());
-            } catch (const storage_io_error& e) {
-                if (e.code().value() != ENOENT) {
-                    throw;
-                }
+            } catch (const missing_base_error&) {
                 // It was just deleted.
+            } catch (const bad_base_error& e) {
+                blogger.warn("Ignoring a base of {}.{}: {}", source.keyspace_name, source.table_name, e.what());
             }
         }
         co_return std::nullopt;
     };
     size_t bad = names.size();
     const auto latest = co_await read_last(bad);
-    if (!latest || !has_writes_after(*latest, until)) {
-        co_return latest;
+    if (!latest) {
+        co_return std::nullopt;
     }
-    // Those after the first base with later writes probably have them too, so
-    // there is no need to read all the bases to find it.
+    if (!latest->is_bad) {
+        co_return latest->summary;
+    }
+    // Those after the first base with later writes, or with this sstable,
+    // probably have them too, so there is no need to read all the bases to find
+    // it.
     std::optional<base_summary> best;
     size_t good = 0;
     while (bad - good > 1) {
         const auto middle = (good + bad) / 2;
         size_t n = middle;
         const auto b = co_await read_last(n);
-        if (b && has_writes_after(*b, until)) {
+        if (b && b->is_bad) {
             bad = n;
         } else {
             good = middle;
             if (b) {
-                best = b;
+                best = b->summary;
             }
         }
     }
-    co_return best ? best : latest;
+    co_return best || bad_base ? best : latest->summary;
 }
 
 future<std::optional<base_summary>> find_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
-        abort_source& as) {
+        abort_source& as, const bad_base* bad) {
     const auto first = period.start - max_clock_difference;
     const auto last = until + max_clock_difference;
     // There may be thousands of bases, so don't begin by listing all of them.
@@ -355,8 +364,8 @@ future<std::optional<base_summary>> find_base(const archive_storage& storage, co
     constexpr api::timestamp_type hour = 3600'000'000;
     const std::array starts{last - 2 * hour, last - 48 * hour, first};
     for (const auto from : starts) {
-        const auto b = co_await choose_base(storage, source, period, until, co_await list_bases(storage, source, std::max(from, first), last, as), as);
-        if (from <= first || (b && !has_writes_after(*b, until))) {
+        const auto b = co_await choose_base(storage, source, period, until, co_await list_bases(storage, source, std::max(from, first), last, as), as, bad);
+        if (from <= first || (b && (bad || !has_writes_after(*b, until)))) {
             co_return b;
         }
     }
@@ -372,13 +381,10 @@ future<base_summary> find_requested_base(const archive_storage& storage, const b
     parsed_base b;
     try {
         b = co_await read_manifest(storage, source.keyspace_name, source.table_name, base_name, as);
-    } catch (const bad_manifest_error& e) {
-        throw std::invalid_argument(fmt::format("{} is damaged: {}", name, e.what()));
-    } catch (const storage_io_error& e) {
-        if (e.code().value() != ENOENT) {
-            throw;
-        }
+    } catch (const missing_base_error&) {
         throw std::invalid_argument(fmt::format("{} doesn't exist", name));
+    } catch (const bad_base_error& e) {
+        throw std::invalid_argument(fmt::format("{} is damaged: {}", name, e.what()));
     }
     if (!can_use(b, source, period, until)) {
         throw std::invalid_argument(fmt::format("{} can't be used for the requested time. It should be from before this time, and the table should "

@@ -1555,9 +1555,11 @@ happens when there is a problem depends on whether waiting can solve it:
   Meanwhile `error` says what it is waiting for. This is temporary: it is
   cleared when the restore continues.
 * If it can't, for example if an archive object is damaged, the restore skips
-  what it can't read, continues, and adds a line to `warnings`. This is
-  permanent: warnings are never removed, also not when `error` is cleared, and
-  they are still there when the restore is `DONE`.
+  what it can't read, continues, and adds a line to `warnings`. If it is the
+  base that is damaged, the restore uses [an earlier
+  one](#if-the-base-cant-be-loaded), which is also a warning. This is permanent:
+  warnings are never removed, also not when `error` is cleared, and they are
+  still there when the restore is `DONE`.
 * Only if neither is possible, the status is `FAILED`.
 
 The values of `status` are:
@@ -1600,7 +1602,8 @@ The column `warnings` says [what may be wrong with the restored
 data](#which-times-a-table-can-be-restored-to), one problem in each line. It is
 null if we know of nothing. It has up to 20 lines, and the log of the leader has
 all of them. The column `snapshot_name` has the name of the base
-that the restore begins with, or null if it doesn't need any.
+that the restore begins with, or null if it doesn't need any. It changes if [the
+base can't be loaded](#if-the-base-cant-be-loaded).
 
 The column `restore_writetime` has the time that was chosen, also if the
 statement didn't have it. It is a write timestamp, in microseconds, so it is
@@ -1837,6 +1840,68 @@ if any node left the cluster before that, or was marked as permanently down, the
 base is loaded again. This should be rare. It is also usually not a loss of
 data, but we can't know: if all the replicas of the source had the same data, so
 do those of the new table.
+
+#### If the base can't be loaded
+
+If a part of the base is missing or damaged, the restore continues with an
+earlier base. This takes longer, because more of the commitlog is replayed, but
+the result is the same, so there is no reason to give up. The restore has a
+warning that says what is wrong, because other restores will have the same
+problem:
+
+```
+the snapshot continuous_backup-20261231T130013.482Z-5f0c93e1 can't be used,
+because 1 of its 212 sstables are missing or damaged, for example 3f1b...
+Restoring from the snapshot continuous_backup-20261231T123011.907Z-91ab22d0
+instead, which takes longer but restores the same data
+```
+
+The leader decides this as follows (`restorer::load_base()`):
+
+* If the manifest is missing or damaged, the base can't be used. This is rare,
+  because a base with such a manifest isn't chosen when the restore begins.
+* If loading the sstables failed, the leader checks if all the files of those
+  that were not loaded exist. If some don't, the base can't be used.
+* Otherwise, the reason may be temporary, for example a node, the object storage
+  or a key server that is down, so the leader tries again. Only if this fails
+  for 10 minutes, although all the nodes are up and the object storage can be
+  reached, the leader tries to load each of the remaining sstables alone. Those
+  that no replica can load are considered damaged. This also happens if they are
+  encrypted with a key that was lost. But the leader can't tell these from a
+  problem that is only very long, such as a key server that is down for 10
+  minutes, or disks that are full. Then the restore continues with an earlier
+  base although it didn't have to, and may be much slower. It is still correct.
+  The restore doesn't return to the later base when the problem is solved. A
+  user who knows that there was such a problem, and that it is over, can drop
+  the new table and restore again: a new restore begins with the latest base,
+  and doesn't remember which ones an earlier restore couldn't load.
+
+One kind of damage isn't noticed: if an sstable's data file (`-Data.db`) is
+complete but its contents are wrong. An sstable has a checksum of its data file
+(`-Digest.crc32`), but the existing code that downloads sstables doesn't compare
+it, so the restore succeeds. Later, reading the damaged part of the new table
+fails if the table is compressed, as it is by default. If it isn't compressed,
+such a read may return wrong data. This is so also when a user restores a
+cluster backup. The object storage checks what it stores with its own checksums,
+so this should be very rare. But they can't find damage that happened before the
+upload, for example on the disk of the node.
+
+An sstable that wasn't compacted for a long time is a part of many bases. So the
+leader looks for the latest base that has none of the bad sstables, with a
+binary search: if a base doesn't have an sstable, usually the earlier ones don't
+have it either. A base with fewer tablets than the new table already has can't
+be used.
+
+If there is no such base, but the table was empty when the backup period began,
+the archived commitlog has everything, and the restore continues without a base.
+If this isn't so either, the restore can't continue: it tries again until the
+files are back or the user drops the new table, and `error` says what is wrong.
+
+The sstables that were already loaded from the first base stay in the new table.
+They have only writes that the restored table should have. Those that the
+earlier base has too are not downloaded again. The change is one group0 command,
+which also deletes the saved [progress](#errors-and-leader-changes), because it
+is relative to the base.
 
 #### Replaying the commitlog
 
@@ -2228,16 +2293,12 @@ checks. An error in the request returns the HTTP status 400.
   that doesn't serve Alternator requests.
 * `snapshot` is optional, and is rarely needed: it is the name of the base that
   the restore should begin with. By default, Scylla chooses [the best
-  base](#finding-the-base), and ignores a base whose manifest is damaged. But
-  if one of the base's sstables is missing or damaged, the restore can't finish:
-  it tries again until the new table is dropped. Then the user can restore again
-  with `snapshot`, from an older base. This is slower, because more of the
-  commitlog is replayed, but the result is the same. The names of the bases of a
-  table are those of the directories `snapshots/{keyspace}/{table}/` in the
-  backup location. The base must be from before `point_in_time`, and from the
-  same backup period. If it has writes with a later timestamp than
-  `point_in_time`, there is a warning. CQL and Alternator don't have this
-  option.
+  base](#finding-the-base), and if it is damaged, [an earlier
+  one](#if-the-base-cant-be-loaded). The names of the bases of a table are those
+  of the directories `snapshots/{keyspace}/{table}/` in the backup location. The
+  base must be from before `point_in_time`, and from the same backup period. If
+  it has writes with a later timestamp than `point_in_time`, there is a warning.
+  CQL and Alternator don't have this option.
 * The body can have the location of the backup, as for a snapshot, but it must be
   `continuous_backup_location`.
 * The parameter `repair` can only be `full`: the restored data is always

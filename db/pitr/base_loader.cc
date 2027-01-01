@@ -18,6 +18,8 @@
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/util/closeable.hh>
+#include <seastar/util/short_streams.hh>
 
 #include "bytes.hh"
 #include "cql3/query_processor.hh"
@@ -29,6 +31,8 @@
 #include "replica/database.hh"
 #include "schema/schema.hh"
 #include "service/storage_service.hh"
+#include "sstables/object_storage_client.hh"
+#include "utils/UUID_gen.hh"
 #include "utils/hashers.hh"
 #include "utils/log.hh"
 #include "utils/small_vector.hh"
@@ -47,7 +51,13 @@ namespace {
 
 struct assignment {
     sstables_by_rack sstables;
-    // Different if any replica of the table is in another node.
+    // The code that downloads the sstables finds them in a system table, by the
+    // name of a snapshot. Not by the name of the base: base_scheduler deletes
+    // what it finds there with such a name. While the base and the replicas are
+    // the same it is the same name, so that if load_base() is called again, also
+    // in a new leader, only what wasn't downloaded yet is downloaded.
+    sstring name;
+    // As in loaded_sstables.
     sstring replicas_hash;
 };
 
@@ -90,6 +100,7 @@ static future<assignment> assign_racks(const service::storage_service& ss, const
         co_await coroutine::maybe_yield();
     });
     ret.replicas_hash = to_hex(hasher.finalize());
+    ret.name = fmt::format("point_in_time_restore-{}-{}-{}", table, ret.replicas_hash, b.summary.name);
 
     for (const auto& sst : b.sstables) {
         co_await coroutine::maybe_yield();
@@ -182,20 +193,11 @@ static future<> check_downloaded(cql3::query_processor& qp, const sstring& name,
     }
 }
 
-future<> load_base(service::storage_service& ss, cql3::query_processor& qp, const archive_storage& storage, const base& b,
-        schema_ptr s, abort_source& as) {
-    if (b.sstables.empty()) {
-        co_return;
-    }
-    const auto table = s->id();
-    auto [sstables, replicas_hash] = co_await assign_racks(ss, b, table);
-
-    // The code that downloads the sstables finds them in a system table, by the
-    // name of a snapshot. Not by the name of the base: base_scheduler deletes
-    // what it finds there with such a name. While the replicas are the same it
-    // is the same name, so that if this is called again, also in a new leader,
-    // only what wasn't downloaded yet is downloaded.
-    const auto name = sstring(fmt::format("point_in_time_restore-{}-{}", table, replicas_hash));
+// Downloads these sstables, which are in the system table by this name or are
+// written there now. What was already downloaded isn't downloaded again. Returns
+// false if everything was.
+static future<bool> download(service::storage_service& ss, cql3::query_processor& qp, const archive_storage& storage, const sstring& name,
+        const schema& s, const sstables_by_rack& sstables, abort_source& as) {
     std::vector<snapshot_remote_location_entry> locations;
     for (const auto& rack : sstables | std::views::keys) {
         if (locations.empty() || locations.back().datacenter != std::string_view(rack.first)) {
@@ -208,28 +210,29 @@ future<> load_base(service::storage_service& ss, cql3::query_processor& qp, cons
         }
     }
     snapshot_table_helper sth(qp);
-    // These are written last, so if they exist so do the rest. Writing the rest
-    // again would forget what was already downloaded.
+    // These are written last, so if they exist so do the rest.
     if ((co_await sth.get_snapshot_remote_locations(name)).size() < locations.size()) {
         for (const auto& [rack, entries] : sstables) {
             as.check();
-            co_await sth.insert_snapshot_sstables(name, s->ks_name(), s->cf_name(), rack.first, rack.second, entries, consistency_level::QUORUM, load_ttl_seconds);
+            co_await sth.insert_snapshot_sstables(name, s.ks_name(), s.cf_name(), rack.first, rack.second, entries, consistency_level::QUORUM, load_ttl_seconds);
+            co_await max_concurrent_for_each(entries, 16, [&] (const snapshot_sstable_entry& sst) {
+                return sst.downloaded ? sth.update_sstable_download_status(name, s.ks_name(), s.cf_name(), rack.first, rack.second, sst.sstable_id,
+                        sst.first_token, is_downloaded::yes) : make_ready_future<>();
+            });
         }
         co_await sth.insert_snapshot_remote_locations(locations, consistency_level::QUORUM, load_ttl_seconds);
-    } else if (co_await is_downloaded_already(qp, name, *s, sstables)) {
-        blogger.info("The base {} was already loaded into table {}", b.summary.name, table);
-        co_return;
+    } else if (co_await is_downloaded_already(qp, name, s, sstables)) {
+        co_return false;
     }
     as.check();
 
-    blogger.info("Loading {} sstables of the base {} into table {}", b.sstables.size(), b.summary.name, table);
     // storage_service waits for these when it stops, so there is no need to
     // wait for them here if we are aborted. If we are aborted because another
     // node is now the leader, it will join this load instead of starting
     // another.
     std::exception_ptr error;
     try {
-        co_await shared_future<>(ss.restore_tablets(table, name, service::restore_repair::no)).get_future(as);
+        co_await shared_future<>(ss.restore_tablets(s.id(), name, service::restore_repair::no)).get_future(as);
     } catch (...) {
         error = std::current_exception();
     }
@@ -237,12 +240,166 @@ future<> load_base(service::storage_service& ss, cql3::query_processor& qp, cons
     if (error) {
         // It may have failed because this table is still being loaded by an
         // earlier request, for other replicas.
-        blogger.info("Failed to load the base {} into table {}: {}", b.summary.name, table, error);
-        co_await shared_future<>(ss.abort_restore_tablets(table)).get_future(as);
+        co_await shared_future<>(ss.abort_restore_tablets(s.id())).get_future(as);
         std::rethrow_exception(std::move(error));
     }
-    co_await check_downloaded(qp, name, *s, sstables, as);
-    blogger.info("Loaded {} sstables of the base {} into table {}", b.sstables.size(), b.summary.name, table);
+    co_await check_downloaded(qp, name, s, sstables, as);
+    co_return true;
+}
+
+future<> load_base(service::storage_service& ss, cql3::query_processor& qp, const archive_storage& storage, const base& b,
+        schema_ptr s, const loaded_sstables& loaded, abort_source& as) {
+    if (b.sstables.empty()) {
+        co_return;
+    }
+    auto [sstables, name, replicas_hash] = co_await assign_racks(ss, b, s->id());
+    if (replicas_hash == loaded.replicas_hash) {
+        size_t count = 0;
+        for (const auto& [rack, ids] : loaded.by_rack) {
+            if (const auto it = sstables.find(rack); it != sstables.end()) {
+                for (auto& sst : it->second) {
+                    sst.downloaded = is_downloaded(ids.contains(sst.sstable_id));
+                    count += bool(sst.downloaded);
+                    co_await coroutine::maybe_yield();
+                }
+            }
+        }
+        blogger.info("{} replicas of sstables of the base {} were already loaded with another base", count, b.summary.name);
+    }
+    blogger.info("Loading {} sstables of the base {} into table {}", b.sstables.size(), b.summary.name, s->id());
+    bool downloaded;
+    try {
+        downloaded = co_await download(ss, qp, storage, name, *s, sstables, as);
+    } catch (...) {
+        blogger.info("Failed to load the base {} into table {}: {}", b.summary.name, s->id(), std::current_exception());
+        throw;
+    }
+    if (downloaded) {
+        blogger.info("Loaded {} sstables of the base {} into table {}", b.sstables.size(), b.summary.name, s->id());
+    } else {
+        blogger.info("The base {} was already loaded into table {}", b.summary.name, s->id());
+    }
+}
+
+// Whether all the files of the sstable exist.
+static future<bool> exists(const archive_storage& storage, const snapshot_sstable_entry& sst, abort_source& as) {
+    constexpr std::string_view toc = "TOC.txt";
+    const auto path = [&] (std::string_view file) {
+        return sstables::object_name(storage.loc.bucket, fmt::format("{}{}{}/{}", storage.loc.prefix, storage.loc.prefix.empty() ? "" : "/", sst.prefix, file));
+    };
+    if (!co_await storage.client->object_exists(path(sst.toc_name), &as)) {
+        co_return false;
+    }
+    auto in = input_stream<char>(storage.client->make_download_source(path(sst.toc_name), &as));
+    const auto content = co_await with_closeable(std::move(in), [] (input_stream<char>& in) { return util::read_entire_stream_contiguous(in); });
+    const auto base_name = std::string_view(sst.toc_name).substr(0, sst.toc_name.size() - toc.size());
+    for (const auto line : std::views::split(std::string_view(content), '\n')) {
+        const auto component = std::string_view(line);
+        if (!component.empty() && component != toc && !co_await storage.client->object_exists(path(fmt::format("{}{}", base_name, component)), &as)) {
+            co_return false;
+        }
+    }
+    co_return true;
+}
+
+future<std::unordered_set<sstables::sstable_id>> find_bad_sstables(service::storage_service& ss, cql3::query_processor& qp, const archive_storage& storage,
+        const base& b, schema_ptr s, bool also_damaged, loaded_sstables& loaded_before, abort_source& as) {
+    // This also fails if a node is down.
+    const auto [sstables, name, replicas_hash] = co_await assign_racks(ss, b, s->id());
+    if (loaded_before.replicas_hash != replicas_hash) {
+        loaded_before = {.replicas_hash = replicas_hash};
+    }
+    snapshot_table_helper sth(qp);
+    // In any rack.
+    std::unordered_set<sstables::sstable_id> loaded;
+    std::map<dc_rack, utils::chunked_vector<snapshot_sstable_entry>> left;
+    std::unordered_map<sstables::sstable_id, const snapshot_sstable_entry*> to_check;
+    for (const auto& [rack, entries] : sstables) {
+        std::unordered_set<sstables::sstable_id> loaded_in_rack;
+        for (const auto& sst : co_await sth.get_snapshot_sstables(name, s->ks_name(), s->cf_name(), rack.first, rack.second)) {
+            if (sst.downloaded) {
+                loaded_in_rack.insert(sst.sstable_id);
+            }
+        }
+        for (const auto& sst : entries) {
+            if (!loaded_in_rack.contains(sst.sstable_id)) {
+                left[rack].push_back(sst);
+                to_check.emplace(sst.sstable_id, &sst);
+            }
+            co_await coroutine::maybe_yield();
+        }
+        loaded.insert(loaded_in_rack.begin(), loaded_in_rack.end());
+        loaded_before.by_rack[rack].merge(loaded_in_rack);
+    }
+
+    std::unordered_set<sstables::sstable_id> bad;
+    co_await max_concurrent_for_each(to_check, 16, [&] (const auto& sst) -> future<> {
+        if (!co_await exists(storage, *sst.second, as)) {
+            bad.insert(sst.first);
+        }
+    });
+    if (!also_damaged || to_check.empty()) {
+        co_return bad;
+    }
+
+    // Each download includes one sstable for each rack of each tablet, because
+    // if one fails, so do the others of the same tablet.
+    const auto id = utils::UUID_gen::get_time_UUID();
+    for (size_t i = 0; ; ++i) {
+        sstables_by_rack next;
+        for (const auto& [rack, entries] : left) {
+            std::unordered_map<size_t, size_t> counts;
+            for (const auto& sst : entries) {
+                if (!bad.contains(sst.sstable_id) && counts[sst.tablet_id]++ == i) {
+                    next[rack].push_back(sst);
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+        if (next.empty()) {
+            break;
+        }
+        const auto round_name = sstring(fmt::format("{}-{}-{}", name, id, i));
+        std::exception_ptr error;
+        try {
+            co_await download(ss, qp, storage, round_name, *s, next, as);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        as.check();
+        if (error) {
+            blogger.info("Failed to load some of {} sstables of the base {} into table {}: {}", next.size(), b.summary.name, s->id(), error);
+            // Maybe it failed because of something else.
+            co_await assign_racks(ss, b, s->id());
+            co_await exists(storage, next.begin()->second.front(), as);
+            // The nodes write what they downloaded with CL=ONE, so it may not
+            // be visible yet.
+            co_await sleep_abortable(std::chrono::milliseconds(500), as);
+        }
+        for (const auto& [rack, entries] : next) {
+            std::unordered_set<sstables::sstable_id> loaded_now;
+            for (const auto& sst : co_await sth.get_snapshot_sstables(round_name, s->ks_name(), s->cf_name(), rack.first, rack.second)) {
+                if (sst.downloaded) {
+                    loaded_now.insert(sst.sstable_id);
+                }
+            }
+            for (const auto& sst : entries) {
+                if (loaded_now.contains(sst.sstable_id)) {
+                    co_await sth.update_sstable_download_status(name, s->ks_name(), s->cf_name(), rack.first, rack.second, sst.sstable_id, sst.first_token,
+                            is_downloaded::yes);
+                }
+            }
+            loaded.insert(loaded_now.begin(), loaded_now.end());
+            loaded_before.by_rack[rack].merge(loaded_now);
+        }
+    }
+    // One that only some of the replicas could load isn't damaged.
+    for (const auto id : to_check | std::views::keys) {
+        if (!loaded.contains(id)) {
+            bad.insert(id);
+        }
+    }
+    co_return bad;
 }
 
 }

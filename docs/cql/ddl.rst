@@ -1553,10 +1553,15 @@ The ``status`` is one of these:
 * ``ABORTED``: the restore was aborted.
 
 The column ``warnings`` is null unless something may be wrong with the restored data. When there is only a doubt, for example
-because a part of the backup is damaged or because some write has a timestamp in the future, the restore isn't refused, but
-this column says what the problem is. The statement also returns a warning if this is already known when it starts. Unlike
-``error``, which is cleared when a stuck restore continues, warnings are never removed, so check this column also when the
-``status`` is ``DONE``.
+because a part of the backup is damaged or because some write has a timestamp in the future, the restore isn't refused, but this
+column says what the problem is. There is also a warning if the last snapshot of the table is damaged, although in this case the
+restore uses an earlier one, and restores the same data. The statement also returns a warning if this is already known when it
+starts. Unlike ``error``, which is cleared when a stuck restore continues, warnings are never removed, so check this column also
+when the ``status`` is ``DONE``.
+
+A temporary problem that lasts more than 10 minutes, for example a key server that is down, can look like a damaged snapshot. Then
+the restore also uses an earlier snapshot. It restores the same data, but may take much longer. If you know that there was such a
+problem and that it is solved, and you don't want to wait, drop the new table and restore it again.
 
 The column ``restore_writetime`` is the time that the table is restored to, as a write timestamp in microseconds. The row is
 deleted 7 days after the restore ended. To abort a restore, drop the new table with ``DROP TABLE``.
