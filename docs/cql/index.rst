@@ -20,6 +20,7 @@ CQL Reference
    json
    describe-schema
    cluster-config
+   commands
    service-levels
    guardrails
    cql-extensions.md
@@ -53,6 +54,7 @@ It allows you to create keyspaces and tables, insert and query tables, and more.
   * :doc:`JSON Support </cql/json>`
   * :doc:`DESCRIBE SCHEMA </cql/describe-schema>`
   * :doc:`Configuring a Cluster with CQL </cql/cluster-config>`
+  * :doc:`CQL Commands </cql/commands>`
   * :doc:`Service Levels </cql/service-levels>`
   * :doc:`CQL Guardrails </cql/guardrails>`
   * :doc:`Definitions </cql/definitions>`

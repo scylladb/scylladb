@@ -41,16 +41,29 @@
  which we can display alongside the results.
  Accuracy depends on the number of tracked keys.
 
+ Optionally, items have a weight (e.g. their size in bytes) and the tracked items together weigh at most
+ max_weight. Admitting a new item evicts as many of the lowest-count keys as it takes to stay under both
+ limits. That can free more room than the item needs, so a later new item may get in without evicting
+ one; it still starts at the highest count ever evicted (as unweighted space-saving does once full,
+ where that is the lowest tracked count), so the error bounds above still hold; a tighter weight limit
+ only means fewer tracked keys and so larger errors. An item heavier than max_weight is not tracked.
+
 */
 
+#include <algorithm>
 #include <cstdio>
+#include <functional>
+#include <limits>
 #include <list>
 #include <optional>
 #include <unordered_map>
 #include <tuple>
 #include <assert.h>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 
@@ -58,7 +71,12 @@ namespace utils {
 
 using namespace seastar;
 
-template <class T, class Hash = std::hash<T>, class KeyEqual = std::equal_to<T>>
+struct no_weight {
+    template <class T>
+    size_t operator()(const T&) const { return 0; }
+};
+
+template <class T, class Hash = std::hash<T>, class KeyEqual = std::equal_to<T>, class Weight = no_weight>
 class space_saving_top_k {
 private:
     struct bucket;
@@ -70,7 +88,7 @@ private:
         unsigned count = 0;
         unsigned error = 0;
 
-        counter(T item, unsigned count = 0, unsigned error = 0) : item(item), count(count), error(error) {}
+        counter(T item, unsigned count = 0, unsigned error = 0) : item(std::move(item)), count(count), error(error) {}
     };
 
     using counter_ptr = lw_shared_ptr<counter>;
@@ -78,7 +96,16 @@ private:
     using counters = std::list<counter_ptr>;
     using counters_iterator = typename counters::iterator;
 
-    using counters_map = std::unordered_map<T, counters_iterator, Hash, KeyEqual>;
+    // Keyed by a reference to the counter's own item, so each item is stored once. A counter is
+    // heap-allocated (counter_ptr), so the item does not move while it is in the map.
+    using item_ref = std::reference_wrapper<const T>;
+    struct item_ref_hash {
+        size_t operator()(item_ref r) const { return Hash()(r.get()); }
+    };
+    struct item_ref_equal {
+        bool operator()(item_ref a, item_ref b) const { return KeyEqual()(a.get(), b.get()); }
+    };
+    using counters_map = std::unordered_map<item_ref, counters_iterator, item_ref_hash, item_ref_equal>;
     using counters_map_iterator = typename counters_map::iterator;
 
     struct bucket {
@@ -91,7 +118,7 @@ private:
         }
 
         bucket(T item, unsigned count, unsigned error) {
-            counters.push_back(make_lw_shared<counter>(item, count, error));
+            counters.push_back(make_lw_shared<counter>(std::move(item), count, error));
             this->count = count;
         }
     };
@@ -99,13 +126,20 @@ private:
     using buckets = std::list<bucket>;
 
     size_t _capacity;
+    size_t _max_weight;
+    size_t _weight = 0;
+    // The highest count evicted so far; every tracked count is at least this. A new key may have
+    // been counted up to this much before (and evicted), so it starts here, as its error.
+    unsigned _floor = 0;
     counters_map _counters_map;
     buckets _buckets; // buckets list in ascending order
     bool _valid = true;
 
 public:
     /// capacity: maximum number of elements to be tracked
-    space_saving_top_k(size_t capacity = 256) : _capacity(capacity) {}
+    /// max_weight: maximum total Weight of the tracked elements; an element heavier than that is not tracked
+    space_saving_top_k(size_t capacity = 256, size_t max_weight = std::numeric_limits<size_t>::max())
+            : _capacity(capacity), _max_weight(max_weight) {}
 
     size_t capacity() const { return _capacity; }
 
@@ -116,14 +150,23 @@ public:
         return _counters_map.size();
     }
 
+    size_t weight() const { return _weight; }
+
+    // Whether a new item would be tracked without evicting one.
+    bool fits(const T& item) const {
+        return _counters_map.size() < _capacity && _weight + Weight()(item) <= _max_weight;
+    }
+
     bool valid() const { return _valid; }
+    // For a failure to produce an item to append, which must be reported like a failed append.
+    void invalidate() noexcept { _valid = false; }
 
     // returns true if item is a new one
     bool append(T item, unsigned inc = 1, unsigned err = 0) {
         return std::get<0>(append_return_all(std::move(item), inc, err));
     }
 
-    // returns optionally dropped item (due to capacity overflow)
+    // returns optionally dropped item (due to capacity or weight overflow; the last one if several)
     std::optional<T> append_return_dropped(T item, unsigned inc = 1, unsigned err = 0) {
         return std::get<1>(append_return_all(std::move(item), inc, err));
     }
@@ -134,29 +177,41 @@ public:
             return {false, std::optional<T>()};
         }
         try {
-            counters_map_iterator cmap_it = _counters_map.find(item);
+            counters_map_iterator cmap_it = _counters_map.find(std::cref(item));
             bool is_new_item = cmap_it == _counters_map.end();
             std::optional<T> dropped_item;
             counters_iterator counter_it;
             if (is_new_item) {
-                if (size() < _capacity) {
-                    _buckets.emplace_front(bucket(std::move(item), 0, err)); // inc added later via increment_counter
-                    buckets_iterator new_bucket_it = _buckets.begin();
-                    counter_it = new_bucket_it->counters.begin();
-                    (*counter_it)->bucket_it = new_bucket_it;
-                } else {
-                    buckets_iterator min_bucket = _buckets.begin();
-                    SCYLLA_ASSERT(min_bucket != _buckets.end());
-                    counter_it = min_bucket->counters.begin();
-                    SCYLLA_ASSERT(counter_it != min_bucket->counters.end());
-                    counter_ptr ctr = *counter_it;
-                    _counters_map.erase(ctr->item);
-                    dropped_item = std::exchange(ctr->item, std::move(item));
-                    ctr->error = min_bucket->count + err;
+                size_t weight = Weight()(item);
+                if (weight > _max_weight) {
+                    return {false, std::optional<T>()};
                 }
-                _counters_map[item] = std::move(counter_it);
+                // Evict the lowest counts until the item fits.
+                while (_counters_map.size() >= _capacity || _weight + weight > _max_weight) {
+                    buckets_iterator min_bucket = _buckets.begin();
+                    throwing_assert(min_bucket != _buckets.end() && !min_bucket->counters.empty());
+                    counter_ptr ctr = min_bucket->counters.front();
+                    _floor = std::max(_floor, min_bucket->count);
+                    _counters_map.erase(std::cref(ctr->item));
+                    _weight -= Weight()(ctr->item);
+                    dropped_item = std::move(ctr->item);
+                    min_bucket->counters.pop_front();
+                    if (min_bucket->counters.empty()) {
+                        _buckets.erase(min_bucket);
+                    }
+                }
+                // Count added later via increment_counter. A bucket with the same count may follow;
+                // increment_counter merges into it.
+                _buckets.emplace_front(bucket(std::move(item), _floor, _floor + err));
+                buckets_iterator new_bucket_it = _buckets.begin();
+                counter_it = new_bucket_it->counters.begin();
+                (*counter_it)->bucket_it = new_bucket_it;
+                _weight += weight;
+                _counters_map[std::cref((*counter_it)->item)] = counter_it;
             } else {
                 counter_it = cmap_it->second;
+                // Merging another sampler's entry adds its error as well as its count.
+                (*counter_it)->error += err;
             }
 
             increment_counter(counter_it, inc);
@@ -200,7 +255,7 @@ private:
             bi_next = _buckets.insert(std::next(bi_prev), std::move(buck));
         }
         ctr->bucket_it = bi_next;
-        _counters_map[ctr->item] = std::move(counter_it);
+        _counters_map[std::cref(ctr->item)] = std::move(counter_it);
 
         if (old_buck.counters.empty()) {
             _buckets.erase(old_bucket_it);
@@ -238,6 +293,29 @@ public:
         return list;
     }
 
+    // Like top(), but yields between entries, so *this must not change until it resolves.
+    future<results> top_gently(unsigned k) const {
+        if (!_valid) {
+            co_return seastar::coroutine::exception(std::make_exception_ptr(std::runtime_error("space_saving_top_k state is invalid")));
+        }
+        results list;
+        for (auto b_it = _buckets.rbegin(); b_it != _buckets.rend(); ++b_it) {
+            for (auto& c : b_it->counters) {
+                if (list.size() == k) {
+                    co_return list;
+                }
+                list.emplace_back(result{c->item, c->count, c->error});
+                co_await seastar::coroutine::maybe_yield();
+            }
+        }
+        co_return list;
+    }
+
+    bool contains(const T& item) const {
+        // After a failed append, the map may refer to freed counters.
+        return _valid && _counters_map.contains(std::cref(item));
+    }
+
     void append(const results& res) {
         for (auto& r: res) {
             append(r.item, r.count, r.error);
@@ -269,7 +347,7 @@ template <class T>
 std::ostream& operator<<(std::ostream& out, const typename space_saving_top_k<T>::counters_map& counters_map) {
     out << "{\n";
     for (auto const& [item, counter_i]: counters_map) {
-        out << item << " => " << **counter_i << "\n";
+        out << item.get() << " => " << **counter_i << "\n";
     }
     out << "}\n";
     return out;

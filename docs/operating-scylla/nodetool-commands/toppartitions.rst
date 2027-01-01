@@ -9,6 +9,9 @@ Nodetool toppartitions
 
    The command needs to be run while there are writes and reads operations.
 
+   At most 3 runs can be in progress per node, counting ``EXECUTE COMMAND toppartitions`` (which can use a fourth, so
+   ``nodetool`` runs alone cannot lock out a superuser); further runs fail with HTTP 503.
+
 ==========  ===================================
 Parameter   Description
 ==========  ===================================
@@ -16,13 +19,13 @@ keyspace    The keyspace name
 ----------  -----------------------------------
 table       The table name
 ----------  -----------------------------------
-duration    The duration in milliseconds. Given positionally together with keyspace and table, or with ``-d``/``--duration`` (default 5000) when no positional arguments are used.
+duration    The duration in milliseconds. Given positionally together with keyspace and table, or with ``-d``/``--duration`` (default 5000) when no positional arguments are used. At most 1 hour; a longer duration is reduced to 1 hour.
 ----------  -----------------------------------
 ks-filters  List of keyspaces
 ----------  -----------------------------------
 cf-filters  List of Tables (Column Families)
 ----------  -----------------------------------
-capacity    The capacity of the sampler; higher values increase accuracy at the cost of memory (default 256 keys).
+capacity    The capacity of the sampler; higher values increase accuracy at the cost of memory (default 256 keys, at most 10000; larger values are reduced to 10000). Each shard also holds at most 2 MiB of partition keys per sampler, so with large keys fewer partitions are tracked (a lower cardinality and larger margins of error). A partition key larger than 2 MiB (possible only with a compound key) is not sampled.
 ----------  -----------------------------------
 size        The number of top partitions to list (default 10); must be smaller than capacity.
 ----------  -----------------------------------
@@ -104,6 +107,11 @@ Example output:
 .. code-block:: shell
 
    10.0.0.72
+
+Running over CQL
+----------------
+
+This command can also be run over CQL, see :doc:`EXECUTE COMMAND toppartitions </cql/commands/toppartitions>`.
 
 Additional Information
 ----------------------
