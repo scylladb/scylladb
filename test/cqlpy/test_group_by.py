@@ -8,7 +8,7 @@
 
 import pytest
 from . import rest_api
-from .util import new_test_table
+from .util import new_test_table, is_scylla
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
@@ -283,3 +283,164 @@ def test_group_by_static_column(cql, test_keyspace):
 
 # NOTE: we have tests for the combination of GROUP BY and SELECT DISTINCT
 # in test_distinct.py (reproducing issue #12479).
+
+# Test which columns GROUP BY accepts, and in which order: primary-key columns in
+# their order in the key, except that those restricted by equality can be skipped.
+def test_group_by_syntax(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p1 int, p2 int, c1 int, c2 int, c3 int, npk int, primary key((p1, p2), c1, c2, c3)") as t1, \
+         new_test_table(cql, test_keyspace, "p1 int, p2 int, p3 int, npk int, primary key((p1, p2, p3))") as t2:
+        # Must parse correctly:
+        for q in [f"select count(c1) from {t1} group by p1, p2",
+                  f"select count(c1) from {t1} group by p1, p2, c1",
+                  f"select sum(c2) from {t1} group by p1, p2",
+                  f'select avg(npk) from {t1} group by "p1", "p2"',
+                  f"select sum(p2) from {t1} group by p1, p2, c1, c2, c3",
+                  f"select count(npk) from {t1} where p1=1 and p2=1 group by c1, c2 order by c1 allow filtering",
+                  f"select c2 from {t1} where p2=2 group by p1, c1 allow filtering",
+                  f"select npk from {t1} where p2=2 group by p1, p2, c1 allow filtering",
+                  f"select p1 from {t2} group by p1, p2, p3",
+                  f"select * from {t2} where p1=1 group by p1, p2, p3 allow filtering",
+                  f"select * from {t2} where p1=1 group by p2, p3 allow filtering",
+                  f"select * from {t2} where p1=1 and p2=2 and p3=3 group by p1, p2, p3 allow filtering",
+                  f"select * from {t2} where p1=1 and p2=2 and p3=3 group by p3 allow filtering",
+                  f"select * from {t1} where p1>0 and p2=0 group by p1, c1 allow filtering"]:
+            cql.execute(q)
+
+        def check_error(q, msg):
+            with pytest.raises(InvalidRequest, match=msg):
+                cql.execute(q)
+        # Cassandra words these two errors differently.
+        unknown = "unknown column" if is_scylla(cql) else "Undefined column name"
+        non_primary = "non-primary-key" if is_scylla(cql) else "columns of the PRIMARY KEY"
+        order, partition = "order", "partition key"
+        # Flag invalid columns in GROUP BY:
+        check_error(f"select * from {t1} group by xyz", unknown)
+        check_error(f"select * from {t1} group by p1, xyz", unknown)
+        check_error(f"select * from {t1} group by npk", non_primary)
+        check_error(f"select * from {t1} group by p1, npk", non_primary)
+        # Even when GROUP BY lists all primary-key columns:
+        check_error(f"select * from {t1} group by p1, p2, c1, c2, c3, foo", unknown)
+        check_error(f"select * from {t1} group by p1, p2, c1, c2, c3, npk", non_primary)
+        # Even when the entire primary key is equality-restricted:
+        check_error(f"select * from {t2} where p1=1 and p2=2 and p3=3 group by npk allow filtering", non_primary)
+        # Flag invalid column order:
+        check_error(f"select * from {t1} group by p2, p1", order)
+        check_error(f"select * from {t1} where p1=1 group by p2, c2 allow filtering", order)
+        # Even with equality restrictions:
+        check_error(f"select * from {t2} where p1=1 group by p3 allow filtering", order)
+        check_error(f"select * from {t2} where p1=1 group by p2, p1 allow filtering", order)
+        check_error(f"select * from {t2} where p2=2 group by p1, p3, p2 allow filtering", order)
+        check_error(f"select * from {t2} where p1=1 and p2=2 and p3=3 group by p2, p1 allow filtering", order)
+        # And with non-equality restrictions:
+        check_error(f"select * from {t1} where p1 > 0 group by p2 allow filtering", order)
+        check_error(f"select * from {t1} where (c1,c2) > (0,0) group by p1, p2, c3 allow filtering", order)
+        check_error(f"select * from {t1} where p1>0 and p2=0 group by c1 allow filtering", order)
+        # Even when GROUP BY lists all primary-key columns:
+        check_error(f"select * from {t2} group by p1, p2, p2, p3", order)
+        check_error(f"select * from {t2} group by p1, p2, p3, p1", order)
+        # GROUP BY must list the entire partition key:
+        check_error(f"select * from {t2} group by p1, p2", partition)
+        check_error(f"select * from {t2} group by p1", partition)
+        check_error(f"select * from {t1} group by p1", partition)
+
+# Test that a repeated GROUP BY column is also flagged in a table with only partition-key columns.
+def test_group_by_syntax_no_value_columns(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p1 int, p2 int, p3 int, primary key((p1, p2, p3))") as t:
+        with pytest.raises(InvalidRequest, match="order"):
+            cql.execute(f"select * from {t} group by p1, p2, p3, p1")
+
+# Each expected row is the selection followed by the columns in "keys". The plain query
+# groups via hidden key columns; selecting the keys reuses the selected ones.
+def assert_grouped(cql, sel, rest, keys, expected):
+    assert sorted(cql.execute(f"select {sel}, {keys} {rest}")) == sorted(expected)
+    assert sorted(cql.execute(f"select {sel} {rest}")) == sorted(r[:1] for r in expected)
+
+# Test aggregation of groups when the partition key is a single column.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_group_by_aggregate_single_key(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int primary key, n int") as t:
+        cql.execute(f"insert into {t} (p, n) values (1, 10)")
+        assert_grouped(cql, "sum(n)", f"from {t} group by p", "p", [(10, 1)])
+        assert_grouped(cql, "avg(n)", f"from {t} group by p", "p", [(10, 1)])
+        assert_grouped(cql, "count(n)", f"from {t} group by p", "p", [(1, 1)])
+        cql.execute(f"insert into {t} (p, n) values (2, 20)")
+        assert_grouped(cql, "sum(n)", f"from {t} group by p", "p", [(10, 1), (20, 2)])
+        assert_grouped(cql, "avg(n)", f"from {t} group by p", "p", [(20, 2), (10, 1)])
+        assert_grouped(cql, "count(n)", f"from {t} group by p", "p", [(1, 2), (1, 1)])
+
+# Test aggregation of groups when the primary key is a multi-column partition key.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_group_by_aggregate_partition_only(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p1 int, p2 int, p3 int, v int, primary key((p1, p2, p3))") as t:
+        all_keys = f"from {t} group by p1, p2, p3"
+        cql.execute(f"insert into {t} (p1, p2, p3, v) values (1, 1, 1, 100)")
+        assert_grouped(cql, "sum(v)", all_keys, "p1, p2, p3", [(100, 1, 1, 1)])
+        cql.execute(f"insert into {t} (p1, p2, p3, v) values (1, 2, 1, 100)")
+        assert_grouped(cql, "sum(v)", all_keys, "p1, p2, p3", [(100, 1, 1, 1), (100, 1, 2, 1)])
+        assert_grouped(cql, "sum(v)", f"from {t} where p2=2 group by p1, p3 allow filtering", "p2, p1, p3",
+                       [(100, 2, 1, 1)])
+        cql.execute(f"insert into {t} (p1, p2, p3, v) values (1, 2, 2, 100)")
+        assert_grouped(cql, "sum(v)", all_keys, "p1, p2, p3", [(100, 1, 1, 1), (100, 1, 2, 1), (100, 1, 2, 2)])
+        cql.execute(f"delete from {t} where p1=1 and p2=1 and p3=1")
+        assert_grouped(cql, "sum(v)", all_keys, "p1, p2, p3", [(100, 1, 2, 1), (100, 1, 2, 2)])
+
+# Test aggregation of groups by partition, by clustering prefix, and by row.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_group_by_aggregate_clustering(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p1 int, c1 int, c2 int, v int, primary key((p1), c1, c2)") as t:
+        for p1, c1, c2 in [(1, 1, 1), (1, 1, 2), (1, 1, 3), (2, 1, 1), (2, 2, 2)]:
+            cql.execute(f"insert into {t} (p1, c1, c2, v) values ({p1}, {c1}, {c2}, 100)")
+        cql.execute(f"delete from {t} where p1=1 and c1=1 and c2 =3")
+        assert_grouped(cql, "sum(v)", f"from {t} group by p1", "p1", [(200, 1), (200, 2)])
+        assert_grouped(cql, "sum(v)", f"from {t} group by p1, c1", "p1, c1",
+                       [(200, 1, 1), (100, 2, 1), (100, 2, 2)])
+        assert_grouped(cql, "sum(v)", f"from {t} where p1=1 and c1=1 group by c2 allow filtering", "c2",
+                       [(100, 1), (100, 2)])
+        assert_grouped(cql, "sum(v)", f"from {t} group by p1, c1, c2", "p1, c1, c2",
+                       [(100, 1, 1, 1), (100, 1, 1, 2), (100, 2, 1, 1), (100, 2, 2, 2)])
+
+# Test GROUP BY on text keys: long, empty, and different ones whose
+# concatenation is the same ("ab"+"cd" and "abc"+"d").
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_group_by_text_key(cql, test_keyspace):
+    long_key = "123456789012345678901234567890123"
+    with new_test_table(cql, test_keyspace, "p text, c text, v int, primary key(p, c)") as t:
+        for p, c, v in [(long_key, "1", 100), (long_key, "2", 200), (long_key, "3", 300),
+                        (long_key + "abc", "1", 150), (long_key + "abc", "2", 250), ("ab", "cd", 310), ("abc", "d", 420)]:
+            cql.execute(f"insert into {t} (p, c, v) values ('{p}', '{c}', {v})")
+        assert_grouped(cql, "sum(v)", f"from {t} group by p", "p",
+                       [(600, long_key), (400, long_key + "abc"), (310, "ab"), (420, "abc")])
+        assert_grouped(cql, "sum(v)", f"from {t} where p in ('ab','abc') group by p, c allow filtering", "p, c",
+                       [(310, "ab", "cd"), (420, "abc", "d")])
+        assert_grouped(cql, "sum(v)", f"from {t} where p='{long_key}' group by c", "c",
+                       [(100, "1"), (200, "2"), (300, "3")])
+    with new_test_table(cql, test_keyspace, "p text, c1 text, c2 text, v int, primary key(p, c1, c2)") as t2:
+        for c1, c2, v in [("", "", 10), ("", "b", 20), ("a", "", 30), ("a", "b", 40)]:
+            cql.execute(f"insert into {t2} (p, c1, c2, v) values (' ', '{c1}', '{c2}', {v})")
+        assert_grouped(cql, "avg(v)", f"from {t2} group by p", "p", [(25, " ")])
+        assert_grouped(cql, "avg(v)", f"from {t2} group by p, c1", "p, c1", [(15, " ", ""), (35, " ", "a")])
+        assert_grouped(cql, "sum(v)", f"from {t2} where c1='' group by p, c2 allow filtering", "p, c2",
+                       [(10, " ", ""), (20, " ", "b")])
+
+# Test that without aggregation, GROUP BY returns the first row of each group.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_group_by_non_aggregate(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int, c int, n int, primary key(p, c)") as t:
+        rest = f"from {t} group by p"
+        cql.execute(f"insert into {t} (p, c, n) values (1, 1, 11)")
+        assert_grouped(cql, "n", rest, "p", [(11, 1)])
+        cql.execute(f"insert into {t} (p, c, n) values (2, 1, 21)")
+        assert_grouped(cql, "n", rest, "p", [(11, 1), (21, 2)])
+        cql.execute(f"delete from {t} where p=1")
+        assert_grouped(cql, "n", rest, "p", [(21, 2)])
+        for c in range(1, 4):
+            cql.execute(f"insert into {t} (p, c, n) values (1, {c}, {10 + c})")
+        assert_grouped(cql, "n", rest, "p", [(11, 1), (21, 2)])
+
+# Test GROUP BY on a clustering column of a partition which has only a static row.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_group_by_null_clustering(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int, c int, sv int static, primary key(p, c)") as t:
+        cql.execute(f"insert into {t} (p, sv) values (1, 100)")
+        # A static-only partition groups under a null clustering key.
+        assert_grouped(cql, "sv", f"from {t} where p=1 group by c", "c", [(100, None)])
