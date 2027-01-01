@@ -634,6 +634,7 @@ CREATE TABLE system.continuous_backup_schemas (
     table_id uuid,
     table_schema blob,
     views list<blob>,
+    types map<text, frozen<list<frozen<tuple<text, text>>>>>,
     replication map<text, text>,
     PRIMARY KEY (keyspace_name, table_name, end_writetime)
 );
@@ -645,6 +646,8 @@ CREATE TABLE system.continuous_backup_schemas (
   microseconds. The current schema of an existing table isn't here
 - `table_schema`: The schema, serialized as when nodes send it to each other
 - `views`: The schemas of the table's materialized views and indexes
+- `types`: The user-defined types that the table uses. For each type, the name
+  and the type of each of its fields
 - `replication`: The replication options of the keyspace
 
 **Note:** This table is replicated through group0. A row expires after the

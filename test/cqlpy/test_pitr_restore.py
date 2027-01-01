@@ -131,10 +131,14 @@ def wait_until_ended(cql, table):
     return row
 
 
-def restore_and_wait(cql, target, source, time=''):
-    cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}')
+# If more_warnings is False, all the warnings should be known from the start, so
+# they should also be warnings of the statement.
+def restore_and_wait(cql, target, source, time='', more_warnings=False):
+    known = cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}').response_future.warnings or []
     row = wait_until_ended(cql, target)
     assert row.status == 'DONE', row.error
+    warnings = (row.warnings or '').splitlines()
+    assert (warnings[:len(known)] if more_warnings else warnings) == known
     return row
 
 
@@ -276,7 +280,7 @@ def test_restore_table_bad_target(cql, keyspace, location):
 def test_restore_damaged_backup(cql, keyspace, s3_server):
     with new_s3_location(cql, s3_server) as prefix, new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source, new_name(cql, keyspace) as target:
         cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
-        restore_and_wait(cql, target, source)
+        restore_and_wait(cql, target, source, more_warnings=True)
         cql.execute(f'DROP TABLE {target}')
         objects = list(s3_server.get_resource().Bucket(s3_server.bucket_name).objects.filter(Prefix=f'{prefix}/commitlog/'))
         assert objects
@@ -285,7 +289,7 @@ def test_restore_damaged_backup(cql, keyspace, s3_server):
             s3_server.put_object(key, bytes(len(body)))
         cql.execute(f'INSERT INTO {source} (p) VALUES (2)')
         def check_restored_without_them():
-            row = restore_and_wait(cql, target, source)
+            row = restore_and_wait(cql, target, source, more_warnings=True)
             assert contents(cql, target) == [(2,)]
             assert len(row.warnings.splitlines()) == len(good)
             assert all(key in row.warnings for key in good)
@@ -314,7 +318,7 @@ def test_restore_damaged_backup(cql, keyspace, s3_server):
             time.sleep(0.01)
         for key, body in good.items():
             s3_server.put_object(key, body)
-        assert restore_and_wait(cql, target, source).table_id != row.table_id
+        assert restore_and_wait(cql, target, source, more_warnings=True).table_id != row.table_id
         assert contents(cql, target) == [(1,), (2,)]
 
 
@@ -751,13 +755,13 @@ def test_restore_recreated_table(cql, keyspace, s3_location, same_id):
 
 
 # Check that tables can be restored after their whole keyspace was dropped. It
-# should be created again, and so should the types that the tables use.
+# should be created again, but not the types that the tables use: the restore
+# creates them.
 def test_restore_after_drop_keyspace(cql, s3_location):
     ks = unique_name()
     create_keyspace = f"CREATE KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}"
-    create_type = f'CREATE TYPE {ks}.u (a int, b text)'
     try:
-        for statement in [create_keyspace, create_type, f'CREATE TABLE {ks}.t1 (p int PRIMARY KEY, v int) {PITR}',
+        for statement in [create_keyspace, f'CREATE TYPE {ks}.u (a int, b text)', f'CREATE TABLE {ks}.t1 (p int PRIMARY KEY, v int) {PITR}',
                           f'CREATE TABLE {ks}.t2 (p int PRIMARY KEY, v frozen<u>) {PITR}',
                           f'INSERT INTO {ks}.t1 (p, v) VALUES (1, 2)', f"INSERT INTO {ks}.t2 (p, v) VALUES (1, {{a: 1, b: 'x'}})",
                           f'DROP KEYSPACE {ks}']:
@@ -767,9 +771,6 @@ def test_restore_after_drop_keyspace(cql, s3_location):
         cql.execute(create_keyspace)
         restore_and_wait(cql, f'{ks}.t1', f'{ks}.t1')
         assert contents(cql, f'{ks}.t1') == [(1, 2)]
-        with pytest.raises(InvalidRequest, match='a user-defined type was dropped'):
-            cql.execute(f'RESTORE TABLE {ks}.t2 FROM TABLE {ks}.t2')
-        cql.execute(create_type)
         restore_and_wait(cql, f'{ks}.t2', f'{ks}.t2')
         assert contents(cql, f'{ks}.t2', 'p, v.a, v.b') == [(1, 1, 'x')]
     finally:
@@ -1052,19 +1053,107 @@ def test_restored_table_schema(cql, keyspace, s3_location):
         cql.execute(f"ALTER TABLE {target} WITH comment = 'bye'")
 
 
-# Check that a table can be restored to another keyspace, but not if it uses a
-# user-defined type, which the other keyspace may not have.
+# The fields of a user-defined type, as [(name, type)], or None if it doesn't
+# exist.
+def type_fields(cql, keyspace, name):
+    row = cql.execute(f"SELECT field_names, field_types FROM system_schema.types WHERE keyspace_name = '{keyspace}' AND type_name = '{name}'").one()
+    return row and list(zip(row.field_names, row.field_types))
+
+
+# Check that a table can be restored to another keyspace, also when it uses
+# user-defined types in every possible way: not frozen, frozen, inside
+# collections, tuples and other types, in a static column and in the key. The
+# types are created in the other keyspace, the first time. One partition is
+# restored from a snapshot, and the other from the commitlog.
 def test_restore_to_another_keyspace(cql, keyspace, s3_location):
-    with new_tablets_keyspace(cql) as other, new_name(cql, other) as target:
-        with new_type(cql, keyspace, '(a int)') as udt:
-            with new_test_table(cql, keyspace, f'p int PRIMARY KEY, v map<int, frozen<list<frozen<{udt}>>>>', PITR) as source:
-                with pytest.raises(InvalidRequest, match=udt.split('.')[1]):
-                    cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-        with new_test_table(cql, keyspace, 'p int PRIMARY KEY', PITR) as source:
-            cql.execute(f'INSERT INTO {source} (p) VALUES (1)')
-            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
-            assert wait_until_ended(cql, target).status == 'DONE'
-            assert contents(cql, target) == [(1,)]
+    with new_tablets_keyspace(cql) as other, new_name(cql, other) as target, new_name(cql, other) as target2, \
+            new_type(cql, keyspace, '(a int, b text)') as inner, \
+            new_type(cql, keyspace, f'(x int, "Y" frozen<{inner}>, z frozen<set<frozen<{inner}>>>)') as outer, \
+            new_type(cql, keyspace, '(a int)') as unused:
+        schema = f"""p frozen<{inner}>, c frozen<{inner}>, s {inner} static, u {outer}, f frozen<{outer}>, l list<frozen<{inner}>>,
+                     m map<frozen<{inner}>, int>, t tuple<int, frozen<{inner}>>, v int, PRIMARY KEY (p, c)"""
+        with new_source_table(cql, keyspace, schema) as source:
+            i = "{a: 1, b: 'x'}"
+            o = f'{{x: 2, "Y": {i}, z: {{{i}}}}}'
+            def write(p):
+                cql.execute(f'INSERT INTO {source} (p, c, s, u, f, l, m, t, v) VALUES ({p}, {i}, {i}, {o}, {o}, [{i}], {{{i}: 3}}, (4, {i}), 5)')
+                cql.execute(f'UPDATE {source} SET u.x = 7 WHERE p = {p} AND c = {i}')
+            write(i)
+            cql.execute(f'ALTER TABLE {source} {PITR}')
+            wait_for_snapshot(cql, source)
+            write("{a: 2, b: 'y'}")
+            # Read as JSON, because in the driver each type is another class.
+            expected = contents(cql, source, 'JSON *')
+            assert len(expected) == 2 and all('null' not in row.json for row in expected)
+            for t in [target, target2]:
+                assert restore_and_wait(cql, t, source).warnings is None
+                assert contents(cql, t, 'JSON *') == expected
+            name = lambda t: t.split('.')[1]
+            for t in [inner, outer]:
+                assert type_fields(cql, other, name(t)) == type_fields(cql, keyspace, name(t)) != None
+            assert type_fields(cql, other, name(unused)) is None
+            # The new table can be written to.
+            cql.execute(f'UPDATE {target} SET u.x = 8 WHERE p = {i} AND c = {i}')
+            assert cql.execute(f'SELECT u.x FROM {target} WHERE p = {i} AND c = {i}').one()[0] == 8
+
+
+# Check a restore into a keyspace that already has a type with the name of one
+# that the table used at the requested time. It can be used if it is the same
+# type, or if fields were only added to it or renamed since then. Otherwise, the
+# restore is refused: without this check, it would succeed, and silently lose
+# all the values of this type.
+def test_restore_with_existing_type(cql, keyspace, s3_location):
+    with new_tablets_keyspace(cql) as other, new_name(cql, keyspace) as target:
+        udt = unique_name()
+        with new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source:
+            cql.execute(f'CREATE TYPE {keyspace}.{udt} (a int, b text)')
+            try:
+                cql.execute(f'ALTER TABLE {source} ADD u frozen<{udt}>')
+                cql.execute(f"INSERT INTO {source} (p, u) VALUES (1, {{a: 2, b: 'x'}})")
+                before = now_micros()
+                def check(expected, warning=None):
+                    row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {before}')
+                    assert cql.execute(f'SELECT JSON u FROM {target}').one().json == expected
+                    assert row.warnings is None if warning is None else warning in row.warnings
+                    cql.execute(f'DROP TABLE {target}')
+                check('{"u": {"a": 2, "b": "x"}}')
+                cql.execute(f'ALTER TYPE {keyspace}.{udt} ADD c int')
+                check('{"u": {"a": 2, "b": "x", "c": null}}')
+                cql.execute(f'ALTER TYPE {keyspace}.{udt} RENAME a TO z')
+                check('{"u": {"z": 2, "b": "x", "c": null}}', 'fields with other names')
+                # Now the source doesn't use this type any more.
+                cql.execute(f'ALTER TABLE {source} DROP u')
+                cql.execute(f'DROP TYPE {keyspace}.{udt}')
+                for fields in ['(a text, b text)', '(a int)', '(b text, a int)']:
+                    cql.execute(f'CREATE TYPE {keyspace}.{udt} {fields}')
+                    with pytest.raises(InvalidRequest, match=re.escape(f'now has another type with this name, with the fields {fields}')):
+                        cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
+                    cql.execute(f'DROP TYPE {keyspace}.{udt}')
+                # If it doesn't exist, it is created as it was at that time.
+                check('{"u": {"a": 2, "b": "x"}}')
+                assert type_fields(cql, keyspace, udt) == [('a', 'int'), ('b', 'text')]
+            finally:
+                cql.execute(f'DROP TABLE IF EXISTS {target}')
+                if 'u' in columns(cql, source):
+                    cql.execute(f'ALTER TABLE {source} DROP u')
+                cql.execute(f'DROP TYPE IF EXISTS {keyspace}.{udt}')
+
+
+# Check that a type in the partition key must not have new fields. ALTER TYPE
+# can't add them while a table uses the type in this way, but it can after the
+# table is dropped. If the restore was allowed, the old rows couldn't be read by
+# their key: {a: 1} now means {a: 1, b: null}, which is another key.
+def test_restore_with_extended_type_in_partition_key(cql, keyspace, s3_location):
+    with new_tablets_keyspace(cql) as other, new_type(cql, keyspace, '(a int)') as udt, new_name(cql, other) as target, \
+            new_source_table(cql, keyspace, f'p frozen<list<frozen<{udt}>>> PRIMARY KEY, v int', PITR) as source:
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES ([{{a: 1}}], 2)')
+        cql.execute(f'DROP TABLE {source}')
+        cql.execute(f'ALTER TYPE {udt} ADD b int')
+        with pytest.raises(InvalidRequest, match=f"user-defined type {udt.split('.')[1]} in its partition key"):
+            cql.execute(f'RESTORE TABLE {source} FROM TABLE {source}')
+        # It can be restored into a keyspace without this type.
+        restore_and_wait(cql, target, source)
+        assert cql.execute(f'SELECT v FROM {target} WHERE p = [{{a: 1}}]').one().v == 2
 
 
 # Check that a table can't be restored to a keyspace that keeps no replicas. A

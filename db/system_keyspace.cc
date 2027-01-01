@@ -1418,6 +1418,8 @@ schema_ptr system_keyspace::continuous_backup_schemas() {
                 .with_column("table_id", uuid_type)
                 .with_column("table_schema", bytes_type)
                 .with_column("views", list_type_impl::get_instance(bytes_type, false))
+                .with_column("types", map_type_impl::get_instance(utf8_type,
+                        list_type_impl::get_instance(tuple_type_impl::get_instance({utf8_type, utf8_type}), false), false))
                 .with_column("replication", map_type_impl::get_instance(utf8_type, utf8_type, false))
                 .set_comment("The previous schemas of the tables with continuous backup")
                 .with_hash_version()

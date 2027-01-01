@@ -1580,7 +1580,7 @@ name, until ``continuous_backup_retention_seconds`` passed since it was dropped,
   RESTORE TABLE ks.t FROM TABLE ks.t;
 
 Without a time, it is restored to its state just before it was dropped. If several tables had this name, one after the other, the
-given time decides which of them is restored. If the keyspace was dropped too, create it again first, with its user-defined types.
+given time decides which of them is restored. If the keyspace was dropped too, create it again first.
 To see which tables can be restored, and to which times, use::
 
   SELECT * FROM system.restorable_tables WHERE keyspace_name = 'ks';
@@ -1612,7 +1612,8 @@ These are usually the writes of the last ``continuous_backup_sealing_seconds``, 
   expired rows are deleted after the restore ends.
 
 The new table has the columns and options that the source table had at the given time, also if they were changed later. It can be
-in another keyspace, also with a different replication, if the table doesn't use user-defined types.
+in another keyspace, also with a different replication. The user-defined types that the table used are created there, unless
+the keyspace already has them. If it has a different type with the same name, the statement returns an error.
 
 **Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
 STORAGE``. The user gets all the permissions on the new table.

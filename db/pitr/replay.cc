@@ -41,6 +41,7 @@
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
 #include "sstables/object_storage_client.hh"
+#include "types/user.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/lister.hh"
@@ -689,6 +690,17 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
     co_return result;
 }
 
+// The writes name the user-defined types of the source's keyspace. The new table
+// may be in another one, with its own types.
+static column_mapping with_user_types_in_keyspace(const column_mapping& mapping, const sstring& keyspace) {
+    utils::chunked_vector<column_mapping_entry> columns;
+    columns.reserve(mapping.columns().size());
+    for (const auto& c : mapping.columns()) {
+        columns.emplace_back(c.name(), with_user_types_in_keyspace(c.type(), keyspace));
+    }
+    return column_mapping(std::move(columns), mapping.n_static());
+}
+
 future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring key, const archive_object_name& name, const replay_request& request,
         semaphore& large, abort_source& as) {
     archive_reader object(storage, std::move(key), name.size, as);
@@ -709,6 +721,8 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
 
     uint64_t writes = 0;
     const auto replay_section = [&] (section_reader& reader) -> future<> {
+        lw_shared_ptr<const column_mapping> last_mapping;
+        column_mapping mapping;
         utils::chunked_vector<mutation> batch;
         size_t batch_bytes = 0;
         auto write_batch = [&] () -> future<> {
@@ -722,8 +736,13 @@ future<uint64_t> replayer::replay_object(const archive_storage& storage, sstring
                 continue;
             }
             const auto size = w->mutation.representation().size();
-            auto m = co_await unfreeze_until(w->mutation, *w->mapping, _db.find_column_family(request.table).schema(),
-                    request.until, request.after);
+            const auto schema = _db.find_column_family(request.table).schema();
+            // Usually, consecutive writes have the same mapping.
+            if (w->mapping != last_mapping) {
+                mapping = with_user_types_in_keyspace(*w->mapping, schema->ks_name());
+                last_mapping = w->mapping;
+            }
+            auto m = co_await unfreeze_until(w->mutation, mapping, schema, request.until, request.after);
             if (!m) {
                 continue;
             }

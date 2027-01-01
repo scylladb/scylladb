@@ -936,11 +936,11 @@ The source must have PITR at the requested time. It isn't needed later: it may
 have been [dropped](#dropped-tables) since then, or its PITR disabled, also in
 the middle of the restore.
 
-The new table can be in another keyspace, unless the table uses user-defined
-types. The keyspace must support PITR: for example, it must use tablets. It can
-have another replication, also with more replicas than the source had. It must
-have at least one: a table can be created in a keyspace with no replicas, but
-nothing can be written to it.
+The new table can be in another keyspace. If the table uses [user-defined
+types](#user-defined-types), they are created there too. The keyspace must
+support PITR: for example, it must use tablets. It can have another replication,
+also with more replicas than the source had. It must have at least one: a table
+can be created in a keyspace with no replicas, but nothing can be written to it.
 
 ### Which times a table can be restored to
 
@@ -1127,9 +1127,34 @@ A restore isn't limited to the retention period, if the backup still has older
 data. But then the schema of that time may be forgotten. In this case the new
 table gets the next schema that is known, and there is a warning.
 
-The user-defined types aren't saved. They are found by their names in the
-keyspace of the source. If a type was dropped, the restore is refused until it
-is created again.
+### User-defined types
+
+A table that uses user-defined types needs them also in the keyspace of the new
+table. The row in `system.continuous_backup_schemas` has the names of these
+types and their fields, also of types that are used only inside other types. For
+each of them, in the keyspace of the new table:
+
+* If there is no type with this name, the restore creates it, in the same group0
+  command that creates the table. This happens when restoring into another
+  keyspace, or if the type was dropped since the requested time.
+* If there is, and it begins with the same types of fields in the same order, the
+  new table uses it. This is the case if nothing changed, or if `ALTER TYPE`
+  added fields or renamed them. If a field has another name there is a warning,
+  because this could also be another type that only looks the same. But a type
+  in the partition key can't have more fields (`ALTER TYPE` also refuses to add
+  them): a key without the new fields and the same key with nulls in them are
+  different keys, so the restored rows couldn't be found by their key.
+* Otherwise, the restore is refused. The values couldn't be read, and would
+  silently be missing from the new table. The user can restore the table into
+  another keyspace.
+
+`ALTER TYPE` also changes the tables that use the type, so it also saves their
+old schemas, with the old type.
+
+In the backup, the full name of each user-defined type has the keyspace of the
+source. So the code that reads it ignores this keyspace
+(`with_user_types_in_keyspace()`). This is done for every sstable, not only for
+PITR.
 
 ### How recent a restore can be
 

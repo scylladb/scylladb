@@ -33,6 +33,7 @@
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
+#include "db/cql_type_parser.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/base_loader.hh"
@@ -477,37 +478,93 @@ static api::timestamp_type known_since(const schema& s) {
 }
 
 // The definition of the table at the time `t`.
-static future<table_definition> find_definition(cql3::query_processor& qp, const restore_source& source, api::timestamp_type t) {
-    static thread_local const data_dictionary::user_types_metadata no_types;
-    const auto ks = qp.db().try_find_keyspace(source.history.keyspace_name);
-    try {
-        auto definition = co_await read_table_definition(qp, source.history.keyspace_name, source.history.table_name, source.history.table, t,
-                ks ? ks->metadata()->user_types() : no_types);
-        if (definition) {
-            co_return std::move(*definition);
-        }
-    } catch (const exceptions::invalid_request_exception& e) {
-        throw cannot_restore(fmt::format("the definition that {} had at {} can't be used now, probably because a user-defined type was dropped. "
-                "If so, create it again in the keyspace {}. The error is: {}", source.name(), format_time(t), source.history.keyspace_name, e.what()));
+static future<saved_table_definition> find_definition(cql3::query_processor& qp, const restore_source& source, api::timestamp_type t) {
+    auto definition = co_await read_table_definition(qp, source.history.keyspace_name, source.history.table_name, source.history.table, t);
+    if (definition) {
+        co_return std::move(*definition);
     }
     if (!source.current) {
         throw cannot_restore(fmt::format("the definition of the dropped table {} is not kept any more", source.name()));
     }
-    co_return table_definition{
-        .schema = source.current,
-        .views = qp.db().find_column_family(source.current).views(),
-        .replication = ks->metadata()->strategy_options(),
-    };
+    co_return current_table_definition(qp.db(), *source.current);
 }
 
-static future<table_definition> find_last_definition(cql3::query_processor& qp, const restore_source& source) {
+static future<saved_table_definition> find_last_definition(cql3::query_processor& qp, const restore_source& source) {
     return find_definition(qp, source, source.current ? api::max_timestamp : *source.history.periods.back().dropped - 1);
 }
 
 future<table_definition> find_last_definition(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
         const restore_plan& plan) {
     const auto sources = co_await find_sources(qp, source_keyspace_name, source_table_name);
-    co_return co_await find_last_definition(qp, choose_source(sources, plan));
+    // Only CQL tables can have user-defined types.
+    co_return load_table_definition(qp.db(), co_await find_last_definition(qp, choose_source(sources, plan)), {});
+}
+
+namespace {
+
+// The user-defined types for the restored table.
+struct restored_types {
+    // All the types that the keyspace of the new table will have.
+    data_dictionary::user_types_metadata all;
+    // Those of them that should be created, each after those that it uses.
+    std::vector<user_type> missing;
+    // The names of those that have more fields than the source's types had.
+    std::set<sstring> extended;
+    std::vector<sstring> warnings;
+};
+
+}
+
+static sstring describe_fields(const type_definition& t) {
+    return fmt::format("({})", fmt::join(t.fields | std::views::transform([] (const auto& f) { return fmt::format("{} {}", f.first, f.second); }), ", "));
+}
+
+// Finds in the keyspace of the new table the types that the source used. Throws
+// if one of them exists and can't be used for the restored data. It can be used
+// if since then it only got more fields, or its fields got other names.
+static future<restored_types> find_types(data_dictionary::keyspace_metadata& ks, const restore_source& source, const std::vector<type_definition>& types) {
+    restored_types ret{.all = ks.user_types()};
+    db::cql_type_parser::raw_builder builder(ks);
+    for (const auto& t : types) {
+        if (!ret.all.has_type(to_bytes(t.name))) {
+            builder.add(t.name, t.fields | std::views::keys | std::ranges::to<std::vector>(), t.fields | std::views::values | std::ranges::to<std::vector>());
+            continue;
+        }
+        const auto existing = describe_type(*ret.all.get_type(to_bytes(t.name)));
+        if (!std::ranges::starts_with(existing.fields | std::views::values, t.fields | std::views::values)) {
+            throw cannot_restore(fmt::format("{} used a user-defined type {} with the fields {}, but the keyspace {} now has another type with this name, "
+                    "with the fields {}. Restore the table into a keyspace that doesn't have a type with this name, and the restore will create it",
+                    source.name(), t.name, describe_fields(t), ks.name(), describe_fields(existing)));
+        }
+        if (existing.fields.size() > t.fields.size()) {
+            ret.extended.insert(t.name);
+        }
+        if (!std::ranges::starts_with(existing.fields | std::views::keys, t.fields | std::views::keys)) {
+            ret.warnings.push_back(fmt::format("{} used a user-defined type {} with the fields {}. This type now has fields with other names in the keyspace {}, {}, "
+                    "and the new table uses it", source.name(), t.name, describe_fields(t), ks.name(), describe_fields(existing)));
+        }
+    }
+    ret.missing = co_await builder.build("restored table");
+    for (const auto& t : ret.missing) {
+        ret.all.add_type(t);
+    }
+    co_return ret;
+}
+
+// If a type in the partition key has new fields, an old key and the same key with
+// nulls in these fields are different keys: a query couldn't find the restored
+// row by its key. ALTER TYPE refuses to add a field in this case, but now the
+// source may not exist, or the type may be in another keyspace.
+static void check_partition_key_types(const schema& s, const sstring& keyspace_name, const restored_types& types, const restore_source& source) {
+    for (const auto& column : s.partition_key_columns()) {
+        for (const auto& name : types.extended) {
+            if (column.type->references_user_type(keyspace_name, to_bytes(name))) {
+                throw cannot_restore(fmt::format("{} used a user-defined type {} in its partition key, but in the keyspace {} this type now has more fields. "
+                        "Restore the table into a keyspace that doesn't have a type with this name, and the restore will create it",
+                        source.name(), name, keyspace_name));
+            }
+        }
+    }
 }
 
 // Checks a source that exists. A source that was dropped had no such problem
@@ -674,17 +731,10 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     }
     const auto& source = choose_source(sources, *plan);
     co_await check_location(qp, source, *std::ranges::find(source.history.periods, plan->period_start, &backup_period::start));
-    const auto definition = alternator ? co_await find_last_definition(qp, source) : co_await find_definition(qp, source, plan->until);
-    if (const auto source_ks = db.try_find_keyspace(source_keyspace_name); source_ks && source_keyspace_name != keyspace_name) {
-        for (const auto& [name, type] : source_ks->metadata()->user_types().get_all_types()) {
-            if (std::ranges::any_of(definition.schema->all_columns(), [&] (const column_definition& c) {
-                return c.type->references_user_type(source_keyspace_name, name);
-            })) {
-                throw cannot_restore(fmt::format("{}.{} uses the type {}, so it can only be restored to the same keyspace",
-                        source_keyspace_name, source_table_name, type->get_name_as_string()));
-            }
-        }
-    }
+    const auto saved_definition = alternator ? co_await find_last_definition(qp, source) : co_await find_definition(qp, source, plan->until);
+    const auto types = co_await find_types(*ks, source, saved_definition.types);
+    const auto definition = load_table_definition(db, saved_definition, types.all);
+    check_partition_key_types(*definition.schema, keyspace_name, types, source);
 
     restore r{
         .state = restore::status::restoring,
@@ -700,6 +750,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
         .start_time = db_clock::now(),
     };
     auto warnings = plan->warnings;
+    warnings.insert(warnings.end(), types.warnings.begin(), types.warnings.end());
     if (!alternator) {
         if (const auto since = known_since(*definition.schema); since > plan->until) {
             warnings.push_back(fmt::format("the columns and options that the table had at the requested time are not known any more, because they were "
@@ -714,6 +765,9 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     utils::chunked_vector<mutation> muts;
     if (!existing_ks) {
         muts = service::prepare_new_keyspace_announcement(qp.proxy().local_db(), ks, mc.write_timestamp());
+    }
+    for (const auto& type : types.missing) {
+        mc.add_mutations(co_await service::prepare_new_type_announcement(qp.proxy(), type, mc.write_timestamp()));
     }
     co_await service::prepare_new_column_family_announcement(muts, qp.proxy(), *ks, s, mc.write_timestamp());
     if (alternator) {

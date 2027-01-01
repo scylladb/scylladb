@@ -9,15 +9,18 @@
 #pragma once
 
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <seastar/core/future.hh>
 
+#include "bytes.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "mutation/mutation.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema.hh"
 #include "seastarx.hh"
+#include "types/user.hh"
 #include "utils/chunked_vector.hh"
 
 namespace cql3 {
@@ -25,6 +28,7 @@ class query_processor;
 }
 
 namespace data_dictionary {
+class database;
 class user_types_metadata;
 }
 
@@ -37,6 +41,27 @@ class user_types_metadata;
 /// table, or drops the table, also saves here the schema from before it. The
 /// current schema of an existing table isn't here.
 namespace db::pitr {
+
+/// The definition of a user-defined type. Each field has a name and a type, as in
+/// CQL. The type can be of another user-defined type.
+struct type_definition {
+    sstring name;
+    std::vector<std::pair<sstring, sstring>> fields;
+};
+
+type_definition describe_type(const user_type_impl& type);
+
+/// What a table was at some time, as it is saved. A table with the same
+/// definition can be created in another keyspace, where its user-defined types
+/// are others, so its schema doesn't have them yet.
+struct saved_table_definition {
+    bytes schema;
+    std::vector<bytes> views;
+    // The types that the table used, also those that other types used. They
+    // may have got more fields after the last change of the table.
+    std::vector<type_definition> types;
+    locator::replication_strategy_config_options replication;
+};
 
 /// What a table was at some time.
 struct table_definition {
@@ -53,13 +78,17 @@ struct table_definition {
 /// is kept for `ttl` seconds.
 future<> save_table_definition(cql3::query_processor& qp, const schema& s, int32_t ttl, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 
+/// The current definition of the table, which must exist.
+saved_table_definition current_table_definition(data_dictionary::database db, const schema& s);
+
 /// The definition of the table with this name and ID at the time `t`. Returns
 /// nullopt if it didn't change since then.
-///
-/// The user-defined types that the table uses are looked up by their names in
-/// `types`. Throws exceptions::invalid_request_exception if there is no such
-/// type.
-future<std::optional<table_definition>> read_table_definition(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name,
-        table_id table, api::timestamp_type t, const data_dictionary::user_types_metadata& types);
+future<std::optional<saved_table_definition>> read_table_definition(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name,
+        table_id table, api::timestamp_type t);
+
+/// Makes the schemas of a saved definition. They still have the keyspace, name
+/// and ID of the table that was saved. But they use the user-defined types that
+/// have the same names in `types`, which must have all of them.
+table_definition load_table_definition(data_dictionary::database db, const saved_table_definition& saved, const data_dictionary::user_types_metadata& types);
 
 }

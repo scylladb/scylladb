@@ -9,6 +9,7 @@
 #include "cql3/statements/restore_table_statement.hh"
 
 #include <charconv>
+#include <ranges>
 
 #include <fmt/format.h>
 #include <seastar/core/coroutine.hh>
@@ -145,11 +146,12 @@ future<::shared_ptr<messages::result_message>> restore_table_statement::execute(
 
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>> restore_table_statement::prepare_schema_mutations(
         query_processor& qp, service::query_state&, const query_options&, service::group0_batch& mc) const {
-    co_await db::pitr::start_restore(qp, _source.get_keyspace(), _source.get_column_family(),
+    const auto restore = co_await db::pitr::start_restore(qp, _source.get_keyspace(), _source.get_column_family(),
             keyspace(), column_family(), _plan, mc);
     co_return std::make_tuple(
             ::make_shared<event_t>(event_t::change_type::CREATED, event_t::target_type::TABLE, keyspace(), column_family()),
-            cql3::cql_warnings_vec(_plan->warnings.begin(), _plan->warnings.end()));
+            restore.warnings.empty() ? cql3::cql_warnings_vec() : cql3::cql_warnings_vec(std::from_range, std::views::split(restore.warnings, '\n')
+                    | std::views::transform([] (auto&& line) { return sstring(line.begin(), line.end()); })));
 }
 
 }
