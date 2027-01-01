@@ -16,10 +16,14 @@
 
 static_assert(std::has_single_bit(atomic_cell_or_collection_block_nr_cells));
 static_assert(sizeof(atomic_cell_or_collection_block) == 16);
+static_assert(atomic_cell_or_collection_block::storage_size_for(atomic_cell_or_collection_block::nr_cells, atomic_cell_or_collection_block::nr_cells - 1,
+                      atomic_cell_or_collection_block::nr_cells, atomic_cell_or_collection_block::nr_cells,
+                      atomic_cell_or_collection_block_builder::inline_budget) <= std::numeric_limits<uint16_t>::max());
 static_assert(sizeof(atomic_cell_or_collection_block) % atomic_cell_or_collection_block::external_cells_alignment == 0);
 static_assert(alignof(atomic_cell_or_collection_block) >= atomic_cell_or_collection_block::external_cells_alignment);
 static_assert(sizeof(managed_bytes) % alignof(cell_hash_opt) == 0);
 static_assert(sizeof(cell_hash_opt) % alignof(atomic_cell_or_collection_block::offset_type) == 0);
+static_assert(alignof(atomic_cell_or_collection_block) >= alignof(api::timestamp_type));
 static_assert(std::is_trivially_copyable_v<cell_hash_opt>);
 
 static void copy_view_to(bytes::value_type* dst, managed_bytes_view src) noexcept {
@@ -36,10 +40,13 @@ atomic_cell_or_collection_block::atomic_cell_or_collection_block(atomic_cell_or_
     , _present(o._present)
     , _external(o._external)
     , _inline_size(o._inline_size)
+    , _hashed(o._hashed)
+    , _timestamped(o._timestamped)
+    , _storage_size(o._storage_size)
 {
     std::uninitialized_move_n(o.external_cells(), nr_external(), external_cells());
-    // hashes, offsets and data are contiguous and trivially copyable
-    std::memcpy(hashes(), o.hashes(), nr_present() * sizeof(cell_hash_opt) + (nr_internal() + 1) * sizeof(offset_type) + _inline_size);
+    // everything from hashes to the end of the storage is trivially copyable
+    std::memcpy(hashes(), o.hashes(), trivial_tail_size());
     relocated_to(this);
 }
 
@@ -58,9 +65,9 @@ atomic_cell_or_collection_block::ptr atomic_cell_or_collection_block::clone() co
     auto size = storage_size();
     void* storage = current_allocator().alloc<atomic_cell_or_collection_block>(size);
     // Nothrow from here on.
-    auto* block = new (storage) atomic_cell_or_collection_block(_present, _external, _inline_size);
+    auto* block = new (storage) atomic_cell_or_collection_block(_present, _external, _hashed, _timestamped, _inline_size);
     std::uninitialized_move_n(external_copies.begin(), nr_external(), block->external_cells());
-    std::memcpy(block->hashes(), hashes(), nr_present() * sizeof(cell_hash_opt) + (nr_internal() + 1) * sizeof(offset_type) + _inline_size);
+    std::memcpy(block->hashes(), hashes(), trivial_tail_size());
     return ptr(block);
 }
 
@@ -97,12 +104,13 @@ managed_bytes_mutable_view atomic_cell_or_collection_block::mutable_cell(unsigne
 static_assert(atomic_cell_or_collection_block_builder::inline_budget < std::numeric_limits<atomic_cell_or_collection_block::offset_type>::max());
 
 atomic_cell_or_collection_block_builder::entry&
-atomic_cell_or_collection_block_builder::new_entry(unsigned slot, size_t size, cell_hash_opt hash) {
+atomic_cell_or_collection_block_builder::new_entry(unsigned slot, size_t size, cell_hash_opt hash, bool collection) {
     SCYLLA_ASSERT(slot < atomic_cell_or_collection_block_nr_cells);
     SCYLLA_ASSERT(!(_slots & bitmask::bit<mask_type>(slot)));
     auto& e = *new (&_entries[slot].e) entry();
     e.size = size;
     e.hash = hash;
+    e.collection = collection;
     _slots |= bitmask::bit<mask_type>(slot);
     return e;
 }
@@ -120,11 +128,11 @@ managed_bytes_mutable_view atomic_cell_or_collection_block_builder::reserve(entr
     return managed_bytes_mutable_view(e.owned);
 }
 
-void atomic_cell_or_collection_block_builder::add_copy(unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash) {
+void atomic_cell_or_collection_block_builder::add_copy(unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash, bool collection) {
     if (cell.empty()) {
         return;
     }
-    auto& e = new_entry(slot, cell.size(), hash);
+    auto& e = new_entry(slot, cell.size(), hash, collection);
     try {
         auto out = reserve(e, cell.size());
         copy_fragmented_view(out, cell);
@@ -135,9 +143,9 @@ void atomic_cell_or_collection_block_builder::add_copy(unsigned slot, const mana
     }
 }
 
-managed_bytes_mutable_view atomic_cell_or_collection_block_builder::add_uninitialized(unsigned slot, size_t size, cell_hash_opt hash) {
+managed_bytes_mutable_view atomic_cell_or_collection_block_builder::add_uninitialized(unsigned slot, size_t size, cell_hash_opt hash, bool collection) {
     SCYLLA_ASSERT(size);
-    auto& e = new_entry(slot, size, hash);
+    auto& e = new_entry(slot, size, hash, collection);
     try {
         return reserve(e, size);
     } catch (...) {
@@ -147,21 +155,32 @@ managed_bytes_mutable_view atomic_cell_or_collection_block_builder::add_uninitia
     }
 }
 
-void atomic_cell_or_collection_block_builder::add_borrowed(unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash, managed_bytes* stealable) noexcept {
+void atomic_cell_or_collection_block_builder::add_borrowed(
+        unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash, managed_bytes* stealable, bool collection) noexcept {
     if (cell.empty()) {
         return;
     }
-    auto& e = new_entry(slot, cell.size(), hash);
+    auto& e = new_entry(slot, cell.size(), hash, collection);
     e.kind = source_kind::borrowed;
     e.borrowed = cell;
     e.stealable = stealable;
 }
 
-void atomic_cell_or_collection_block_builder::add_owned(unsigned slot, managed_bytes&& cell, cell_hash_opt hash) noexcept {
+void atomic_cell_or_collection_block_builder::add_borrowed(const atomic_cell_or_collection_block& from,
+        const atomic_cell_or_collection_block::cell_entry& c, bool steal) noexcept {
+    // The cell keeps its size, hence whether it is hashed; only hashed collections have a timestamp slot.
+    auto* ts = from.max_timestamp(c.slot);
+    add_borrowed(c.slot, c.cell, c.hash_value(), steal ? c.external_storage : nullptr, ts != nullptr);
+    if (ts) {
+        entry_of(c.slot).max_ts = *ts;
+    }
+}
+
+void atomic_cell_or_collection_block_builder::add_owned(unsigned slot, managed_bytes&& cell, cell_hash_opt hash, bool collection) noexcept {
     if (cell.empty()) {
         return;
     }
-    auto& e = new_entry(slot, cell.size(), hash);
+    auto& e = new_entry(slot, cell.size(), hash, collection);
     e.kind = source_kind::owned;
     e.owned = std::move(cell);
 }
@@ -184,8 +203,17 @@ atomic_cell_or_collection_block_builder::block_ptr atomic_cell_or_collection_blo
     // Decide which cells are external. Depends only on the cell sizes. Cells are
     // visited in slot order, so ties are broken by the lowest slot.
     size_t inline_size = 0;
+    mask_type hashed = 0;
+    mask_type timestamped = 0;
     bitmask::for_each_set(_slots, [&] (unsigned slot) {
-        inline_size += entry_of(slot).size;
+        auto& e = entry_of(slot);
+        inline_size += e.size;
+        if (e.size >= atomic_cell_or_collection_block::hashed_cell_min_size) {
+            hashed |= bitmask::bit<mask_type>(slot);
+            if (e.collection) {
+                timestamped |= bitmask::bit<mask_type>(slot);
+            }
+        }
     });
     mask_type external = 0;
     while (inline_size > inline_budget) {
@@ -212,21 +240,31 @@ atomic_cell_or_collection_block_builder::block_ptr atomic_cell_or_collection_blo
         }
     });
 
-    auto size = atomic_cell_or_collection_block::storage_size_for(std::popcount(_slots), std::popcount(external), inline_size);
+    auto size = atomic_cell_or_collection_block::storage_size_for(
+            std::popcount(_slots), std::popcount(external), std::popcount(hashed), std::popcount(timestamped), inline_size);
     void* storage = current_allocator().alloc<atomic_cell_or_collection_block>(size);
 
     // Nothrow from here on.
-    auto* block = new (storage) atomic_cell_or_collection_block(_slots, external, inline_size);
+    auto* block = new (storage) atomic_cell_or_collection_block(_slots, external, hashed, timestamped, inline_size);
     auto ext = block->external_cells();
     auto hashes = block->hashes();
+    // Without timestamps, the aligned-up address may lie past the allocation.
+    auto max_timestamps = timestamped ? block->max_timestamps() : nullptr;
     auto offsets = block->offsets();
     auto data = block->data();
+    unsigned hashed_rank = 0;
+    unsigned timestamped_rank = 0;
     unsigned external_rank = 0;
     unsigned internal_rank = 0;
     offsets[0] = 0;
-    bitmask::for_each_set_with_rank(_slots, [&] (unsigned slot, unsigned rank) {
+    bitmask::for_each_set(_slots, [&] (unsigned slot) {
         auto& e = entry_of(slot);
-        new (&hashes[rank]) cell_hash_opt(e.hash);
+        if (hashed & bitmask::bit<mask_type>(slot)) {
+            new (&hashes[hashed_rank++]) cell_hash_opt(e.hash);
+        }
+        if (timestamped & bitmask::bit<mask_type>(slot)) {
+            max_timestamps[timestamped_rank++] = e.max_ts;
+        }
         if (external & bitmask::bit<mask_type>(slot)) {
             if (e.kind == source_kind::owned) {
                 new (&ext[external_rank]) managed_bytes(std::move(e.owned));

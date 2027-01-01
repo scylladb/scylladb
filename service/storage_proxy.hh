@@ -929,6 +929,7 @@ public:
     friend class shared_mutation;
     friend class hint_mutation;
     friend class cas_mutation;
+    friend struct storage_proxy_tester;
 };
 
 }

@@ -488,7 +488,7 @@ class atomic_cell_or_collection_block_tree:
     def cells(self):
         """Yields (column_id, serialized cell as bytes) in column id order."""
         inf = gdb.selected_inferior()
-        # Layout: header, managed_bytes external[], cell_hash_opt hashes[],
+        # Layout: header, managed_bytes external[], cell_hash_opt hashes[nr_hashed],
         # offset_type offsets[nr_internal + 1], data[]; see atomic_cell_or_collection_block.
         hash_size = gdb.lookup_type('cell_hash').sizeof
         for block_index, block in self.blocks():
@@ -496,10 +496,11 @@ class atomic_cell_or_collection_block_tree:
             external = int(block['_external'])
             nr_present = bin(present).count('1')
             nr_external = bin(external).count('1')
+            nr_hashed = bin(int(block['_hashed'])).count('1')
             nr_internal = nr_present - nr_external
             externals = (block.address + 1).cast(self.managed_bytes_type.pointer())
             hashes_address = int(externals) + nr_external * self.managed_bytes_type.sizeof
-            offsets = gdb.Value(hashes_address + nr_present * hash_size).cast(self.offset_type.pointer())
+            offsets = gdb.Value(hashes_address + nr_hashed * hash_size).cast(self.offset_type.pointer())
             data_address = int(offsets) + (nr_internal + 1) * self.offset_type.sizeof
             external_rank = 0
             internal_rank = 0

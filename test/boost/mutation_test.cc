@@ -57,6 +57,7 @@
 #include "types/user.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/mutation_partition.hh"
+#include "mutation/atomic_cell_hash.hh"
 #include "mutation/async_utils.hh"
 #include "keys/clustering_key_filter.hh"
 #include "readers/from_mutations.hh"
@@ -3571,6 +3572,594 @@ SEASTAR_THREAD_TEST_CASE(test_appending_hash_row_4567) {
     // Additional test for making sure that {"", NULL, "bbb"} is not equal to {"", "bbb", NULL}
     // due to ignoring NULL in a hash
     BOOST_CHECK_NE(compute_hash(r2, { 0, 1, 2 }), compute_hash(r3, { 0, 1, 2 }));
+}
+
+// atomic_cell_xxhash() must match the streaming xx_hasher, which digests and cached cell hashes use.
+SEASTAR_THREAD_TEST_CASE(test_atomic_cell_xxhash_matches_streaming) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+        .with_column("pk", bytes_type, column_kind::partition_key)
+        .with_column("v", bytes_type)
+        .build();
+    const auto& def = *s->get_column_definition("v");
+
+    auto check = [&] (const atomic_cell& c) {
+        xx_hasher h;
+        feed_hash(h, atomic_cell_view(c), def);
+        BOOST_REQUIRE_EQUAL(atomic_cell_xxhash(c, def), h.finalize_uint64());
+    };
+
+    const auto expiry = gc_clock::now() + std::chrono::hours(1);
+    // Needs the upper 32 bits, which change how gc_clock::time_point is fed.
+    const auto far_expiry = gc_clock::time_point(gc_clock::duration(int64_t(1) << 33));
+    for (size_t size : {0, 1, 8, 100, 127, 128, 222, 223, 224, 256, 1000, 300000}) {
+        auto value = tests::random::get_bytes(size);
+        check(atomic_cell::make_live(*bytes_type, 7, value));
+        check(atomic_cell::make_live(*bytes_type, -1, value, expiry, std::chrono::hours(1)));
+        check(atomic_cell::make_live(*bytes_type, 7, value, far_expiry, std::chrono::seconds(10)));
+    }
+    check(atomic_cell::make_dead(7, gc_clock::now()));
+    check(atomic_cell::make_dead(api::min_timestamp, far_expiry));
+    // The 300000-byte value above is fragmented.
+    auto large = atomic_cell::make_live(*bytes_type, 7, tests::random::get_bytes(300000));
+    BOOST_REQUIRE(!atomic_cell_view(large).value().is_linearized());
+}
+
+// Only large cells cache their hash; the digest must not depend on what is cached.
+SEASTAR_THREAD_TEST_CASE(test_row_digest_independent_of_cached_hashes) {
+    auto map_type = map_type_impl::get_instance(int32_type, utf8_type, true);
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+        .with_column("pk", bytes_type, column_kind::partition_key)
+        // Regular column ids follow name order.
+        .with_column("c0_small", bytes_type)
+        .with_column("c1_large", bytes_type)
+        .with_column("c2_external", bytes_type)
+        .with_column("c3_map", map_type)
+        .build();
+    const auto min = atomic_cell_or_collection_block::hashed_cell_min_size;
+
+    auto r = row();
+    r.append_cell(*s, column_kind::regular_column, 0, atomic_cell::make_live(*bytes_type, 1, bytes(8, 'a')));
+    r.append_cell(*s, column_kind::regular_column, 1, atomic_cell::make_live(*bytes_type, 1, bytes(min, 'b')));
+    r.append_cell(*s, column_kind::regular_column, 2, atomic_cell::make_live(*bytes_type, 1, bytes(5000, 'c')));
+    r.append_cell(*s, column_kind::regular_column, 3, make_collection_mutation({}, int32_type->decompose(1), make_collection_member(utf8_type, sstring("x"))));
+
+    const query::column_id_vector columns{0, 1, 2, 3};
+    auto compute_hash = [&] (const row& r) {
+        auto hasher = xx_hasher{};
+        max_timestamp ts;
+        appending_hash<row>{}(hasher, r, *s, column_kind::regular_column, columns, ts);
+        return hasher.finalize_uint64();
+    };
+
+    const auto uncached = compute_hash(r);
+    r.prepare_hash(*s, column_kind::regular_column, digest_request::cells);
+    BOOST_REQUIRE(!r.cell_hash_for(0));
+    BOOST_REQUIRE(r.cell_hash_for(1));
+    BOOST_REQUIRE(r.cell_hash_for(2));
+    BOOST_REQUIRE(!r.cell_hash_for(3));
+    BOOST_REQUIRE_EQUAL(compute_hash(r), uncached);
+
+    auto copy = row(*s, column_kind::regular_column, r);
+    BOOST_REQUIRE_EQUAL(copy.cell_hash_for(1)->hash, r.cell_hash_for(1)->hash);
+    BOOST_REQUIRE_EQUAL(copy.cell_hash_for(2)->hash, r.cell_hash_for(2)->hash);
+    BOOST_REQUIRE_EQUAL(compute_hash(copy), uncached);
+
+    r.clear_hash();
+    BOOST_REQUIRE(!r.cell_hash_for(1));
+    BOOST_REQUIRE_EQUAL(compute_hash(r), uncached);
+}
+
+static schema_ptr make_row_hash_test_schema() {
+    return schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("s1", int32_type, column_kind::static_column)
+            .with_column("r1", int32_type)
+            .with_column("r2", int32_type)
+            .with_column("r3", bytes_type)
+            .with_column("m", map_type_impl::get_instance(int32_type, bytes_type, true))
+            .build();
+}
+
+// prepare_hash() caches large collections' max timestamps next to their hashes; the digest's max_ts uses them.
+SEASTAR_THREAD_TEST_CASE(test_cell_hash_caches_max_timestamp) {
+    auto s = make_row_hash_test_schema();
+    const auto kind = column_kind::regular_column;
+    auto& r1_def = *s->get_column_definition(to_bytes("r1"));
+    auto& r3_def = *s->get_column_definition(to_bytes("r3"));
+    auto& m_def = *s->get_column_definition(to_bytes("m"));
+    collection_mutation_writer w(tombstone(3, gc_clock::now()));
+    for (int32_t i = 0; i < 8; ++i) {
+        // Timestamps 10..20, the newest neither first nor last.
+        w.push_back(managed_bytes_view(int32_type->decompose(i)),
+                atomic_cell::make_live(*bytes_type, (i * 7) % 11 + 10, bytes(32, 'y'), atomic_cell::collection_member::yes));
+    }
+    row r;
+    r.apply(*s, r3_def, atomic_cell_or_collection(atomic_cell::make_live(*bytes_type, 5, bytes(200, 'x'))));
+    r.apply(*s, m_def, atomic_cell_or_collection(std::move(w).finish()));
+    const api::timestamp_type r3_ts = r.find_cell(r3_def.id)->as_atomic_cell(r3_def).timestamp();
+    const api::timestamp_type m_ts = r.find_cell(m_def.id)->as_collection_mutation().last_update(*m_def.type);
+    BOOST_REQUIRE_EQUAL(r3_ts, 5);
+    BOOST_REQUIRE_EQUAL(m_ts, 20);
+
+    const std::vector<query::column_id_vector> column_sets{{r3_def.id}, {m_def.id}, {r3_def.id, m_def.id}};
+    auto digests = [&] {
+        std::vector<std::pair<uint64_t, api::timestamp_type>> ret;
+        for (auto& columns : column_sets) {
+            xx_hasher h;
+            max_timestamp ts;
+            appending_hash<row>{}(h, r, *s, kind, columns, ts);
+            ret.emplace_back(h.finalize_uint64(), ts.max);
+        }
+        return ret;
+    };
+    const auto uncached = digests();
+    BOOST_REQUIRE_EQUAL(uncached[0].second, r3_ts);
+    BOOST_REQUIRE_EQUAL(uncached[1].second, m_ts);
+
+    // A large atomic cell has a hash slot but no timestamp slot; a large collection has both.
+    BOOST_REQUIRE(r.find_cell_and_hash(r3_def.id)->hash);
+    BOOST_REQUIRE(!r.find_cell_and_hash(r3_def.id)->max_timestamp);
+    BOOST_REQUIRE(r.find_cell_and_hash(m_def.id)->max_timestamp);
+    r.prepare_hash(*s, kind, digest_request::cells);
+    BOOST_REQUIRE(r.cell_hash_for(r3_def.id));
+    BOOST_REQUIRE(r.cell_hash_for(m_def.id));
+    BOOST_REQUIRE_EQUAL(*r.find_cell_and_hash(m_def.id)->max_timestamp, m_ts);
+    BOOST_REQUIRE(digests() == uncached);
+
+    // The cached value is what the digest reads.
+    *r.find_cell_and_hash(m_def.id)->max_timestamp = 1000;
+    BOOST_REQUIRE_EQUAL(digests()[1].second, 1000);
+
+    // Rebuilding the block for another column's write keeps the cached timestamp.
+    r.apply(*s, r1_def, atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 1, int32_type->decompose(7))));
+    BOOST_REQUIRE_EQUAL(*r.find_cell_and_hash(m_def.id)->max_timestamp, 1000);
+    BOOST_REQUIRE_EQUAL(digests()[1].second, 1000);
+
+    // Without cached hashes, the max timestamp is walked again.
+    r.clear_hash();
+    BOOST_REQUIRE(!r.cell_hash_for(m_def.id));
+    BOOST_REQUIRE(digests() == uncached);
+
+    // xxHash_row reads the cached timestamp too, on the row-hash path (full) and per cell (partial).
+    mutation mut(s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+    mut.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(0)), m_def, r.find_cell(m_def.id)->copy(*m_def.type));
+    auto& mut_cells = mut.partition().clustered_rows().begin()->row().cells();
+    mut_cells.prepare_hash(*s, kind, digest_request::cells_and_row);
+    BOOST_REQUIRE(mut_cells.row_hash());
+    *mut_cells.find_cell_and_hash(m_def.id)->max_timestamp = 1000;
+    const auto full = partition_slice_builder(*s).build();
+    const auto partial = partition_slice_builder(*s).with_regular_column(to_bytes("m")).build();
+    for (auto* ps : {&full, &partial}) {
+        auto res = query_mutation(mutation(mut), *ps, query::max_rows, gc_clock::now(), query::result_options::only_digest(query::digest_algorithm::xxHash_row));
+        BOOST_REQUIRE_EQUAL(res.last_modified(), 1000);
+    }
+}
+
+// r2 is never set; r3 is large enough to get a cached cell hash.
+// One deletion time for all calls, so mutations built in different seconds digest alike.
+static const gc_clock::time_point row_hash_test_deletion_time = gc_clock::now();
+static mutation make_row_hash_test_mutation(schema_ptr s, int32_t r1_value) {
+    mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+    m.set_static_cell("s1", data_value(int32_t(7)), 1);
+    auto& m_def = *s->get_column_definition(to_bytes("m"));
+    for (int32_t ck = 0; ck < 3; ++ck) {
+        auto key = clustering_key::from_single_value(*s, int32_type->decompose(ck));
+        m.set_clustered_cell(key, "r1", data_value(r1_value + ck), 1);
+        m.set_clustered_cell(key, "r3", data_value(bytes(ck * 5000, 'x')), 1);
+        collection_mutation_writer w(tombstone(0, row_hash_test_deletion_time));
+        for (int32_t i = 0; i < 3; ++i) {
+            w.push_back(managed_bytes_view(int32_type->decompose(i)),
+                    atomic_cell::make_live(*bytes_type, 2 + i, bytes(i + ck, 'y'), atomic_cell::collection_member::yes));
+        }
+        m.set_clustered_cell(key, m_def, atomic_cell_or_collection(std::move(w).finish()));
+    }
+    return m;
+}
+
+static query::result_digest row_hash_test_digest(const mutation& m, const query::partition_slice& ps, query::digest_algorithm algo, gc_clock::time_point now) {
+    return *query_mutation(mutation(m), ps, query::max_rows, now, query::result_options::only_digest(algo)).digest();
+}
+
+// xxHash_row digests are the same whether rows carry a cached row hash or not.
+SEASTAR_THREAD_TEST_CASE(test_row_digest_cached_row_hash) {
+    auto s = make_row_hash_test_schema();
+    const auto now = gc_clock::now();
+    auto m = make_row_hash_test_mutation(s, 1);
+
+    auto set_cached = [&] (bool cached) {
+        for (auto& e : m.partition().clustered_rows()) {
+            auto& cells = e.row().cells();
+            if (cached) {
+                cells.prepare_hash(*s, column_kind::regular_column, digest_request::cells_and_row);
+                BOOST_REQUIRE(cells.row_hash());
+            } else {
+                cells.clear_hash();
+                BOOST_REQUIRE(!cells.row_hash());
+            }
+        }
+        auto& sr = m.partition().static_row();
+        cached ? sr.prepare_hash(*s, column_kind::static_column, digest_request::cells_and_row) : sr.clear_hash();
+    };
+
+    const auto full = partition_slice_builder(*s).build();
+    const auto partial = partition_slice_builder(*s).with_regular_column(to_bytes("r1")).with_regular_column(to_bytes("r2"))
+            .with_regular_column(to_bytes("m")).build();
+    // Every column, not in id order.
+    auto permuted = full;
+    std::ranges::reverse(permuted.regular_columns);
+    // As many columns as the table has, but not every one.
+    auto repeated = full;
+    repeated.regular_columns[0] = repeated.regular_columns[1];
+
+    for (const auto& ps : {full, partial, permuted, repeated}) {
+        set_cached(false);
+        const auto fresh = row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, now);
+        set_cached(true);
+        const auto cached = row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, now);
+        BOOST_REQUIRE(fresh == cached);
+        // Cached hashes don't leak into the per-cell algorithm either.
+        const auto cell_level_cached = row_hash_test_digest(m, ps, query::digest_algorithm::xxHash, now);
+        set_cached(false);
+        BOOST_REQUIRE(cell_level_cached == row_hash_test_digest(m, ps, query::digest_algorithm::xxHash, now));
+    }
+    const auto full_digest = row_hash_test_digest(m, full, query::digest_algorithm::xxHash_row, now);
+    BOOST_REQUIRE(full_digest != row_hash_test_digest(m, partial, query::digest_algorithm::xxHash_row, now));
+
+    BOOST_REQUIRE(full_digest == row_hash_test_digest(m, permuted, query::digest_algorithm::xxHash_row, now));
+    BOOST_REQUIRE(full_digest != row_hash_test_digest(m, repeated, query::digest_algorithm::xxHash_row, now));
+
+    // A tampered row hash changes the digest, so the cached hash is what gets fed.
+    set_cached(true);
+    m.partition().clustered_rows().begin()->row().cells().set_row_hash_for_test(cell_hash{1});
+    BOOST_REQUIRE(full_digest != row_hash_test_digest(m, full, query::digest_algorithm::xxHash_row, now));
+    BOOST_REQUIRE(full_digest != row_hash_test_digest(m, permuted, query::digest_algorithm::xxHash_row, now));
+}
+
+// Reversing a row keeps every cell, whether it is copied whole or merged from several versions,
+// even a cell older than the drop of a column which was added back.
+SEASTAR_THREAD_TEST_CASE(test_reversed_row_keeps_cells_older_than_column_drop) {
+    const auto kind = column_kind::regular_column;
+    auto s = schema_builder(schema_builder(schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("r1", int32_type)
+            .with_column("r2", int32_type)
+            .build()).remove_column("r2", 100).build())
+            .with_column("r2", int32_type)
+            .build();
+    auto rev_s = s->make_reversed();
+    auto& r1_def = *s->get_column_definition(to_bytes("r1"));
+    auto& r2_def = *s->get_column_definition(to_bytes("r2"));
+    BOOST_REQUIRE_EQUAL(r2_def.dropped_at(), 100);
+
+    row older, newer;
+    older.apply(*s, r2_def, atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 50, int32_type->decompose(2))));
+    newer.apply(*s, r1_def, atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 200, int32_type->decompose(1))));
+    row whole(*s, kind, older);
+    whole.apply(*s, kind, newer);
+    whole.prepare_hash(*s, kind, digest_request::cells_and_row);
+
+    const auto copied = row::construct(*rev_s, *s, kind, whole);
+    BOOST_REQUIRE(copied.equal(kind, *rev_s, whole, *s));
+    BOOST_REQUIRE(copied.row_hash());
+
+    auto merged = row::construct(*rev_s, *s, kind, newer);
+    merged.apply(*rev_s, *s, kind, older);
+    BOOST_REQUIRE(merged.equal(kind, *rev_s, whole, *s));
+    auto merged_from_rvalue = row::construct(*rev_s, *s, kind, newer);
+    merged_from_rvalue.apply(*rev_s, *s, kind, std::move(older));
+    BOOST_REQUIRE(merged_from_rvalue.equal(kind, *rev_s, whole, *s));
+}
+
+// Any order of all the columns uses row hashes; a repeated or missing column doesn't.
+SEASTAR_THREAD_TEST_CASE(test_wants_row_hashes_column_order) {
+    const auto opts = query::result_options::only_digest(query::digest_algorithm::xxHash_row);
+    for (int columns : {1, 2, 63, 64, 65, 128, 130}) {
+        auto builder = schema_builder(this_smp_shard_count(), "ks", "cf").with_column("pk", int32_type, column_kind::partition_key);
+        for (int i = 0; i < columns; ++i) {
+            builder.with_column(to_bytes(format("r{:03}", i)), int32_type);
+        }
+        auto s = builder.build();
+        auto slice = partition_slice_builder(*s).build();
+        BOOST_REQUIRE(wants_row_hashes(*s, slice, opts));
+        std::ranges::reverse(slice.regular_columns);
+        BOOST_REQUIRE(wants_row_hashes(*s, slice, opts));
+        if (columns > 1) {
+            auto repeated = slice;
+            repeated.regular_columns.front() = repeated.regular_columns.back();
+            BOOST_REQUIRE(!wants_row_hashes(*s, repeated, opts));
+        }
+        slice.regular_columns.pop_back();
+        BOOST_REQUIRE(!wants_row_hashes(*s, slice, opts));
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_row_digest_differs) {
+    auto s = make_row_hash_test_schema();
+    const auto now = gc_clock::now();
+    auto m1 = make_row_hash_test_mutation(s, 1);
+    auto m2 = make_row_hash_test_mutation(s, 2);
+    const auto ps = partition_slice_builder(*s).build();
+
+    BOOST_REQUIRE(row_hash_test_digest(m1, ps, query::digest_algorithm::xxHash_row, now)
+            != row_hash_test_digest(m1, ps, query::digest_algorithm::xxHash, now));
+    BOOST_REQUIRE(row_hash_test_digest(m1, ps, query::digest_algorithm::xxHash_row, now)
+            != row_hash_test_digest(m2, ps, query::digest_algorithm::xxHash_row, now));
+    for (auto& e : m2.partition().clustered_rows()) {
+        e.row().cells().prepare_hash(*s, column_kind::regular_column, digest_request::cells_and_row);
+    }
+    BOOST_REQUIRE(row_hash_test_digest(m1, ps, query::digest_algorithm::xxHash_row, now)
+            != row_hash_test_digest(m2, ps, query::digest_algorithm::xxHash_row, now));
+}
+
+static void set_row_hashes(mutation& m, bool cached) {
+    const auto& s = *m.schema();
+    for (auto& e : m.partition().clustered_rows()) {
+        auto& cells = e.row().cells();
+        cached ? cells.prepare_hash(s, column_kind::regular_column, digest_request::cells_and_row) : cells.clear_hash();
+    }
+    auto& sr = m.partition().static_row();
+    cached ? sr.prepare_hash(s, column_kind::static_column, digest_request::cells_and_row) : sr.clear_hash();
+}
+
+// The xxHash_row digest of m is the same with and without cached row hashes.
+static void check_cached_digest_matches_fresh(mutation m, const query::partition_slice& ps, gc_clock::time_point now) {
+    set_row_hashes(m, false);
+    const auto fresh = row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, now);
+    set_row_hashes(m, true);
+    BOOST_REQUIRE(row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, now) == fresh);
+}
+
+// Partial slices get per-row hashes too; they are never cached, but cached cell hashes must not matter.
+SEASTAR_THREAD_TEST_CASE(test_row_digest_partial_slice) {
+    auto s = make_row_hash_test_schema();
+    const auto now = gc_clock::now();
+    auto m = make_row_hash_test_mutation(s, 1);
+    const auto partial = partition_slice_builder(*s).with_regular_column(to_bytes("r1")).with_regular_column(to_bytes("m")).build();
+    check_cached_digest_matches_fresh(m, partial, now);
+    const auto partial_no_static = partition_slice_builder(*s).with_no_static_columns()
+            .with_regular_column(to_bytes("r1")).with_regular_column(to_bytes("r3")).build();
+    check_cached_digest_matches_fresh(m, partial_no_static, now);
+    set_row_hashes(m, true);
+    BOOST_REQUIRE(row_hash_test_digest(m, partial_no_static, query::digest_algorithm::xxHash_row, now)
+            != row_hash_test_digest(m, partial_no_static, query::digest_algorithm::xxHash, now));
+}
+
+// Cells around row_digest_inline_value_limit, some with and some without a cell hash slot,
+// digest the same whatever is cached, and each cell's bytes are part of the digest.
+SEASTAR_THREAD_TEST_CASE(test_row_digest_inline_value_limit) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("c0", bytes_type)
+            .with_column("c1", bytes_type)
+            .with_column("c2", bytes_type)
+            .with_column("c3", bytes_type)
+            .with_column("c4", bytes_type)
+            .with_column("c5", bytes_type)
+            .build();
+    const auto now = gc_clock::now();
+    const auto limit = row_digest_inline_value_limit;
+    const std::vector<size_t> sizes{limit - 10, limit - 1, limit, limit + 1, 5000};
+    // Sets every cell, flipping a byte of sized column `flip` if given.
+    auto make = [&] (std::optional<size_t> flip) {
+        mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+        for (int32_t ck = 0; ck < 2; ++ck) {
+            auto key = clustering_key::from_single_value(*s, int32_type->decompose(ck));
+            for (size_t i = 0; i < sizes.size(); ++i) {
+                auto value = bytes(sizes[i], 'v');
+                if (flip == i) {
+                    value[sizes[i] / 2] = 'w';
+                }
+                auto name = to_bytes(fmt::format("c{}", i));
+                if (ck) {
+                    m.set_clustered_cell(key, name, data_value(std::move(value)), 1, gc_clock::duration(std::chrono::hours(1)));
+                } else {
+                    m.set_clustered_cell(key, name, data_value(std::move(value)), 1);
+                }
+            }
+            m.set_clustered_cell(key, *s->get_column_definition(to_bytes("c5")),
+                    atomic_cell_or_collection(atomic_cell::make_dead(1, now)));
+        }
+        return m;
+    };
+    const auto full = partition_slice_builder(*s).build();
+    const auto partial = partition_slice_builder(*s).with_regular_column(to_bytes("c1")).with_regular_column(to_bytes("c2"))
+            .with_regular_column(to_bytes("c4")).with_regular_column(to_bytes("c5")).build();
+    for (auto* ps : {&full, &partial}) {
+        auto m = make(std::nullopt);
+        check_cached_digest_matches_fresh(m, *ps, now);
+        set_row_hashes(m, true);
+        const auto digest = row_hash_test_digest(m, *ps, query::digest_algorithm::xxHash_row, now);
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            // c0 and c3 are not in the partial slice.
+            if (ps == &partial && (i == 0 || i == 3)) {
+                continue;
+            }
+            auto changed = make(i);
+            set_row_hashes(changed, true);
+            BOOST_REQUIRE(row_hash_test_digest(changed, *ps, query::digest_algorithm::xxHash_row, now) != digest);
+        }
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_row_digest_cached_after_schema_change) {
+    auto s = make_row_hash_test_schema();
+    const auto now = gc_clock::now();
+    const std::vector<schema_ptr> new_schemas{
+            schema_builder(s).with_column("r4", int32_type).build(),
+            schema_builder(s).remove_column(to_bytes("r2")).build()};
+    for (auto& new_s : new_schemas) {
+        auto m = make_row_hash_test_mutation(s, 1);
+        set_row_hashes(m, true);
+        m.upgrade(new_s);
+        const auto ps = partition_slice_builder(*new_s).build();
+        const auto expected = row_hash_test_digest(make_row_hash_test_mutation(new_s, 1), ps, query::digest_algorithm::xxHash_row, now);
+        // Whatever hashes survive the upgrade are still valid.
+        BOOST_REQUIRE(row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, now) == expected);
+        set_row_hashes(m, true);
+        BOOST_REQUIRE(row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, now) == expected);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_row_digest_cached_expired_cell) {
+    auto s = make_row_hash_test_schema();
+    const auto now = gc_clock::now();
+    const auto ttl = gc_clock::duration(std::chrono::seconds(10));
+    auto m = make_row_hash_test_mutation(s, 1);
+    for (int32_t ck = 0; ck < 3; ++ck) {
+        m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(ck)), "r1", data_value(int32_t(5)), 2, ttl);
+    }
+    const auto ps = partition_slice_builder(*s).build();
+    check_cached_digest_matches_fresh(m, ps, now);
+    check_cached_digest_matches_fresh(m, ps, now + ttl + std::chrono::seconds(1));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_row_digest_cached_counters_and_frozen_collections) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("c1", counter_type)
+            .build();
+    counter_cell_builder ccb;
+    std::vector<counter_id> ids;
+    for (int i = 0; i < 8; ++i) {
+        ids.emplace_back(utils::make_random_uuid());
+    }
+    std::ranges::sort(ids);
+    for (auto id : ids) {
+        ccb.add_shard(counter_shard(id, 1, 1));
+    }
+    mutation cm(s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+    cm.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(0)),
+            *s->get_column_definition(to_bytes("c1")), atomic_cell_or_collection(ccb.build(1)));
+    check_cached_digest_matches_fresh(cm, partition_slice_builder(*s).build(), gc_clock::now());
+
+    auto list_t = list_type_impl::get_instance(int32_type, false);
+    auto fs = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("fl", list_t)
+            .build();
+    list_type_impl::native_type elems;
+    for (int32_t i = 0; i < 100; ++i) {
+        elems.push_back(data_value(i));
+    }
+    mutation fm(fs, partition_key::from_single_value(*fs, int32_type->decompose(0)));
+    fm.set_clustered_cell(clustering_key::from_single_value(*fs, int32_type->decompose(0)), "fl", make_list_value(list_t, elems), 1);
+    check_cached_digest_matches_fresh(fm, partition_slice_builder(*fs).build(), gc_clock::now());
+}
+
+// A non-frozen set element whose TTL expires between caching the row hash and the read,
+// within gc_grace: the cached digest must match a fresh one (SCYLLADB-6240).
+SEASTAR_THREAD_TEST_CASE(test_row_digest_cached_expired_set_element) {
+    auto set_t = set_type_impl::get_instance(int32_type, true);
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("st", set_t)
+            .build();
+    const auto now = gc_clock::now();
+    const auto ttl = gc_clock::duration(std::chrono::seconds(10));
+    auto& def = *s->get_column_definition(to_bytes("st"));
+    mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+    collection_mutation_writer w{tombstone()};
+    // Large enough (>= hashed_cell_min_size) to keep a cached cell hash.
+    for (int32_t i = 0; i < 40; ++i) {
+        const auto key = int32_type->decompose(i);
+        // The first half expires, the rest is permanent.
+        if (i < 20) {
+            w.push_back(managed_bytes_view(key), atomic_cell::make_live(*bytes_type, 1, bytes(), now + ttl, ttl, atomic_cell::collection_member::yes));
+        } else {
+            w.push_back(managed_bytes_view(key), atomic_cell::make_live(*bytes_type, 1, bytes(), atomic_cell::collection_member::yes));
+        }
+    }
+    m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(0)), def, atomic_cell_or_collection(std::move(w).finish()));
+    const auto ps = partition_slice_builder(*s).build();
+    check_cached_digest_matches_fresh(m, ps, now);
+    check_cached_digest_matches_fresh(m, ps, now + ttl + std::chrono::seconds(1));
+    // Hashes cached before the expiry are read after it.
+    set_row_hashes(m, true);
+    const auto later = now + ttl + std::chrono::seconds(1);
+    const auto cached = row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, later);
+    set_row_hashes(m, false);
+    BOOST_REQUIRE(cached == row_hash_test_digest(m, ps, query::digest_algorithm::xxHash_row, later));
+}
+
+
+SEASTAR_THREAD_TEST_CASE(test_row_hash_invalidation) {
+    auto s = make_row_hash_test_schema();
+    const auto kind = column_kind::regular_column;
+    const auto now = gc_clock::now();
+    auto& r1_def = *s->get_column_definition(to_bytes("r1"));
+    auto& r2_def = *s->get_column_definition(to_bytes("r2"));
+    auto live = [] (int32_t v) {
+        return atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 1, int32_type->decompose(v)));
+    };
+
+    row r;
+    r.apply(*s, r1_def, live(1));
+    r.prepare_hash(*s, kind, digest_request::cells_and_row);
+    BOOST_REQUIRE(r.row_hash());
+    r.apply(*s, r2_def, live(2));
+    BOOST_REQUIRE(!r.row_hash());
+
+    r.prepare_hash(*s, kind, digest_request::cells_and_row);
+    BOOST_REQUIRE(r.row_hash());
+    r.for_each_cell_in_place([] (column_id, managed_bytes_mutable_view) { });
+    BOOST_REQUIRE(!r.row_hash());
+
+    // Nothing to compact: the hash survives.
+    r.prepare_hash(*s, kind, digest_request::cells_and_row);
+    auto res = r.compact_and_expire(*s, kind, row_tombstone(), now, always_gc, now);
+    BOOST_REQUIRE_EQUAL(res.live_cells, 2u);
+    BOOST_REQUIRE(r.row_hash());
+
+    // An expired cell is rewritten, so the hash goes.
+    r.apply(*s, r2_def, atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 2, int32_type->decompose(3),
+            now - std::chrono::seconds(1), std::chrono::seconds(10))));
+    r.prepare_hash(*s, kind, digest_request::cells_and_row);
+    BOOST_REQUIRE(r.row_hash());
+    res = r.compact_and_expire(*s, kind, row_tombstone(), now, never_gc, now);
+    BOOST_REQUIRE_EQUAL(res.dead_cells, 1u);
+    BOOST_REQUIRE(!r.row_hash());
+}
+
+SEASTAR_THREAD_TEST_CASE(test_row_hash_merge) {
+    auto s = make_row_hash_test_schema();
+    const auto kind = column_kind::regular_column;
+    auto& r1_def = *s->get_column_definition(to_bytes("r1"));
+    auto& r2_def = *s->get_column_definition(to_bytes("r2"));
+    auto live = [] (int32_t v) {
+        return atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 1, int32_type->decompose(v)));
+    };
+
+    {
+        row a;
+        a.apply(*s, r1_def, live(1));
+        a.prepare_hash(*s, kind, digest_request::cells_and_row);
+        row b;
+        b.apply(*s, r2_def, live(2));
+        b.prepare_hash(*s, kind, digest_request::cells_and_row);
+        a.apply_monotonically(*s, kind, std::move(b));
+        BOOST_REQUIRE(!a.row_hash());
+        BOOST_REQUIRE(!b.row_hash());
+    }
+    {
+        row a;
+        row b;
+        b.apply(*s, r1_def, live(1));
+        b.prepare_hash(*s, kind, digest_request::cells_and_row);
+        const auto b_hash = b.row_hash()->hash;
+        a.apply_monotonically(*s, kind, std::move(b));
+        BOOST_REQUIRE(a.row_hash());
+        BOOST_REQUIRE_EQUAL(a.row_hash()->hash, b_hash);
+        a.clear_hash();
+        a.prepare_hash(*s, kind, digest_request::cells_and_row);
+        BOOST_REQUIRE(a.row_hash());
+        BOOST_REQUIRE_EQUAL(a.row_hash()->hash, b_hash);
+    }
 }
 
 SEASTAR_THREAD_TEST_CASE(test_mutation_consume) {

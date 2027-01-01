@@ -18,9 +18,11 @@
 #include <optional>
 #include <ranges>
 
+#include <seastar/core/align.hh>
 #include <seastar/core/loop.hh>
 
 #include "mutation/cell_hash.hh"
+#include "mutation/timestamp.hh"
 #include "seastarx.hh"
 #include "utils/allocation_strategy.hh"
 #include "utils/assert.hh"
@@ -147,19 +149,23 @@ inline void atomic_cell_or_collection_block_tree_node_ptr::set_owner(atomic_cell
 // A leaf of the tree: up to atomic_cell_or_collection_block_nr_cells cells in one allocation.
 //
 // Layout (the trailing arrays are compressed: they only have elements for set mask bits,
-// in slot order, so the element of slot s is at index bitmask::rank(mask, s)). The arrays are
-// ordered by decreasing alignment, so each is aligned naturally after the previous one:
+// in slot order, so the element of slot s is at index bitmask::rank(mask, s)). The arrays up to
+// data are ordered by decreasing alignment, so each is aligned naturally after the previous one:
 //
 //   header                              (sizeof(atomic_cell_or_collection_block))
 //   managed_bytes  external[popcount(_external)]
-//   cell_hash_opt  hashes[popcount(_present)]
+//   cell_hash_opt  hashes[popcount(_hashed)]
 //   offset_type    offsets[popcount(_present & ~_external) + 1]   offsets[0] == 0; internal cell i
 //                                                                  occupies [offsets[i], offsets[i + 1])
 //   int8_t         data[_inline_size]
+//   timestamp_type max_timestamps[popcount(_timestamped)]          aligned up after data, if non-empty
 //
 // The shape of a block (which cells it holds and where) never changes after it is built;
 // changes are made by building a new block with atomic_cell_or_collection_block_builder.
 // The cell contents (and hashes) can be modified in place, as long as sizes don't change.
+//
+// Only cells >= hashed_cell_min_size get a hash slot; of those, collections also cache their
+// newest timestamp. Timestamps go last so that cell lookups don't skip over them.
 class atomic_cell_or_collection_block : public atomic_cell_or_collection_block_tree_node_header {
 public:
     using mask_type = atomic_cell_or_collection_block_mask;
@@ -168,16 +174,27 @@ public:
     static constexpr unsigned nr_cells = atomic_cell_or_collection_block_nr_cells;
     // managed_bytes is byte-aligned, but its pointers are better accessed aligned.
     static constexpr size_t external_cells_alignment = alignof(void*);
+    static constexpr size_t hashed_cell_min_size = 128;
 private:
     mask_type _present = 0;
     mask_type _external = 0;
     offset_type _inline_size = 0;
+    // Subset of _present.
+    mask_type _hashed = 0;
+    // Subset of _hashed.
+    mask_type _timestamped = 0;
+    // Cached storage_size_for(); clone, free, LSA migration and memory accounting all need it.
+    uint16_t _storage_size = 0;
 
     friend class atomic_cell_or_collection_block_builder;
 
-    atomic_cell_or_collection_block(mask_type present, mask_type external, offset_type inline_size) noexcept
-        : _present(present), _external(external), _inline_size(inline_size) {
+    atomic_cell_or_collection_block(mask_type present, mask_type external, mask_type hashed, mask_type timestamped, offset_type inline_size) noexcept
+        : _present(present), _external(external), _inline_size(inline_size), _hashed(hashed), _timestamped(timestamped)
+        , _storage_size(storage_size_for(std::popcount(present), std::popcount(external), std::popcount(hashed), std::popcount(timestamped), inline_size)) {
     }
+
+    unsigned nr_hashed() const noexcept { return std::popcount(_hashed); }
+    unsigned nr_timestamped() const noexcept { return std::popcount(_timestamped); }
 
     unsigned nr_internal() const noexcept { return std::popcount(mask_type(_present & ~_external)); }
 
@@ -189,10 +206,20 @@ private:
         return std::assume_aligned<alignof(cell_hash_opt)>(reinterpret_cast<cell_hash_opt*>(external_cells() + nr_external()));
     }
     offset_type* offsets() const noexcept {
-        return std::assume_aligned<alignof(offset_type)>(reinterpret_cast<offset_type*>(hashes() + nr_present()));
+        return std::assume_aligned<alignof(offset_type)>(reinterpret_cast<offset_type*>(hashes() + nr_hashed()));
     }
     bytes::value_type* data() const noexcept {
         return reinterpret_cast<bytes::value_type*>(offsets() + nr_internal() + 1);
+    }
+    // The block is aligned to at least alignof(timestamp_type), so aligning the address aligns the offset.
+    api::timestamp_type* max_timestamps() const noexcept {
+        return std::assume_aligned<alignof(api::timestamp_type)>(
+                reinterpret_cast<api::timestamp_type*>(align_up(data() + _inline_size, alignof(api::timestamp_type))));
+    }
+
+    // Size of the trivially copyable arrays (and padding) from hashes() to the end of the storage.
+    size_t trivial_tail_size() const noexcept {
+        return reinterpret_cast<const char*>(this) + storage_size() - reinterpret_cast<const char*>(hashes());
     }
 
     managed_bytes_view internal_cell(unsigned internal_rank) const noexcept {
@@ -200,12 +227,17 @@ private:
         return managed_bytes_view(bytes_view(data() + offs[internal_rank], offs[internal_rank + 1] - offs[internal_rank]));
     }
 public:
-    static size_t storage_size_for(unsigned nr_present, unsigned nr_external, size_t inline_size) noexcept {
-        return sizeof(atomic_cell_or_collection_block)
+    static constexpr size_t storage_size_for(
+            unsigned nr_present, unsigned nr_external, unsigned nr_hashed, unsigned nr_timestamped, size_t inline_size) noexcept {
+        size_t size = sizeof(atomic_cell_or_collection_block)
                 + nr_external * sizeof(managed_bytes)
-                + nr_present * sizeof(cell_hash_opt)
+                + nr_hashed * sizeof(cell_hash_opt)
                 + (nr_present - nr_external + 1) * sizeof(offset_type)
                 + inline_size;
+        if (nr_timestamped) {
+            size = align_up(size, alignof(api::timestamp_type)) + nr_timestamped * sizeof(api::timestamp_type);
+        }
+        return size;
     }
 
     atomic_cell_or_collection_block(atomic_cell_or_collection_block&& o) noexcept;
@@ -216,7 +248,7 @@ public:
     ptr clone() const;
 
     size_t storage_size() const noexcept {
-        return storage_size_for(nr_present(), nr_external(), _inline_size);
+        return _storage_size;
     }
 
     // Memory used by this block and the external cells it owns.
@@ -227,6 +259,8 @@ public:
 
     mask_type present() const noexcept { return _present; }
     mask_type external() const noexcept { return _external; }
+    mask_type hashed() const noexcept { return _hashed; }
+    mask_type timestamped() const noexcept { return _timestamped; }
     unsigned nr_present() const noexcept { return std::popcount(_present); }
     unsigned nr_external() const noexcept { return std::popcount(_external); }
     bool contains(unsigned slot) const noexcept { return _present & bitmask::bit<mask_type>(slot); }
@@ -246,10 +280,19 @@ public:
     // which don't change the size. The slot must be present.
     managed_bytes_mutable_view mutable_cell(unsigned slot) noexcept;
 
-    // The hash of the cell at `slot`. Hashes are a cache which may be updated in
-    // place even through a const block. The slot must be present.
-    cell_hash_opt& hash(unsigned slot) const noexcept {
-        return hashes()[bitmask::rank(_present, slot)];
+    // The hash slot of the cell at `slot`, or nullptr if the cell has none. Hashes are
+    // a cache which may be updated in place even through a const block.
+    cell_hash_opt* hash(unsigned slot) const noexcept {
+        return _hashed & bitmask::bit<mask_type>(slot) ? &hashes()[bitmask::rank(_hashed, slot)] : nullptr;
+    }
+    cell_hash_opt hash_value(unsigned slot) const noexcept {
+        auto h = hash(slot);
+        return h ? *h : cell_hash_opt();
+    }
+    // The cached newest timestamp of the collection at `slot`, or nullptr if it has no slot
+    // for it. Like hashes, a cache, valid only while the cell's hash is set.
+    api::timestamp_type* max_timestamp(unsigned slot) const noexcept {
+        return _timestamped & bitmask::bit<mask_type>(slot) ? &max_timestamps()[bitmask::rank(_timestamped, slot)] : nullptr;
     }
 
     // The managed_bytes holding the cell at `slot` if it is external, nullptr otherwise.
@@ -260,20 +303,32 @@ public:
     struct cell_entry {
         unsigned slot;
         managed_bytes_view cell;
-        cell_hash_opt& hash;
+        // Null iff the cell has no hash slot.
+        cell_hash_opt* hash;
         // Non-null iff the cell is external.
         managed_bytes* external_storage;
+
+        cell_hash_opt hash_value() const noexcept { return hash ? *hash : cell_hash_opt(); }
     };
+
+    // The cell_entry of the cell at `slot`, which must be present.
+    cell_entry entry(unsigned slot) const noexcept {
+        return cell_entry{slot, cell(slot), hash(slot), external_storage(slot)};
+    }
 
     // Calls func(const cell_entry&) for each cell, in slot order. If func returns
     // stop_iteration, iteration stops early when it returns stop_iteration::yes.
     // Returns stop_iteration::yes if iteration was stopped.
     stop_iteration for_each_cell(std::invocable<const cell_entry&> auto&& func) const {
+        unsigned hashed_rank = 0;
         unsigned external_rank = 0;
         return bitmask::for_each_set_with_rank(_present, [&] (unsigned slot, unsigned rank) {
             const bool is_ext = is_external(slot);
+            const bool is_hashed = _hashed & bitmask::bit<mask_type>(slot);
             managed_bytes* ext = is_ext ? &external_cells()[external_rank] : nullptr;
-            cell_entry e{slot, is_ext ? managed_bytes_view(*ext) : internal_cell(rank - external_rank), hashes()[rank], ext};
+            cell_entry e{slot, is_ext ? managed_bytes_view(*ext) : internal_cell(rank - external_rank),
+                    is_hashed ? &hashes()[hashed_rank] : nullptr, ext};
+            hashed_rank += is_hashed;
             external_rank += is_ext;
             return func(e);
         });
@@ -312,6 +367,8 @@ private:
         size_t scratch_offset = 0;
         size_t size = 0;
         cell_hash_opt hash;
+        api::timestamp_type max_ts = api::missing_timestamp;
+        bool collection = false;
         source_kind kind = source_kind::borrowed;
     };
     // Indexed by slot; the entry of a slot is constructed iff the slot is in _slots.
@@ -325,7 +382,7 @@ private:
     size_t _scratch_size = 0;
     std::array<bytes::value_type, inline_budget> _scratch;
 
-    entry& new_entry(unsigned slot, size_t size, cell_hash_opt hash);
+    entry& new_entry(unsigned slot, size_t size, cell_hash_opt hash, bool collection);
     entry& entry_of(unsigned slot) noexcept { return _entries[slot].e; }
     managed_bytes_view entry_view(const entry& e) const noexcept;
     // Reserves `size` bytes of scratch space for the entry, or an owned managed_bytes
@@ -341,14 +398,17 @@ public:
     unsigned size() const noexcept { return std::popcount(_slots); }
     mask_type slots() const noexcept { return _slots; }
 
-    // Empty cells represent missing cells and are ignored.
-    void add_copy(unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash);
+    // Empty cells represent missing cells and are ignored. A hashed `collection` cell also
+    // gets a slot for its newest timestamp, initially missing.
+    void add_copy(unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash, bool collection = false);
     // Reserves `size` bytes for the cell at `slot`, which the caller must fill with its
     // serialized form. The returned view is valid until the builder is cleared or built.
     // `size` must not be zero.
-    managed_bytes_mutable_view add_uninitialized(unsigned slot, size_t size, cell_hash_opt hash);
-    void add_borrowed(unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash, managed_bytes* stealable = nullptr) noexcept;
-    void add_owned(unsigned slot, managed_bytes&& cell, cell_hash_opt hash) noexcept;
+    managed_bytes_mutable_view add_uninitialized(unsigned slot, size_t size, cell_hash_opt hash, bool collection = false);
+    void add_borrowed(unsigned slot, const managed_bytes_view& cell, cell_hash_opt hash, managed_bytes* stealable = nullptr, bool collection = false) noexcept;
+    // Borrows cell `e` of block `from`, with its cached hash and timestamp.
+    void add_borrowed(const atomic_cell_or_collection_block& from, const atomic_cell_or_collection_block::cell_entry& e, bool steal) noexcept;
+    void add_owned(unsigned slot, managed_bytes&& cell, cell_hash_opt hash, bool collection = false) noexcept;
 
     // Builds the block with current_allocator(). Must not be called on an empty builder.
     //
@@ -683,6 +743,8 @@ public:
             }
             _action = action::released;
         }
+        // Whether replace(), remove() or release_to() was called.
+        bool changed() const noexcept { return _action != action::keep; }
     };
 
     // Calls func(block_index, block_being_rebuilt&) for each block in index order.
