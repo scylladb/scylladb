@@ -97,13 +97,13 @@ bytes base64_decode(const sstring& s, size_t off, size_t len) {
     auto r = ::EVP_DecodeUpdate(ctxt.get(), reinterpret_cast<uint8_t*>(b.data()), &outl, reinterpret_cast<const uint8_t *>(s.data() + off),
                     int(len));
     if (r < 0) {
-        throw std::invalid_argument("Could not decode: " + s);
+        throw std::invalid_argument("Could not decode a base64 string");
     }
 
     int outl2 = 0;
     r = ::EVP_DecodeFinal(ctxt.get(), reinterpret_cast<uint8_t*>(b.data() + outl), &outl2);
     if (r < 0) {
-        throw std::invalid_argument("Could not decode: " + s);
+        throw std::invalid_argument("Could not decode a base64 string");
     }
     b.resize(outl + outl2);
     return b;
