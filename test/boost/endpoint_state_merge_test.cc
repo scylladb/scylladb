@@ -11,6 +11,7 @@
 #include "gms/endpoint_state.hh"
 #include "gms/application_state.hh"
 #include "gms/versioned_value.hh"
+#include "marshal_exception.hh"
 
 // Unit tests for gms::merge_endpoint_state(), which the gossiper uses to
 // coalesce pending endpoint states of the same generation: for every
@@ -126,5 +127,19 @@ SEASTAR_TEST_CASE(test_merge_heartbeat_only_state_loses_no_facts) {
     check(into2, application_state::TOKENS, "t1,t2", 3);
     check(into2, application_state::SCHEMA, "s1", 21);
     BOOST_REQUIRE_EQUAL(into2.get_heart_beat_state().get_heart_beat_version().value(), 80);
+    return seastar::make_ready_future<>();
+}
+
+// A malformed HOST_ID must be reported to the caller, not terminate the node.
+// Reproduces SCYLLADB-7386.
+SEASTAR_TEST_CASE(test_malformed_host_id_throws) {
+    const auto host_id = locator::host_id::create_random_id();
+    const auto good = make_state(10, {{application_state::HOST_ID, val(fmt::to_string(host_id), 1)}});
+    BOOST_REQUIRE(good.get_host_id() == host_id);
+
+    for (const auto* value : {"", "not-a-uuid", "zzzzzzzz-8be3-4077-a3f0-5fbc93356af9"}) {
+        const auto bad = make_state(10, {{application_state::HOST_ID, val(value, 1)}});
+        BOOST_REQUIRE_THROW(bad.get_host_id(), marshal_exception);
+    }
     return seastar::make_ready_future<>();
 }

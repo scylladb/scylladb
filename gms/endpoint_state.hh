@@ -120,7 +120,8 @@ public:
 
     // Return the value of the HOST_ID application state
     // or a null host_id if the application state is not found.
-    locator::host_id get_host_id() const noexcept;
+    // Throws marshal_exception if HOST_ID, which may come from a peer, is not a valid UUID.
+    locator::host_id get_host_id() const;
 
     inet_address get_ip() const noexcept {
         return _ip;
