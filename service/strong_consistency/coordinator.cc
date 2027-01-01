@@ -866,6 +866,8 @@ auto coordinator::query(schema_ptr schema,
 
     std::optional<replica_selector> replicas = select_replicas(*schema, ranges[0].start()->value().token());
 
+    bool local_read_started = false;
+
     auto filter_error = [&] (std::exception_ptr ex) -> std::exception_ptr {
         tracing::trace(trace_state, "The strongly consistent read failed: {}", ex);
         // Unfortunately, timeouts can materialize in different forms depending
@@ -905,7 +907,15 @@ auto coordinator::query(schema_ptr schema,
             logger.debug("query(): unknown exception {}, table {}.{}, read cmd {}",
                 ex, schema->ks_name(), schema->cf_name(), cmd);
             count_error([] (auto& s) { ++s.read_errors_other; });
-            // We know nothing about other errors. Let the CQL server convert them to SERVER_ERROR.
+            if (local_read_started) {
+                exceptions::replica_failure_map failed_replicas;
+                failed_replicas.add(_db.get_token_metadata().get_my_id(), exceptions::request_failure_reason::UNKNOWN);
+                return std::make_exception_ptr(exceptions::read_failure_exception(
+                        seastar::format("Strongly consistent read from {}.{} failed: {}.", schema->ks_name(), schema->cf_name(), ex),
+                        cl, 0, 1, replicas.value().required_replicas(rtype == read_type::linearizable), false, std::move(failed_replicas)));
+            }
+            // The error comes from a step before the read, such as the read barrier.
+            // Let the CQL server convert it to SERVER_ERROR.
             return ex;
         }
     };
@@ -1007,6 +1017,7 @@ auto coordinator::query(schema_ptr schema,
     }
 
     // We're either a raft leader or it's a non-linearizable read. In both cases we can directly execute the read on this replica.
+    local_read_started = true;
     auto query_future = co_await coroutine::as_future(_db.query(schema, cmd,
         query::result_options::only_result(), ranges, trace_state, timeout));
 

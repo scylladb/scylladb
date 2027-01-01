@@ -14,7 +14,7 @@ import time
 import uuid
 
 import pytest
-from cassandra import WriteFailure
+from cassandra import ReadFailure, WriteFailure
 from cassandra.cluster import ConsistencyLevel
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.policies import FallthroughRetryPolicy, WriteType
@@ -26,7 +26,7 @@ from .rest_api import scylla_inject_error
 from .test_service_levels import new_service_level
 from .test_tools import get_sstables_for_table
 from .util import (
-    ScyllaMetrics, assert_server_error, config_value_context, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type,
+    ScyllaMetrics, config_value_context, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type,
     new_user, unique_name,
 )
 
@@ -1152,6 +1152,8 @@ def test_partition_larger_than_result_size_limit(cql, large_partition_tables, qu
 
 # The limit is the configured one: with the hard limit lowered to 512 KB, a
 # read of 80 rows (~800 KB) fails, and with the limit restored it succeeds.
+# The read fails with READ_FAILURE at the request's consistency level.
+# Reproduces SCYLLADB-6020.
 @pytest.mark.parametrize("order", ["ASC", "DESC"])
 def test_result_size_limit_is_configurable(cql, large_partition_tables, order):
     sc_table, _ = large_partition_tables
@@ -1159,8 +1161,9 @@ def test_result_size_limit_is_configurable(cql, large_partition_tables, order):
     query = f"SELECT ck, v FROM {sc_table} WHERE pk = 1 ORDER BY ck {order} LIMIT 80"
     with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
             config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
-        with assert_server_error(match=f"exceeds hard limit of {limit}"):
-            cql.execute(SimpleStatement(query, fetch_size=10))
+        with pytest.raises(ReadFailure, match=f"exceeds hard limit of {limit}") as e:
+            cql.execute(SimpleStatement(query, fetch_size=10, consistency_level=ConsistencyLevel.LOCAL_QUORUM))
+    assert (e.value.consistency, e.value.received_responses, e.value.failures) == (ConsistencyLevel.LOCAL_QUORUM, 0, 1)
     assert len(list(cql.execute(SimpleStatement(query, fetch_size=10)))) == 80
 
 
@@ -1174,7 +1177,7 @@ def test_filter_with_limit_on_large_partition(cql, large_partition_tables):
     query = f"SELECT ck, v FROM {sc_table} WHERE pk = 1 AND v > 0x LIMIT 2 ALLOW FILTERING"
     with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
             config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
-        with assert_server_error(match=f"exceeds hard limit of {limit}"):
+        with pytest.raises(ReadFailure, match=f"exceeds hard limit of {limit}"):
             cql.execute(query)
 
 
