@@ -593,6 +593,7 @@ CREATE TABLE system.continuous_backup_periods (
     older_writes_until bigint,
     drop_writetime bigint,
     real_start_writetime bigint,
+    last_change_writetime bigint,
     PRIMARY KEY (keyspace_name, table_name, start_writetime)
 );
 ```
@@ -617,6 +618,8 @@ CREATE TABLE system.continuous_backup_periods (
 - `real_start_writetime`: Usually null. If `start_writetime` is later than when
   the period really began, because the clock of some node was ahead, this is the
   real time
+- `last_change_writetime`: The timestamp of the last command that changed this
+  period, or the definition of the table while the period was open
 
 **Note:** This table is replicated through group0. The row of a period that
 ended expires after the table's `continuous_backup_retention_seconds`.

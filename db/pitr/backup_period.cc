@@ -75,12 +75,30 @@ static future<> add_period_mutation(cql3::query_processor& qp, const schema& s, 
     service::query_state state(cs, empty_service_permit());
     auto muts = co_await qp.get_mutations_internal(
             fmt::format("INSERT INTO system.{} (keyspace_name, table_name, start_writetime, end_writetime, table_id, location, starts_empty, "
-                    "first_base_writetime, last_base_writetime, loading, older_writes_until, drop_writetime, real_start_writetime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
+                    "first_base_writetime, last_base_writetime, loading, older_writes_until, drop_writetime, real_start_writetime, last_change_writetime) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
             state, timestamp, {
                 s.ks_name(), s.cf_name(), p.start, optional_time(p.end), s.id().uuid(),
                 p.location ? data_value(*p.location) : data_value::make_null(utf8_type), p.starts_empty,
-                optional_time(p.first_base), optional_time(p.last_base), p.loading, optional_time(p.older_writes_until), optional_time(p.dropped), optional_time(p.real_start), ttl,
+                optional_time(p.first_base), optional_time(p.last_base), p.loading, optional_time(p.older_writes_until), optional_time(p.dropped), optional_time(p.real_start),
+                p.last_change, ttl,
             });
+    for (auto& m : muts) {
+        mutations.push_back(std::move(m));
+    }
+}
+
+// Sets the last_change of this open period, in which the command changes nothing
+// else. If it does, it also sets this to the same value, so it doesn't matter
+// which of the two mutations wins.
+static future<> add_last_change_mutation(cql3::query_processor& qp, const schema& s, const backup_period& p,
+        utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    static thread_local service::client_state cs(service::client_state::internal_tag{});
+    service::query_state state(cs, empty_service_permit());
+    auto muts = co_await qp.get_mutations_internal(
+            fmt::format("UPDATE system.{} SET last_change_writetime = ? WHERE keyspace_name = ? AND table_name = ? AND start_writetime = ?",
+                    db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
+            state, timestamp, {timestamp, s.ks_name(), s.cf_name(), p.start});
     for (auto& m : muts) {
         mutations.push_back(std::move(m));
     }
@@ -96,6 +114,7 @@ static std::optional<api::timestamp_type> real_time(api::timestamp_type timestam
 // Begins a period like `p`, but at `timestamp`, and in the current location.
 static future<> begin_period(cql3::query_processor& qp, const schema& s, backup_period p, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     p.start = timestamp;
+    p.last_change = timestamp;
     p.real_start = real_time(timestamp);
     if (p.real_start) {
         if (p.older_writes_until) {
@@ -120,6 +139,7 @@ static future<std::optional<int32_t>> end_period(cql3::query_processor& qp, cons
     }
     auto p = periods.back();
     p.end = timestamp;
+    p.last_change = timestamp;
     if (dropped) {
         p.dropped = timestamp;
     }
@@ -149,6 +169,7 @@ static backup_period parse_period(const cql3::untyped_result_set_row& row) {
         .loading = row.get_as<bool>("loading"),
         .dropped = row.get_opt<int64_t>("drop_writetime"),
         .real_start = row.get_opt<int64_t>("real_start_writetime"),
+        .last_change = row.get_as<int64_t>("last_change_writetime"),
         .ttl = row.get_opt<int32_t>("ttl"),
     };
 }
@@ -156,7 +177,7 @@ static backup_period parse_period(const cql3::untyped_result_set_row& row) {
 // The rows, with what parse_period() needs.
 static sstring select_periods(std::string_view where = "") {
     return fmt::format("SELECT keyspace_name, table_name, start_writetime, end_writetime, table_id, location, starts_empty, first_base_writetime, last_base_writetime, "
-            "loading, older_writes_until, drop_writetime, real_start_writetime, TTL(table_id) AS ttl FROM system.{} {}", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS, where);
+            "loading, older_writes_until, drop_writetime, real_start_writetime, last_change_writetime, TTL(table_id) AS ttl FROM system.{} {}", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS, where);
 }
 
 // Adds the period to the last history, or begins another one if it is of another
@@ -408,7 +429,10 @@ future<> record_base(cql3::query_processor& qp, const open_period& p, api::times
     if (!period) {
         co_return;
     }
-    period->first_base = period->first_base.value_or(time);
+    if (!period->first_base) {
+        period->first_base = time;
+        period->last_change = timestamp;
+    }
     period->last_base = std::max(period->last_base.value_or(time), time);
     // It exists, or it wouldn't have a period.
     const auto s = qp.db().try_find_table(p.table)->schema();
@@ -419,6 +443,7 @@ future<> record_real_start(cql3::query_processor& qp, const open_period& p, api:
     auto period = co_await find_open(qp, p);
     if (period && !period->real_start) {
         period->real_start = std::max(now, period->older_writes_until.value_or(now));
+        period->last_change = timestamp;
         co_await add_period_mutation(qp, *qp.db().try_find_table(p.table)->schema(), *period, 0, mutations, timestamp);
     }
 }
@@ -441,6 +466,10 @@ future<> record_schema_change(cql3::query_processor& qp, const schema& s, utils:
     }
     if (const auto retention = co_await schema_retention(qp, s)) {
         co_await save_table_definition(qp, s, *retention, mutations, timestamp);
+        const auto periods = co_await read_backup_periods(qp, s);
+        if (!periods.back().end) {
+            co_await add_last_change_mutation(qp, s, periods.back(), mutations, timestamp);
+        }
     }
 }
 
@@ -460,6 +489,7 @@ future<> record_drop_table(cql3::query_processor& qp, const schema& s, utils::ch
         // still expires at the same time.
         auto last = (co_await read_backup_periods(qp, s)).back();
         last.dropped = timestamp;
+        last.last_change = timestamp;
         co_await add_period_mutation(qp, s, last, std::max(last.ttl.value_or(1), 1), mutations, timestamp);
     }
 }

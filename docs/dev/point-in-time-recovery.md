@@ -1276,6 +1276,9 @@ is a period in which every write to the table is backed up:
   table. It ends when they were loaded.
 * `real_start_writetime`: when the period really began, if `start_writetime` is
   wrong because [a clock was ahead](#a-clock-that-was-ahead). Otherwise null.
+* `last_change_writetime`: the timestamp of the last command that changed this
+  row, except for its `last_base_writetime`, or that changed the schema of the
+  table while the period was open.
 
 Every group0 command that changes whether a table has PITR, in any scope, also
 changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,

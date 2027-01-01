@@ -89,6 +89,11 @@ struct backup_period {
     // time when the period began, by a clock that was already correct, or if the
     // period began before the correction, when this was noticed.
     std::optional<api::timestamp_type> real_start;
+    // The timestamp of the last command that changed this period, or while it
+    // was open, the schema of the table. So the largest one of a table tells if
+    // there is anything new to say about it in the object storage. A base
+    // changes it only if it is the first one.
+    api::timestamp_type last_change = 0;
     // For a period that ended, how many seconds are left until it is forgotten:
     // the retention period, less the time that passed since then.
     std::optional<int32_t> ttl;
