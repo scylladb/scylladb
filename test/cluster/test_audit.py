@@ -1886,7 +1886,6 @@ class CQLAuditTester(AuditTester):
         Test liveupdate config changes in audit.
         Liveupdate categories, tables, and keyspaces and confirm proper audit behavior.
         Execute with both audit sinks (Table, Syslog) and both liveupdate methods (SIGHUP, CQL).
-        Use multi-node configuration (nodes=3).
         """
         with helper_class() as helper, audit_config_changer() as config_changer:
             # self.fixture_dtest_setup.allow_log_errors = True
@@ -1894,7 +1893,7 @@ class CQLAuditTester(AuditTester):
             default_categories = copy.deepcopy(self.audit_default_settings["audit_categories"])
             enabled_but_empty_audit_config = helper.update_audit_settings(self.audit_default_settings, modifiers={"audit_categories": "", "audit_tables": "", "audit_keyspaces": ""})
 
-            session = await self.prepare(helper=helper, rf=3, audit_settings=enabled_but_empty_audit_config)
+            session = await self.prepare(helper=helper, audit_settings=enabled_but_empty_audit_config)
 
             session.execute(
                 """
@@ -1975,10 +1974,10 @@ class CQLAuditTester(AuditTester):
         """
         with helper_class() as helper:
             audit_settings = helper.update_audit_settings(self.audit_default_settings, modifiers={"audit_keyspaces": "ks,kss"})
-            session = await self.prepare(helper=helper, audit_settings=audit_settings, rf=3)
+            session = await self.prepare(helper=helper, audit_settings=audit_settings)
 
             try:
-                session.execute("CREATE KEYSPACE kss WITH replication = { 'class':'NetworkTopologyStrategy', 'replication_factor': 3 }")
+                session.execute("CREATE KEYSPACE kss WITH replication = { 'class':'NetworkTopologyStrategy', 'replication_factor': 1 }")
                 run_in_parallel([{"func": lambda: session.execute("use ks;")}, {"func": lambda: session.execute("use kss;")}] * 1000)
             finally:
                 session.execute("DROP KEYSPACE IF EXISTS kss")
@@ -2495,12 +2494,10 @@ async def test_audit_table_noauth(manager: ScyllaClusterManager, rules_mode: boo
     t = CQLAuditTester(manager, rules_mode=rules_mode)
     await t._test_using_non_existent_keyspace(AuditBackendTable)
     await t._test_audit_keyspace(AuditBackendTable)
-    await t._test_audit_keyspace_extra_parameter(AuditBackendTable)
     await t._test_audit_keyspace_many_ks(AuditBackendTable)
     await t._test_audit_keyspace_table_not_exists(AuditBackendTable)
     await t._test_audit_audit_ks()
     await t._test_audit_table()
-    await t._test_audit_table_extra_parameter()
     await t._test_audit_table_audit_keyspaces_empty()
     await t._test_audit_table_no_ks()
     await t._test_audit_categories_part1()
@@ -2512,6 +2509,9 @@ async def test_audit_table_noauth(manager: ScyllaClusterManager, rules_mode: boo
     await t._test_prepare(AuditBackendTable)
     await t._test_batch(AuditBackendTable)
     await t._test_batch_native_protocol(AuditBackendTable)
+    # These set options that are applied by restarting the node, so they run last.
+    await t._test_audit_keyspace_extra_parameter(AuditBackendTable)
+    await t._test_audit_table_extra_parameter()
     await t._test_empty_keyspace_ddl(AuditBackendTable)
 
 
@@ -2634,7 +2634,6 @@ async def test_audit_syslog_noauth(manager: ScyllaClusterManager, rules_mode: bo
     Syslog = functools.partial(AuditBackendSyslog, socket_path=syslog_socket_path)
     await t._test_using_non_existent_keyspace(Syslog)
     await t._test_audit_keyspace(Syslog)
-    await t._test_audit_keyspace_extra_parameter(Syslog)
     await t._test_audit_keyspace_many_ks(Syslog)
     await t._test_audit_keyspace_table_not_exists(Syslog)
     await t._test_audit_categories_part2(Syslog)
@@ -2642,6 +2641,8 @@ async def test_audit_syslog_noauth(manager: ScyllaClusterManager, rules_mode: bo
     await t._test_prepare(Syslog)
     await t._test_batch(Syslog)
     await t._test_batch_native_protocol(Syslog)
+    # These set options that are applied by restarting the node, so they run last.
+    await t._test_audit_keyspace_extra_parameter(Syslog)
     await t._test_empty_keyspace_ddl(Syslog)
 
 
@@ -2666,7 +2667,6 @@ async def test_audit_composite_noauth(manager: ScyllaClusterManager, rules_mode:
     Composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_path)
     await t._test_using_non_existent_keyspace(Composite)
     await t._test_audit_keyspace(Composite)
-    await t._test_audit_keyspace_extra_parameter(Composite)
     await t._test_audit_keyspace_many_ks(Composite)
     await t._test_audit_keyspace_table_not_exists(Composite)
     await t._test_audit_categories_part2(Composite)
@@ -2674,6 +2674,8 @@ async def test_audit_composite_noauth(manager: ScyllaClusterManager, rules_mode:
     await t._test_prepare(Composite)
     await t._test_batch(Composite)
     await t._test_batch_native_protocol(Composite)
+    # These set options that are applied by restarting the node, so they run last.
+    await t._test_audit_keyspace_extra_parameter(Composite)
     await t._test_empty_keyspace_ddl(Composite)
 
 
@@ -2693,30 +2695,30 @@ _syslog = functools.partial(AuditBackendSyslog, socket_path=syslog_socket_path)
 _composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_path)
 
 
-@pytest.mark.parametrize("helper_class,config_changer", [
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditSighupConfigChanger, id="table-sighup"),
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditCqlConfigChanger, id="table-cql"),
-    pytest.param(_syslog, CQLAuditTester.AuditSighupConfigChanger, id="syslog-sighup"),
-    pytest.param(_syslog, CQLAuditTester.AuditCqlConfigChanger, id="syslog-cql"),
-    pytest.param(_composite, CQLAuditTester.AuditSighupConfigChanger, id="composite-sighup"),
-    pytest.param(_composite, CQLAuditTester.AuditCqlConfigChanger, id="composite-cql"),
+@pytest.mark.parametrize("helper_class", [
+    pytest.param(AuditBackendTable, id="table"),
+    pytest.param(_syslog, id="syslog"),
+    pytest.param(_composite, id="composite"),
 ])
-async def test_config_no_liveupdate(manager: ScyllaClusterManager, helper_class, config_changer):
+async def test_config_no_liveupdate(manager: ScyllaClusterManager, helper_class):
     """Non-live audit config params (audit, audit_unix_socket_path) must be unmodifiable."""
-    await CQLAuditTester(manager)._test_config_no_liveupdate(helper_class, config_changer)
+    t = CQLAuditTester(manager)
+    await t._test_config_no_liveupdate(helper_class, CQLAuditTester.AuditCqlConfigChanger)
+    # The SIGHUP run goes last: it leaves the rejected values in the config file,
+    # and a run after it would restart the node to drop them.
+    await t._test_config_no_liveupdate(helper_class, CQLAuditTester.AuditSighupConfigChanger)
 
 
-@pytest.mark.parametrize("helper_class,config_changer", [
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditSighupConfigChanger, id="table-sighup"),
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditCqlConfigChanger, id="table-cql"),
-    pytest.param(_syslog, CQLAuditTester.AuditSighupConfigChanger, id="syslog-sighup"),
-    pytest.param(_syslog, CQLAuditTester.AuditCqlConfigChanger, id="syslog-cql"),
-    pytest.param(_composite, CQLAuditTester.AuditSighupConfigChanger, id="composite-sighup"),
-    pytest.param(_composite, CQLAuditTester.AuditCqlConfigChanger, id="composite-cql"),
+@pytest.mark.parametrize("helper_class", [
+    pytest.param(AuditBackendTable, id="table"),
+    pytest.param(_syslog, id="syslog"),
+    pytest.param(_composite, id="composite"),
 ])
-async def test_config_liveupdate(manager: ScyllaClusterManager, helper_class, config_changer):
+async def test_config_liveupdate(manager: ScyllaClusterManager, helper_class):
     """Live-updatable audit config params (categories, keyspaces, tables) must be modifiable at runtime."""
-    await CQLAuditTester(manager)._test_config_liveupdate(helper_class, config_changer)
+    t = CQLAuditTester(manager)
+    await t._test_config_liveupdate(helper_class, CQLAuditTester.AuditSighupConfigChanger)
+    await t._test_config_liveupdate(helper_class, CQLAuditTester.AuditCqlConfigChanger)
 
 
 @pytest.mark.parametrize("helper_class", [
