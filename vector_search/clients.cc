@@ -68,7 +68,7 @@ clients::clients(logging::logger& logger, refresh_trigger_callback trigger_refre
 }
 
 future<clients::request_result> clients::request(
-        seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content, seastar::abort_source& as) {
+        seastar::httpd::operation_type method, seastar::sstring path, std::optional<request_body> content, seastar::abort_source& as) {
 
     for (auto retries = 0; retries < REQUEST_RETRIES; ++retries) {
         auto clients = co_await get_clients(as);

@@ -189,12 +189,15 @@ HTML-escaped, so the fragment can be inserted into an HTML document as returned.
 The value is ``null`` for a row in which no fragment could be found, as happens
 when the query consists only of stop words. Such a row is still returned.
 
-A query that asks for an excerpt costs one additional round trip to the
-full-text index, made after the matching rows have been read, carrying the text
-of the highlighted column of those rows. In a query that ranks the rows by
-several searches, only the rows the full-text search returned are sent, and the
-others get a ``null`` excerpt. Queries that do not ask for an excerpt are
-unaffected.
+A query that asks for an excerpt makes additional requests to the full-text
+index, after the matching rows have been read, carrying the text of the
+highlighted column of those rows. In a query that ranks the rows by several
+searches, only the rows the full-text search returned are sent, and the others
+get a ``null`` excerpt. Queries that do not ask for an excerpt are unaffected.
+
+ScyllaDB fails a query that returns a row larger than
+``max_memory_for_unlimited_query_hard_limit`` (100 MiB by default), so a row
+whose highlighted column holds more text than that cannot be highlighted.
 
 Filtering support
 ~~~~~~~~~~~~~~~~~
