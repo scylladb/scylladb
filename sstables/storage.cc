@@ -26,6 +26,7 @@
 
 #include "db/config.hh"
 #include "db/extensions.hh"
+#include "sstables/digest_checked_data_source.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"
@@ -500,6 +501,15 @@ future<entry_descriptor> filesystem_storage::clone_from(sstable& remote, generat
     auto files = co_await remote.readable_file_for_all_components();
     for (auto it = components.cbegin(); it != components.cend(); ++it) {
         try {
+            // Don't silently restore a damaged file. The digest of the Scylla
+            // component is inside it, and was checked when it was loaded.
+            std::optional<uint32_t> digest;
+            if (it->first == component_type::Data && has_m_format_checksums(remote.get_version())) {
+                digest = co_await remote.read_digest();
+            } else if (it->first != component_type::Scylla) {
+                digest = remote.get_component_digest(it->first);
+            }
+
             auto descriptor = remote.get_descriptor(it->first);
             descriptor.generation = gen;
             auto sstable_sink =
@@ -512,10 +522,19 @@ future<entry_descriptor> filesystem_storage::clone_from(sstable& remote, generat
             auto out = co_await sstable_sink->output(foptions, stream_options);
 
             // The components are copied as-is, including the Data component: a
-            // compressed Data.db must stay compressed, so no decompressing or
-            // checksumming stream is wanted, and make_source() gives the raw bytes.
+            // compressed Data.db must stay compressed, so make_source() is
+            // used because it gives the raw bytes.
             const auto fis_options = file_input_stream_options{.buffer_size = 128_KiB, .read_ahead = 2};
             input_stream<char> src(co_await remote.get_storage().make_source(remote, it->first, files.at(it->first), 0, std::numeric_limits<size_t>::max(), fis_options));
+            if (digest) {
+                src = make_digest_checked_input_stream(std::move(src), *digest, [&remote, type = it->first] (sstring what) {
+                    if (remote._ignore_component_digest_mismatch) {
+                        sstlog.warn("{} in {}", what, component_name(remote, type));
+                    } else {
+                        throw_malformed_sstable_exception(std::move(what), component_name(remote, type));
+                    }
+                });
+            }
 
             std::exception_ptr eptr;
             try {
