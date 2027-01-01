@@ -577,10 +577,7 @@ future<> executor::fill_table_size(rjson::value &table_description, schema_ptr s
     rjson::add(table_description, "TableSizeBytes", total_size);
 }
 
-// Read the provisioned RCU and WCU stored in a table's or a view's tags.
-// Returns nullopt when nothing is stored - the table is in PAY_PER_REQUEST
-// mode, or it predates Alternator storing these tags.
-static std::optional<std::pair<int, int>> get_provisioned_throughput(const std::map<sstring, sstring>* tags_ptr) {
+std::optional<std::pair<int, int>> get_provisioned_throughput(const std::map<sstring, sstring>* tags_ptr) {
     if (!tags_ptr) {
         return std::nullopt;
     }

@@ -259,6 +259,14 @@ create_table_params validate_create_table_request(const rjson::value& request, c
 // The ARN of a table, also for one which is not created yet.
 rjson::value generate_arn_for_table(std::string_view keyspace_name, std::string_view table_name);
 
+// Read the provisioned RCU and WCU stored in a table's or a view's tags.
+// Returns nullopt when nothing is stored - the table is in PAY_PER_REQUEST
+// mode, or it predates Alternator storing these tags.
+std::optional<std::pair<int, int>> get_provisioned_throughput(const std::map<sstring, sstring>* tags_ptr);
+
+// The StreamSpecification of a table, or nullopt if it has no enabled stream.
+std::optional<rjson::value> describe_stream_specification(const schema& schema);
+
 // returns table creation time in seconds since epoch for `db_clock`
 double get_table_creation_time(const schema &schema);
 void set_table_creation_time(std::map<sstring, sstring>& tags_map, db_clock::time_point creation_time);
