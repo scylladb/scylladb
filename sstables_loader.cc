@@ -951,6 +951,7 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
     auto s = _db.local().find_schema(tid.table);
     auto tablet_range = tmap.get_token_range(tid.tablet);
     const auto& topo = guard.get_token_metadata()->get_topology();
+    const auto num_token_owners = guard.get_token_metadata()->count_normal_token_owners();
     auto keyspace_name = s->ks_name();
     auto table_name = s->cf_name();
     auto datacenter = topo.get_datacenter();
@@ -1095,14 +1096,14 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
                 return init;
             });
 
-        co_await container().invoke_on_all([tid, &downloaded_ssts, snap_name = snapshot_name, keyspace_name, table_name, datacenter, rack] (auto& loader) -> future<> {
+        co_await container().invoke_on_all([tid, &downloaded_ssts, snap_name = snapshot_name, keyspace_name, table_name, datacenter, rack, num_token_owners] (auto& loader) -> future<> {
             auto shard_ssts = std::move(downloaded_ssts[this_shard_id()]);
             db::snapshot_table_helper sth(loader._sys_dist_ks.qp());
             auto& table = loader._db.local().find_column_family(tid.table);
             auto stream_guard = table.stream_in_progress();
             // After the guard on purpose: the test needs the DROP to meet a guarded attach.
             co_await utils::get_local_injector().inject("pause_attach_sstable", utils::wait_for_message(60s));
-            co_await max_concurrent_for_each(shard_ssts, 16, [&sth, &table, snap_name, keyspace_name, table_name, datacenter, rack](const auto& min_info) -> future<> {
+            co_await max_concurrent_for_each(shard_ssts, 16, [&sth, &table, snap_name, keyspace_name, table_name, datacenter, rack, num_token_owners](const auto& min_info) -> future<> {
                 sstables::shared_sstable attached_sst = co_await attach_downloaded_sstable(table, min_info, llog);
                 // Use the sstable_id of the backup sstable, not of the clone. A retried
                 // restore looks for this sstable_id to skip the sstables which are
@@ -1114,7 +1115,8 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
                                                             rack,
                                                             min_info.source_sid,
                                                             attached_sst->get_first_decorated_key().token(),
-                                                            db::is_downloaded::yes);
+                                                            db::is_downloaded::yes,
+                                                            num_token_owners);
             });
         });
     } catch (...) {
@@ -1358,12 +1360,7 @@ class tablet_restore_progress {
         // older versions of the token metadata, so holding one during a slow read
         // would block the topology coordinator - which also has to finish the
         // restore that we are tracking.
-        std::vector<std::pair<sstring, sstring>> dc_racks;
-        for (const auto& [dc, racks] : _db.get_token_metadata().get_topology().get_datacenter_racks()) {
-            for (const auto& rack : racks | std::views::keys) {
-                dc_racks.emplace_back(dc, rack);
-            }
-        }
+        auto dc_racks = db::snapshot_table_helper::datacenter_racks(_db.get_token_metadata().get_topology());
 
         db::snapshot_table_helper sth(_sys_dist_ks.qp());
         tasks::task_manager::task::progress progress = {};
@@ -1417,7 +1414,8 @@ public:
 };
 
 future<> sstables_loader::do_restore_tablets(tablet_restore_progress& progress, table_id tid, const sstring& snap_name, size_t tablet_count,
-        std::optional<size_t> original_min_tablet_count, std::optional<size_t> original_max_tablet_count, service::restore_repair repair) {
+        std::optional<size_t> original_min_tablet_count, std::optional<size_t> original_max_tablet_count, service::restore_repair repair,
+        const db::snapshot_table_entry& table_entry) {
     progress.start();
     std::exception_ptr eptr;
     try {
@@ -1444,6 +1442,15 @@ future<> sstables_loader::do_restore_tablets(tablet_restore_progress& progress, 
     }
 
     co_await progress.stop();
+
+    // A truncate or drop of the table finds the sstables marked as downloaded through this
+    // entry, so it must not expire before them. They got their TTL during the restore.
+    try {
+        co_await db::snapshot_table_helper(_sys_dist_ks.qp()).insert_snapshot_tables(std::span(&table_entry, 1));
+    } catch (...) {
+        llog.warn("Failed to refresh the snapshot_tables entry of {}.{} for snapshot {}: {}",
+                table_entry.keyspace_name, table_entry.table_name, snap_name, std::current_exception());
+    }
 
     if (eptr) {
         std::rethrow_exception(eptr);
@@ -1541,13 +1548,32 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
     if (!t) {
         throw replica::no_such_column_family(tid);
     }
+    // An entry with another table ID was written by a restore into a table of this name
+    // which was dropped since. The DROP cleared the marks on the node which executed it,
+    // but an attach of that restore still running on another node can have marked its
+    // sstable afterwards, so the marks of the table cannot be trusted: clear them again.
+    if (!entries.empty() && entries.front().table_id != tid) {
+        std::vector<std::pair<sstring, sstring>> dc_racks;
+        size_t num_token_owners;
+        {
+            auto tm = _db.local().get_token_metadata_ptr();
+            dc_racks = db::snapshot_table_helper::datacenter_racks(tm->get_topology());
+            num_token_owners = tm->count_normal_token_owners();
+        }
+        auto nr_reset = co_await sth.reset_restore_progress(keyspace, {table}, std::move(dc_racks), num_token_owners, nullptr);
+        llog.info("Table {}.{} was recreated since snapshot {} was last restored into it, reset the restore progress of {} snapshot sstables",
+                keyspace, table, snap_name, nr_reset);
+        entries.clear();
+    }
     schema_ptr original_schema;
+    db::snapshot_table_entry table_entry;
     if (entries.empty()) {
         original_schema = t->schema();
-        auto entry = sth.make_snapshot_table_entry(snap_name, *t);
-        co_await sth.insert_snapshot_tables(std::span(&entry, 1));
+        table_entry = sth.make_snapshot_table_entry(snap_name, *t);
+        co_await sth.insert_snapshot_tables(std::span(&table_entry, 1));
     } else {
         const auto& entry = entries.front();
+        table_entry = entry;
         if (entry.type != db::snapshot_table_type::cql_table) {
             throw std::runtime_error(fmt::format("Failed to recover the pre-restore schema of table {}.{} stored for snapshot {}: the entry does not describe a CQL table (type={})",
                 keyspace, table, snap_name, static_cast<int32_t>(entry.type)));
@@ -1585,8 +1611,9 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
                     });
                 });
     auto task = co_await std::move(task_builder).build([this, progress, tid, snap_name = std::move(snap_name), tablet_count = summary.tablet_count,
-            original_min_tablet_count = original_hints.min_tablet_count, original_max_tablet_count = original_hints.max_tablet_count, repair] (tasks::task_manager::task::impl&) {
-        return do_restore_tablets(*progress, tid, snap_name, tablet_count, original_min_tablet_count, original_max_tablet_count, repair);
+            original_min_tablet_count = original_hints.min_tablet_count, original_max_tablet_count = original_hints.max_tablet_count, repair,
+            table_entry = std::move(table_entry)] (tasks::task_manager::task::impl&) {
+        return do_restore_tablets(*progress, tid, snap_name, tablet_count, original_min_tablet_count, original_max_tablet_count, repair, table_entry);
     });
     co_return task->id();
 }

@@ -41,6 +41,7 @@ namespace sstables { class storage_manager; }
 namespace netw { class messaging_service; }
 namespace db {
 class system_distributed_keyspace;
+struct snapshot_table_entry;
 namespace view {
 class view_builder;
 class view_building_worker;
@@ -132,7 +133,8 @@ private:
     // Pins the table at tablet_count tablets, restores them from the snapshot and alters the table back
     // to its original hints. Called on the shard that owns the task.
     future<> do_restore_tablets(tablet_restore_progress& progress, table_id, const sstring& snap_name, size_t tablet_count,
-            std::optional<size_t> original_min_tablet_count, std::optional<size_t> original_max_tablet_count, service::restore_repair repair);
+            std::optional<size_t> original_min_tablet_count, std::optional<size_t> original_max_tablet_count, service::restore_repair repair,
+            const db::snapshot_table_entry& table_entry);
 
     future<seastar::shared_ptr<const locator::effective_replication_map>> await_topology_quiesced_and_get_erm(table_id table_id);
     future<> download_tablet_sstables(locator::global_tablet_id tid, locator::tablet_metadata_guard&);

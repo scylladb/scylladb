@@ -16,6 +16,16 @@ automatically cleaned up. Cluster snapshots and backups insert durable rows: the
 catalog is their source of truth, and the rows live until cluster clearsnapshot
 deletes them.
 
+Restore sets `downloaded` on the row of each SSTable it has attached, and a later
+restore of the same snapshot into the same table skips those SSTables, so a restore run
+again after a failure or an abort downloads only the rest. Truncating or dropping the
+table clears `downloaded` on the rows of every snapshot that has a
+`system_distributed.snapshot_tables` row for it, because the SSTables are no longer
+there. A restore refreshes that row when it ends, so it does not expire before the
+`downloaded` cells. The coordinator clears the rows before it truncates the table, and the
+node which executed a `DROP` clears them after the drop is committed. A failure in the drop
+case is only logged; truncating a table with the same name clears them too.
+
 A cluster snapshot writes its rows under the name of the attempt that took it,
 `{tag}/{attempt}`, not under the plain tag. `system_distributed.snapshot_attempts`
 ([snapshot_attempts.md](snapshot_attempts.md)) maps the tag to its attempts and names the committed one.
@@ -34,6 +44,7 @@ CREATE TABLE system_distributed.snapshot_sstables (
     last_token bigint,
     toc_name text,
     prefix text,
+    downloaded boolean,
     node uuid,
     tablet bigint,
     state int,
@@ -56,6 +67,7 @@ Column descriptions:
 | `last_token` | bigint | Last token in the token range covered by this SSTable |
 | `toc_name` | text | TOC filename of the SSTable (e.g. `me-3gdq_0bki_2cvk01yl83nj0tp5gh-big-TOC.txt`) |
 | `prefix` | text | Prefix path in object storage where the SSTable was backed up |
+| `downloaded` | boolean | Set by restore once the SSTable is attached to the restored table |
 | `node` | uuid | Owning node if sstable is the result of a snapshot and in local state |
 | `tablet` | bigint | Tablet the sstable belonged to when snapshot |
 | `state` | int | State of the sstable, whether it is local only, both or remote |

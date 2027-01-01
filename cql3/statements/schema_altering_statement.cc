@@ -10,11 +10,15 @@
 
 #include <seastar/core/coroutine.hh>
 #include <tuple>
+#include <fmt/ranges.h>
 #include "cql3/statements/schema_altering_statement.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "cql3/query_processor.hh"
 #include "service/raft/raft_group0_client.hh"
+#include "service/storage_proxy.hh"
+#include "db/system_distributed_keyspace.hh"
+#include "locator/token_metadata.hh"
 
 namespace cql3 {
 
@@ -78,6 +82,30 @@ schema_altering_statement::execute(query_processor& qp, service::query_state& st
     auto result = co_await qp.execute_schema_statement(*this, state, options, mc);
     co_await qp.announce_schema_statement(*this, mc, state.get_client_state().get_abort_source_ptr());
     co_return std::move(result);
+}
+
+future<> schema_altering_statement::reset_restore_progress(query_processor& qp, service::query_state& state, sstring ks, std::vector<sstring> tables) {
+    if (tables.empty()) {
+        co_return;
+    }
+    db::snapshot_table_helper sth(qp);
+    std::vector<std::pair<sstring, sstring>> dc_racks;
+    size_t num_token_owners;
+    {
+        auto tm = qp.proxy().get_token_metadata_ptr();
+        dc_racks = db::snapshot_table_helper::datacenter_racks(tm->get_topology());
+        num_token_owners = tm->count_normal_token_owners();
+    }
+    try {
+        auto nr_reset = co_await sth.reset_restore_progress(ks, tables, std::move(dc_racks), num_token_owners,
+                state.get_client_state().get_abort_source_ptr());
+        if (nr_reset) {
+            logger.info("Dropping {}.{{{}}} reset the restore progress of {} snapshot sstables", ks, fmt::join(tables, ", "), nr_reset);
+        }
+    } catch (...) {
+        logger.warn("Failed to reset the restore progress of dropped tables {}.{{{}}}, a later restore into a table of the same name"
+                " may skip sstables; TRUNCATE that table before restoring: {}", ks, fmt::join(tables, ", "), std::current_exception());
+    }
 }
 
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, utils::chunked_vector<mutation>, cql3::cql_warnings_vec>> schema_altering_statement::prepare_schema_mutations(query_processor& qp, const query_options& options, api::timestamp_type) const {
