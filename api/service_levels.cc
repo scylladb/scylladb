@@ -25,7 +25,9 @@ using namespace seastar::httpd;
 
 void set_service_levels(http_context& ctx, routes& r, cql_transport::controller& ctl, sharded<cql3::query_processor>& qp) {
     sl::do_switch_tenants.set(r, [&ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
-        co_await ctl.update_connections_scheduling_group();
+        co_await smp::submit_to(0, [&ctl] {
+            return ctl.update_connections_scheduling_group();
+        });
         co_return json_void();
     });
 

@@ -72,7 +72,7 @@ std::vector<socket_address> controller::listen_addresses() const {
 
 future<> controller::start_server() {
     if (!_ops_sem.try_wait()) {
-        throw std::runtime_error(format("CQL server is stopping, try again later"));
+        throw std::runtime_error(format("CQL server is starting, stopping or in use, try again later"));
     }
 
     return do_start_server().finally([this] { _ops_sem.signal(); });
@@ -311,7 +311,7 @@ future<> controller::stop_server() {
 
 future<> controller::request_stop_server() {
     if (!_ops_sem.try_wait()) {
-        throw std::runtime_error(format("CQL server is starting, try again later"));
+        throw std::runtime_error(format("CQL server is starting, stopping or in use, try again later"));
     }
 
     return with_scheduling_group(_sched_group, [this] {
@@ -389,6 +389,11 @@ future<> controller::update_connections_scheduling_group() {
     if (!_server) {
         co_return;
     }
+    // Don't let the server stop while it's in use.
+    auto units = co_await get_units(_ops_sem, 1);
+    if (!_server) {
+        co_return;
+    }
 
     co_await _server->invoke_on_all([] (auto& server) {
         return server.update_connections_scheduling_group();
@@ -396,6 +401,10 @@ future<> controller::update_connections_scheduling_group() {
 }
 
 future<std::vector<connection_service_level_params>> controller::get_connections_service_level_params() {
+    if (!_server) {
+        co_return std::vector<connection_service_level_params>();
+    }
+    auto units = co_await get_units(_ops_sem, 1);
     if (!_server) {
         co_return std::vector<connection_service_level_params>();
     }
