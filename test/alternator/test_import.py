@@ -11,11 +11,15 @@
 
 import base64
 import gzip
+import hashlib
 import json
+import random
 import time
 import uuid
 import warnings
+import zlib
 from compression import zstd
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from decimal import Decimal
 
@@ -24,10 +28,16 @@ import pytest
 from boto3.dynamodb.types import Binary, TypeSerializer
 from botocore.exceptions import ClientError
 
+from test.alternator.test_export import (enable_pitr,
+                                        new_s3_bucket as new_export_bucket,
+                                        wait_for_export)
+from test.alternator.test_gsi import assert_index_scan
 from test.alternator.util import (ManualRequestError, client_no_transform,
                                   full_scan, get_table_arn, is_aws,
-                                  manual_request, multiset, random_string,
+                                  manual_request, multiset, new_test_table,
+                                  random_string, scylla_inject_error,
                                   unique_table_name)
+from test.pylib.skip_types import skip_env
 
 
 COMPRESSORS = {
@@ -161,11 +171,12 @@ def _encode_value(av):
         return {'M': {k: _encode_value(v) for k, v in value.items()}}
     return av
 
-# The items as DYNAMODB_JSON lines.
-def dynamodb_json_lines(items) -> list[str]:
+# The items as DYNAMODB_JSON lines. Non-ASCII characters become \u escapes,
+# or stay raw UTF-8 with ensure_ascii=False.
+def dynamodb_json_lines(items, ensure_ascii=True) -> list[str]:
     serializer = TypeSerializer()
     return [json.dumps({'Item': {name: _encode_value(serializer.serialize(value))
-                                 for name, value in item.items()}})
+                                 for name, value in item.items()}}, ensure_ascii=ensure_ascii)
             for item in items]
 
 # Uncompressed size in bytes of the object upload_lines() writes for
@@ -261,6 +272,27 @@ def delete_table_afterwards(client, table_name):
                 # warning shows in pytest's summary regardless.
                 warnings.warn(f'Leaked table {table_name}: {e}')
                 pytest.fail(f'Leaked table {table_name}: {e}')
+
+# Import `prefix` into a new table and wait for the import to end. Yield the
+# table and the final description; delete the table on exit.
+@contextmanager
+def finished_import(dynamodb, bucket, prefix, **overrides):
+    client = dynamodb.meta.client
+    table_name = unique_table_name()
+    with delete_table_afterwards(client, table_name):
+        initial = client.import_table(
+            **import_kwargs(bucket, prefix, table_name, **overrides))['ImportTableDescription']
+        yield dynamodb.Table(table_name), wait_for_import(client, initial['ImportArn'])
+
+# Check that the import ended with exactly `items` in `table`, and with
+# `errors` lines or objects which failed. The table is ACTIVE either way.
+def assert_import_result(table, final, items, errors=0):
+    assert final['ImportStatus'] == ('FAILED' if errors else 'COMPLETED'), final
+    assert final.get('FailureCode') == ('ItemValidationError' if errors else None)
+    assert [final[c] for c in ('ProcessedItemCount', 'ImportedItemCount', 'ErrorCount')] == \
+        [len(items) + errors, len(items), errors]
+    assert multiset(items) == multiset(full_scan(table))
+    assert table.meta.client.describe_table(TableName=table.name)['Table']['TableStatus'] == 'ACTIVE'
 
 # All ListImports summaries, following NextToken.
 def list_all_imports(client, **kwargs):
@@ -451,8 +483,8 @@ def test_client_token_reuse(dynamodb):
         # 8 hours, so a replay is the same import even after it ends.
         # DynamoDB checks for an existing table first, so once the import
         # ends it raises ResourceInUseException and the replays cannot be
-        # checked: return None then. Alternator imports into existing
-        # tables, so it never raises this and checks every replay.
+        # checked: return None then. Alternator checks the token first, so it
+        # never raises this and checks every replay.
         def replay(request):
             try:
                 return client.import_table(**request)['ImportTableDescription']
@@ -490,9 +522,9 @@ def test_client_token_reuse(dynamodb):
             wait_for_import(client, initial['ImportArn'])
 
 # DynamoDB refuses to import into an existing table, whatever the token:
-# botocore generates a different one per call. Alternator deliberately allows
-# the import; see test_import_into_existing_table.
-@pytest.mark.xfail(reason="Alternator will keep allowing this")
+# botocore generates a different one per call. Alternator allows the import
+# until SCYLLADB-7944; see test_import_into_existing_table.
+@pytest.mark.xfail(reason="SCYLLADB-7944 and SCYLLADB-4044")
 def test_import_into_existing_table_rejected(dynamodb):
     client = dynamodb.meta.client
     s3 = make_s3_client(dynamodb)
@@ -509,6 +541,7 @@ def test_import_into_existing_table_rejected(dynamodb):
                 client.import_table(**kwargs)
 
 # Two imports into one table. The table must hold the items of both.
+# SCYLLADB-7944 removes this extension, and this test.
 @pytest.mark.xfail(reason="SCYLLADB-1369")
 def test_import_into_existing_table(dynamodb, scylla_only):
     client = dynamodb.meta.client
@@ -577,16 +610,12 @@ IMPORT_SUMMARY_MEMBERS = {'ImportArn', 'ImportStatus', 'TableArn', 'S3BucketSour
 # One finished import. Yields its final DescribeImport description.
 @contextmanager
 def single_finished_import(dynamodb):
-    client = dynamodb.meta.client
     s3 = make_s3_client(dynamodb)
     with new_s3_bucket(s3) as bucket:
         prefix = upload_lines(s3, bucket, dynamodb_json_lines(VALID_ITEMS[:1]),
                               context='tiny')
-        table_name = unique_table_name()
-        with delete_table_afterwards(client, table_name):
-            initial = client.import_table(
-                **import_kwargs(bucket, prefix, table_name))['ImportTableDescription']
-            yield wait_for_import(client, initial['ImportArn'])
+        with finished_import(dynamodb, bucket, prefix) as (_, final):
+            yield final
 
 # Two finished imports into two tables.
 @contextmanager
@@ -701,11 +730,8 @@ def aws_account_id(table):
     return get_table_arn(table).split(':')[4]
 
 # S3BucketOwner guards against the bucket changing hands. Naming the real
-# owner changes nothing.
-# Implementing import is not enough to pass on Alternator: its table ARNs
-# hold "scylla" where AWS has the 12-digit account id, and S3BucketOwner
-# must be 12 digits, so the request is invalid. What an account id means on
-# Alternator still needs a design decision.
+# owner changes nothing. Alternator has no AWS account ids, so it refuses
+# S3BucketOwner, which is optional.
 @pytest.mark.xfail(reason="Alternator has no AWS account id for S3BucketOwner")
 def test_import_with_s3_bucket_owner(dynamodb, test_table_s):
     client = dynamodb.meta.client
@@ -723,10 +749,8 @@ def test_import_with_s3_bucket_owner(dynamodb, test_table_s):
             assert final['ImportStatus'] == 'COMPLETED'
             assert multiset(VALID_ITEMS) == multiset(full_scan(dynamodb.Table(table_name)))
 
-# S3BucketOwner naming another account stops the import.
-# Like test_import_with_s3_bucket_owner, this needs a design decision on
-# Alternator: with a local S3 server there is no account owning the bucket
-# to compare S3BucketOwner against.
+# S3BucketOwner naming another account stops the import. Alternator refuses
+# S3BucketOwner; see test_import_with_s3_bucket_owner.
 @pytest.mark.xfail(reason="Alternator has no AWS account id for S3BucketOwner")
 def test_import_with_wrong_s3_bucket_owner(dynamodb):
     client = dynamodb.meta.client
@@ -909,11 +933,13 @@ def test_list_imports_bad_next_token(dynamodb, token):
     with pytest.raises(ClientError, match='ValidationException.*[Nn]ext[Tt]oken'):
         dynamodb.meta.client.list_imports(NextToken=token)
 
+# Each duplicate with c=1 has an attribute which the other one lacks, so a
+# merge of the two is equal to neither.
 DUPLICATE_ITEMS = [
-    {'p': 'dup', 'c': Decimal(1), 'which': 'first'},
+    {'p': 'dup', 'c': Decimal(1), 'which': 'first', 'only_first': True},
     {'p': 'dup', 'c': Decimal(2), 'which': 'first'},
     {'p': 'unique', 'c': Decimal(3), 'which': 'only'},
-    {'p': 'dup', 'c': Decimal(1), 'which': 'second'},
+    {'p': 'dup', 'c': Decimal(1), 'which': 'second', 'only_second': True},
     {'p': 'dup', 'c': Decimal(2), 'which': 'second'},
 ]
 
@@ -950,53 +976,78 @@ INVALID_LINES = {
     'missing sort key': '{"Item": {"p": {"S": "x"}}}',
     'sort key of the wrong type': '{"Item": {"p": {"S": "x"}, "c": {"S": "1"}}}',
     'not JSON at all': '{"Item": ',
+    'JSON syntax error': '{"Item": }',
     'empty attribute name': '{"Item": {"p": {"S": "x"}, "c": {"N": "1"}, "": {"S": "v"}}}',
+    'empty key string': '{"Item": {"p": {"S": ""}, "c": {"N": "1"}}}',
+    'empty set': '{"Item": {"p": {"S": "x"}, "c": {"N": "1"}, "v": {"SS": []}}}',
+    'unknown member': '{"Item": {"p": {"S": "x"}, "c": {"N": "1"}}, "Extra": 1}',
+    'unknown type': '{"Item": {"p": {"S": "x"}, "c": {"N": "1"}, "v": {"X": "1"}}}',
+    'invalid number': '{"Item": {"p": {"S": "x"}, "c": {"N": "1"}, "v": {"N": "abc"}}}',
+    'invalid base64': '{"Item": {"p": {"S": "x"}, "c": {"N": "1"}, "v": {"B": "!!!"}}}',
 }
+
+# The INVALID_LINES which DynamoDB cannot parse as an item. After such a line
+# it skips the rest of the object: these lines are neither items nor errors.
+# After an item which fails validation it goes on with the next line.
+NOT_AN_ITEM = {'no Item member', 'not JSON at all', 'JSON syntax error', 'unknown member',
+               'unknown type', 'invalid number', 'invalid base64'}
 
 # DynamoDB skips blank lines, counting them neither as items nor as errors.
 IGNORED_LINES = ['', '   ']
 
-EXPECTED_BAD_COUNTERS = {
-    'ProcessedItemCount': len(VALID_ITEMS) + len(INVALID_LINES),
-    'ImportedItemCount': len(VALID_ITEMS),
-    'ErrorCount': len(INVALID_LINES),
-}
+# The import accepts a set with a repeated element, although PutItem refuses it.
+REPEATED_ELEMENT_LINE = '{"Item": {"p": {"S": "set"}, "c": {"N": "1"}, "v": {"SS": ["a", "a"]}}}'
+REPEATED_ELEMENT_ITEM = {'p': 'set', 'c': Decimal(1), 'v': {'a'}}
 
 # An import with an invalid item fails, but keeps the table with the valid
 # items.
 @pytest.mark.xfail(reason="SCYLLADB-1369")
 def test_invalid_items(dynamodb):
-    client = dynamodb.meta.client
     s3 = make_s3_client(dynamodb)
     with new_s3_bucket(s3) as bucket:
         prefix = upload_lines(s3, bucket,
-                              dynamodb_json_lines(VALID_ITEMS) + IGNORED_LINES,
+                              dynamodb_json_lines(VALID_ITEMS) + IGNORED_LINES + [REPEATED_ELEMENT_LINE],
                               context='bad', name='00000-good')
-        # DynamoDB skips the rest of an object after its first invalid line,
-        # both invalid JSON and valid JSON without the top-level "Item"
-        # member. So each invalid line gets its own object.
-        for i, line in enumerate(INVALID_LINES.values(), start=1):
-            upload_lines(s3, bucket, [line], prefix=prefix,
-                         name=f'{i:05}-bad')
-        table_name = unique_table_name()
-        initial = client.import_table(
-            **import_kwargs(bucket, prefix, table_name))['ImportTableDescription']
-        with delete_table_afterwards(client, table_name):
-            final = wait_for_import(client, initial['ImportArn'])
-            assert final['ImportStatus'] == 'FAILED'
-            assert final['FailureCode'] == 'ItemValidationError'
+        imported = VALID_ITEMS + [REPEATED_ELEMENT_ITEM]
+        # Each invalid line is put between two valid items, in an object of
+        # its own, so that each one shows what happens to the rest.
+        for i, (label, line) in enumerate(INVALID_LINES.items(), start=1):
+            before, after = [{'p': label, 'c': Decimal(c)} for c in (1, 3)]
+            first, last = dynamodb_json_lines([before, after])
+            upload_lines(s3, bucket, [first, line, last], prefix=prefix, name=f'{i:05}-bad')
+            imported += [before] if label in NOT_AN_ITEM else [before, after]
+        with finished_import(dynamodb, bucket, prefix) as (table, final):
             assert final['FailureMessage']
-            assert {c: final.get(c) for c in EXPECTED_BAD_COUNTERS} == \
-                EXPECTED_BAD_COUNTERS
-            assert final['ProcessedItemCount'] == final['ImportedItemCount'] + final['ErrorCount']
-            assert multiset(VALID_ITEMS) == multiset(full_scan(dynamodb.Table(table_name)))
+            assert_import_result(table, final, imported, errors=len(INVALID_LINES))
+
+# Alternator has no CloudWatch log for the invalid items. It writes them into
+# the table system_distributed.alternator_import_errors, which FailureMessage
+# names. A row has the S3 object of the item, the index of the item in the
+# object, from 0, and the error messages.
+# FIXME: the table is defined only in "Alternator Import From S3 Design", see
+# SCYLLADB-1369. SCYLLADB-4044 creates it.
+@pytest.mark.xfail(reason="SCYLLADB-1369")
+def test_import_errors_table(dynamodb, scylla_only):
+    s3 = make_s3_client(dynamodb)
+    with new_s3_bucket(s3) as bucket:
+        prefix = upload_lines(s3, bucket, dynamodb_json_lines(VALID_ITEMS[:1]) +
+                              [INVALID_LINES['missing partition key']], context='errors-table')
+        with finished_import(dynamodb, bucket, prefix) as (table, final):
+            assert_import_result(table, final, VALID_ITEMS[:1], errors=1)
+            assert 'system_distributed.alternator_import_errors' in final['FailureMessage']
+            # The keyspace has RF=3, so a consistent read fails on one node.
+            # Alternator returns the index and the messages as strings.
+            rows = full_scan(dynamodb.Table('.scylla.alternator.system_distributed.alternator_import_errors'),
+                             ConsistentRead=False)
+            [row] = [row for row in rows if row['object_key'] == f'{prefix}00000.json']
+            assert row['record_index'] == '1'
+            assert row['messages']
 
 # ProcessedSizeBytes counts uncompressed bytes, for every codec.
 @pytest.mark.xfail(reason="SCYLLADB-1369")
 @pytest.mark.parametrize('compression', [
     'GZIP',
-    pytest.param('ZSTD', marks=pytest.mark.xfail(
-        reason="ZSTD is not in MVP")),
+    pytest.param('ZSTD', marks=pytest.mark.xfail(reason="SCYLLADB-7945")),
 ])
 def test_processed_size_bytes_is_uncompressed(dynamodb, compression):
     client = dynamodb.meta.client
@@ -1225,3 +1276,255 @@ def test_empty_prefix_is_an_empty_success(dynamodb):
             assert table['TableStatus'] == 'ACTIVE'
             assert table['TableId'] == final['TableId']
             assert full_scan(dynamodb.Table(table_name)) == []
+
+# S3KeyPrefix is a prefix of the object keys, not a directory: "a" selects
+# every object whose key starts with "a", at any depth, also if S3 requests
+# must encode the key. A zero-length object, such as the folder marker which
+# the S3 console creates, adds nothing.
+@pytest.mark.xfail(reason="SCYLLADB-1369")
+def test_import_key_prefix_is_not_a_directory(dynamodb):
+    s3 = make_s3_client(dynamodb)
+    selected = [{'p': name, 'c': Decimal(1)} for name in ['a', 'abc', 'ab/x', 'a/deep/deeper', 'a b+c&d%20=é']]
+    with new_s3_bucket(s3) as bucket:
+        base = unique_prefix('key-prefix')
+        for item in selected + [{'p': 'b', 'c': Decimal(1)}]:
+            upload_lines(s3, bucket, dynamodb_json_lines([item]), prefix=base, name=item['p'])
+        s3.put_object(Bucket=bucket, Key=f'{base}a/', Body=b'')
+        with finished_import(dynamodb, bucket, f'{base}a') as (table, final):
+            assert_import_result(table, final, selected)
+
+# An import writes every item, and reports COMPLETED only once they are all in
+# the table. One object is larger than the 5 MiB which Scylla buffers of a
+# download, and has raw UTF-8, so buffers end inside items and characters. The
+# random bytes keep it that large with GZIP. With the other 1000 objects, S3
+# needs more than one page to list the input.
+@pytest.mark.xfail(reason="SCYLLADB-1369")
+@pytest.mark.parametrize('compression', ['NONE', 'GZIP'])
+def test_import_many_items(dynamodb, compression):
+    s3 = make_s3_client(dynamodb)
+    compressor = None if compression == 'NONE' else compression
+    rand = random.Random(0)
+    big = [{'p': 'big', 'c': Decimal(c), 'text': 'zażółć 日本語 🦑' * 50, 'bytes': Binary(rand.randbytes(12000))}
+           for c in range(500)]
+    small = [{'p': 'small', 'c': Decimal(c)} for c in range(1000)]
+    with new_s3_bucket(s3) as bucket:
+        prefix = upload_lines(s3, bucket, dynamodb_json_lines(big, ensure_ascii=False),
+                              context='many-items', compression=compressor)
+        [big_object] = s3.list_objects_v2(Bucket=bucket, Prefix=prefix)['Contents']
+        assert big_object['Size'] > 5 * 1024**2
+        with ThreadPoolExecutor() as pool:
+            list(pool.map(lambda item: upload_lines(s3, bucket, dynamodb_json_lines([item]), prefix=prefix,
+                                                    name=f"small-{item['c']}", compression=compressor), small))
+        with finished_import(dynamodb, bucket, prefix, InputCompressionType=compression) as (table, final):
+            assert_import_result(table, final, big + small)
+
+# How each object separates its items.
+SEPARATORS = {
+    'crlf': lambda lines: '\r\n'.join(lines) + '\r\n',
+    'no_final_newline': lambda lines: '\n'.join(lines),
+    'padded_with_whitespace': lambda lines: ''.join(f' \t{line}  \n' for line in lines),
+    'items_on_one_line': lambda lines: ' '.join(lines) + '\n',
+    'item_over_two_lines': lambda lines: ''.join(line.replace(', ', ',\n') + '\n' for line in lines),
+}
+
+# An object is a stream of JSON values, with any whitespace between them. The
+# documentation asks for one item on each line, but DynamoDB does not need
+# it. ProcessedSizeBytes counts the whitespace too.
+@pytest.mark.xfail(reason="SCYLLADB-1369")
+def test_import_item_separators(dynamodb):
+    s3 = make_s3_client(dynamodb)
+    with new_s3_bucket(s3) as bucket:
+        prefix = unique_prefix('item-separators')
+        items, size = [], 0
+        for name, join in SEPARATORS.items():
+            object_items = [{'p': name, 'c': Decimal(c)} for c in (1, 2)]
+            body = join(dynamodb_json_lines(object_items)).encode()
+            s3.put_object(Bucket=bucket, Key=f'{prefix}{name}.json', Body=body)
+            items += object_items
+            size += len(body)
+        with finished_import(dynamodb, bucket, prefix) as (table, final):
+            assert_import_result(table, final, items)
+            assert final['ProcessedSizeBytes'] == size
+
+# TableCreationParameters with a GSI on the string attribute "g".
+GSI_SCHEMA = {
+    'AttributeDefinitions': GROUND_TRUTH_SCHEMA['AttributeDefinitions'] + [
+        {'AttributeName': 'g', 'AttributeType': 'S'}],
+    'GlobalSecondaryIndexes': [{'IndexName': 'by_g',
+                                'KeySchema': [{'AttributeName': 'g', 'KeyType': 'HASH'}],
+                                'Projection': {'ProjectionType': 'ALL'}}],
+}
+
+# When the import ends, the GSIs of the table are full and ACTIVE. An item
+# without the GSI key is imported but not indexed. An item whose GSI key has
+# the wrong type fails validation, as in PutItem.
+@pytest.mark.xfail(reason="SCYLLADB-1369")
+def test_import_with_gsi(dynamodb):
+    s3 = make_s3_client(dynamodb)
+    indexed = [{'p': 'gsi', 'c': Decimal(1), 'g': 'one'}, {'p': 'gsi', 'c': Decimal(2), 'g': 'two'}]
+    not_indexed = [{'p': 'gsi', 'c': Decimal(3)}]
+    wrong_type = [{'p': 'gsi', 'c': Decimal(4), 'g': Decimal(5)}]
+    with new_s3_bucket(s3) as bucket:
+        prefix = upload_lines(s3, bucket, dynamodb_json_lines(indexed + not_indexed + wrong_type),
+                              context='gsi')
+        with finished_import(dynamodb, bucket, prefix, TableCreationParameters=GSI_SCHEMA) as (table, final):
+            assert_import_result(table, final, indexed + not_indexed, errors=1)
+            [gsi] = table.meta.client.describe_table(TableName=table.name)['Table']['GlobalSecondaryIndexes']
+            assert gsi['IndexStatus'] == 'ACTIVE'
+            assert_index_scan(table, 'by_g', indexed)
+
+# PutItem refuses an empty string as a GSI key, but the import imports such
+# an item and leaves it out of the GSI. Scylla also needs the fix of issue
+# #9424 here: when it builds a GSI, it does not leave out such an item.
+@pytest.mark.xfail(reason="SCYLLADB-1369, issue #9424")
+def test_import_empty_string_gsi_key(dynamodb):
+    s3 = make_s3_client(dynamodb)
+    indexed = [{'p': 'gsi', 'c': Decimal(1), 'g': 'one'}]
+    empty_key = [{'p': 'gsi', 'c': Decimal(2), 'g': ''}]
+    with new_s3_bucket(s3) as bucket:
+        prefix = upload_lines(s3, bucket, dynamodb_json_lines(indexed + empty_key),
+                              context='gsi-empty-key')
+        with finished_import(dynamodb, bucket, prefix, TableCreationParameters=GSI_SCHEMA) as (table, final):
+            assert_import_result(table, final, indexed + empty_key)
+            assert_index_scan(table, 'by_g', indexed)
+
+# `count` items whose hex padding compresses poorly, so that a gzip stream of
+# them is long enough to be cut in the middle of an item.
+def padded_items(name, count):
+    return [{'p': name, 'c': Decimal(c), 'pad': hashlib.sha256(f'{name}{c}'.encode()).hexdigest()}
+            for c in range(count)]
+
+def lines_body(items):
+    return ('\n'.join(dynamodb_json_lines(items)) + '\n').encode()
+
+# A GZIP import of objects which are not one plain gzip stream. An empty
+# object and an empty gzip stream add nothing; a multi-member stream is read
+# whole. An object which cannot be decompressed is one error. The items
+# before the end of a truncated stream, or before a wrong CRC in the gzip
+# trailer, are imported, and the failure is one error.
+@pytest.mark.xfail(reason="SCYLLADB-1369")
+def test_import_gzip_edge_cases(dynamodb):
+    s3 = make_s3_client(dynamodb)
+    multi_member = padded_items('multi-member', 3)
+    truncated_items = padded_items('truncated', 400)
+    packed = gzip.compress(lines_body(truncated_items), mtime=0)
+    truncated = packed[:len(packed) // 2]
+    unpacked = zlib.decompressobj(wbits=31).decompress(truncated)
+    assert not unpacked.endswith((b'\n', b'}}}')), 'the cut must fall inside an item'
+    bad_crc_items = padded_items('bad-crc', 3)
+    bad_crc = bytearray(gzip.compress(lines_body(bad_crc_items), mtime=0))
+    bad_crc[-8] ^= 0xff  # the first byte of the CRC32 in the gzip trailer
+    # Each object's content, the items imported from it, and whether it fails.
+    objects = {
+        'empty': (b'', [], False),
+        'empty-stream': (gzip.compress(b'', mtime=0), [], False),
+        'multi-member': (gzip.compress(lines_body(multi_member[:1]), mtime=0) +
+                         gzip.compress(lines_body(multi_member[1:]), mtime=0), multi_member, False),
+        'not-gzip': (lines_body(padded_items('not-gzip', 3)), [], True),
+        'truncated': (truncated, truncated_items[:unpacked.count(b'\n')], True),
+        'bad-crc': (bytes(bad_crc), bad_crc_items, True),
+    }
+    imported = [item for _, items, _ in objects.values() for item in items]
+    errors = sum(fails for _, _, fails in objects.values())
+    with new_s3_bucket(s3) as bucket:
+        prefix = unique_prefix('gzip-edge-cases')
+        for name, (body, _, _) in objects.items():
+            # The request names the compression, so the key needs no ".gz".
+            s3.put_object(Bucket=bucket, Key=f'{prefix}{name}', Body=body)
+        with finished_import(dynamodb, bucket, prefix, InputCompressionType='GZIP') as (table, final):
+            assert_import_result(table, final, imported, errors)
+            # Each byte which came out of an object counts, also of a damaged one.
+            assert final['ProcessedSizeBytes'] == \
+                len(lines_body(multi_member)) + len(unpacked) + len(lines_body(bad_crc_items))
+
+# S3 refused access before the import wrote an item: no table stays.
+def assert_access_denied(table, final):
+    assert final['ImportStatus'] == 'FAILED', final
+    assert final['FailureCode'] == 'S3AccessDenied'
+    assert final['FailureMessage']
+    assert final['ProcessedItemCount'] == final['ImportedItemCount'] == final['ErrorCount'] == 0
+    with pytest.raises(ClientError, match='ResourceNotFoundException'):
+        table.meta.client.describe_table(TableName=table.name)
+
+# A bucket policy denies the caller ListBucket, or GetObject of one of the two
+# objects. The S3 server of local runs does not apply bucket policies to its
+# root account, which Scylla uses, so this test needs AWS.
+@pytest.mark.parametrize('action, resource', [
+    pytest.param('s3:ListBucket', '', id='list_bucket'),
+    pytest.param('s3:GetObject', '/*denied.json', id='get_one_object'),
+])
+def test_import_access_denied(dynamodb, action, resource):
+    if not is_aws(dynamodb):
+        skip_env('The local S3 server lets Scylla bypass bucket policies')
+    s3 = make_s3_client(dynamodb)
+    with new_s3_bucket(s3) as bucket:
+        prefix = upload_lines(s3, bucket, dynamodb_json_lines(VALID_ITEMS[:1]), context='access')
+        upload_lines(s3, bucket, dynamodb_json_lines(VALID_ITEMS[1:]), prefix=prefix, name='denied')
+        s3.put_bucket_policy(Bucket=bucket, Policy=json.dumps({
+            'Version': '2012-10-17',
+            'Statement': [{'Effect': 'Deny', 'Principal': '*', 'Action': action,
+                           'Resource': f'arn:aws:s3:::{bucket}{resource}'}]}))
+        try:
+            with finished_import(dynamodb, bucket, prefix) as (table, final):
+                assert_access_denied(table, final)
+        finally:
+            # new_s3_bucket() lists the bucket to empty it.
+            s3.delete_bucket_policy(Bucket=bucket)
+
+# A refused listing on Scylla, where an error injection refuses each request.
+@pytest.mark.xfail(reason="SCYLLADB-1369")
+def test_import_access_denied_injected(dynamodb, scylla_only, rest_api):
+    s3 = make_s3_client(dynamodb)
+    with new_s3_bucket(s3) as bucket:
+        prefix = upload_lines(s3, bucket, dynamodb_json_lines(VALID_ITEMS), context='access')
+        with scylla_inject_error(rest_api, 's3_client_fail_authorization'):
+            with finished_import(dynamodb, bucket, prefix) as (table, final):
+                assert_access_denied(table, final)
+
+# An export of a table holding GROUND_TRUTH_ITEMS: the bucket, the key prefix
+# of the export's folder, "<S3Prefix>/AWSDynamoDB/<export id>/", and the
+# uncompressed size of its data/ folder. The tests of one pytest worker share
+# one export, as an export takes over ten minutes on DynamoDB.
+# FIXME: on Scylla, an export (SCYLLADB-2835) also needs a configured bucket
+# for its backups.
+@pytest.fixture(scope='module')
+def ground_truth_export(dynamodb):
+    s3 = make_s3_client(dynamodb)
+    # test_export's bucket cleanup also stops an export which still writes.
+    with new_export_bucket(s3) as bucket:
+        with new_test_table(dynamodb, **GROUND_TRUTH_SCHEMA) as table:
+            with table.batch_writer() as batch:
+                for item in GROUND_TRUTH_ITEMS:
+                    batch.put_item(Item=item)
+            client = enable_pitr(table)
+            export_arn = client.export_table_to_point_in_time(
+                TableArn=get_table_arn(table), S3Bucket=bucket, S3Prefix='export',
+                ExportFormat='DYNAMODB_JSON')['ExportDescription']['ExportArn']
+            assert wait_for_export(client, export_arn)['ExportStatus'] == 'COMPLETED'
+        folder = f"export/AWSDynamoDB/{export_arn.rpartition('/')[2]}/"
+        data = s3.list_objects_v2(Bucket=bucket, Prefix=f'{folder}data/')['Contents']
+        data_bytes = sum(len(gzip.decompress(s3.get_object(Bucket=bucket, Key=o['Key'])['Body'].read()))
+                         for o in data)
+        yield bucket, folder, data_bytes
+
+# The data/ folder of an export imports into a copy of the exported table.
+@pytest.mark.xfail(reason="SCYLLADB-1369, and SCYLLADB-2835 for the export")
+def test_import_export_data_folder(dynamodb, ground_truth_export):
+    bucket, folder, data_bytes = ground_truth_export
+    with finished_import(dynamodb, bucket, f'{folder}data/', InputCompressionType='GZIP') as (table, final):
+        assert_import_result(table, final, GROUND_TRUTH_ITEMS)
+        assert final['ProcessedSizeBytes'] == data_bytes
+
+# The export's own folder imports the items of its data/ folder too, but the
+# manifest and checksum objects there are not gzip streams: each of them is
+# one error, and its bytes are not counted. The zero-length _started object
+# adds nothing.
+@pytest.mark.xfail(reason="SCYLLADB-1369, and SCYLLADB-2835 for the export")
+def test_import_export_folder(dynamodb, ground_truth_export):
+    bucket, folder, data_bytes = ground_truth_export
+    listing = make_s3_client(dynamodb).list_objects_v2(Bucket=bucket, Prefix=folder)['Contents']
+    errors = sum(1 for o in listing if o['Size'] and not o['Key'].startswith(f'{folder}data/'))
+    assert errors, 'the export has no manifest'
+    with finished_import(dynamodb, bucket, folder, InputCompressionType='GZIP') as (table, final):
+        assert_import_result(table, final, GROUND_TRUTH_ITEMS, errors)
+        assert final['ProcessedSizeBytes'] == data_bytes
