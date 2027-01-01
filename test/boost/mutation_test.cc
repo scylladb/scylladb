@@ -37,6 +37,7 @@
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
+#include "test/lib/failure_injecting_allocation_strategy.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/result_set_assertions.hh"
@@ -2142,6 +2143,44 @@ SEASTAR_TEST_CASE(test_slicing_mutation) {
         std::vector<int> { 0, 1, 2, 3, 4, 5, 6, 7 });
 
     return make_ready_future<>();
+}
+
+// Reproduces SCYLLADB-7614: a failed allocation while slicing a moved mutation_partition aborted.
+SEASTAR_THREAD_TEST_CASE(test_slicing_moved_mutation_partition_is_exception_safe) {
+    simple_schema ss;
+    const schema& s = *ss.schema();
+
+    // Fails only allocation_strategy allocations, so it works in all build modes.
+    failure_injecting_allocation_strategy alloc(standard_allocator());
+    with_allocator(alloc, [&] {
+        mutation m = ss.new_mutation("pk");
+        for (uint32_t i = 0; i < 8; ++i) {
+            ss.add_row(m, ss.make_ckey(i), "v");
+        }
+        // Two range tombstones in the slice, so that the second copy can fail too.
+        ss.delete_range(m, ss.make_ckey_range(1, 3));
+        ss.delete_range(m, ss.make_ckey_range(4, 6));
+
+        const query::clustering_row_ranges ranges{ss.make_ckey_range(3, 4)};
+        const mutation_partition expected(mutation_partition(s, m.partition()), s, ranges);
+        BOOST_REQUIRE(!expected.clustered_rows().empty());
+        BOOST_REQUIRE(!expected.row_tombstones().empty());
+
+        uint64_t failures = 0;
+        while (true) {
+            mutation_partition src(s, m.partition());
+            alloc.fail_after(failures);
+            try {
+                mutation_partition sliced(std::move(src), s, ranges);
+                alloc.stop_failing();
+                BOOST_REQUIRE(sliced.equal(s, expected));
+                break;
+            } catch (const std::bad_alloc&) {
+                ++failures;
+            }
+        }
+        BOOST_REQUIRE_GT(failures, 1u);
+    });
 }
 
 SEASTAR_TEST_CASE(test_trim_rows) {

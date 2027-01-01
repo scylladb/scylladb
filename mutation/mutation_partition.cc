@@ -106,7 +106,7 @@ mutation_partition::mutation_partition(mutation_partition&& x, const schema& sch
 #ifdef SEASTAR_DEBUG
     SCYLLA_ASSERT(x._schema_version == _schema_version);
 #endif
-    {
+    try {
         auto deleter = current_deleter<rows_entry>();
         auto it = _rows.begin();
         for (auto&& range : ck_ranges.ranges()) {
@@ -114,8 +114,7 @@ mutation_partition::mutation_partition(mutation_partition&& x, const schema& sch
             it = upper_bound(schema, range);
         }
         _rows.erase_and_dispose(it, _rows.end(), deleter);
-    }
-    {
+
         for (auto&& range : ck_ranges.ranges()) {
             for (auto&& x_rt : x._row_tombstones.slice(schema, range)) {
                 auto rt = x_rt.tombstone();
@@ -125,6 +124,10 @@ mutation_partition::mutation_partition(mutation_partition&& x, const schema& sch
                 _row_tombstones.apply(schema, std::move(rt));
             }
         }
+    } catch (...) {
+        // Our destructor won't run, and ~rows_type() aborts if there are rows left.
+        _rows.clear_and_dispose(current_deleter<rows_entry>());
+        throw;
     }
 }
 
