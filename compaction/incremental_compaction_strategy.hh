@@ -42,6 +42,8 @@ public:
 
     static void validate(const std::map<sstring, sstring>& options, std::map<sstring, sstring>& unchecked_options);
 
+    uint64_t get_min_sstable_size() const { return min_sstable_size; }
+
     friend class incremental_compaction_strategy;
 };
 
@@ -73,13 +75,6 @@ private:
 
     compaction_descriptor find_garbage_collection_job(const compaction_group_view& t, std::vector<size_bucket_t>& buckets);
 
-    // Makes the job for the runs of one tier. Compacting runs which don't overlap one another
-    // would only rewrite their data. So if some of the runs are disjoint, the job is a splice
-    // of the largest such subset, see compaction_descriptor::splice, and the other runs are
-    // left for the next job. E.g. a merged tablet with two runs from each sibling tablet takes
-    // two splices, of one run from each sibling. If every run overlaps every other, the job
-    // is a regular compaction of all of them.
-    compaction_descriptor make_same_tier_job(std::vector<sstables::frozen_sstable_run> runs) const;
     static void sort_run_bucket_by_first_key(size_bucket_t& bucket, size_t max_elements, const schema_ptr& schema);
 public:
     incremental_compaction_strategy() = default;
@@ -116,6 +111,14 @@ public:
     // The number of compactions needed to bring the given runs down to below min_threshold per bucket.
     static int64_t estimated_pending_compactions(const std::vector<sstables::frozen_sstable_run>& runs, size_t min_threshold, size_t max_threshold,
             const incremental_compaction_strategy_options& options);
+
+    // Makes the job for the runs of one tier. Compacting runs which don't overlap one another
+    // would only rewrite their data. So if some of the runs are disjoint, the job is a splice
+    // of the largest such subset, see compaction_descriptor::splice, and the other runs are
+    // left for the next job. E.g. a merged tablet with two runs from each sibling tablet takes
+    // two splices, of one run from each sibling. If every run overlaps every other, the job
+    // is a regular compaction of all of them.
+    compaction_descriptor make_same_tier_job(std::vector<sstables::frozen_sstable_run> runs) const;
 
     static std::vector<sstables::shared_sstable> runs_to_sstables(std::vector<sstables::frozen_sstable_run> runs);
     static std::vector<sstables::frozen_sstable_run> sstables_to_runs(std::vector<sstables::shared_sstable> sstables);

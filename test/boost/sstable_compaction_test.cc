@@ -2682,12 +2682,12 @@ void time_window_strategy_correctness_fn(test_env& env) {
     auto new_bucket = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 4, 32,
         compaction::time_window_compaction_strategy::get_window_lower_bound(duration_cast<seconds>(hours(1)), now), *state);
     // incoming bucket should not be accepted when it has below the min threshold SSTables
-    BOOST_REQUIRE(new_bucket.empty());
+    BOOST_REQUIRE(new_bucket.sstables.empty());
 
     new_bucket = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 2, 32,
         compaction::time_window_compaction_strategy::get_window_lower_bound(duration_cast<seconds>(hours(1)), now), *state);
     // incoming bucket should be accepted when it is larger than the min threshold SSTables
-    BOOST_REQUIRE(!new_bucket.empty());
+    BOOST_REQUIRE(!new_bucket.sstables.empty());
 
     // And 2 into the second bucket (1 hour back)
     for (api::timestamp_type i = 3; i < 5; i++) {
@@ -2721,7 +2721,7 @@ void time_window_strategy_correctness_fn(test_env& env) {
     new_bucket = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 4, 32,
         compaction::time_window_compaction_strategy::get_window_lower_bound(duration_cast<seconds>(hours(1)), now), *state);
     // new bucket should be trimmed to max threshold of 32
-    BOOST_REQUIRE(new_bucket.size() == size_t(32));
+    BOOST_REQUIRE(new_bucket.sstables.size() == size_t(32));
 }
 
 SEASTAR_TEST_CASE(time_window_strategy_correctness_test) {
@@ -2769,13 +2769,13 @@ SEASTAR_TEST_CASE(time_window_strategy_counts_runs_in_past_window_test) {
         // The past window still needs its major compaction, but holds a single run already.
         state->recent_active_windows.insert(window);
         auto selected = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 4, 32, now_window, *state);
-        BOOST_REQUIRE(selected.empty());
+        BOOST_REQUIRE(selected.sstables.empty());
 
         // An sstable of another run lands in the window, e.g. from repair: it now needs compacting.
         buckets[window].push_back(make_sstable(3));
         state->recent_active_windows.insert(window);
         selected = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 4, 32, now_window, *state);
-        BOOST_REQUIRE_EQUAL(selected.size(), 4);
+        BOOST_REQUIRE_EQUAL(selected.sstables.size(), 4);
     });
 }
 
@@ -2888,7 +2888,7 @@ void time_window_strategy_size_tiered_behavior_correctness_fn(test_env& env) {
 
     // past window cannot be compacted because it has a single SSTable
     auto state = cf.as_compaction_group_view().get_compaction_strategy_state().get<compaction::time_window_compaction_strategy_state_ptr>();
-    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).size() == 0);
+    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).sstables.size() == 0);
 
     // create min_threshold-1 sstables into current time window
     for (api::timestamp_type t = 0; t < min_threshold - 1; t++) {
@@ -2901,18 +2901,18 @@ void time_window_strategy_size_tiered_behavior_correctness_fn(test_env& env) {
 
     // past window can now be compacted into a single SSTable because it was the previous current (active) window.
     // current window cannot be compacted because it has less than min_threshold SSTables
-    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).size() == 2);
+    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).sstables.size() == 2);
 
     major_compact_bucket(past_window_ts);
 
     // now past window cannot be compacted again, because it was already compacted into a single SSTable, now it switches to STCS mode.
-    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).size() == 0);
+    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).sstables.size() == 0);
 
     // make past window contain 2 similar-sized SSTables, fewer than min_threshold, which applies only to the current window.
     add_new_sstable_to_bucket(1, past_window_ts);
 
     // now past window can be compacted again because it switched to STCS mode, where past windows need only 2 SSTables.
-    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).size() == 2);
+    BOOST_REQUIRE(twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), min_threshold, max_threshold, now, *state).sstables.size() == 2);
 }
 
 SEASTAR_TEST_CASE(time_window_strategy_size_tiered_behavior_correctness) {
@@ -5059,6 +5059,52 @@ SEASTAR_TEST_CASE(twcs_reshape_skips_window_of_single_run_test) {
         auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::time_window, {});
         BOOST_REQUIRE(get_reshaping_job(cs, sstables, s, compaction::reshape_mode::strict).sstables.empty());
         BOOST_REQUIRE(get_reshaping_job(cs, sstables, s, compaction::reshape_mode::relaxed).sstables.empty());
+    });
+}
+
+// The disjoint runs of a window, e.g. those of merged tablets, don't delay the boot. Overlapping
+// runs are still reshaped, and so are disjoint ones when the node is online.
+SEASTAR_TEST_CASE(twcs_relaxed_reshape_skips_disjoint_runs_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        const unsigned runs = s->max_compaction_threshold();
+        const auto keys = tests::generate_partition_keys(runs, s);
+        const api::timestamp_type next_window = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::days(2)).count();
+        auto make_runs = [&] (bool disjoint, api::timestamp_type ts) {
+            std::vector<shared_sstable> sstables;
+            for (unsigned i = 0; i < runs; i++) {
+                auto sst = env.make_sstable(s);
+                auto& key = keys[disjoint ? i : 0];
+                stats_metadata stats = {};
+                stats.min_timestamp = ts;
+                stats.max_timestamp = ts;
+                sstables::test(sst).set_values(key.key(), key.key(), std::move(stats), 1);
+                sstables::test(sst).set_run_identifier(sstables::run_id::create_random_id());
+                sstables.push_back(std::move(sst));
+            }
+            return sstables;
+        };
+
+        auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::time_window, {});
+        auto disjoint = make_runs(true, 0);
+        BOOST_REQUIRE(get_reshaping_job(cs, disjoint, s, compaction::reshape_mode::relaxed).sstables.empty());
+        BOOST_REQUIRE_EQUAL(get_reshaping_job(cs, disjoint, s, compaction::reshape_mode::strict).sstables.size(), runs);
+
+        // One more run which overlaps all the others, e.g. from repair, doesn't change that.
+        auto with_spanning_run = disjoint;
+        auto spanning = env.make_sstable(s);
+        sstables::test(spanning).set_values(keys.front().key(), keys.back().key(), stats_metadata{}, 1);
+        with_spanning_run.push_back(std::move(spanning));
+        BOOST_REQUIRE(get_reshaping_job(cs, with_spanning_run, s, compaction::reshape_mode::relaxed).sstables.empty());
+
+        // A disjoint window doesn't hide a later one, which overlaps.
+        auto overlapping = make_runs(false, next_window);
+        auto all = disjoint;
+        all.insert(all.end(), overlapping.begin(), overlapping.end());
+        auto job = get_reshaping_job(cs, all, s, compaction::reshape_mode::relaxed);
+        BOOST_REQUIRE(std::unordered_set<shared_sstable>(job.sstables.begin(), job.sstables.end())
+                == std::unordered_set<shared_sstable>(overlapping.begin(), overlapping.end()));
     });
 }
 
