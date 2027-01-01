@@ -22,6 +22,7 @@
 #include "schema_upgrader.hh"
 #include "readers/combined.hh"
 #include "replica/memtable.hh"
+#include "utils/memory_limit_reached.hh"
 #include "utils/to_string.hh"
 
 #include "test/lib/mutation_assertions.hh"
@@ -414,6 +415,39 @@ SEASTAR_THREAD_TEST_CASE(test_mutation_fragment_mutate_exception_safety) {
         } catch (dummy_exception&) { }
         BOOST_REQUIRE(available_res == sem.available_resources());
     }
+}
+
+// A fragment which can't account for its new size must be destroyed exactly once.
+// Reproduces SCYLLADB-7446
+SEASTAR_THREAD_TEST_CASE(test_mutation_fragment_memory_limit_exception_safety) {
+    simple_schema s;
+    tests::reader_concurrency_semaphore_wrapper unlimited;
+    reader_concurrency_semaphore sem(reader_concurrency_semaphore::for_tests{}, get_name(), 1, 10 * 1024, std::numeric_limits<size_t>::max(),
+            utils::updateable_value(std::numeric_limits<uint32_t>::max()), utils::updateable_value<uint32_t>(2));
+    auto stop_sem = deferred_stop(sem);
+    auto permit = sem.make_tracking_only_permit(s.schema(), get_name(), db::no_timeout, {});
+    const auto available_res = sem.available_resources();
+    // Too long to be stored inline, so destroying it twice is a double free.
+    const auto ck = s.make_ckey(sstring(100, 'k'));
+    {
+        auto v1 = mutation_fragment(*s.schema(), permit, s.make_row(unlimited.make_permit(), ck, "a"));
+        auto v2 = mutation_fragment_v2(*s.schema(), permit, s.make_row_v2(unlimited.make_permit(), ck, "a"));
+        auto other = s.make_row_v2(unlimited.make_permit(), ck, sstring(1024, 'b'));
+        auto other_v1 = s.make_row(unlimited.make_permit(), ck, sstring(1024, 'b'));
+        // One byte below the kill limit: an empty fragment can be made, but not grow.
+        auto units = permit.consume_memory(sem.available_resources().memory + 10 * 1024 - 1);
+
+        BOOST_REQUIRE_THROW(v2.apply(*s.schema(), std::move(other)), utils::memory_limit_reached);
+        BOOST_REQUIRE(v2.key().equal(*s.schema(), ck));
+        BOOST_REQUIRE_THROW(v1.apply(*s.schema(), std::move(other_v1)), utils::memory_limit_reached);
+        BOOST_REQUIRE(v1.key().equal(*s.schema(), ck));
+        BOOST_REQUIRE_THROW(v1.mutate_as_clustering_row(*s.schema(), [&] (clustering_row& cr) {
+            cr.apply(*s.schema(), s.make_row(unlimited.make_permit(), ck, sstring(1024, 'b')).as_clustering_row());
+        }), utils::memory_limit_reached);
+        BOOST_REQUIRE(v1.key().equal(*s.schema(), ck));
+        BOOST_REQUIRE_THROW(mutation_fragment_v2(*s.schema(), permit, v2), utils::memory_limit_reached);
+    }
+    BOOST_REQUIRE(available_res == sem.available_resources());
 }
 
 SEASTAR_THREAD_TEST_CASE(test_mutation_fragment_stream_validator) {
