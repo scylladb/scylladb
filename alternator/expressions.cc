@@ -40,11 +40,12 @@ static Result do_with_parser(std::string_view input, Func&& f) {
     return result;
 }
 
+static constexpr size_t max_expression_length = 4096;
+
 template <typename Func, typename Result = std::invoke_result_t<Func, expressionsParser&>>
 static Result parse(const char* input_name, std::string_view input, Func&& f) {
-    if (input.length() > 4096) {
-        throw expressions_syntax_error(format("{} expression size {} exceeds allowed maximum 4096.",
-            input_name, input.length()));
+    if (input.length() > max_expression_length) {
+        throw expressions_syntax_error(format("{} expression size {} exceeds allowed maximum {}.", input_name, input.length(), max_expression_length));
     }
     try {
         return do_with_parser(input, f);
@@ -151,6 +152,20 @@ void path::check_depth_limit() {
 // we need to resolve the expression just once but then use it many times
 // (once for each item to be filtered).
 
+// A request has at most three expressions, and each reference takes at least
+// two characters plus a separator, e.g., "#a,#b".
+static constexpr size_t max_references = 3 * ((max_expression_length + 1) / 3);
+
+// Lookup is linear in the number of entries, so reject a map which must have
+// unused entries (always an error, see verify_all_are_used()) before it.
+static const rjson::value* find_reference(const rjson::value& entries, const std::string& name, const char* field_name) {
+    if (entries.MemberCount() > max_references) {
+        throw api_error::validation(fmt::format("{} has spurious entries: it has {}, but the expressions of a request cannot use more than {}", field_name,
+                entries.MemberCount(), max_references));
+    }
+    return rjson::find(entries, name);
+}
+
 static std::optional<std::string> resolve_path_component(const std::string& column_name,
         const rjson::value* expression_attribute_names,
         std::unordered_set<std::string>& used_attribute_names) {
@@ -159,7 +174,7 @@ static std::optional<std::string> resolve_path_component(const std::string& colu
             throw api_error::validation(
                     fmt::format("ExpressionAttributeNames missing, entry '{}' required by expression", column_name));
         }
-        const rjson::value* value = rjson::find(*expression_attribute_names, column_name);
+        const rjson::value* value = find_reference(*expression_attribute_names, column_name, "ExpressionAttributeNames");
         if (!value || !value->IsString()) {
             throw api_error::validation(
                     fmt::format("ExpressionAttributeNames missing entry '{}' required by expression", column_name));
@@ -203,7 +218,7 @@ static void resolve_constant(parsed::constant& c,
                 throw api_error::validation(
                         fmt::format("ExpressionAttributeValues missing, entry '{}' required by expression", valref));
             }
-            const rjson::value* value = rjson::find(*expression_attribute_values, valref);
+            const rjson::value* value = find_reference(*expression_attribute_values, valref, "ExpressionAttributeValues");
             if (!value) {
                 throw api_error::validation(
                         fmt::format("ExpressionAttributeValues missing entry '{}' required by expression", valref));

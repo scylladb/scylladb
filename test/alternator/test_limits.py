@@ -486,6 +486,67 @@ def test_limit_expression_len(test_table_s):
             FilterExpression=f'a {spaces4085} = :theval',
             ExpressionAttributeValues={':theval': 2})
 
+# Too long maps must be rejected before any lookup in them: the expressions
+# also have a missing reference, which would otherwise be reported first.
+# Reproduces SCYLLADB-7758.
+@pytest.mark.parametrize('kind', ['names', 'values'])
+def test_limit_expression_attributes_entries(test_table_s, scylla_only, kind):
+    client = test_table_s.meta.client
+    table = {'TableName': test_table_s.name}
+    key = {'p': random_string()}
+    prefix, parameter = {'names': ('#', 'ExpressionAttributeNames'),
+                         'values': (':', 'ExpressionAttributeValues')}[kind]
+    condition = f'a = {prefix}missing'
+    query = {'KeyConditions': {'p': {'AttributeValueList': [key['p']], 'ComparisonOperator': 'EQ'}}}
+    def requests(n):
+        entries = {parameter: {f'{prefix}{i}': 'x' for i in range(n)}}
+        yield lambda: client.put_item(**table, Item=key, ConditionExpression=condition, **entries)
+        yield lambda: client.delete_item(**table, Key=key, ConditionExpression=condition, **entries)
+        yield lambda: client.update_item(**table, Key=key, UpdateExpression=f'SET {condition}', **entries)
+        yield lambda: client.query(**table, **query, FilterExpression=condition, **entries)
+        yield lambda: client.scan(**table, FilterExpression=condition, **entries)
+        if kind == 'names':
+            projection = {'ProjectionExpression': '#missing', **entries}
+            yield lambda: client.get_item(**table, Key=key, **projection)
+            yield lambda: client.batch_get_item(RequestItems={test_table_s.name: {'Keys': [key], **projection}})
+    for request in requests(4096):
+        with pytest.raises(ClientError, match=f'ValidationException.*{parameter} has spurious'):
+            request()
+    # With fewer entries, the missing reference is what we report.
+    for request in requests(4095):
+        with pytest.raises(ClientError, match=f"ValidationException.*{parameter} missing entry '{prefix}missing'"):
+            request()
+
+# Check that a request is accepted if its expressions are full of different
+# references, and all the entries are used. DynamoDB limits IN to 99 operands.
+def test_limit_expression_attributes_all_used(test_table_s, scylla_only):
+    def references(prefix, first, room):
+        ret = []
+        while room >= 6:
+            ret.append(f'{prefix}{first + len(ret):04}')
+            room -= 6 # including a comma
+        return ret
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a0': 'hello'})
+    projection = references('#', 0, 4096)
+    in_filter = references('#', len(projection), 4080)
+    names = {'#p': 'p', '#0000': 'a0'} | {name: 'a' + name[1:] for name in projection[1:] + in_filter}
+    assert len(names) > 1300
+    assert test_table_s.query(ConsistentRead=True,
+        KeyConditionExpression='#p = :p',
+        FilterExpression=f'NOT z IN ({",".join(in_filter)})',
+        ProjectionExpression=','.join(projection),
+        ExpressionAttributeNames=names,
+        ExpressionAttributeValues={':p': p})['Items'] == [{'a0': 'hello'}]
+    removed = references('#', 0, 4080)
+    in_condition = references(':', 0, 4080)
+    test_table_s.update_item(Key={'p': p},
+        UpdateExpression=f'REMOVE {",".join(removed)}',
+        ConditionExpression=f'NOT z IN ({",".join(in_condition)})',
+        ExpressionAttributeNames={name: names[name] for name in removed},
+        ExpressionAttributeValues={value: value for value in in_condition})
+    assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == {'p': p}
+
 # The previous test (test_limit_expression_len) makes the 4096-byte length
 # limit of expressions appear very benign - so what if we accept a 10,000-byte
 # expression? Issue #14473 shows one potential harm of long expressions:
