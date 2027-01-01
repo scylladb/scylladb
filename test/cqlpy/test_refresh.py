@@ -16,13 +16,14 @@ from contextlib import nullcontext
 
 import pytest
 import requests
+from cassandra import ReadFailure
 
 from test.pylib.skip_types import skip_env
 from test.pylib.sstable_files import is_data_file
 
 from . import nodetool
 from .test_snapshot import restore_with_refresh, save_snapshot, snapshot_tables, table_dir
-from .util import new_test_table, unique_name
+from .util import config_value_context, new_test_keyspace, new_test_table, new_type, unique_name
 
 # Test that loading sstables from the upload directory fails, with an error
 # message which explains why, when the directory isn't writable, when the
@@ -129,3 +130,71 @@ def test_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, te
 @pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
 def test_refresh_snapshot_into_ics_table_without_truncate(cql, test_keyspace, scylla_data_dir, temp_workdir, scylla_only):
     check_refresh_snapshot_into_ics_table(cql, test_keyspace, scylla_data_dir, temp_workdir, 'IncrementalCompactionStrategy', truncate=False)
+
+# Reproduces SCYLLADB-7967.
+# Test loading sstables into a table of another keyspace, when the table uses
+# user-defined types. Each keyspace has its own types, with the same names and
+# fields, and the sstables have the types' full names, including the name of
+# the first keyspace. This should not matter. The types are used in many ways:
+# not frozen, frozen, inside collections, tuples, vectors and other types, in a
+# static column and in a clustering key.
+@pytest.mark.parametrize('tablets', ['true', 'false'])
+def test_refresh_user_defined_types_from_another_keyspace(cql, this_dc, scylla_data_dir, temp_workdir, scylla_only, tablets):
+    opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', '{this_dc}': 1}} AND tablets = {{'enabled': {tablets}}}"
+    inner, outer = unique_name(), unique_name()
+    def new_types_and_table(keyspace):
+        schema = f"""p int, c frozen<{inner}>, s {inner} static, u {outer}, f frozen<{outer}>, l list<frozen<{inner}>>,
+                     m map<frozen<{inner}>, int>, t tuple<int, frozen<{inner}>>, v vector<frozen<{inner}>, 1>,
+                     PRIMARY KEY (p, c)"""
+        return new_type(cql, keyspace, '(a int, b text)', inner), \
+            new_type(cql, keyspace, f'(x int, y frozen<{inner}>, z frozen<set<frozen<{inner}>>>)', outer), \
+            new_test_table(cql, keyspace, schema)
+    with new_test_keyspace(cql, opts) as ks1, new_test_keyspace(cql, opts) as ks2:
+        type1, type2, table1 = new_types_and_table(ks1)
+        type3, type4, table2 = new_types_and_table(ks2)
+        with type1, type2, table1 as source, type3, type4, table2 as target:
+            i = "{a: 1, b: 'x'}"
+            o = f'{{x: 2, y: {i}, z: {{{i}}}}}'
+            cql.execute(f'INSERT INTO {source} (p, c, s, u, f, l, m, t, v) VALUES (1, {i}, {i}, {o}, {o}, [{i}], {{{i}: 3}}, (4, {i}), [{i}])')
+            nodetool.flush(cql, source)
+            tag = unique_name()
+            snapshot_tables(cql, [source], tag)
+            try:
+                saved = save_snapshot(cql, scylla_data_dir, source, tag, temp_workdir)
+            finally:
+                nodetool.del_snapshot(cql, tag)
+            restore_with_refresh(cql, scylla_data_dir, saved, target)
+            def read(table):
+                # The driver has a different Python class for each type.
+                return [str(row).replace(table.split('.')[0], '') for row in cql.execute(f'SELECT * FROM {table}')]
+            assert read(target) == read(source) != []
+
+# In the previous test the type had the same fields in both keyspaces. Check
+# that if the fields are of different types, the values are not read as if they
+# were of the new type. With vnodes, the sstables are loaded and then reading
+# them fails. With tablets, loading them already needs to read them, so it fails.
+@pytest.mark.parametrize('tablets', ['true', 'false'])
+def test_refresh_incompatible_user_defined_type_from_another_keyspace(cql, this_dc, scylla_data_dir, temp_workdir, scylla_only, tablets):
+    opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', '{this_dc}': 1}} AND tablets = {{'enabled': {tablets}}}"
+    name = unique_name()
+    with new_test_keyspace(cql, opts) as ks1, new_test_keyspace(cql, opts) as ks2:
+        with new_type(cql, ks1, '(a int)', name), new_type(cql, ks2, '(a text)', name), \
+                new_test_table(cql, ks1, f'p int PRIMARY KEY, u frozen<{name}>') as source, \
+                new_test_table(cql, ks2, f'p int PRIMARY KEY, u frozen<{name}>') as target:
+            cql.execute(f'INSERT INTO {source} (p, u) VALUES (1, {{a: 2}})')
+            nodetool.flush(cql, source)
+            tag = unique_name()
+            snapshot_tables(cql, [source], tag)
+            try:
+                saved = save_snapshot(cql, scylla_data_dir, source, tag, temp_workdir)
+            finally:
+                nodetool.del_snapshot(cql, tag)
+            # In debug and dev builds, the default is to crash on this error.
+            with config_value_context(cql, 'abort_on_malformed_sstable_error', 'false'):
+                if tablets == 'true':
+                    with pytest.raises(AssertionError, match='does not match schema'):
+                        restore_with_refresh(cql, scylla_data_dir, saved, target)
+                else:
+                    restore_with_refresh(cql, scylla_data_dir, saved, target)
+                    with pytest.raises(ReadFailure):
+                        cql.execute(f'SELECT * FROM {target}')

@@ -952,6 +952,39 @@ struct get_all_referenced_user_types_visitor {
 };
 }
 
+data_type with_user_types_in_keyspace(data_type type, const sstring& keyspace) {
+    const auto move = [&] (const data_type& t) { return with_user_types_in_keyspace(t, keyspace); };
+    const auto move_all = [&] (const std::vector<data_type>& types) {
+        return types | std::views::transform(move) | std::ranges::to<std::vector>();
+    };
+    return visit(*type, make_visitor(
+    [&] (const reversed_type_impl& t) -> data_type {
+        return reversed_type_impl::get_instance(move(t.underlying_type()));
+    },
+    [&] (const user_type_impl& t) -> data_type {
+        return user_type_impl::get_instance(keyspace, t._name, t.field_names(), move_all(t.field_types()), t.is_multi_cell());
+    },
+    [&] (const tuple_type_impl& t) -> data_type {
+        return tuple_type_impl::get_instance(move_all(t.all_types()));
+    },
+    [&] (const vector_type_impl& t) -> data_type {
+        return vector_type_impl::get_instance(move(t.get_elements_type()), t.get_dimension());
+    },
+    [&] (const map_type_impl& t) -> data_type {
+        return map_type_impl::get_instance(move(t.get_keys_type()), move(t.get_values_type()), t.is_multi_cell());
+    },
+    [&] (const set_type_impl& t) -> data_type {
+        return set_type_impl::get_instance(move(t.get_elements_type()), t.is_multi_cell());
+    },
+    [&] (const list_type_impl& t) -> data_type {
+        return list_type_impl::get_instance(move(t.get_elements_type()), t.is_multi_cell());
+    },
+    [&] (const abstract_type&) -> data_type {
+        return type;
+    }
+    ));
+}
+
 std::set<user_type> user_type_impl::get_all_referenced_user_types() const {
     get_all_referenced_user_types_visitor v;
     // cast this UDT to tuple to iterate over all fields
