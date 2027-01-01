@@ -299,6 +299,8 @@ private:
     void on_drop_column_family(const sstring& ks_name, const sstring& cf_name) override;
     // A command that changes or drops a table also records what a restore will
     // need to know about the table as it was before that.
+    void on_before_create_column_family(const data_dictionary::keyspace_metadata& ks, const schema& s, utils::chunked_vector<mutation>& mutations,
+            api::timestamp_type timestamp) override;
     void on_before_update_column_family(const schema& new_schema, const schema& old_schema, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
     void on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
     void on_before_drop_keyspace(const sstring& ks_name, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) override;
@@ -332,6 +334,9 @@ private:
     // Creates the indexes that the table should have, if it doesn't have them
     // yet, and waits until they are built.
     future<> build_indexes(const restore& r, abort_source& as);
+    // Adds to the command the indexes that a CQL table should have, and returns
+    // their views and the materialized views, for the caller to add.
+    future<std::vector<view_ptr>> add_views(const restore& r, schema_ptr base, service::group0_batch& mc, std::set<sstring>& warnings);
     // Makes the table an ordinary table, and waits until all the live nodes
     // know this.
     future<> make_table_ready(const restore& r, abort_source& as);

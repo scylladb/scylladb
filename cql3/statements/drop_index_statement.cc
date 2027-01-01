@@ -15,6 +15,7 @@
 #include "service/storage_proxy.hh"
 #include "schema/schema_builder.hh"
 #include "data_dictionary/data_dictionary.hh"
+#include "db/pitr/restore_mark.hh"
 #include "mutation/mutation.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/index_name.hh"
@@ -64,6 +65,7 @@ schema_ptr drop_index_statement::make_drop_idex_schema(query_processor& qp) cons
     if (!cfm) {
         return nullptr;
     }
+    db::pitr::check_not_being_restored(*cfm);
     ++_cql_stats->secondary_index_drops;
     auto builder = schema_builder(cfm);
     builder.without_index(_index_name);

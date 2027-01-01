@@ -19,8 +19,8 @@ namespace db::pitr {
 /// A tag in the schema of a table that a point-in-time restore is filling. The
 /// end of the restore removes it. Its value is a JSON object with the options
 /// that the table gets at that time, because it can't have them earlier. For
-/// example: {"tombstone_gc": {"mode": "immediate"}}. For an Alternator table,
-/// it also describes the indexes that the end of the restore builds.
+/// example: {"tombstone_gc": {"mode": "immediate"}}. It also has the
+/// indexes and the names of the views that are built at the end of the restore.
 extern const sstring RESTORING_TAG_KEY;
 
 /// Whether the table is being restored. Until the restore ends the table has

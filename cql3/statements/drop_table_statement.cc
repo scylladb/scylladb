@@ -17,6 +17,7 @@
 #include "mutation/mutation.hh"
 #include "cdc/log.hh"
 #include "db/pitr/restore.hh"
+#include "db/pitr/restore_mark.hh"
 #include "auth/service.hh"
 
 namespace cql3 {
@@ -45,7 +46,11 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, cql3::cql_w
     }
 
     try {
-        auto muts = co_await service::prepare_column_family_drop_announcement(qp.proxy(), keyspace(), column_family(), mc.write_timestamp());
+        // If the restore of a table already creates its materialized views, the
+        // user can't drop them first.
+        const auto table = qp.db().try_find_table(keyspace(), column_family());
+        const auto drop_views = service::drop_views(table && db::pitr::is_being_restored(*table->schema()));
+        auto muts = co_await service::prepare_column_family_drop_announcement(qp.proxy(), keyspace(), column_family(), mc.write_timestamp(), drop_views);
         mc.add_mutations(std::move(muts));
 
         using namespace cql_transport;

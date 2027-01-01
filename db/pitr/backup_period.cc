@@ -399,7 +399,7 @@ static future<std::optional<int32_t>> schema_retention(cql3::query_processor& qp
 }
 
 future<> record_schema_change(cql3::query_processor& qp, const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
-    if (!qp.db().features().point_in_time_recovery) {
+    if (!qp.db().features().point_in_time_recovery || is_table_definition_saved(s, mutations, timestamp)) {
         co_return;
     }
     if (const auto retention = co_await schema_retention(qp, s)) {
@@ -415,7 +415,9 @@ future<> record_drop_table(cql3::query_processor& qp, const schema& s, utils::ch
     if (!retention) {
         co_return;
     }
-    co_await save_table_definition(qp, s, *retention, mutations, timestamp);
+    if (!is_table_definition_saved(s, mutations, timestamp)) {
+        co_await save_table_definition(qp, s, *retention, mutations, timestamp);
+    }
     if (!co_await end_period(qp, *qp.db().find_keyspace(s.ks_name()).metadata(), s, mutations, timestamp, true)) {
         // Its last period ended earlier, when continuous backup was disabled. It
         // still expires at the same time.

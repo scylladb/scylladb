@@ -1603,7 +1603,7 @@ These are usually the writes of the last ``continuous_backup_sealing_seconds``, 
 
 **What isn't restored:**
 
-* Materialized views, indexes, and CDC, which is disabled in the new table. Create or enable them after the restore.
+* CDC, which is disabled in the new table. Enable it after the restore.
 * Table-scope settings that are described in :doc:`configuring a cluster with CQL </cql/cluster-config>`, including
   ``continuous_backup_enabled``. Set them again if you need them. Unlike in Amazon Keyspaces, the new table isn't backed up
   unless you enable this, or it is enabled for the keyspace or the cluster.
@@ -1614,6 +1614,18 @@ These are usually the writes of the last ``continuous_backup_sealing_seconds``, 
 The new table has the columns and options that the source table had at the given time, also if they were changed later. It can be
 in another keyspace, also with a different replication. The user-defined types that the table used are created there, unless
 the keyspace already has them. If it has a different type with the same name, the statement returns an error.
+
+**Indexes and materialized views.** The new table also has the secondary indexes and materialized views that the source table had
+at the given time. They are built after the data was restored, and the restore ends when they are ready:
+
+* An index with a default name, such as ``old_v_idx``, gets the default name for the new table, ``new_v_idx``. An index with any
+  other name keeps it, unless another index in this keyspace has this name. Then a number is added to it, and there is a warning.
+* A materialized view keeps its name. If the keyspace already has a view or a table with this name, the statement returns an error.
+  So a table that still has materialized views can be restored only into another keyspace.
+
+If the source table had indexes or materialized views, the keyspace of the new table must be able to have them. In particular, it
+must be :term:`RF-rack-valid <RF-rack-valid keyspace>`. Otherwise, the statement returns an error, and you can restore the table
+into another keyspace.
 
 **Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
 STORAGE``. The user gets all the permissions on the new table.

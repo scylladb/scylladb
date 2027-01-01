@@ -33,7 +33,7 @@ from test.pylib.skip_types import skip_env
 from . import nodetool, rest_api
 from .test_permissions import ensure_updated_permissions, eventually_authorized, grant
 from .test_pitr_option import cluster_configs, cluster_options_unset, location, new_tablets_keyspace, table_configs
-from .util import new_cql, new_session, new_test_keyspace, new_test_table, new_type, new_user, sleep_till_whole_second, unique_name
+from .util import new_cql, new_function, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type, new_user, sleep_till_whole_second, unique_name
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -1095,6 +1095,266 @@ def test_restore_to_another_keyspace(cql, keyspace, s3_location):
             # The new table can be written to.
             cql.execute(f'UPDATE {target} SET u.x = 8 WHERE p = {i} AND c = {i}')
             assert cql.execute(f'SELECT u.x FROM {target} WHERE p = {i} AND c = {i}').one()[0] == 8
+
+
+# The CREATE statements of the indexes and materialized views of a table, without
+# the names of the table and the keyspace.
+def describe_views(cql, table):
+    ks, cf = table.split('.')
+    return sorted(r.create_statement.replace(f'{ks}.', '').replace(f' {cf}', ' base') for r in cql.execute(f'DESC TABLE {table}') if r.type != 'table')
+
+
+# Check that the secondary indexes and materialized views of a table are restored
+# too: those that it had at the requested time, with their properties. Use views
+# and indexes of every type. Check that they have the restored data, and that they
+# follow writes to the new table: new rows, changes of every indexed column of
+# rows that were restored, and deletions.
+def test_restore_indexes_and_views(cql, keyspace, s3_location):
+    with new_tablets_keyspace(cql) as other, new_name(cql, other) as target, new_type(cql, keyspace, '(a int)') as udt, \
+            new_source_table(cql, keyspace, f'p int, c int, v int, w int, x int, m map<text, int>, fl frozen<list<int>>, u frozen<{udt}>, vec vector<float, 3>, s int static, PRIMARY KEY (p, c)', PITR) as source:
+        mv1, mv2, mv3 = unique_name(), unique_name(), unique_name()
+        ks, cf = source.split('.')
+        where = 'p IS NOT NULL AND c IS NOT NULL'
+        try:
+            for statement in [
+                    f'CREATE INDEX ON {source} (v)',
+                    f"CREATE INDEX ind_w_{cf} ON {source} (w) WITH comment = 'hello'",
+                    f'CREATE INDEX ON {source} (c)',
+                    f'CREATE INDEX ON {source} (s)',
+                    f'CREATE INDEX ON {source} ((p), x)',
+                    f'CREATE INDEX keys_{cf} ON {source} (KEYS(m))',
+                    f'CREATE INDEX values_{cf} ON {source} (VALUES(m))',
+                    f'CREATE INDEX entries_{cf} ON {source} (ENTRIES(m))',
+                    f'CREATE INDEX ON {source} (FULL(fl))',
+                    f"CREATE CUSTOM INDEX ON {source} (vec) USING 'vector_index'",
+                    f'CREATE MATERIALIZED VIEW {ks}.{mv1} AS SELECT p, c, v, w, m FROM {source} WHERE v IS NOT NULL AND {where} PRIMARY KEY (v, c, p) '
+                     "WITH CLUSTERING ORDER BY (c DESC) AND comment = 'hi' AND gc_grace_seconds = 1234",
+                    f'CREATE MATERIALIZED VIEW {ks}.{mv2} AS SELECT p, c, u FROM {source} WHERE u IS NOT NULL AND p IS NOT NULL AND c > 3 PRIMARY KEY ((u, p), c)']:
+                cql.execute(statement)
+            for i in range(20):
+                cql.execute(f"INSERT INTO {source} (p, c, v, w, x, m, fl, u) VALUES ({i % 3}, {i}, {i % 5}, {i % 4}, {i % 2}, {{'a': {i}, 'k{i}': 1}}, [{i % 2}], {{a: {i % 3}}})")
+                cql.execute(f'UPDATE {source} SET s = {i} WHERE p = {i % 3}')
+            cql.execute(f'DELETE FROM {source} WHERE p = 1 AND c = 1')
+            expected_views = describe_views(cql, source)
+            queries = ['SELECT * FROM {base} WHERE v = 2', 'SELECT * FROM {base} WHERE w = 2', 'SELECT * FROM {base} WHERE c = 3',
+                       'SELECT * FROM {base} WHERE s = 19', 'SELECT * FROM {base} WHERE p = 2 AND x = 1',
+                       "SELECT * FROM {base} WHERE m CONTAINS KEY 'k4'", 'SELECT * FROM {base} WHERE m CONTAINS 1', "SELECT * FROM {base} WHERE m['a'] = 5",
+                       'SELECT * FROM {base} WHERE fl = [1]', f'SELECT * FROM {{ks}}.{mv1}', f'SELECT * FROM {{ks}}.{mv2}']
+            # Each query on the base table fails if its index doesn't exist. The
+            # vector index can be used only with a vector store.
+            def results(table):
+                return [sorted(str(row).replace(table.split('.')[0], '') for row in cql.execute(q.format(base=table, ks=table.split('.')[0]))) for q in queries]
+            expected = results(source)
+            assert all(expected)
+            before = now_micros()
+
+            # These changes are after the requested time.
+            cql.execute(f"ALTER MATERIALIZED VIEW {ks}.{mv1} WITH comment = 'bye'")
+            cql.execute(f'DROP MATERIALIZED VIEW {ks}.{mv2}')
+            cql.execute(f'CREATE MATERIALIZED VIEW {ks}.{mv3} AS SELECT p, c, x FROM {source} WHERE {where} PRIMARY KEY (c, p)')
+            cql.execute(f'DROP INDEX {ks}.ind_w_{cf}')
+            row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {before}')
+            assert row.warnings is None
+            # The definitions of the views were kept there only until the end.
+            assert row.views is None
+            assert describe_views(cql, target) == expected_views
+            assert results(target) == expected
+            # Compares what is read through each index and view, for every value
+            # that is, or was, in the new table, with all the rows of the table.
+            def check_indexes():
+                rows = list(cql.execute(f'SELECT * FROM {target}'))
+                def check(where, matches):
+                    found = sorted((r.p, r.c) for r in cql.execute(f'SELECT p, c FROM {target} WHERE {where}'))
+                    assert found == sorted((r.p, r.c) for r in rows if matches(r)), where
+                for i in [*range(22), 100, 200]:
+                    for column in ['v', 'w', 'c', 's']:
+                        check(f'{column} = {i}', lambda r: getattr(r, column) == i)
+                    for p in [0, 1, 2, 100]:
+                        check(f'p = {p} AND x = {i}', lambda r: r.p == p and r.x == i)
+                    check(f"m CONTAINS KEY 'k{i}'", lambda r: f'k{i}' in (r.m or {}))
+                    check(f'm CONTAINS {i}', lambda r: i in (r.m or {}).values())
+                    check(f"m['a'] = {i}", lambda r: (r.m or {}).get('a') == i)
+                    check(f'fl = [{i}]', lambda r: r.fl == [i])
+                assert sorted(map(str, cql.execute(f'SELECT p, c, v, w, m FROM {other}.{mv1}'))) == \
+                    sorted(str(r) for r in cql.execute(f'SELECT p, c, v, w, m FROM {target}') if r.v is not None)
+                assert sorted(map(str, cql.execute(f'SELECT p, c, u FROM {other}.{mv2}'))) == \
+                    sorted(str(r) for r in cql.execute(f'SELECT p, c, u FROM {target}') if r.u is not None and r.c is not None and r.c > 3)
+            check_indexes()
+            old_view = contents(cql, f'{ks}.{mv1}')
+            for statements in [
+                    ["INSERT INTO {} (p, c, v, w, x, m, fl, u) VALUES (100, 100, 100, 100, 100, {{'a': 100, 'k100': 100}}, [100], {{a: 100}})",
+                     'UPDATE {} SET s = 100 WHERE p = 100',
+                     # Change rows that were restored.
+                     'UPDATE {} SET v = 200, w = 200, x = 200, fl = [200], u = {{a: 200}} WHERE p = 2 AND c = 5',
+                     "UPDATE {} SET m = m + {{'a': 200, 'k200': 200}} WHERE p = 2 AND c = 5",
+                     'UPDATE {} SET s = 200 WHERE p = 2'],
+                    ["DELETE m['k8'] FROM {} WHERE p = 2 AND c = 8",
+                     'DELETE v, w, x, m, fl, u FROM {} WHERE p = 2 AND c = 11',
+                     'DELETE FROM {} WHERE p = 0 AND c = 6',
+                     'DELETE FROM {} WHERE p = 0 AND c >= 12',
+                     'DELETE FROM {} WHERE p = 1']]:
+                for statement in statements:
+                    cql.execute(statement.format(target))
+                check_indexes()
+            # The views of the source are others.
+            assert contents(cql, f'{ks}.{mv1}') == old_view
+        finally:
+            for mv in [mv1, mv2, mv3]:
+                cql.execute(f'DROP MATERIALIZED VIEW IF EXISTS {ks}.{mv}')
+                cql.execute(f'DROP MATERIALIZED VIEW IF EXISTS {other}.{mv}')
+
+
+# Check the names of the indexes of the new table. An index that has the default
+# name gets the default name for the new table. Another index keeps its name,
+# but if it is taken in the keyspace, a number is added to it, and there is a
+# warning. Cassandra's CREATE TABLE ... LIKE does the same.
+def test_restore_index_names(cql, keyspace, s3_location):
+    def index_names(table):
+        ks, cf = table.split('.')
+        return {r.index_name for r in cql.execute(f"SELECT index_name FROM system_schema.indexes WHERE keyspace_name = '{ks}' AND table_name = '{cf}'")}
+    with new_tablets_keyspace(cql) as other, new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int', PITR) as source, \
+            new_name(cql, keyspace) as target, new_name(cql, keyspace) as target2, new_name(cql, other) as target3:
+        name = lambda t: t.split('.')[1]
+        my = unique_name()
+        cql.execute(f'CREATE INDEX ON {source} (v)')
+        cql.execute(f'CREATE INDEX {my} ON {source} (w)')
+        assert index_names(source) == {f'{name(source)}_v_idx', my}
+        for t, number in [(target, '_1'), (target2, '_2'), (target3, '')]:
+            warnings = restore_and_wait(cql, t, source).warnings
+            assert index_names(t) == {f'{name(t)}_v_idx', my + number}
+            if number:
+                assert f'the name of the index {my} is taken' in warnings and my + number in warnings
+            else:
+                assert warnings is None
+        # A number can also be added to a default name, but without a warning.
+        cql.execute(f'DROP INDEX {keyspace}.{my}')
+        cql.execute(f'DROP TABLE {target}')
+        with new_test_table(cql, keyspace, 'p int PRIMARY KEY, v int') as table:
+            cql.execute(f'CREATE INDEX {name(target)}_v_idx ON {table} (v)')
+            assert restore_and_wait(cql, target, source).warnings is None
+            assert index_names(target) == {f'{name(target)}_v_idx_1'}
+        # The indexes of a dropped table are dropped too, so their names are free.
+        cql.execute(f'DROP TABLE {source}')
+        assert restore_and_wait(cql, source, source).warnings is None
+        assert index_names(source) == {f'{name(source)}_v_idx'}
+
+
+# Check that a materialized view always keeps its name, because a user of the
+# view needs to know it. So if the name is taken in the keyspace of the new
+# table, usually by the view of the source, the restore is refused.
+def test_restore_view_name_taken(cql, keyspace, s3_location):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_name(cql, keyspace) as target:
+        mv = f'{keyspace}.{unique_name()}'
+        cql.execute(f'CREATE MATERIALIZED VIEW {mv} AS SELECT * FROM {source} WHERE v IS NOT NULL AND p IS NOT NULL PRIMARY KEY (v, p)')
+        try:
+            cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 2)')
+            with_view = now_micros()
+            with pytest.raises(InvalidRequest, match="already has a table or a view with this name"):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            cql.execute(f'DROP MATERIALIZED VIEW {mv}')
+            cql.execute(f'DROP TABLE {source}')
+            restore = f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {with_view}'
+            # Now the name is free. If it gets taken during the restore, it is
+            # better to have the new table without the view than to fail.
+            with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+                cql.execute(restore)
+                # Another restore already needs to know that the name is taken.
+                with pytest.raises(InvalidRequest, match='already has a table or a view with this name'):
+                    cql.execute(f'RESTORE TABLE {target}_2 FROM TABLE {source} USING TIMESTAMP {with_view}')
+                cql.execute(f'CREATE TABLE {mv} (p int PRIMARY KEY)')
+            row = wait_until_ended(cql, target)
+            assert row.status == 'DONE' and f"the view {mv.split('.')[1]} was not created" in row.warnings
+            assert contents(cql, target) == [(1, 2)]
+            cql.execute(f'DROP TABLE {mv}')
+            cql.execute(f'DROP TABLE {target}')
+            cql.execute(restore)
+            assert wait_until_ended(cql, target).warnings is None
+            assert contents(cql, mv) == [(2, 1)]
+        finally:
+            cql.execute(f'DROP MATERIALIZED VIEW IF EXISTS {mv}')
+
+
+# Check that if the name of a vector index gets taken during the restore, the
+# index of the new table gets another name, and there is a warning. It is not
+# like other indexes, because it has no view: it is created only when the restore
+# ends.
+def test_restore_vector_index_name_taken(cql, keyspace, s3_location):
+    schema = 'p int PRIMARY KEY, v vector<float, 3>'
+    with new_source_table(cql, keyspace, schema, PITR) as source, new_tablets_keyspace(cql) as other, new_name(cql, other) as target, \
+            new_test_table(cql, other, schema) as table:
+        ind = unique_name()
+        cql.execute(f"CREATE CUSTOM INDEX {ind} ON {source} (v) USING 'vector_index'")
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            cql.execute(f"CREATE CUSTOM INDEX {ind} ON {table} (v) USING 'vector_index'")
+        row = wait_until_ended(cql, target)
+        assert row.status == 'DONE'
+        assert row.warnings == f'the name {ind} was taken in the keyspace {other} during the restore, so this index of the new table is {ind}_1'
+        ks, cf = target.split('.')
+        assert [r.index_name for r in cql.execute(f"SELECT index_name FROM system_schema.indexes WHERE keyspace_name = '{ks}' AND table_name = '{cf}'")] == [f'{ind}_1']
+
+
+# Check restoring a materialized view whose WHERE calls a user-defined function.
+# Functions are not in the backup. If this function was dropped, which is allowed
+# although the view uses it, the restore is refused: otherwise it would try
+# forever to build the view.
+def test_restore_view_with_function(cql, keyspace, s3_location):
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, new_tablets_keyspace(cql) as other, new_name(cql, other) as target:
+        # When the view exists, writing to the table fails. See #13746.
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 3)')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (2, 4)')
+        mv = unique_name()
+        try:
+            with new_function(cql, keyspace, "() CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 2'") as function:
+                cql.execute(f'CREATE MATERIALIZED VIEW {keyspace}.{mv} AS SELECT * FROM {source} WHERE p = {keyspace}.{function}() AND v IS NOT NULL PRIMARY KEY (v, p)')
+                time = f' USING TIMESTAMP {now_micros()}'
+                restore_and_wait(cql, target, source, time)
+                assert contents(cql, target) == [(1, 3), (2, 4)]
+                assert contents(cql, f'{other}.{mv}') == [(4, 2)]
+                cql.execute(f'DROP MATERIALIZED VIEW {other}.{mv}')
+                cql.execute(f'DROP TABLE {target}')
+            with pytest.raises(InvalidRequest, match='Unknown function'):
+                cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}')
+        finally:
+            cql.execute(f'DROP MATERIALIZED VIEW IF EXISTS {other}.{mv}')
+            cql.execute(f'DROP MATERIALIZED VIEW {keyspace}.{mv}')
+
+
+# Check that a restore can be aborted while it builds the indexes and views,
+# with DROP TABLE, which usually refuses to drop a table that has materialized
+# views, and with the task manager. Until then, they can't be read or dropped.
+@pytest.mark.parametrize('abort', ['drop', 'task'])
+def test_abort_restore_while_building_views(cql, keyspace, s3_location, abort):
+    with new_tablets_keyspace(cql) as other, new_name(cql, other) as target, \
+            new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR) as source, \
+            new_materialized_view(cql, source, '*', 'v, p', 'v IS NOT NULL AND p IS NOT NULL') as source_mv:
+        def error_of(statement):
+            with pytest.raises(InvalidRequest) as e:
+                cql.execute(statement)
+            return str(e.value)
+        mv = f"{other}.{source_mv.split('.')[1]}"
+        index = f'{target}_v_idx'
+        cql.execute(f'CREATE INDEX ON {source} (v)')
+        cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 2)')
+        with rest_api.scylla_inject_error(cql, 'view_building_worker_pause_build_range_task'):
+            cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
+            deadline = time.monotonic() + 60
+            while 'being restored' not in error_of(f'SELECT * FROM {mv}'):
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            for statement in [f'SELECT * FROM {index}_index', f'DROP MATERIALIZED VIEW {mv}', f'DROP INDEX {index}',
+                              f"ALTER MATERIALIZED VIEW {mv} WITH comment = 'hello'"]:
+                assert 'being restored' in error_of(statement)
+            if abort == 'drop':
+                cql.execute(f'DROP TABLE {target}')
+            else:
+                rest_api.post_request(cql, f'task_manager/abort_task/{restore_row(cql, target).table_id}')
+            assert wait_until_ended(cql, target).status == 'ABORTED'
+        for table in [target, mv, f'{index}_index']:
+            assert not columns(cql, table)
+        restore_and_wait(cql, target, source)
+        assert contents(cql, mv) == [(2, 1)]
+        cql.execute(f'DROP MATERIALIZED VIEW {mv}')
 
 
 # Check a restore into a keyspace that already has a type with the name of one

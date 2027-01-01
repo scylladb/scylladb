@@ -1378,6 +1378,7 @@ schema_ptr system_keyspace::table_restores() {
                 .with_column("warnings", utf8_type)
                 .with_column("start_time", timestamp_type)
                 .with_column("end_time", timestamp_type)
+                .with_column("views", list_type_impl::get_instance(bytes_type, false))
                 .set_comment("Restores of tables, one row for each restored table")
                 .with_hash_version()
                 .build();

@@ -78,8 +78,12 @@ struct table_definition {
 /// is kept for `ttl` seconds.
 future<> save_table_definition(cql3::query_processor& qp, const schema& s, int32_t ttl, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 
+/// Whether the command already has this mutation. A command can change several
+/// things that are in the definition, such as a table and the view of its index.
+bool is_table_definition_saved(const schema& s, const utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+
 /// The current definition of the table, which must exist.
-saved_table_definition current_table_definition(data_dictionary::database db, const schema& s);
+future<saved_table_definition> current_table_definition(data_dictionary::database db, const schema& s);
 
 /// The definition of the table with this name and ID at the time `t`. Returns
 /// nullopt if it didn't change since then.
@@ -89,6 +93,10 @@ future<std::optional<saved_table_definition>> read_table_definition(cql3::query_
 /// Makes the schemas of a saved definition. They still have the keyspace, name
 /// and ID of the table that was saved. But they use the user-defined types that
 /// have the same names in `types`, which must have all of them.
-table_definition load_table_definition(data_dictionary::database db, const saved_table_definition& saved, const data_dictionary::user_types_metadata& types);
+future<table_definition> load_table_definition(data_dictionary::database db, const saved_table_definition& saved, const data_dictionary::user_types_metadata& types);
+
+/// Saves views, and loads them again, in the same way.
+future<std::vector<bytes>> serialize_views(std::vector<view_ptr> views);
+future<std::vector<view_ptr>> load_views(data_dictionary::database db, const std::vector<bytes>& serialized, const data_dictionary::user_types_metadata& types);
 
 }

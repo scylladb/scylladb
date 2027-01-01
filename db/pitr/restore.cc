@@ -27,14 +27,17 @@
 #include "auth/resource.hh"
 #include "auth/service.hh"
 #include "cdc/cdc_extension.hh"
+#include "cql3/prepare_context.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/statements/create_table_statement.hh"
 #include "cql3/untyped_result_set.hh"
+#include "cql3/util.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
-#include "db/cql_type_parser.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/cql_type_parser.hh"
 #include "db/pitr/backup_period.hh"
 #include "db/pitr/base_loader.hh"
 #include "db/pitr/pitr.hh"
@@ -44,9 +47,12 @@
 #include "db/system_keyspace.hh"
 #include "db/tags/extension.hh"
 #include "db/tags/utils.hh"
+#include "db/view/base_info.hh"
+#include "db/view/view.hh"
 #include "alternator/ttl_tag.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
+#include "index/secondary_index_manager.hh"
 #include "replica/database.hh"
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
@@ -63,6 +69,7 @@
 #include "utils/log.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/rjson.hh"
+#include "view_info.hh"
 
 namespace db::pitr {
 
@@ -93,6 +100,12 @@ static restore::status parse_status(std::string_view name) {
     throw std::runtime_error(fmt::format("system.{} has an unknown status: {}", db::system_keyspace::TABLE_RESTORES, name));
 }
 
+// The columns of a restore. The column `views` is not here because it can be
+// large, and is needed only once.
+static constexpr std::string_view COLUMNS = "keyspace_name, table_name, table_id, status, error, warnings, "
+        "source_keyspace_name, source_table_name, source_table_id, restore_writetime, restore_after_writetime, snapshot_name, "
+        "start_time, end_time";
+
 static restore parse_restore(const cql3::untyped_result_set_row& row) {
     return restore{
         .state = parse_status(row.get_as<sstring>("status")),
@@ -114,7 +127,7 @@ static restore parse_restore(const cql3::untyped_result_set_row& row) {
 
 future<std::optional<restore>> find_restore(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name) {
     auto rows = co_await qp.execute_internal(
-            fmt::format("SELECT * FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
+            fmt::format("SELECT {} FROM system.{} WHERE keyspace_name = ? AND table_name = ?", COLUMNS, db::system_keyspace::TABLE_RESTORES),
             {keyspace_name, table_name}, cql3::query_processor::cache_internal::yes);
     if (rows->empty()) {
         co_return std::nullopt;
@@ -123,7 +136,7 @@ future<std::optional<restore>> find_restore(cql3::query_processor& qp, const sst
 }
 
 static future<> for_each_restore(cql3::query_processor& qp, noncopyable_function<void(restore)> f) {
-    co_await qp.query_internal(fmt::format("SELECT * FROM system.{}", db::system_keyspace::TABLE_RESTORES),
+    co_await qp.query_internal(fmt::format("SELECT {} FROM system.{}", COLUMNS, db::system_keyspace::TABLE_RESTORES),
             [&] (const cql3::untyped_result_set_row& row) {
         f(parse_restore(row));
         return make_ready_future<stop_iteration>(stop_iteration::no);
@@ -140,16 +153,16 @@ future<std::vector<table_id>> restore_sources(cql3::query_processor& qp) {
     co_return sources;
 }
 
-// Replaces the whole row of the table, if there is one.
+// Replaces the whole row of the table, if there is one, except for the column
+// `views`.
 static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r, service::group0_batch& mc) {
     static thread_local service::client_state cs(service::client_state::internal_tag{});
     service::query_state state(cs, empty_service_permit());
     const bool ended = r.state != restore::status::restoring;
     const auto text = [] (const sstring& s) { return s.empty() ? data_value::make_null(utf8_type) : data_value(s); };
     auto muts = co_await qp.get_mutations_internal(
-            fmt::format("INSERT INTO system.{} (keyspace_name, table_name, table_id, status, error, warnings, "
-                    "source_keyspace_name, source_table_name, source_table_id, restore_writetime, restore_after_writetime, snapshot_name, "
-                    "start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::TABLE_RESTORES),
+            fmt::format("INSERT INTO system.{} ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?",
+                    db::system_keyspace::TABLE_RESTORES, COLUMNS),
             state, mc.write_timestamp(), {
                 r.keyspace_name, r.table_name, r.table.uuid(), status_name(r.state),
                 text(r.error), text(r.warnings),
@@ -162,19 +175,77 @@ static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r
     mc.add_mutations(std::move(muts));
 }
 
+// Sets the column `views` in the row of a restore. This is for the next group0
+// leader, which may be the one that creates these views.
+static future<> add_views_mutation(cql3::query_processor& qp, const restore& r, std::vector<view_ptr> views, service::group0_batch& mc) {
+    static thread_local service::client_state cs(service::client_state::internal_tag{});
+    service::query_state state(cs, empty_service_permit());
+    const auto type = list_type_impl::get_instance(bytes_type, false);
+    const auto serialized = co_await serialize_views(std::move(views));
+    mc.add_mutations(co_await qp.get_mutations_internal(
+            fmt::format("UPDATE system.{} SET views = ? WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
+            state, mc.write_timestamp(), {
+                serialized.empty() ? data_value::make_null(type) : make_list_value(type, serialized | std::ranges::to<std::vector<data_value>>()),
+                r.keyspace_name, r.table_name,
+            }));
+}
+
+static future<std::vector<bytes>> read_views(cql3::query_processor& qp, const restore& r) {
+    const auto rows = co_await qp.execute_internal(
+            fmt::format("SELECT views FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
+            {r.keyspace_name, r.table_name}, cql3::query_processor::cache_internal::yes);
+    co_return rows->one().has("views") ? rows->one().get_list<bytes>("views") : std::vector<bytes>();
+}
+
 // The name, in the value of the tag, of the indexes of an Alternator table.
 static constexpr std::string_view ALTERNATOR_INDEXES = "alternator_indexes";
 // The name there of the tablet options of the source. Only if the restore
 // begins with a base.
 static constexpr std::string_view TABLET_OPTIONS = "tablets";
 
+// The names there of the indexes of a CQL table, and of the names of its views,
+// including those of its indexes. The rest of their definitions can be large. A
+// command that creates a view also has the schema of its base table, so they are
+// not here but in system.table_restores.
+static constexpr std::string_view INDEXES = "indexes";
+static constexpr std::string_view VIEWS = "views";
+
+namespace {
+
+// The secondary indexes and materialized views that a CQL table will have. They
+// are created and built after the data is restored: until then, each write that
+// is restored would also need to update them.
+struct restored_views {
+    std::vector<index_metadata> indexes;
+    // Those of the indexes, and the materialized views.
+    std::vector<view_ptr> views;
+};
+
+}
+
+static rjson::value describe_indexes(const std::vector<index_metadata>& indexes) {
+    auto ret = rjson::empty_array();
+    for (const auto& index : indexes) {
+        auto description = rjson::empty_object();
+        rjson::add(description, "name", rjson::from_string(index.name()));
+        rjson::add(description, "custom", rjson::value(index.kind() == index_metadata_kind::custom));
+        rjson::add(description, "local", rjson::value(index.local()));
+        auto options = rjson::empty_object();
+        for (const auto& [name, value] : index.options()) {
+            rjson::add_with_string_name(options, name, rjson::from_string(value));
+        }
+        rjson::add(description, "options", std::move(options));
+        rjson::push_back(ret, std::move(description));
+    }
+    return ret;
+}
+
 // The schema of the new table while it is being restored: that of the source,
 // except for what a restore doesn't copy, and what the table gets only later,
 // which is kept in the value of the tag. When the restore ends it gets the
-// source's tombstone_gc and tablet options, and the indexes of an Alternator
-// table.
+// source's tombstone_gc and tablet options, and its indexes and views.
 static schema_ptr make_restored_schema(const schema_ptr& source, const restore& r, const std::optional<base_summary>& from_base,
-        const alternator_target* alternator) {
+        const alternator_target* alternator, const restored_views& views) {
     schema_builder builder(source);
     builder.set_uuid(r.table);
     builder.set_name(r.keyspace_name, r.table_name);
@@ -200,6 +271,16 @@ static schema_ptr make_restored_schema(const schema_ptr& source, const restore& 
         // column.
         tags.emplace(TTL_TAG_KEY, *ttl_column);
     }
+    if (!views.indexes.empty()) {
+        rjson::add_with_string_name(final_options, INDEXES, describe_indexes(views.indexes));
+    }
+    if (!views.views.empty()) {
+        auto names = rjson::empty_array();
+        for (const auto& view : views.views) {
+            rjson::push_back(names, rjson::from_string(view->cf_name()));
+        }
+        rjson::add_with_string_name(final_options, VIEWS, std::move(names));
+    }
     tags.emplace(RESTORING_TAG_KEY, rjson::print(final_options));
     extensions[db::tags_extension::NAME] = ::make_shared<db::tags_extension>(std::move(tags));
     // The writes will not be restored in the order of their timestamps. If a
@@ -224,8 +305,47 @@ std::vector<sstring> index_views_after_restore(const schema& s) {
     return alternator::index_view_names(s.cf_name(), indexes_after_restore(s));
 }
 
+// The indexes that this CQL table, which is being restored, will have.
+static std::vector<index_metadata> cql_indexes_after_restore(const schema& s) {
+    std::vector<index_metadata> ret;
+    const auto options = rjson::parse(*db::find_tag(s, RESTORING_TAG_KEY));
+    if (const auto* indexes = rjson::find(options, INDEXES)) {
+        for (const auto& index : indexes->GetArray()) {
+            index_options_map index_options;
+            for (const auto& option : index["options"].GetObject()) {
+                index_options.emplace(rjson::to_sstring(option.name), rjson::to_sstring(option.value));
+            }
+            ret.emplace_back(rjson::to_sstring(index["name"]), index_options,
+                    index["custom"].GetBool() ? index_metadata_kind::custom : index_metadata_kind::composites,
+                    index_metadata::is_local_index(index["local"].GetBool()));
+        }
+    }
+    return ret;
+}
+
+// The names of its views, including those of its indexes.
+static std::vector<sstring> view_names_after_restore(const schema& s) {
+    std::vector<sstring> ret;
+    const auto options = rjson::parse(*db::find_tag(s, RESTORING_TAG_KEY));
+    if (const auto* names = rjson::find(options, VIEWS)) {
+        for (const auto& name : names->GetArray()) {
+            ret.push_back(rjson::to_sstring(name));
+        }
+    }
+    return ret;
+}
+
+// If the name is taken, adds a number to it.
+static sstring find_free_name(const sstring& name, noncopyable_function<bool(const sstring&)> is_free) {
+    auto ret = name;
+    for (int i = 1; !is_free(ret); ++i) {
+        ret = fmt::format("{}_{}", name, i);
+    }
+    return ret;
+}
+
 // The schema of the table after it was restored.
-static schema_ptr make_ready_schema(const schema_ptr& restoring) {
+static schema_ptr make_ready_schema(data_dictionary::database db, const schema_ptr& restoring, std::set<sstring>* warnings = nullptr) {
     using string_map = std::map<sstring, sstring>;
     schema_builder builder(restoring);
     auto extensions = restoring->extensions();
@@ -246,6 +366,19 @@ static schema_ptr make_ready_schema(const schema_ptr& restoring) {
     // This also creates the CDC log that the vector store reads.
     for (const index_metadata& index : alternator::make_vector_indexes(indexes_after_restore(*restoring))) {
         builder.with_index(index);
+    }
+    // The others were added with their views.
+    for (const auto& index : cql_indexes_after_restore(*restoring)) {
+        if (!db::schema_tables::view_should_exist(index)) {
+            // A new index may have got this name during the restore.
+            const auto names = db.existing_index_names(restoring->ks_name());
+            const auto name = find_free_name(index.name(), [&] (const sstring& name) { return !names.contains(name); });
+            if (warnings && name != index.name()) {
+                warnings->insert(fmt::format("the name {} was taken in the keyspace {} during the restore, so this index of the new table is {}",
+                        index.name(), restoring->ks_name(), name));
+            }
+            builder.with_index(index_metadata(name, index.options(), index.kind(), index_metadata::is_local_index(index.local())));
+        }
     }
     return builder.build();
 }
@@ -486,7 +619,7 @@ static future<saved_table_definition> find_definition(cql3::query_processor& qp,
     if (!source.current) {
         throw cannot_restore(fmt::format("the definition of the dropped table {} is not kept any more", source.name()));
     }
-    co_return current_table_definition(qp.db(), *source.current);
+    co_return co_await current_table_definition(qp.db(), *source.current);
 }
 
 static future<saved_table_definition> find_last_definition(cql3::query_processor& qp, const restore_source& source) {
@@ -497,7 +630,7 @@ future<table_definition> find_last_definition(cql3::query_processor& qp, const s
         const restore_plan& plan) {
     const auto sources = co_await find_sources(qp, source_keyspace_name, source_table_name);
     // Only CQL tables can have user-defined types.
-    co_return load_table_definition(qp.db(), co_await find_last_definition(qp, choose_source(sources, plan)), {});
+    co_return co_await load_table_definition(qp.db(), co_await find_last_definition(qp, choose_source(sources, plan)), {});
 }
 
 namespace {
@@ -603,6 +736,117 @@ static future<> check_location(cql3::query_processor& qp, const restore_source& 
         throw backup_unavailable(fmt::format("the backup of {} is in {}, but continuous_backup_location is now {}. Set it to that location again for the restore",
                 source.name(), location_option_of(*period.location), location ? location_option_of(*location) : "not set"));
     }
+}
+
+// The name for an index of the new table, as in Cassandra's CREATE TABLE ... LIKE:
+// if the name of the source's index is a default one, which begins with the name
+// of the source, the new index gets the default name for the new table.
+// Otherwise, it keeps its name.
+static std::optional<sstring> default_index_name(const sstring& name, const sstring& source_table_name, const sstring& table_name) {
+    if (!name.starts_with(source_table_name + "_")) {
+        return std::nullopt;
+    }
+    auto suffix = std::string_view(name).substr(source_table_name.size());
+    // A default name can also have a number.
+    if (const auto end = suffix.find_last_not_of("0123456789") + 1; end < suffix.size() && suffix.substr(0, end).ends_with("_idx_")) {
+        suffix = suffix.substr(0, end - 1);
+    }
+    if (!suffix.ends_with("_idx") || table_name.size() + suffix.size() > schema::NAME_LENGTH) {
+        return std::nullopt;
+    }
+    return fmt::format("{}{}", table_name, suffix);
+}
+
+// Throws if this view of the source can't be created now. Its WHERE may call a
+// user-defined function that was dropped since then: nothing prevents dropping a
+// function that a view uses. Then the view could never be built, so the restore
+// would never end.
+static void check_view_definition(data_dictionary::database db, const restore_source& source, const view_ptr& view, const schema_ptr& base) {
+    const auto& where = view->view_info()->where_clause();
+    if (where.empty()) {
+        return;
+    }
+    cql3::prepare_context ctx;
+    ctx.set_bound_variables({}, cql3::internal_dialect());
+    try {
+        cql3::restrictions::analyze_view_restrictions(db, base, cql3::util::where_clause_to_relations(where, cql3::internal_dialect()), ctx);
+    } catch (const exceptions::request_validation_exception& e) {
+        throw cannot_restore(fmt::format("{} had a materialized view {}, which can't be created now: {}.",
+                source.name(), view->cf_name(), e.what()));
+    }
+}
+
+// The secondary indexes and materialized views of the new table: those that the
+// source had, with new IDs. A materialized view keeps its name, because its
+// users need to know it, so if the name is taken the restore is refused.
+static restored_views choose_views(cql3::query_processor& qp, const restore_source& source, const table_definition& definition, const restore& r,
+        std::vector<sstring>& warnings) {
+    const auto db = qp.db();
+    restored_views ret;
+    std::set<sstring> new_names{r.table_name};
+    auto index_names = db.existing_index_names(r.keyspace_name);
+    // Other tables that are being restored may not have their views yet.
+    if (const auto ks = db.try_find_keyspace(r.keyspace_name)) {
+        for (const auto& other : ks->metadata()->tables()) {
+            if (is_being_restored(*other)) {
+                new_names.insert_range(view_names_after_restore(*other));
+                for (const auto& index : cql_indexes_after_restore(*other)) {
+                    index_names.insert(index.name());
+                }
+            }
+        }
+    }
+    const auto is_free = [&] (const sstring& name) { return !new_names.contains(name) && !db.has_schema(r.keyspace_name, name); };
+    const auto add_view = [&] (const view_ptr& view, const sstring& name) {
+        schema_builder builder(view);
+        builder.set_uuid(table_id(utils::UUID_gen::get_time_UUID()));
+        builder.set_name(r.keyspace_name, name);
+        builder.with_view_info(r.table, r.table_name, view->view_info()->include_all_columns(), view->view_info()->where_clause(),
+                db::view::base_dependent_view_info(false, false, false));
+        ret.views.push_back(view_ptr(builder.build()));
+        new_names.insert(name);
+    };
+    const auto base = schema_builder(definition.schema).set_name(r.keyspace_name, r.table_name).build();
+    std::map<sstring, view_ptr> views;
+    for (const auto& view : definition.views) {
+        views.emplace(view->cf_name(), view);
+    }
+    std::vector<std::pair<index_metadata, view_ptr>> indexes;
+    for (const auto& index : definition.schema->indices()) {
+        const auto view = views.extract(secondary_index::index_table_name(index.name()));
+        indexes.emplace_back(index, view ? view.mapped() : view_ptr(nullptr));
+    }
+    for (const auto& [name, view] : views) {
+        if (!is_free(name)) {
+            throw cannot_restore(fmt::format("{} had a materialized view {}, and the keyspace {} already has a table or a view with this name. "
+                    "Restore the table into a keyspace that doesn't", source.name(), name, r.keyspace_name));
+        }
+        check_view_definition(db, source, view, base);
+        add_view(view, name);
+    }
+    for (const auto& [index, view] : indexes) {
+        const auto default_name = default_index_name(index.name(), source.history.table_name, r.table_name);
+        const auto name = find_free_name(default_name.value_or(index.name()), [&] (const sstring& name) {
+            return !index_names.contains(name) && is_free(secondary_index::index_table_name(name));
+        });
+        if (!default_name && name != index.name()) {
+            warnings.push_back(fmt::format("the name of the index {} is taken in the keyspace {}, so this index of the new table is {}",
+                    index.name(), r.keyspace_name, name));
+        }
+        index_names.insert(name);
+        ret.indexes.emplace_back(name, index.options(), index.kind(), index_metadata::is_local_index(index.local()));
+        if (view) {
+            add_view(view, secondary_index::index_table_name(name));
+        }
+    }
+    if (!ret.views.empty()) {
+        try {
+            db::view::validate_view_keyspace(db, r.keyspace_name, qp.proxy().get_token_metadata_ptr());
+        } catch (const exceptions::invalid_request_exception& e) {
+            throw cannot_restore(fmt::format("{} had materialized views or secondary indexes. {}", source.name(), e.what()));
+        }
+    }
+    return ret;
 }
 
 future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& source_keyspace_name, const sstring& source_table_name,
@@ -733,7 +977,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     co_await check_location(qp, source, *std::ranges::find(source.history.periods, plan->period_start, &backup_period::start));
     const auto saved_definition = alternator ? co_await find_last_definition(qp, source) : co_await find_definition(qp, source, plan->until);
     const auto types = co_await find_types(*ks, source, saved_definition.types);
-    const auto definition = load_table_definition(db, saved_definition, types.all);
+    const auto definition = co_await load_table_definition(db, saved_definition, types.all);
     check_partition_key_types(*definition.schema, keyspace_name, types, source);
 
     restore r{
@@ -757,8 +1001,9 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
                     "changed later, and the retention period passed since then. The new table gets those that the table had at {}", format_time(since)));
         }
     }
+    const auto views = alternator ? restored_views() : choose_views(qp, source, definition, r, warnings);
     r.warnings = fmt::to_string(fmt::join(warnings, "\n"));
-    const auto s = make_restored_schema(definition.schema, r, plan->from_base, alternator);
+    const auto s = make_restored_schema(definition.schema, r, plan->from_base, alternator, views);
     if (auto reason = unsupported_reason(*ks, *s)) {
         throw cannot_restore(fmt::format("the new table can't have a continuous backup: {}", *reason));
     }
@@ -781,6 +1026,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     }
     mc.add_mutations(std::move(muts));
     co_await add_restore_mutation(qp, r, mc);
+    co_await add_views_mutation(qp, r, views.views, mc);
     co_return r;
 }
 
@@ -934,8 +1180,27 @@ void restorer::on_before_update_column_family(const schema& new_schema, const sc
     record_schema_change(_qp, old_schema, mutations, timestamp).get();
 }
 
+// The saved definition of a table also has its views, including those of its
+// indexes.
+static void record_view_change(cql3::query_processor& qp, const schema& view, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    if (const auto base = qp.db().try_find_table(view.view_info()->base_id())) {
+        record_schema_change(qp, *base->schema(), mutations, timestamp).get();
+    }
+}
+
+void restorer::on_before_create_column_family(const data_dictionary::keyspace_metadata& ks, const schema& s, utils::chunked_vector<mutation>& mutations,
+        api::timestamp_type timestamp) {
+    if (s.is_view()) {
+        record_view_change(_qp, s, mutations, timestamp);
+    }
+}
+
 void restorer::on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
-    record_drop_table(_qp, s, mutations, timestamp).get();
+    if (s.is_view()) {
+        record_view_change(_qp, s, mutations, timestamp);
+    } else {
+        record_drop_table(_qp, s, mutations, timestamp).get();
+    }
 }
 
 void restorer::on_before_drop_keyspace(const sstring& ks_name, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
@@ -1076,7 +1341,7 @@ future<> restorer::restore_data(const restore& r, replayer::progress& progress, 
     check_base_nodes(progress);
     // The previous leader may also have made the table ready just now.
     if (const auto table = _qp.db().try_find_table(r.table); table && is_being_restored(*table->schema())) {
-        co_await repair_restored_table(_ss, r.table, make_ready_schema(table->schema())->tombstone_gc_options().mode(),
+        co_await repair_restored_table(_ss, r.table, make_ready_schema(_qp.db(), table->schema())->tombstone_gc_options().mode(),
                 [&] (locator::host_id host) { return !progress.base && _replayer.has_no_data(progress, host); }, as);
     }
     check_base_nodes(progress);
@@ -1135,13 +1400,72 @@ future<> restorer::commit(service::group0_batch mc, const restore& r, std::strin
     co_await _mm.announce(std::move(muts), std::move(guard), fmt::format("{} {}.{}", what, r.keyspace_name, r.table_name), std::nullopt, &as);
 }
 
+// Adds warnings to those that the restore already has. Returns false if there is
+// nothing to change.
+static bool append_warnings(restore& r, const std::set<sstring>& warnings) {
+    // Another leader may have already added some of them.
+    const auto old_lines = std::views::split(std::string_view(r.warnings), '\n')
+            | std::views::transform([] (auto line) { return std::string_view(line); })
+            | std::views::filter([] (auto line) { return !line.empty(); }) | std::ranges::to<std::vector<std::string>>();
+    auto lines = old_lines;
+    for (const auto& w : warnings) {
+        if (std::ranges::contains(lines, std::string_view(w))) {
+            continue;
+        }
+        if (lines.size() >= max_warnings) {
+            // The log has all of them.
+            break;
+        }
+        lines.push_back(w);
+    }
+    if (lines.size() == old_lines.size()) {
+        return false;
+    }
+    r.warnings = fmt::to_string(fmt::join(lines, "\n"));
+    return true;
+}
+
+future<std::vector<view_ptr>> restorer::add_views(const restore& r, schema_ptr base, service::group0_batch& mc, std::set<sstring>& warnings) {
+    const auto indexes = cql_indexes_after_restore(*base);
+    const auto views = co_await load_views(_qp.db(), co_await read_views(_qp, r), _qp.db().find_keyspace(base->ks_name()).metadata()->user_types());
+    std::vector<view_ptr> ret;
+    for (const auto& view : views) {
+        // When the restore started, the name was free. Now the data is already
+        // restored, so it is better to end the restore than to fail it.
+        if (_qp.db().has_schema(view->ks_name(), view->cf_name())) {
+            const bool of_index = std::ranges::contains(indexes, view->cf_name(), [] (const index_metadata& i) { return secondary_index::index_table_name(i.name()); });
+            warnings.insert(fmt::format("the {} was not created, because during the restore another table or view got the name {}",
+                    of_index ? fmt::format("index {}", secondary_index::index_name_from_table_name(view->cf_name())) : fmt::format("view {}", view->cf_name()),
+                    view->cf_name()));
+            continue;
+        }
+        schema_builder builder(view);
+        builder.with_view_info(base, view->view_info()->include_all_columns(), view->view_info()->where_clause());
+        ret.push_back(view_ptr(builder.build()));
+    }
+    schema_builder builder(base);
+    bool has_indexes = false;
+    for (const auto& index : indexes) {
+        if (std::ranges::contains(ret, secondary_index::index_table_name(index.name()), &schema::cf_name)) {
+            builder.with_index(index);
+            has_indexes = true;
+        }
+    }
+    if (has_indexes) {
+        mc.add_mutations(co_await service::prepare_column_family_update_announcement(_mm.get_storage_proxy(), builder.build(), {}, mc.write_timestamp()));
+    }
+    co_return ret;
+}
+
 future<> restorer::build_indexes(const restore& r, abort_source& as) {
     std::vector<view_ptr> views;
     while (true) {
         try {
+            std::set<sstring> warnings;
             service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
             const auto table = _qp.db().try_find_table(r.table);
-            if (!table || !is_being_restored(*table->schema()) || !co_await find_unended(r)) {
+            auto current = co_await find_unended(r);
+            if (!table || !is_being_restored(*table->schema()) || !current) {
                 co_return;
             }
             views = table->views();
@@ -1150,9 +1474,15 @@ future<> restorer::build_indexes(const restore& r, abort_source& as) {
                 rlogger.info("Continuing to build the indexes of the restored table {}.{} (table id {})", r.keyspace_name, r.table_name, r.table);
                 break;
             }
-            views = alternator::make_index_views(table->schema(), indexes_after_restore(*table->schema()), _qp.db().features());
-            if (views.empty()) {
-                co_return;
+            if (alternator::is_alternator_keyspace(r.keyspace_name)) {
+                views = alternator::make_index_views(table->schema(), indexes_after_restore(*table->schema()), _qp.db().features());
+            } else {
+                views = co_await add_views(r, table->schema(), mc, warnings);
+            }
+            if (append_warnings(*current, warnings)) {
+                co_await add_restore_mutation(_qp, *current, mc);
+            } else if (views.empty()) {
+                break;
             }
             for (const auto& view : views) {
                 mc.add_mutations(co_await service::prepare_new_view_announcement(_mm.get_storage_proxy(), view, mc.write_timestamp()));
@@ -1216,25 +1546,9 @@ future<> restorer::add_warnings(const restore& r, const std::set<sstring>& warni
             if (!current) {
                 co_return;
             }
-            // Another leader may have already added some of them.
-            const auto old_lines = std::views::split(std::string_view(current->warnings), '\n')
-                    | std::views::transform([] (auto line) { return std::string_view(line); })
-                    | std::views::filter([] (auto line) { return !line.empty(); }) | std::ranges::to<std::vector<std::string>>();
-            auto lines = old_lines;
-            for (const auto& w : warnings) {
-                if (std::ranges::contains(lines, std::string_view(w))) {
-                    continue;
-                }
-                if (lines.size() >= max_warnings) {
-                    // The log has all of them.
-                    break;
-                }
-                lines.push_back(w);
-            }
-            if (lines.size() == old_lines.size()) {
+            if (!append_warnings(*current, warnings)) {
                 co_return;
             }
-            current->warnings = fmt::to_string(fmt::join(lines, "\n"));
             co_await add_restore_mutation(_qp, *current, mc);
             co_await commit(std::move(mc), r, "Add warnings to the restore of", as);
             co_return;
@@ -1245,7 +1559,14 @@ future<> restorer::add_warnings(const restore& r, const std::set<sstring>& warni
 }
 
 future<> restorer::make_table_ready(const restore& r, abort_source& as) {
-    co_await update_schema(r, "Make ready the restored table", make_ready_schema, as);
+    std::set<sstring> warnings;
+    co_await update_schema(r, "Make ready the restored table", [&] (const schema_ptr& s) {
+        warnings.clear();
+        return make_ready_schema(_qp.db(), s, &warnings);
+    }, as);
+    if (!warnings.empty()) {
+        co_await add_warnings(r, warnings, as);
+    }
     co_await utils::get_local_injector().inject("pitr_restore_pause_when_ready", utils::wait_for_message(std::chrono::minutes(5), &as));
     // A user who sees that the restore is done can use the table immediately,
     // on any node.
@@ -1285,12 +1606,14 @@ future<bool> restorer::end(const restore& r, restore_result result, sstring erro
                 if (alternator::is_alternator_keyspace(r.keyspace_name)) {
                     co_await alternator::drop_table(_mm.get_storage_proxy(), _auth, *table, mc);
                 } else {
+                    // It may already have its materialized views.
                     mc.add_mutations(co_await service::prepare_column_family_drop_announcement(_mm.get_storage_proxy(),
-                            r.keyspace_name, r.table_name, mc.write_timestamp()));
+                            r.keyspace_name, r.table_name, mc.write_timestamp(), service::drop_views::yes));
                     co_await auth::revoke_all(_auth, auth::make_data_resource(r.keyspace_name, r.table_name), mc);
                 }
             }
             co_await add_restore_mutation(_qp, *current, mc);
+            co_await add_views_mutation(_qp, *current, {}, mc);
             co_await commit(std::move(mc), r, "End the restore of", as);
             if (success) {
                 rlogger.info("Restored {}.{} (table id {})", r.keyspace_name, r.table_name, r.table);

@@ -633,7 +633,7 @@ CREATE TABLE system.continuous_backup_schemas (
     end_writetime bigint,
     table_id uuid,
     table_schema blob,
-    views list<blob>,
+    views frozen<list<blob>>,
     types map<text, frozen<list<frozen<tuple<text, text>>>>>,
     replication map<text, text>,
     PRIMARY KEY (keyspace_name, table_name, end_writetime)
@@ -1684,6 +1684,7 @@ CREATE TABLE system.table_restores (
     start_time timestamp,
     status text,
     table_id uuid,
+    views frozen<list<blob>>,
     warnings text,
     PRIMARY KEY (keyspace_name, table_name)
 );
@@ -1704,6 +1705,9 @@ CREATE TABLE system.table_restores (
 - `snapshot_name`: The snapshot of the source that the restore begins with. Null
   if it begins with an empty table
 - `start_time`, `end_time`: When the restore started and ended
+- `views`: For internal use: the schemas of the materialized views, including
+  those of indexes, that will be created after the data is restored. Null if
+  there are none, and after the restore ended
 
 **Note:** This table is replicated through group0. A row expires 7 days after its
 restore ended.

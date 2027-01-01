@@ -123,7 +123,7 @@ async def wait_until_paused(manager: ScyllaClusterManager, server, injection: st
 # Check that a restore continues after the node that received the statement, or
 # the REST API request, crashes, and then after the group0 leader, which runs
 # the restore, crashes too. Check also that all the nodes have the same state at
-# the end.
+# the end, and that the new leader restores the index of the table too.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize('api', ['cql', 'rest'])
 async def test_restore_survives_crashes(manager: ScyllaClusterManager, s3_storage: Storage, api: str) -> None:
@@ -133,11 +133,12 @@ async def test_restore_survives_crashes(manager: ScyllaClusterManager, s3_storag
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
     async with keyspace(manager, 3) as ks:
+        await create_source(cql, ks)
+        await cql.run_async(f'CREATE INDEX ON {ks}.src (v)')
+        await write(cql, f'{ks}.src', ROWS)
         if api == 'cql':
-            await start_restore(cql, ks, host=hosts[1])
+            await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src', host=hosts[1])
         else:
-            await create_source(cql, ks)
-            await write(cql, f'{ks}.src', ROWS)
             task_id = await manager.api.restore_to_point_in_time(coordinator.ip_addr, ks, 'dst', ks, 'src', 'latest')
             assert task_id == await restore_task_id(cql, ks, hosts[2])
         await wait_until_paused(manager, leader)
@@ -164,6 +165,15 @@ async def test_restore_survives_crashes(manager: ScyllaClusterManager, s3_storag
         assert rows[0] == rows[1] == rows[2]
         for host in hosts:
             assert await contents(cql, f'{ks}.dst', host=host, consistency_level=ConsistencyLevel.ONE) == ROWS
+            assert await cql.run_async(f'SELECT p, v FROM {ks}.dst WHERE v = 500', host=host) == [(50, 500)]
+        # New writes also change the index, on all the nodes.
+        await cql.run_async(f'UPDATE {ks}.dst SET v = 12345 WHERE p = 50')
+        await cql.run_async(f'DELETE FROM {ks}.dst WHERE p = 51')
+
+        async def index_changed() -> bool | None:
+            found = [[await cql.run_async(f'SELECT p, v FROM {ks}.dst WHERE v = {v}', host=host) for v in (500, 12345, 510)] for host in hosts]
+            return found == [[[], [(50, 12345)], []]] * len(hosts) or None
+        await wait_for(index_changed, time.time() + 60)
 
 
 # Check that when the leader changes without a crash, the old leader stops the
@@ -554,6 +564,25 @@ async def test_restore_without_replica(manager: ScyllaClusterManager, s3_storage
         assert await contents(cql, f'{rf2_ks}.dst') == ROWS
         await manager.api.tablet_repair(leader.ip_addr, ks, 'dst', 'all')
         assert await contents(cql, f'{ks}.dst', hosts[2], ConsistencyLevel.ONE) == ROWS
+
+
+# Check that a table with an index isn't restored into a keyspace that can't have
+# views, because its replication factor isn't the number of racks. Without the
+# index, it can be restored there.
+async def test_restore_index_to_keyspace_without_views(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    await add_servers(manager, s3_storage, 2, property_file={'dc': 'dc1', 'rack': 'r1'}, config={
+        'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False})
+    cql = manager.get_cql()
+    async with keyspace(manager, 1) as ks1, keyspace(manager, 2) as ks2:
+        await create_source(cql, ks1)
+        await write(cql, f'{ks1}.src', ROWS)
+        await cql.run_async(f'CREATE INDEX idx ON {ks1}.src (v)')
+        with pytest.raises(InvalidRequest, match=f"indexes are not supported on the keyspace '{ks2}'"):
+            await cql.run_async(f'RESTORE TABLE {ks2}.dst FROM TABLE {ks1}.src')
+        await cql.run_async(f'DROP INDEX {ks1}.idx')
+        await cql.run_async(f'RESTORE TABLE {ks2}.dst FROM TABLE {ks1}.src')
+        await wait_for_status(cql, ks2, None, 'DONE')
+        assert await contents(cql, f'{ks2}.dst') == ROWS
 
 
 # Check that a new leader can continue a restore whose previous leader already

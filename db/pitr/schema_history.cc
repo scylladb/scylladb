@@ -13,6 +13,7 @@
 
 #include <fmt/format.h>
 #include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 
 #include "cql3/query_processor.hh"
 #include "cql3/statements/property_definitions.hh"
@@ -60,10 +61,28 @@ static schema_ptr deserialize_schema(const db::schema_ctxt& ctxt, bytes_view ser
     return frozen_schema(std::move(out)).unfreeze(ctxt, nullptr, std::move(base_info));
 }
 
-static view_ptr deserialize_view(const db::schema_ctxt& ctxt, bytes_view serialized) {
-    // By default, this information is taken from the base table, which may not
-    // exist any more. It is needed only for reading and writing the view.
-    return view_ptr(deserialize_schema(ctxt, serialized, db::view::base_dependent_view_info(false, false, false)));
+static db::schema_ctxt make_ctxt(replica::database& db, const data_dictionary::user_types_metadata& types) {
+    return db::schema_ctxt(db.extensions(), db.get_config().murmur3_partitioner_ignore_msb_bits(), std::make_shared<same_user_types>(types), db.features(), &db);
+}
+
+future<std::vector<bytes>> serialize_views(std::vector<view_ptr> views) {
+    std::vector<bytes> ret;
+    for (const auto& view : views) {
+        ret.push_back(serialize_schema(view));
+        co_await coroutine::maybe_yield();
+    }
+    co_return ret;
+}
+
+future<std::vector<view_ptr>> load_views(data_dictionary::database db, const std::vector<bytes>& serialized, const data_dictionary::user_types_metadata& types) {
+    std::vector<view_ptr> ret;
+    for (const auto& view : serialized) {
+        // By default, this information is taken from the base table, which may
+        // not exist any more. It is needed only for reading and writing the view.
+        ret.emplace_back(deserialize_schema(make_ctxt(db.real_database(), types), view, db::view::base_dependent_view_info(false, false, false)));
+        co_await coroutine::maybe_yield();
+    }
+    co_return ret;
 }
 
 type_definition describe_type(const user_type_impl& type) {
@@ -85,15 +104,18 @@ static std::vector<type_definition> used_types(const data_dictionary::keyspace_m
     return ret;
 }
 
-saved_table_definition current_table_definition(data_dictionary::database db, const schema& s) {
+future<saved_table_definition> current_table_definition(data_dictionary::database db, const schema& s) {
     const auto table = db.find_column_family(s.id());
     const auto ks = db.find_keyspace(s.ks_name()).metadata();
-    return saved_table_definition{
+    // All this is read before the first yield, so it is from the same time.
+    std::vector<view_ptr> views = table.views();
+    saved_table_definition ret{
         .schema = serialize_schema(table.schema()),
-        .views = table.views() | std::views::transform(serialize_schema) | std::ranges::to<std::vector>(),
         .types = used_types(*ks, *table.schema()),
         .replication = ks->strategy_options(),
     };
+    ret.views = co_await serialize_views(std::move(views));
+    co_return ret;
 }
 
 // In CQL, map<text, frozen<list<frozen<tuple<text, text>>>>>.
@@ -130,7 +152,7 @@ static std::vector<type_definition> read_types_value(const data_value& value) {
 future<> save_table_definition(cql3::query_processor& qp, const schema& s, int32_t ttl, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     static thread_local service::client_state cs(service::client_state::internal_tag{});
     service::query_state state(cs, empty_service_permit());
-    auto definition = current_table_definition(qp.db(), s);
+    auto definition = co_await current_table_definition(qp.db(), s);
     std::vector<data_value> views;
     for (auto& view : definition.views) {
         views.emplace_back(std::move(view));
@@ -152,6 +174,15 @@ future<> save_table_definition(cql3::query_processor& qp, const schema& s, int32
     for (auto& m : muts) {
         mutations.push_back(std::move(m));
     }
+}
+
+bool is_table_definition_saved(const schema& s, const utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    const auto history = db::system_keyspace::continuous_backup_schemas();
+    const auto pk = partition_key::from_singular(*history, s.ks_name());
+    const auto ck = clustering_key::from_exploded(*history, {utf8_type->decompose(s.cf_name()), long_type->decompose(timestamp)});
+    return std::ranges::any_of(mutations, [&] (const mutation& m) {
+        return m.schema()->id() == history->id() && m.key().equal(*history, pk) && m.partition().find_row(*history, ck);
+    });
 }
 
 future<std::optional<saved_table_definition>> read_table_definition(cql3::query_processor& qp, const sstring& keyspace_name, const sstring& table_name,
@@ -186,13 +217,10 @@ future<std::optional<saved_table_definition>> read_table_definition(cql3::query_
     co_return ret;
 }
 
-table_definition load_table_definition(data_dictionary::database db, const saved_table_definition& saved, const data_dictionary::user_types_metadata& types) {
-    auto& real_db = db.real_database();
-    const db::schema_ctxt ctxt(real_db.extensions(), real_db.get_config().murmur3_partitioner_ignore_msb_bits(), std::make_shared<same_user_types>(types),
-            real_db.features(), &real_db);
-    return table_definition{
-        .schema = deserialize_schema(ctxt, saved.schema),
-        .views = saved.views | std::views::transform([&] (const bytes& view) { return deserialize_view(ctxt, view); }) | std::ranges::to<std::vector>(),
+future<table_definition> load_table_definition(data_dictionary::database db, const saved_table_definition& saved, const data_dictionary::user_types_metadata& types) {
+    co_return table_definition{
+        .schema = deserialize_schema(make_ctxt(db.real_database(), types), saved.schema),
+        .views = co_await load_views(db, saved.views, types),
         .replication = saved.replication,
     };
 }

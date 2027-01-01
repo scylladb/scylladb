@@ -106,8 +106,9 @@ on its own, can have it.
   `continuous_backup_location` with the rest of the backup.
 * A counter table.
 * A table with the `logstor` storage engine.
-* A materialized view or a secondary index. A restore rebuilds them from the
-  restored base table. Views and indexes accept no cluster config option.
+* A materialized view or a secondary index. A restore [builds them again from
+  the restored base table](#secondary-indexes-and-materialized-views). Views and
+  indexes accept no cluster config option.
 * A CDC log table, or a `$paxos` table, which holds the state of another
   table's lightweight transactions. See below.
 
@@ -1156,6 +1157,61 @@ source. So the code that reads it ignores this keyspace
 (`with_user_types_in_keyspace()`). This is done for every sstable, not only for
 PITR.
 
+### Secondary indexes and materialized views
+
+The new table also gets the secondary indexes and the materialized views that
+the source had at the requested time. (Again, an [Alternator
+table](#restoring-an-alternator-table) is different.) Creating, altering or
+dropping any of them doesn't always change the schema of the table itself, but
+it also saves a row in `system.continuous_backup_schemas`.
+
+The data of the views, including those of the indexes, isn't in the backup. They
+are created only after the data of the table was restored and repaired, and are
+then built like any new view. If they existed earlier, each restored write would
+also update them, which is slower: it needs to read the previous value of the
+row, and the writes aren't restored in order, so a view row could be written and
+deleted many times. Until then, the indexes and the names of the views are in
+the value of the tag `system:restoring`, and the definitions of the views are in
+the column `views` of `system.table_restores`. They can be too large for the
+tag: a group0 command that creates views has for each of them a copy of the
+schema of the table, including its tags. If the leader changes while they are
+being built, the new leader sees that the views exist, so it doesn't restore the
+data again.
+
+The restore ends when the views are built on all the nodes. So if there are any,
+a node that is down delays the end until it is up or removed, and a node that is
+joining the cluster delays it until it has joined. Until the end, users can't
+read, alter or drop the views, and `DROP TABLE` of the new table drops them too.
+An index that has no view, which is an index for vector search or full-text
+search, is created only at the end.
+
+The names of all the tables, views and indexes in a keyspace are different, so
+the restored ones may need new names:
+
+* An index whose name is the default one, such as `old_v_idx` for an index on the
+  column `v` of the table `old`, gets the default name for the new table,
+  `new_v_idx`. An index with any other name keeps it. If the name is taken, a
+  number is added to it. If this isn't a default name, there is also a warning.
+  These are the rules of Cassandra's `CREATE TABLE ... LIKE ... WITH INDEXES`.
+* A materialized view always keeps its name, because the users read it by this
+  name. If the name is taken, also by another restore that didn't create its
+  views yet, the restore is refused, and the user can restore the table into
+  another keyspace. This always happens if the view still exists and the table
+  is restored into its own keyspace.
+
+The restore is also refused if the keyspace of the new table can't have views,
+for example because its replication factor isn't the number of racks
+(`validate_view_keyspace()`, the same check as in `CREATE MATERIALIZED VIEW`).
+Here too, the user can restore the table into another keyspace.
+
+If a materialized view calls a user-defined function in its `WHERE`, and this
+function doesn't exist any more, the restore is refused too: functions aren't in
+the backup, and without this function the view could never be built.
+
+If the name of a view was free when the restore started, and it is taken when the
+view should be created, the restore continues without this view, with a warning.
+The data was already restored, so this is better than to drop it.
+
 ### How recent a restore can be
 
 While the nodes are up, a table can be restored to the present. The writes of
@@ -1336,9 +1392,10 @@ it also checks the tag when it is executed. At the end of the restore, a schema
 change removes the tag.
 
 The value of the tag is a JSON object with the options that the table gets when
-the restore ends: the `tombstone_gc` of the source, and also its tablet options
-if the restore began by [loading a base](#loading-the-base). They are kept there
-and not read from the source at that time, because the source may be altered or
+the restore ends: the `tombstone_gc` of the source, its [indexes and
+views](#secondary-indexes-and-materialized-views), and also its tablet options if
+the restore began by [loading a base](#loading-the-base). They are kept there and
+not read from the source at that time, because the source may be altered or
 dropped before that.
 
 The new table has [the source's schema](#which-schema-is-restored), except for
@@ -1347,8 +1404,6 @@ these:
 * It has no CDC, even if the source has. This is also what DynamoDB (for its
   streams) and Amazon Keyspaces do. CDC can be enabled after the restore. (But an
   Alternator table with a vector index gets the CDC log that the index needs.)
-* It has no materialized views and no indexes. (But [Alternator's
-  indexes](#restoring-an-alternator-table) are restored.)
 * PITR isn't enabled for it, as in DynamoDB, and unlike in Amazon Keyspaces. If
   PITR is enabled for its keyspace or for the cluster, it applies to this table
   too, except in Alternator.
@@ -1414,16 +1469,16 @@ crashes:
   `ABORTED`.
 * How the data itself is restored is described
   [below](#how-the-data-is-restored).
-* After all the data was restored, the [indexes of an Alternator
-  table](#restoring-an-alternator-table) are created and built. Then one group0
-  command makes the table an ordinary one. When all the live nodes have applied
-  it, another command sets the status to `DONE`. So a user who sees `DONE` can
-  use the table immediately, on any of these nodes. A node that was down gets
-  both changes when it starts, because it catches up with group0 before it
-  serves requests. There are two exceptions, in which a node may refuse
-  statements that use the table until it catches up, as after any schema change:
-  a node that started when group0 had no quorum, and a running node that didn't
-  answer the leader for a minute. If the leader changes between the two
+* After all the data was restored, the [indexes and
+  views](#secondary-indexes-and-materialized-views) are created and built. Then
+  one group0 command makes the table an ordinary one. When all the live nodes
+  have applied it, another command sets the status to `DONE`. So a user who sees
+  `DONE` can use the table immediately, on any of these nodes. A node that was
+  down gets both changes when it starts, because it catches up with group0
+  before it serves requests. There are two exceptions, in which a node may
+  refuse statements that use the table until it catches up, as after any schema
+  change: a node that started when group0 had no quorum, and a running node that
+  didn't answer the leader for a minute. If the leader changes between the two
   commands, the new one only sends the second.
 * If the restore failed, one group0 command drops the table and sets the status
   to `FAILED`. If a user dropped the table, the leader notices this and sets the
@@ -1765,19 +1820,11 @@ source has when the restore starts, whatever it had at the requested time, as in
 DynamoDB. If the source was deleted, these are the indexes that it had just
 before that. `GlobalSecondaryIndexOverride` and `LocalSecondaryIndexOverride`
 can choose only some of them, and rename them. The indexes are materialized
-views, and they aren't in the backup. They are created only after the data of
-the table was restored and repaired, and are then built like any new view. If
-they existed earlier, each restored write would also update them, which is
-slower: it needs to read the previous value of the item, and the writes aren't
-restored in order, so a view row could be written and deleted many times. Until
-then, their definitions are in the value of the tag `system:restoring`, as a
-JSON object with the parameters that `CreateTable` would get, and
-`DescribeTable` shows them. If the leader changes while they are being built,
-the new leader sees that the views exist, so it doesn't restore the data again.
-The restore ends when the indexes are built on all the nodes, so if the table
-has indexes, a node that is down delays the end until it is up or removed, and a
-node that is joining the cluster delays it until it has joined. Until then CQL
-can't read, alter or drop the views of these indexes either.
+views, which are created and built [as for a CQL
+table](#secondary-indexes-and-materialized-views), after the data was restored.
+Until then, their definitions are in the value of the tag `system:restoring`, as
+a JSON object with the parameters that `CreateTable` would get, and
+`DescribeTable` shows them.
 
 **The billing mode.** This is also the source's current one, or its last one if
 the source was deleted, and not the one from the requested time, as in DynamoDB.
