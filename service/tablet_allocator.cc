@@ -65,6 +65,8 @@ void load_balancer_stats_manager::setup_metrics(const dc_name& dc, load_balancer
     _metrics.add_group(group_name, {
         sm::make_counter("calls", sm::description("number of calls to the load balancer"),
                          stats.calls)(dc_lb),
+        sm::make_counter("calls_skipped", sm::description("number of calls to the load balancer skipped because nothing changed since the last one"),
+                         stats.calls_skipped)(dc_lb),
         sm::make_counter("migrations_produced", sm::description("number of migrations produced by the load balancer"),
                          stats.migrations_produced)(dc_lb),
         sm::make_counter("migrations_skipped", sm::description("number of migrations skipped by the load balancer due to load limits"),
@@ -322,6 +324,15 @@ struct migration_tablet_set {
             overloaded_functor{
                 [](global_tablet_id t) { return t.table; },
                 [](colocated_tablets t) { return t.left_tablet.table; },
+            },
+            tablet_s);
+    }
+
+    tablet_id first_tablet() const {
+        return std::visit(
+            overloaded_functor{
+                [](global_tablet_id t) { return t.tablet; },
+                [](colocated_tablets t) { return t.left_tablet.tablet; },
             },
             tablet_s);
     }
@@ -674,6 +685,13 @@ bool rf_count_per_dc_equals(const locator::replication_strategy_config_options& 
     return true;
 }
 
+// DCs and racks which had nothing to move, with the hash of what that was decided on. Lets
+// planning rounds which only advance repairs skip balancing them.
+struct settled_scopes {
+    uint64_t stats_generation = 0; // Changes when tablet sizes or node capacities may have changed.
+    std::unordered_map<sstring, size_t> hashes; // Keyed by dc_rack_plan_state::location.
+};
+
 /// The algorithm aims to equalize tablet count on each shard.
 /// This goal is based on the assumption that every shard has similar processing power and space capacity,
 /// and that each tablet has equal consumption of those resources. So by equalizing tablet count per shard we
@@ -765,7 +783,9 @@ class load_balancer {
     // So we equalize: sum of tablet_sizes / capacity_in_bytes.
     using load_type = double;
 
-    using table_candidates_map = std::unordered_map<table_id, std::unordered_set<migration_tablet_set>>;
+    // Candidates of one table on one shard, in tablet order. Taken from the back, so that erasing them is cheap.
+    using candidate_list = utils::chunked_vector<migration_tablet_set>;
+    using table_candidates_map = std::unordered_map<table_id, candidate_list>;
 
     struct shard_load {
         size_t tablet_count = 0;
@@ -817,6 +837,7 @@ class load_balancer {
         std::optional<disk_usage> dusage; // Invariant: bool(dusage) || drained.
         bool drained = false;
         bool excluded = false;
+        bool missing_tablet_sizes = false; // True when the load stats lack the size of a tablet of this node.
 
         // Engaged if and only if drained == true.
         // Determines whether the action is to migrate (leave request) or rebuild (remove request).
@@ -1053,8 +1074,6 @@ class load_balancer {
     // State of making the plan of one DC or DC/rack, local to a make_plan(dc, rack) call.
     struct dc_rack_plan_state {
         std::optional<locator::load_sketch> load_sketch;
-        // Holds tablet replica count per table in the balanced node set (within a single DC).
-        absl::flat_hash_map<table_id, size_t> tablet_count_per_table;
         // Holds total used storage per table in the DC
         absl::flat_hash_map<table_id, uint64_t> disk_used_per_table;
         dc_name dc;
@@ -1065,6 +1084,8 @@ class load_balancer {
         size_t total_capacity_nodes = 0; // Total number of non-drained nodes in the balanced node set.
         uint64_t total_capacity_storage = 0; // Total storage of non-drained nodes in the balanced node set.
         size_t migrating_candidates = 0; // Number of candidate replicas skipped because tablet is migrating.
+        bool out_of_candidates = false; // True when a shard or node had no tablets left to move, or no node to move them to.
+        bool blocked = false; // True when a later round could move a tablet even if the inputs stay the same.
     };
     struct streaming_shard_load {
         size_t read_load = 0;
@@ -1081,7 +1102,12 @@ class load_balancer {
     load_balancer_stats_manager& _stats;
     std::unordered_set<host_id> _skiplist;
     bool _use_table_aware_balancing = true;
+    bool _has_merging_table = false;
     double _initial_scale = 1;
+    settled_scopes* _settled = nullptr;
+    uint64_t _stats_generation = 0; // Of _table_load_stats, as newer stats can be set while planning.
+    // Hash of the tablet replicas of each host. Filled only when _settled is set.
+    absl::flat_hash_map<host_id, size_t> _replicas_hash;
 
     // This is the maximum load delta between the most and least loaded nodes,
     // below which the balancer considers the DC balanced
@@ -1305,6 +1331,9 @@ public:
         migration_plan plan;
 
         co_await consider_scheduled_load();
+        if (_settled) {
+            co_await hash_replicas();
+        }
 
         auto rack_list_colocation = ongoing_rack_list_colocation();
         auto rf_change_prep = co_await prepare_per_rack_rf_change_plan(plan);
@@ -1360,6 +1389,12 @@ public:
 
     void set_initial_scale(double initial_scale) {
         _initial_scale = initial_scale;
+    }
+
+    // Lets the balancer skip DCs and racks which had nothing to move in an earlier round.
+    void set_settled_scopes(settled_scopes& settled) {
+        _settled = &settled;
+        _stats_generation = settled.stats_generation;
     }
 
     const locator::table_load_stats* load_stats_for_table(table_id id) const {
@@ -1539,6 +1574,56 @@ public:
                 }
             }
         }
+    }
+
+    // Covers co-located tables through their base table, as they share its replicas.
+    future<> hash_replicas() {
+        for (auto&& [table, tables] : _tm->tablets().all_table_groups()) {
+            const auto& tmap = _tm->tablets().get_tablet_map(table);
+            _has_merging_table |= tmap.needs_merge();
+            size_t group_hash = absl::HashOf(tmap.tablet_count(), is_migrating_table(table));
+            for (auto t : tables) {
+                group_hash += absl::HashOf(t);
+            }
+            co_await tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& ti) -> future<> {
+                for (auto&& r : get_replicas_for_tablet_load(ti, tmap.get_tablet_transition_info(tid))) {
+                    // Changes when the tablet arrives, as it can move again then.
+                    const bool pending = !std::ranges::contains(ti.replicas, r);
+                    // Table order isn't stable, so combine with a commutative operation.
+                    _replicas_hash[r.host] += absl::HashOf(group_hash, tid.value(), r.shard, pending);
+                }
+                return make_ready_future<>();
+            });
+        }
+    }
+
+    // Hash of everything the balancing of a DC or rack depends on, except for the streaming load
+    // and missing stats, which set dc_rack_plan_state::blocked.
+    future<size_t> hash_scope(const dc_name& dc, const std::optional<sstring>& rack) {
+        size_t nodes_hash = 0;
+        _tm->get_topology().for_each_node([&] (const locator::node& node) {
+            if (node.dc_rack().dc != dc || (rack && node.dc_rack().rack != *rack)) {
+                return;
+            }
+            auto host = node.host_id();
+            auto req = _topology ? _topology->get_request(raft::server_id(host.uuid())) : std::nullopt;
+            auto it = _replicas_hash.find(host);
+            nodes_hash += absl::HashOf(host, int(node.get_state()), node.is_excluded(), node.get_shard_count(),
+                    req ? int(*req) : -1, _skiplist.contains(host), it != _replicas_hash.end() ? it->second : 0);
+        });
+        size_t rack_based_hash = 0;
+        if (!rack) {
+            for (auto&& [table, tables] : _tm->tablets().all_table_groups()) {
+                co_await coroutine::maybe_yield();
+                if (is_migrating_table(table)) {
+                    continue;
+                }
+                auto rs = get_rs(table);
+                rack_based_hash += absl::HashOf(table, rs && rs->is_rack_based(dc));
+            }
+        }
+        co_return absl::HashOf(nodes_hash, rack_based_hash, _stats_generation, _tm->tablets().balancing_enabled(), _use_table_aware_balancing,
+                _size_based_balance_threshold, _force_capacity_based_balancing, _minimal_tablet_size, _target_tablet_size);
     }
 
     void apply_repair_count(const tablet_replica_set& replicas) {
@@ -1756,24 +1841,44 @@ public:
         co_return ret;
     }
 
-    uint64_t get_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host) const {
+    struct table_group_member {
+        table_id table;
+        const tablet_map* tmap;
+    };
+    using table_group_members = utils::small_vector<table_group_member, 2>;
+
+    table_group_members get_table_group_members(table_id table) const {
+        table_group_members members;
+        auto it = _tm->tablets().all_table_groups().find(table);
+        if (it != _tm->tablets().all_table_groups().end()) {
+            for (auto member : it->second) {
+                members.push_back({member, &_tm->tablets().get_tablet_map(member)});
+            }
+        }
+        return members;
+    }
+
+    struct tablet_group_size {
+        uint64_t size = 0;
+        bool complete = true; // False when the load stats lack the size of some tablet.
+    };
+
+    tablet_group_size get_tablet_group_size(const table_group_members& members, tablet_id tid, const dht::token_range& range, host_id host) const {
         if (_force_capacity_based_balancing) {
-            return _target_tablet_size;
+            return {_target_tablet_size};
         }
 
-        uint64_t tablet_group_size = 0;
-        auto token_range = tmap.get_token_range(tid);
-        auto it = _tm->tablets().all_table_groups().find(table);
-        const auto& colocated_tables = it != _tm->tablets().all_table_groups().end() ? it->second : table_group_set{};
-        for (auto group_member : colocated_tables) {
-            const range_based_tablet_id rb_tid {group_member, token_range};
-            auto& member_tmap = _tm->tablets().get_tablet_map(group_member);
-            auto& ti = member_tmap.get_tablet_info(tid);
-            auto trinfo = member_tmap.get_tablet_transition_info(tid);
-            auto tablet_size_opt = get_tablet_size(host, rb_tid, ti, trinfo);
-            tablet_group_size += std::max(tablet_size_opt.value_or(_target_tablet_size), _minimal_tablet_size);
+        tablet_group_size result;
+        for (auto& [table, tmap] : members) {
+            auto size = get_tablet_size(host, {table, range}, tmap->get_tablet_info(tid), tmap->get_tablet_transition_info(tid));
+            result.size += std::max(size.value_or(_target_tablet_size), _minimal_tablet_size);
+            result.complete &= size || !_table_load_stats || is_migrating_table(table);
         }
-        return tablet_group_size;
+        return result;
+    }
+
+    uint64_t get_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host) const {
+        return get_tablet_group_size(get_table_group_members(table), tid, tmap.get_token_range(tid), host).size;
     }
 
     future<migration_plan> make_rack_list_colocation_plan_for_dc(
@@ -2560,7 +2665,7 @@ public:
     // Returns true if the table is under vnodes-to-tablets migration.
     // Such tables have a tablet map but their keyspace RS doesn't use tablets.
     // They should be excluded from load balancing.
-    bool is_migrating_table(table_id table) {
+    bool is_migrating_table(table_id table) const {
         auto t = _db.get_tables_metadata().get_table_if_exists(table);
         if (!t) {
             return false;
@@ -3435,7 +3540,7 @@ public:
     migration_tablet_set peek_candidate(shard_load& shard_info) {
         if (_use_table_aware_balancing) {
             auto table = pick_table(shard_info.candidates);
-            return *shard_info.candidates[table].begin();
+            return shard_info.candidates[table].back();
         }
 
         return *shard_info.candidates_all_tables.begin();
@@ -3549,8 +3654,8 @@ public:
 
         for (auto&& [table, tablets] : shard_info.candidates) {
             if (!tablets.empty()) {
-                auto badness = evaluate_candidate(state, nodes, table, src, dst, tablets.begin()->tablet_set_disk_size);
-                auto candidate = migration_candidate{*tablets.begin(), src, dst, badness};
+                auto badness = evaluate_candidate(state, nodes, table, src, dst, tablets.back().tablet_set_disk_size);
+                auto candidate = migration_candidate{tablets.back(), src, dst, badness};
                 lblogger.trace("Candidate: {}", candidate);
                 if (!best_candidate || candidate.badness < best_candidate->badness) {
                     best_candidate = candidate;
@@ -3568,10 +3673,20 @@ public:
 
     void erase_candidate(shard_load& shard_info, migration_tablet_set tablets) {
         if (_use_table_aware_balancing) {
-            auto table = tablets.table();
-            shard_info.candidates[table].erase(tablets);
-            if (shard_info.candidates[table].empty()) {
-                shard_info.candidates.erase(table);
+            auto table_it = shard_info.candidates.find(tablets.table());
+            if (table_it == shard_info.candidates.end()) {
+                return;
+            }
+            auto& list = table_it->second;
+            auto first_tablet = [] (const migration_tablet_set& t) { return t.first_tablet(); };
+            auto it = std::ranges::lower_bound(list, tablets.first_tablet(), std::less<>(), first_tablet);
+            if (it != list.end() && *it == tablets) {
+                // Not erase(), which reallocates the last chunk each time.
+                std::ranges::move(std::next(it), list.end(), it);
+                list.pop_back();
+            }
+            if (list.empty()) {
+                shard_info.candidates.erase(table_it);
             }
         } else {
             shard_info.candidates_all_tables.erase(tablets);
@@ -3606,9 +3721,14 @@ public:
       }
     }
 
-    void add_candidate(shard_load& shard_info, migration_tablet_set tablets) {
+    // Runs for each tablet replica in each round, and isn't always inlined otherwise.
+    [[gnu::always_inline]] void add_candidate(shard_load& shard_info, const migration_tablet_set& tablets) {
         if (_use_table_aware_balancing) {
-            shard_info.candidates[tablets.table()].insert(tablets);
+            auto& list = shard_info.candidates[tablets.table()];
+            if (list.empty()) {
+                list.reserve(1); // Many small tables have one tablet per shard, and the default is 8.
+            }
+            list.push_back(tablets);
         } else {
             shard_info.candidates_all_tables.insert(tablets);
         }
@@ -3842,6 +3962,7 @@ public:
             }
 
             if (!src_info.has_candidates()) {
+                state.out_of_candidates = true;
                 lblogger.debug("No more candidates on shard {} of {}", src, host);
                 if (src_info.dusage) {
                     max_load = std::max(max_load, src_info.dusage->get_load());
@@ -3874,6 +3995,7 @@ public:
             auto mig_streaming_info = get_migration_streaming_infos(_tm->get_topology(), tmap, mig);
 
             if (!can_accept_load(mig_streaming_info)) {
+                state.blocked = true;
                 state.stats->migrations_skipped++;
                 lblogger.debug("Unable to balance {}: load limit reached", host);
                 break;
@@ -3941,108 +4063,91 @@ public:
         std::unordered_set<host_id> viable_targets;
     };
 
-    // Verifies if moving a given tablet from src_info.id to dst_info.id would not violate
+    // Returns true if moving a given tablet from src_info.id to dst_info.id would violate
     // replication constraints (no increase in replica co-location on nodes, racks).
-    // Returns std::nullopt if it does not and the movement is allowed.
-    std::optional<skip_info> check_constraints(dc_rack_plan_state& state, node_load_map& nodes,
-                                               const locator::tablet_map& tmap,
-                                               node_load& src_info,
-                                               node_load& dst_info,
-                                               global_tablet_id tablet,
-                                               bool need_viable_targets)
-    {
-        int max_rack_load;
-        std::unordered_map<sstring, int> rack_load;
-
+    bool violates_constraints(dc_rack_plan_state& state, const locator::tablet_map& tmap,
+                              const node_load& src_info, const node_load& dst_info, global_tablet_id tablet) {
         auto rs = get_rs(tablet.table);
         if (rs == nullptr) {
             // Table was dropped concurrently. Skip this tablet.
-            return skip_info{};
+            return true;
         }
 
-        auto get_viable_targets = [&] () {
-            std::unordered_set<host_id> viable_targets;
-
-            for (auto&& [id, node] : nodes) {
-                if (node.dc() != src_info.dc() || node.drained) {
-                    continue;
-                }
-                if (rs->is_rack_based(state.dc) && node.rack() != src_info.rack()) {
-                    continue;
-                }
-                viable_targets.emplace(id);
-            }
-
-            for (auto&& r : tmap.get_tablet_info(tablet.tablet).replicas) {
-                viable_targets.erase(r.host);
-            }
-
-            if (state.rack || rs->is_rack_based(state.dc)) {
-                // If state.rack is set, "nodes" contains only nodes from a single rack, and so does viable_targets.
-                // Therefore, rack overload constraints cannot possibly exclude any target.
-                // Also, if replication factor is rack based, we only move tablets within the rack, and
-                // viable targets belong to the same rack as source, and overload also cannot happen.
-                return viable_targets;
-            }
-
-            for (auto&& r : tmap.get_tablet_info(tablet.tablet).replicas) {
-                auto* node = _tm->get_topology().find_node(r.host);
-                if (!node) {
-                    on_internal_error(lblogger, format("Node {} not found in topology", r.host));
-                }
-                if (node->dc() == src_info.dc()) {
-                    rack_load[node->rack()] += 1;
-                }
-            }
-
-            // Drop targets which would increase max rack load.
-
-            max_rack_load = std::max_element(rack_load.begin(), rack_load.end(),
-                                                  [] (auto& a, auto& b) { return a.second < b.second; })->second;
-
-            for (auto i = viable_targets.begin(); i != viable_targets.end(); ) {
-                auto target = *i;
-                auto& t_info = nodes[target];
-                auto old_i = i++;
-                if (src_info.rack() != t_info.rack()) {
-                    auto new_rack_load = rack_load[t_info.rack()] + 1;
-                    if (new_rack_load > max_rack_load) {
-                        viable_targets.erase(old_i);
-                    }
-                }
-            }
-
-            return viable_targets;
-        };
-
+        auto& replicas = tmap.get_tablet_info(tablet.tablet).replicas;
         if (!state.rack && dst_info.rack() != src_info.rack()) {
-            auto targets = get_viable_targets();
             if (rs->is_rack_based(state.dc)) {
                 lblogger.debug("candidate tablet {} skipped because RF is rack-based and it's in a different rack", tablet);
                 state.stats->tablets_skipped_rack++;
-                return skip_info{std::move(targets)};
+                return true;
             }
-            if (!targets.contains(dst_info.id)) {
-                auto new_rack_load = rack_load[dst_info.rack()] + 1;
+            auto [new_rack_load, max_rack_load] = rack_load_after_move(replicas, src_info, dst_info);
+            if (new_rack_load > max_rack_load) {
                 lblogger.debug("candidate tablet {} skipped because it would increase load on rack {} to {}, max={}",
                                tablet, dst_info.rack(), new_rack_load, max_rack_load);
                 state.stats->tablets_skipped_rack++;
-                return skip_info{std::move(targets)};
+                return true;
             }
         }
 
-        for (auto&& r : tmap.get_tablet_info(tablet.tablet).replicas) {
-            if (r.host == dst_info.id) {
-                state.stats->tablets_skipped_node++;
-                lblogger.debug("candidate tablet {} skipped because it has a replica on target node", tablet);
-                if (need_viable_targets) {
-                    return skip_info{get_viable_targets()};
+        if (std::ranges::contains(replicas, dst_info.id, &tablet_replica::host)) {
+            state.stats->tablets_skipped_node++;
+            lblogger.debug("candidate tablet {} skipped because it has a replica on target node", tablet);
+            return true;
+        }
+
+        return false;
+    }
+
+    // Returns the number of replicas the rack of dst_info would have after moving one there from another rack,
+    // and the current maximum among the racks of the DC.
+    std::pair<size_t, size_t> rack_load_after_move(const tablet_replica_set& replicas, const node_load& src_info, const node_load& dst_info) {
+        utils::small_vector<const sstring*, 3> racks;
+        for (auto&& r : replicas) {
+            auto* node = _tm->get_topology().find_node(r.host);
+            if (!node) {
+                on_internal_error(lblogger, format("Node {} not found in topology", r.host));
+            }
+            if (node->dc_rack().dc == src_info.dc()) {
+                racks.push_back(&node->dc_rack().rack);
+            }
+        }
+        auto load = [&] (const sstring& rack) -> size_t {
+            return std::ranges::count_if(racks, [&] (const sstring* r) { return *r == rack; });
+        };
+        size_t max_load = 0;
+        for (auto* rack : racks) {
+            max_load = std::max(max_load, load(*rack));
+        }
+        return {load(dst_info.rack()) + 1, max_load};
+    }
+
+    // Returns the nodes to which a given tablet can move from src_info.id without violating replication constraints.
+    std::unordered_set<host_id> get_viable_targets(dc_rack_plan_state& state, node_load_map& nodes, const locator::tablet_map& tmap,
+                                                   const node_load& src_info, global_tablet_id tablet) {
+        std::unordered_set<host_id> viable_targets;
+        auto rs = get_rs(tablet.table);
+        if (rs == nullptr) {
+            return viable_targets;
+        }
+
+        auto& replicas = tmap.get_tablet_info(tablet.tablet).replicas;
+        for (auto&& [id, node] : nodes) {
+            if (node.dc() != src_info.dc() || node.drained || std::ranges::contains(replicas, id, &tablet_replica::host)) {
+                continue;
+            }
+            // If state.rack is set, "nodes" contains only nodes from a single rack.
+            if (node.rack() != src_info.rack()) {
+                if (rs->is_rack_based(state.dc)) {
+                    continue;
                 }
-                return skip_info{};
+                auto [new_rack_load, max_rack_load] = rack_load_after_move(replicas, src_info, node);
+                if (new_rack_load > max_rack_load) {
+                    continue;
+                }
             }
+            viable_targets.emplace(id);
         }
-
-        return std::nullopt;
+        return viable_targets;
     }
 
     // Verifies if moving a given tablet from src_info.id to dst_info.id would not violate
@@ -4063,6 +4168,8 @@ public:
     //  To allow decommission when co-located replicas don't share a viable target, a skip
     //  info will be returned for each tablet, even though that means breaking this
     //  co-location. Decommission is higher in priority.
+    //
+    // If need_viable_targets is false, the returned vector is empty.
     using skip_info_vector = std::vector<std::pair<skip_info, migration_tablet_set>>;
     std::optional<skip_info_vector>
     check_constraints(dc_rack_plan_state& state, node_load_map& nodes,
@@ -4071,23 +4178,31 @@ public:
                       node_load& dst_info,
                       migration_tablet_set tablet_set,
                       bool need_viable_targets) {
+        if (!need_viable_targets) {
+            // Which tablet was at fault doesn't matter, so save the work.
+            const bool skip = std::ranges::any_of(tablet_set.tablets(), [&] (const global_tablet_id& tablet) {
+                return violates_constraints(state, tmap, src_info, dst_info, tablet);
+            });
+            return skip ? std::make_optional<skip_info_vector>() : std::nullopt;
+        }
+
         std::unordered_map<host_id, unsigned> viable_targets_count;
         std::unordered_map<global_tablet_id, skip_info> skip_info_per_tablet;
         std::unordered_set<host_id> shared_viable_targets;
         const size_t tablet_count = tablet_set.tablets().size();
 
         for (auto tablet : tablet_set.tablets()) {
-            auto skip = check_constraints(state, nodes, tmap, src_info, dst_info, tablet, need_viable_targets);
-            if (!skip) {
+            if (!violates_constraints(state, tmap, src_info, dst_info, tablet)) {
                 continue;
             }
-            for (const auto& target : skip->viable_targets) {
+            skip_info skip{get_viable_targets(state, nodes, tmap, src_info, tablet)};
+            for (const auto& target : skip.viable_targets) {
                 // A viable target is considered shared if all candidates share that same viable target.
                 if (++viable_targets_count[target] == tablet_count) {
                     shared_viable_targets.insert(target);
                 }
             }
-            skip_info_per_tablet.emplace(std::make_pair(tablet, std::move(*skip)));
+            skip_info_per_tablet.emplace(std::make_pair(tablet, std::move(skip)));
         }
         if (skip_info_per_tablet.empty()) {
             return std::nullopt;
@@ -4276,7 +4391,7 @@ public:
                         }
                         co_await coroutine::maybe_yield();
                         if (_force_capacity_based_balancing) {
-                            check_candidate(new_src, *src_node_info.shards[new_src_shard].candidates[table].begin());
+                            check_candidate(new_src, src_node_info.shards[new_src_shard].candidates[table].back());
                         } else {
                             for (const auto& tablet_set: src_node_info.shards[new_src_shard].candidates[table]) {
                                 check_candidate(new_src, tablet_set);
@@ -4445,6 +4560,7 @@ public:
                            src_node_info.avg_load, src_node_info.skipped_candidates.size(), drain_skipped);
 
             if (src_node_info.shards_by_load.empty() && !drain_skipped) {
+                state.out_of_candidates = true;
                 lblogger.debug("candidate node {} ran out of candidate shards with {} tablets remaining",
                                src_host, src_node_info.tablet_count);
                 max_off_candidate_load = std::max(max_off_candidate_load, src_node_info.avg_load);
@@ -4483,6 +4599,7 @@ public:
                 src = tablet_replica {src_host, src_shard};
                 auto&& src_shard_info = src_node_info.shards[src_shard];
                 if (!src_shard_info.has_candidates()) {
+                    state.out_of_candidates = true;
                     lblogger.debug("shard {} ran out of candidates with {} tablets remaining.", src,
                                    src_shard_info.tablet_count);
                     src_node_info.shards_by_load.pop_back();
@@ -4498,6 +4615,7 @@ public:
             // Pick best target node.
 
             if (nodes_by_load_dst.empty()) {
+                state.out_of_candidates = true;
                 lblogger.debug("No more target nodes");
                 state.stats->stop_no_candidates++;
                 break;
@@ -4648,6 +4766,7 @@ public:
                 // Just because the next migration is blocked doesn't mean we could not proceed with migrations
                 // for other shards which are produced by the planner subsequently.
                 skipped_migrations++;
+                state.blocked = true;
                 state.stats->migrations_skipped++;
                 if (skipped_migrations >= max_skipped_migrations) {
                     lblogger.debug("Too many migrations skipped, aborting balancing");
@@ -4796,8 +4915,6 @@ public:
             .location = fmt::format("{}{}", dc, rack ? fmt::format("/{}", *rack) : ""),
             .stats = _stats.for_dc(dc),
         };
-        state.load_sketch = make_load_sketch();
-        co_await state.load_sketch->populate_dc(dc);
 
         auto node_filter = [&] (const locator::node& node) {
             return node.dc_rack().dc == dc && (!rack || node.dc_rack().rack == *rack);
@@ -4809,6 +4926,19 @@ public:
         state.stats->calls++;
         lblogger.debug("Examining DC {} rack {} (shuffle={}, balancing={}, tablets_per_shard_goal={}, force_capacity_based_balancing={})",
                 dc, rack, shuffle, _tm->tablets().balancing_enabled(), _tablets_per_shard_goal, _force_capacity_based_balancing);
+
+        const bool can_settle = _settled && !shuffle && !_has_merging_table && rf_change_actions.empty();
+        const size_t scope_hash = can_settle ? co_await hash_scope(dc, rack) : 0;
+        if (can_settle) {
+            auto it = _settled->hashes.find(state.location);
+            if (it != _settled->hashes.end() && it->second == scope_hash) {
+                lblogger.debug("Nothing changed since {} was found balanced", state.location);
+                state.stats->calls_skipped++;
+                co_return;
+            }
+        }
+
+        state.load_sketch = make_load_sketch();
 
         const locator::topology& topo = _tm->get_topology();
 
@@ -4860,47 +4990,126 @@ public:
             }
         }
 
-        // Compute tablet load on nodes.
+        // Compute node and shard load, and candidate tablets.
 
+        bool has_migrating_table = false;
         for (auto&& [table, tables] : _tm->tablets().all_table_groups()) {
             if (is_migrating_table(table)) {
+                has_migrating_table = true;
                 continue;
             }
             const auto& tmap = _tm->tablets().get_tablet_map(table);
+            const auto members = get_table_group_members(table);
 
-            co_await tmap.for_each_tablet([&, table = table] (tablet_id tid, const tablet_info& ti) -> future<> {
-                auto trinfo = tmap.get_tablet_transition_info(tid);
+            auto migrating = [&] (const tablet_desc& t) {
+                return bool(t.transition) || _scheduled_tablets.contains(global_tablet_id{table, t.tid});
+            };
 
-                // Check if any replica is on a node which has left.
-                // When node is replaced we don't rebuild as part of topology request.
-                for (auto&& r : ti.replicas) {
-                    auto* node = topo.find_node(r.host);
-                    if (!node) {
-                        on_internal_error(lblogger, format("Replica {} of tablet {} not found in topology",
-                                                           r, global_tablet_id{table, tid}));
+            // If a table is undergoing merge, co-located replicas of sibling tablets will be treated as a single migration candidate,
+            // even though each tablet replica will be migrated independently. Next invocation of load balancer is able to exclude both
+            // sibling if either haven't finished migration yet. That's to prevent load balancer from incorrectly considering that
+            // they're not co-located if only one of them completed migration.
+            co_await tmap.for_each_sibling_tablets([&, table = table] (tablet_desc t1, std::optional<tablet_desc> t2) -> future<> {
+                const auto t1_range = tmap.get_token_range(t1.tid);
+                const auto t2_range = t2 ? tmap.get_token_range(t2->tid) : t1_range;
+
+                auto add_replica = [&] (const tablet_replica& replica, const sibling_tablets_replicas_processor::tablet_ids& tids) {
+                    auto node_it = nodes.find(replica.host);
+                    if (node_it == nodes.end()) {
+                        auto* node = topo.find_node(replica.host);
+                        if (!node) {
+                            on_internal_error(lblogger, format("Replica {} of tablet {} not found in topology",
+                                                               replica, global_tablet_id{table, tids[0]}));
+                        }
+                        // Drain nodes which have left, except for tablets which didn't arrive there yet.
+                        // When node is replaced we don't rebuild as part of topology request.
+                        auto arrived = [&] (tablet_id tid) {
+                            return std::ranges::contains(tmap.get_tablet_info(tid).replicas, replica.host, &tablet_replica::host);
+                        };
+                        if (!node->left() || !node_filter(*node) || std::ranges::none_of(tids, arrived)) {
+                            return;
+                        }
+                        ensure_node(nodes, replica.host);
+                        nodes_to_drain.insert(replica.host);
+                        node_it = nodes.find(replica.host);
+                        node_it->second.drained = true;
                     }
-                    if (node->left() && node_filter(*node)) {
-                        ensure_node(nodes, r.host);
-                        nodes_to_drain.insert(r.host);
-                        nodes[r.host].drained = true;
+                    auto& node_load_info = node_it->second;
+                    // This invariant is assumed later.
+                    if (replica.shard >= node_load_info.shard_count) {
+                        on_internal_error(lblogger, format("Tablet {} replica {} targets non-existent shard",
+                                                           global_tablet_id{table, tids[0]}, replica));
                     }
-                }
+                    utils::small_vector<uint64_t, 2> tablet_sizes;
+                    uint64_t tablet_sizes_sum = 0;
+                    for (auto tid : tids) {
+                        auto group = get_tablet_group_size(members, tid, tid == t1.tid ? t1_range : t2_range, replica.host);
+                        node_load_info.missing_tablet_sizes |= !group.complete;
+                        tablet_sizes_sum += group.size;
+                        tablet_sizes.push_back(group.size);
+                    }
+                    shard_load& shard_load_info = node_load_info.shards[replica.shard];
+                    if (shard_load_info.tablet_count == 0) {
+                        node_load_info.shards_by_load.push_back(replica.shard);
+                    }
+                    node_load_info.tablet_count += tids.size();
+                    shard_load_info.tablet_count += tids.size();
+                    if (shard_load_info.dusage) {
+                        shard_load_info.dusage->used += tablet_sizes_sum;
+                    }
+                    shard_load_info.tablet_count_per_table[table] += tids.size();
+                    shard_load_info.tablet_sizes_per_table[table] += tablet_sizes_sum;
+                    node_load_info.tablet_count_per_table[table] += tids.size();
+                    node_load_info.tablet_sizes_per_table[table] += tablet_sizes_sum;
+                    if (node_load_info.dusage) {
+                        node_load_info.dusage->used += tablet_sizes_sum;
+                    }
+                    if (tmap.needs_merge() && tids.size() == 2) {
+                        // Exclude both sibling tablets if either hasn't finished migration yet. That's to prevent
+                        // the load balancer from un-doing co-location while it's still in progress.
+                        // Once both are stable, allow load balancing to act on the co-located pair.
+                        // During drain, we similarly wait for both to finish migrating and then add them as
+                        // a candidate so drain can migrate the co-located pair together off the draining node.
+                        if (!migrating(t1) && !migrating(*t2)) {
+                            auto candidate = colocated_tablets{global_tablet_id{table, t1.tid}, global_tablet_id{table, t2->tid}};
+                            add_candidate(shard_load_info, migration_tablet_set{std::move(candidate), tablet_sizes_sum});
+                        } else {
+                            state.migrating_candidates++;
+                        }
+                    } else {
+                        for (size_t i = 0; i < tids.size(); i++) {
+                            if (!migrating(tids[i] == t1.tid ? t1 : *t2)) { // migrating tablets are not candidates
+                                add_candidate(shard_load_info, migration_tablet_set{global_tablet_id{table, tids[i]}, tablet_sizes[i]});
+                            } else {
+                                state.migrating_candidates++;
+                            }
+                        }
+                    }
+                };
 
                 // We reflect migrations in the load as if they already happened,
                 // optimistically assuming that they will succeed.
-                for (auto&& replica : get_replicas_for_tablet_load(ti, trinfo)) {
-                    if (nodes.contains(replica.host)) {
-                        nodes[replica.host].tablet_count += 1;
-                        // This invariant is assumed later.
-                        if (replica.shard >= nodes[replica.host].shard_count) {
-                            auto gtid = global_tablet_id{table, tid};
-                            on_internal_error(lblogger, format("Tablet {} replica {} targets non-existent shard", gtid, replica));
-                        }
+                if (!t2) {
+                    for (auto&& replica : get_replicas_for_tablet_load(*t1.info, t1.transition)) {
+                        add_replica(replica, {t1.tid});
                     }
+                    return make_ready_future<>();
                 }
-
+                sibling_tablets_replicas_processor processor(t1, t2, sorted_replicas_for_tablet_load(*t1.info, t1.transition),
+                        sorted_replicas_for_tablet_load(*t2->info, t2->transition));
+                while (auto next = processor.next_replica()) {
+                    add_replica(next->first, next->second);
+                }
                 return make_ready_future<>();
             });
+        }
+
+        if (has_migrating_table) {
+            co_await state.load_sketch->populate_dc(dc, [this] (table_id table) { return is_migrating_table(table); });
+        }
+        // Nodes without tablets are migration targets, so the sketch needs them too.
+        for (auto&& host : nodes | std::views::keys) {
+            state.load_sketch->ensure_node(host);
         }
 
         // Detect finished drain.
@@ -4922,9 +5131,10 @@ public:
 
             for (auto nodes_i = nodes.begin(); nodes_i != nodes.end();) {
                 host_id host = nodes_i->first;
-                if (!state.load_sketch->has_complete_data(host)) {
+                if (nodes_i->second.missing_tablet_sizes || !state.load_sketch->has_complete_data(host)) {
                     incomplete_host.emplace(host);
                     incomplete_count++;
+                    co_await nodes_i->second.clear_gently();
                     nodes_i = nodes.erase(nodes_i);
                 } else {
                     ++nodes_i;
@@ -4932,6 +5142,7 @@ public:
             }
 
             if (incomplete_host) {
+                state.blocked = true;
                 lblogger.info("Ignoring {} node(s) with incomplete tablet stats, e.g. {}", incomplete_count, *incomplete_host);
             }
         }
@@ -4945,17 +5156,19 @@ public:
             }
             if (!node.dusage) {
                 lblogger.info("Cannot balance because capacity of node {} (or more) is unknown", host);
+                co_await utils::clear_gently(nodes);
                 co_return;
             }
         }
 
         // Only excluded nodes are allowed to have incomplete tablet stats
         for (auto& [host, node] : nodes) {
-            if (!state.load_sketch->has_complete_data(host)) {
+            if (node.missing_tablet_sizes || !state.load_sketch->has_complete_data(host)) {
                 if (node.drained && node.node->is_excluded()) {
                     state.load_sketch->ignore_incomplete_data(host);
                 } else {
                     lblogger.info("Cannot balance because node {} (or more) has incomplete tablet stats", host);
+                    co_await utils::clear_gently(nodes);
                     co_return;
                 }
             }
@@ -4984,99 +5197,17 @@ public:
         // will suffer because more loaded shards will not participate, which will under-utilize the node.
         // FIXME: To handle the above, we should rebalance the target node before migrating tablets from other nodes.
 
-        // Compute per-shard load and candidate tablets.
-
-        for (auto&& [table, tables] : _tm->tablets().all_table_groups()) {
-            if (is_migrating_table(table)) {
-                continue;
+        // Fill the sketch and the per-table totals from the load of the nodes which are left.
+        for (auto& [host, node] : nodes) {
+            for (shard_id shard = 0; shard < node.shard_count; ++shard) {
+                auto& sizes = node.shards[shard].tablet_sizes_per_table;
+                state.load_sketch->pick(host, shard, node.shards[shard].tablet_count,
+                        std::ranges::fold_left(sizes | std::views::values, uint64_t(0), std::plus()));
+                co_await coroutine::maybe_yield();
             }
-            const auto& tmap = _tm->tablets().get_tablet_map(table);
-            uint64_t total_tablet_count = 0;
-            uint64_t total_tablet_sizes = 0;
-
-            auto get_replicas = [this] (std::optional<tablet_desc> t) -> tablet_replica_set {
-                return t ? sorted_replicas_for_tablet_load(*t->info, t->transition) : tablet_replica_set{};
-            };
-            auto migrating = [&] (std::optional<tablet_desc> t) {
-                return t && (bool(t->transition) || _scheduled_tablets.contains(global_tablet_id{table, t->tid}));
-            };
-
-            // If a table is undergoing merge, co-located replicas of sibling tablets will be treated as a single migration candidate,
-            // even though each tablet replica will be migrated independently. Next invocation of load balancer is able to exclude both
-            // sibling if either haven't finished migration yet. That's to prevent load balancer from incorrectly considering that
-            // they're not co-located if only one of them completed migration.
-            co_await tmap.for_each_sibling_tablets([&, table = table] (tablet_desc t1, std::optional<tablet_desc> t2) -> future<> {
-                auto t1_replicas = get_replicas(t1);
-                // If t2 is disengaged, when tablet_count == 1, t2_replicas is empty and so will have no effect
-                // when adding t1 replicas as candidates.
-                auto t2_replicas = get_replicas(t2);
-
-                sibling_tablets_replicas_processor processor(t1, t2, std::move(t1_replicas), std::move(t2_replicas));
-
-                auto get_table_desc = [&] (tablet_id tid) {
-                    return tid == t1.tid ? t1 : t2;
-                };
-
-                while (auto next = processor.next_replica()) {
-                    auto& [replica, tids] = *next;
-                    if (!nodes.contains(replica.host)) {
-                        continue;
-                    }
-                    utils::small_vector<uint64_t, 2> tablet_sizes;
-                    uint64_t tablet_sizes_sum = 0;
-                    for (auto tid : tids) {
-                        auto tablet_group_size = get_tablet_group_size(tmap, table, tid, replica.host);
-                        tablet_sizes_sum += tablet_group_size;
-                        tablet_sizes.push_back(tablet_group_size);
-                    }
-                    auto& node_load_info = nodes[replica.host];
-                    shard_load& shard_load_info = node_load_info.shards[replica.shard];
-                    if (shard_load_info.tablet_count == 0) {
-                        node_load_info.shards_by_load.push_back(replica.shard);
-                    }
-                    shard_load_info.tablet_count += tids.size();
-                    if (shard_load_info.dusage) {
-                        shard_load_info.dusage->used += tablet_sizes_sum;
-                    }
-                    shard_load_info.tablet_count_per_table[table] += tids.size();
-                    shard_load_info.tablet_sizes_per_table[table] += tablet_sizes_sum;
-                    node_load_info.tablet_count_per_table[table] += tids.size();
-                    node_load_info.tablet_sizes_per_table[table] += tablet_sizes_sum;
-                    if (node_load_info.dusage) {
-                        node_load_info.dusage->used += tablet_sizes_sum;
-                    }
-                    total_tablet_count += tids.size();
-                    total_tablet_sizes += tablet_sizes_sum;
-                    if (tmap.needs_merge() && tids.size() == 2) {
-                        // Exclude both sibling tablets if either hasn't finished migration yet. That's to prevent
-                        // the load balancer from un-doing co-location while it's still in progress.
-                        // Once both are stable, allow load balancing to act on the co-located pair.
-                        // During drain, we similarly wait for both to finish migrating and then add them as
-                        // a candidate so drain can migrate the co-located pair together off the draining node.
-                        if (!migrating(t1) && !migrating(t2)) {
-                            auto candidate = colocated_tablets{global_tablet_id{table, t1.tid}, global_tablet_id{table, t2->tid}};
-                            add_candidate(shard_load_info, migration_tablet_set{std::move(candidate), tablet_sizes_sum});
-                        } else {
-                            state.migrating_candidates++;
-                        }
-                    } else {
-                        if (tids.size() != tablet_sizes.size()) {
-                            on_internal_error(lblogger, "Number of co-located tablets and their sizes don't match.");
-                        }
-                        for (size_t i = 0; i < tids.size(); i++) {
-                            if (!migrating(get_table_desc(tids[i]))) { // migrating tablets are not candidates
-                                add_candidate(shard_load_info, migration_tablet_set{global_tablet_id{table, tids[i]}, tablet_sizes[i]});
-                            } else {
-                                state.migrating_candidates++;
-                            }
-                        }
-                    }
-                }
-
-                return make_ready_future<>();
-            });
-            state.disk_used_per_table[table] = total_tablet_sizes;
-            state.tablet_count_per_table[table] = total_tablet_count;
+            for (auto& [table, size] : node.tablet_sizes_per_table) {
+                state.disk_used_per_table[table] += size;
+            }
         }
 
         // Compute load imbalance.
@@ -5139,6 +5270,13 @@ public:
             lblogger.log(level, "Prepared {} migrations for co-locating sibling tablets in {}", colocations, state.location);
         }
 
+        // Tablets under repair become candidates later. A better move with one of them can wait for the
+        // next stats refresh, but not if a shard or node had no other tablets to move.
+        if (can_settle && nodes_to_drain.empty() && plan.empty() && !state.blocked
+                && !(state.out_of_candidates && state.migrating_candidates)) {
+            _settled->hashes[state.location] = scope_hash;
+        }
+
         co_await utils::clear_gently(nodes);
     }
 };
@@ -5153,6 +5291,7 @@ class tablet_allocator_impl : public tablet_allocator::impl
     bool _stopped = false;
     bool _use_tablet_aware_balancing = true;
     locator::load_stats_ptr _load_stats;
+    settled_scopes _settled;
 private:
     load_balancer make_load_balancer(token_metadata_ptr tm,
             service::topology* topology,
@@ -5191,12 +5330,22 @@ public:
     }
 
     future<migration_plan> balance_tablets(token_metadata_ptr tm, service::topology* topology, db::system_keyspace* sys_ks, locator::load_stats_ptr table_load_stats, std::unordered_set<host_id> skiplist) {
+        // The generation in _settled is that of _load_stats.
+        const bool use_settled = !table_load_stats;
         auto lb = make_load_balancer(tm, topology, sys_ks, table_load_stats ? table_load_stats : _load_stats, std::move(skiplist));
+        if (use_settled) {
+            lb.set_settled_scopes(_settled);
+        }
         co_await coroutine::switch_to(_background);
         co_return co_await lb.make_plan();
     }
 
     void set_load_stats(locator::load_stats_ptr load_stats) {
+        _load_stats = std::move(load_stats);
+        ++_settled.stats_generation;
+    }
+
+    void set_load_stats_after_migration(locator::load_stats_ptr load_stats) {
         _load_stats = std::move(load_stats);
     }
 
@@ -5355,6 +5504,7 @@ public:
     void on_leadership_lost() {
         _load_balancer_stats.unregister();
         _load_stats = {};
+        _settled.hashes.clear();
     }
 
     load_balancer_stats_manager& stats() {
@@ -5498,6 +5648,10 @@ future<migration_plan> tablet_allocator::balance_tablets(locator::token_metadata
 
 void tablet_allocator::set_load_stats(locator::load_stats_ptr load_stats) {
     impl().set_load_stats(std::move(load_stats));
+}
+
+void tablet_allocator::set_load_stats_after_migration(locator::load_stats_ptr load_stats) {
+    impl().set_load_stats_after_migration(std::move(load_stats));
 }
 
 locator::load_stats_ptr tablet_allocator::get_load_stats() {

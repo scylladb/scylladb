@@ -3778,7 +3778,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 break;
             }
             if (new_load_stats) {
-                _tablet_allocator.set_load_stats(std::move(new_load_stats));
+                if (trinfo.transition == locator::tablet_transition_kind::migration) {
+                    _tablet_allocator.set_load_stats_after_migration(std::move(new_load_stats));
+                } else {
+                    _tablet_allocator.set_load_stats(std::move(new_load_stats));
+                }
             }
         }
     }

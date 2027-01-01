@@ -19,6 +19,7 @@
 #include "utils/pretty_printers.hh"
 
 #include <absl/container/btree_set.h>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/defer.hh>
 
 #include <functional>
@@ -273,6 +274,19 @@ public:
 
     future<> populate_dc(const sstring& dc) {
         return populate(std::nullopt, std::nullopt, dc);
+    }
+
+    // Like populate_dc(dc), but only with the tables `pred` selects.
+    future<> populate_dc(const sstring& dc, std::function<bool(table_id)> pred) {
+        for (const auto& [table, tmap] : _tm->tablets().all_tables_ungrouped()) {
+            co_await coroutine::maybe_yield();
+            if (pred(table)) {
+                co_await populate_table(table, *tmap, std::nullopt, dc);
+            }
+        }
+        for (auto&& n : _nodes | std::views::values) {
+            n.populate_shards_by_load();
+        }
     }
 
 

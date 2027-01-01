@@ -5621,6 +5621,169 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancer_disabling) {
   }).get();
 }
 
+// Makes the first `repairing` tablets of the table be under repair, and no others.
+static void set_repair_transitions(cql_test_env& e, table_id table, size_t repairing) {
+    mutate_tablets(e, [&] (tablet_metadata& tmeta) {
+        return tmeta.mutate_tablet_map_async(table, [&] (tablet_map& tmap) {
+            for (auto tid : tmap.tablet_ids()) {
+                if (tid.value() < repairing) {
+                    tmap.set_tablet_transition_info(tid, tablet_transition_info{tablet_transition_stage::repair,
+                            tablet_transition_kind::repair, tmap.get_tablet_info(tid).replicas, std::nullopt});
+                } else {
+                    tmap.clear_tablet_transition_info(tid);
+                }
+            }
+            return make_ready_future<>();
+        });
+    });
+}
+
+// Plans for each of the two racks when per_rack is set, otherwise for the whole DC.
+static void check_skips_when_balanced(bool per_rack) {
+    auto cfg = tablet_cql_test_config();
+    cfg.db_config->rf_rack_valid_keyspaces.set(bool(per_rack));
+    do_with_cql_env_thread([per_rack] (auto& e) {
+        const uint64_t all = per_rack ? 2 : 1;
+        topology_builder topo(e);
+        auto rack1 = topo.rack();
+        auto host1 = topo.add_node(node_state::normal, 1, rack1);
+        auto host2 = topo.add_node(node_state::normal, 1, rack1);
+        auto rack2 = topo.start_new_rack();
+        auto host3 = topo.add_node(node_state::normal, 1, rack2);
+        auto host4 = topo.add_node(node_state::normal, 1, rack2);
+
+        auto ks_name = add_keyspace_racks(e, {{topo.dc(), {rack1.rack, rack2.rack}}}, 4);
+        auto table1 = add_table(e, ks_name).get();
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tablet_map tmap(4);
+            for (auto tid : tmap.tablet_ids()) {
+                const bool odd = tid.value() % 2;
+                tmap.set_tablet(tid, tablet_info{tablet_replica_set{
+                    tablet_replica{odd ? host1 : host2, 0},
+                    tablet_replica{odd ? host3 : host4, 0},
+                }});
+            }
+            tmeta.set_tablet_map(table1, std::move(tmap));
+            co_return;
+        });
+
+        auto& stm = e.shared_token_metadata().local();
+        auto& talloc = e.get_tablet_allocator().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        auto& sys_ks = e.get_system_keyspace().local();
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        talloc.set_load_stats(topo.get_load_stats());
+
+        // Returns the plan and the number of racks or DCs which were skipped.
+        auto balance = [&] {
+            auto stats = talloc.stats().for_dc(topo.dc());
+            auto before = stats->calls_skipped;
+            auto plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks).get();
+            return std::make_pair(std::move(plan), stats->calls_skipped - before);
+        };
+        auto require_no_migrations = [&] (uint64_t expected_skipped) {
+            auto [plan, skipped] = balance();
+            BOOST_REQUIRE_EQUAL(plan.tablet_migration_count(), 0);
+            BOOST_REQUIRE_EQUAL(skipped, expected_skipped);
+        };
+
+        require_no_migrations(0);
+        require_no_migrations(all);
+
+        // Repair doesn't move tablets.
+        set_repair_transitions(e, table1, 4);
+        require_no_migrations(all);
+        set_repair_transitions(e, table1, 0);
+        require_no_migrations(all);
+
+        // New stats may carry new sizes.
+        talloc.set_load_stats(topo.get_load_stats());
+        require_no_migrations(0);
+        require_no_migrations(all);
+        // Unless they only follow a migrated tablet.
+        talloc.set_load_stats_after_migration(topo.get_load_stats());
+        require_no_migrations(all);
+
+        // Stats set while planning are not what the plan was based on.
+        {
+            talloc.set_load_stats(topo.get_load_stats());
+            auto f = talloc.balance_tablets(stm.get(), &topology, &sys_ks);
+            talloc.set_load_stats(topo.get_load_stats());
+            f.get();
+        }
+        require_no_migrations(0);
+        require_no_migrations(all);
+
+        // Only the rack or DC of the drained node has to be planned.
+        topo.set_node_state(host1, node_state::decommissioning);
+        auto [plan, skipped] = balance();
+        BOOST_REQUIRE_EQUAL(skipped, all - 1);
+        BOOST_REQUIRE_GT(plan.tablet_migration_count(), 0);
+        for (auto&& mig : plan.migrations()) {
+            BOOST_REQUIRE_EQUAL(mig.src->host, host1);
+            BOOST_REQUIRE_EQUAL(mig.dst->host, host2);
+        }
+    }, cfg).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_load_balancer_skips_racks_known_to_be_balanced) {
+    check_skips_when_balanced(true);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_load_balancer_skips_dc_known_to_be_balanced) {
+    check_skips_when_balanced(false);
+}
+
+// Places the tablets of an RF=1 table as in `replicas`, and checks that tablets which can't move
+// because the first `repairing` ones are under repair do move once the repair ends.
+static void check_moves_after_repair(std::vector<unsigned> node_shards, std::vector<std::pair<size_t, shard_id>> replicas, size_t repairing) {
+    do_with_cql_env_thread([&] (auto& e) {
+        topology_builder topo(e);
+        std::vector<host_id> hosts;
+        for (auto shards : node_shards) {
+            hosts.push_back(topo.add_node(node_state::normal, shards));
+        }
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, replicas.size());
+        auto table1 = add_table(e, ks_name).get();
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tablet_map tmap(replicas.size());
+            for (auto tid : tmap.tablet_ids()) {
+                auto [node, shard] = replicas[tid.value()];
+                tmap.set_tablet(tid, tablet_info{tablet_replica_set{tablet_replica{hosts[node], shard}}});
+            }
+            tmeta.set_tablet_map(table1, std::move(tmap));
+            co_return;
+        });
+
+        auto& stm = e.shared_token_metadata().local();
+        auto& talloc = e.get_tablet_allocator().local();
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        talloc.set_load_stats(topo.get_load_stats());
+        auto migrations = [&] {
+            return talloc.balance_tablets(stm.get(), nullptr, nullptr).get().tablet_migration_count();
+        };
+
+        set_repair_transitions(e, table1, repairing);
+        BOOST_REQUIRE_EQUAL(migrations(), 0);
+        set_repair_transitions(e, table1, 0);
+        BOOST_REQUIRE_GT(migrations(), 0);
+    }, tablet_cql_test_config()).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_load_balancer_does_not_skip_imbalance_hidden_by_repair) {
+    // Between nodes.
+    check_moves_after_repair({1, 1}, {{0, 0}, {0, 0}, {0, 0}, {0, 0}}, 4);
+    // Between shards of a node.
+    check_moves_after_repair({2}, {{0, 0}, {0, 0}, {0, 0}, {0, 0}}, 4);
+    // The most loaded node is under repair and the others are even enough: 7, 5 and 4 tablets.
+    check_moves_after_repair({1, 1, 1}, {{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0},
+            {1, 0}, {1, 0}, {1, 0}, {1, 0}, {1, 0}, {2, 0}, {2, 0}, {2, 0}, {2, 0}}, 7);
+    // The repair of one tablet uses the streaming capacity which the others need to move.
+    check_moves_after_repair({1, 1}, std::vector(8, std::pair(size_t(0), shard_id(0))), 1);
+    check_moves_after_repair({2}, std::vector(8, std::pair(size_t(0), shard_id(0))), 1);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_drained_node_is_not_balanced_internally) {
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
@@ -6398,6 +6561,9 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancer_does_not_balance_with_missing_tablet
 SEASTAR_THREAD_TEST_CASE(test_load_balancer_drains_with_missing_sizes_of_a_migrating_table) {
     // A node which keeps a table under vnodes-to-tablets migration in vnodes storage reports
     // no tablet sizes for it. That must not keep the balancer from draining another node.
+    cql_test_config cfg;
+    // Plan for the whole DC, which looks at the replication strategy of each table.
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
     do_with_cql_env_thread([] (auto& e) {
 
         scoped_logger_level lb_log("load_balancer", seastar::log_level::debug);
@@ -6448,7 +6614,12 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancer_drains_with_missing_sizes_of_a_migra
             BOOST_REQUIRE(mig.src);
             BOOST_REQUIRE_EQUAL(mig.src->host, host2);
         }
-    }).get();
+
+        // The balancer checks if it can skip the DC only with its own stats.
+        auto& talloc = e.get_tablet_allocator().local();
+        talloc.set_load_stats(topo.get_load_stats());
+        BOOST_REQUIRE(!talloc.balance_tablets(stm.get(), nullptr, nullptr).get().migrations().empty());
+    }, cfg).get();
 }
 
 SEASTAR_THREAD_TEST_CASE(test_split_and_merge_of_colocated_tables) {
