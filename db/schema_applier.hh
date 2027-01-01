@@ -143,7 +143,6 @@ struct affected_tables_and_views_per_shard {
     schema_diff_per_shard tables;
     schema_diff_per_shard cdc;
     schema_diff_per_shard views;
-    std::vector<bool> columns_changed;
     // The handles to the storage of the created tables and views on this
     // shard. update() opens them, and commit() gives each to its table.
     std::unordered_map<table_id, sstables::table_storage_handle_ptr> created_storage_handles;
