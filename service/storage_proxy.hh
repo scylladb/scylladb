@@ -271,6 +271,8 @@ public:
     query::max_result_size get_max_result_size(const query::partition_slice& slice) const;
     query::tombstone_limit get_tombstone_limit() const;
     host_id_vector_replica_set get_live_endpoints(const locator::effective_replication_map& erm, const dht::token& token) const;
+    // Whether this node can send storage proxy RPCs to the given replica: the replica is alive
+    // and ready to serve them, see application_state::REPLICA_READY.
     bool is_alive(const locator::effective_replication_map& erm, const locator::host_id&) const;
 
     void update_view_update_backlog();
@@ -589,6 +591,10 @@ public:
     // Start/stop the remote part of `storage_proxy` that is required for performing distributed queries.
     void start_remote(netw::messaging_service&, gms::gossiper&, migration_manager&, sharded<db::system_keyspace>& sys_ks, sharded<paxos::paxos_store>& paxos_store, raft_group0_client&, topology_state_machine&, const db::view::view_building_state_machine&);
     future<> stop_remote();
+    // Registers the handlers of the RPCs that coordinators send to replicas for reads,
+    // writes, hints and Paxos. A node that has to copy its Paxos state on startup registers
+    // them only after the copy.
+    void start_coordinator_request_verbs();
 
     gms::inet_address my_address() const noexcept;
     locator::host_id my_host_id(const locator::effective_replication_map& erm) const noexcept;

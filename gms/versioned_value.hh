@@ -145,6 +145,10 @@ public:
         return versioned_value(to_sstring(int(value)));
     };
 
+    static versioned_value replica_ready(bool value) {
+        return versioned_value(to_sstring(int(value)));
+    }
+
     static versioned_value state_id(const service::state_id& state_id) {
         return versioned_value(state_id.to_sstring());
     }

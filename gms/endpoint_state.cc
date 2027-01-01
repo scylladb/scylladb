@@ -52,6 +52,13 @@ bool endpoint_state::is_cql_ready() const noexcept {
     }
 }
 
+bool endpoint_state::is_replica_ready() const noexcept {
+    // For compatibility with older nodes, which don't publish the state, a node is ready
+    // unless it says otherwise.
+    auto* app_state = get_application_state_ptr(application_state::REPLICA_READY);
+    return !app_state || app_state->value() != "0";
+}
+
 locator::host_id endpoint_state::get_host_id() const noexcept {
     locator::host_id host_id;
     if (auto app_state = get_application_state_ptr(application_state::HOST_ID)) {

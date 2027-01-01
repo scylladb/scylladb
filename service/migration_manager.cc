@@ -24,6 +24,7 @@
 #include <seastar/core/on_internal_error.hh>
 #include "service/storage_proxy.hh"
 #include "service/raft/group0_state_machine.hh"
+#include "service/paxos/paxos_state.hh"
 
 #include "service/migration_listener.hh"
 #include "message/messaging_service.hh"
@@ -545,13 +546,15 @@ static void validate_no_tablets_migration(storage_proxy& sp, const keyspace_meta
 }
 
 // Throws if `table` is the last base table of a keyspace undergoing vnodes-to-tablets
-// migration: its views go with it, so dropping it would leave the keyspace with no table.
+// migration: its views and its Paxos state table go with it, so dropping it would leave the
+// keyspace with no table.
 static void validate_not_last_table(storage_proxy& sp, const keyspace_metadata& ksm, const schema& table) {
     if (!locator::is_keyspace_undergoing_tablets_migration(sp.get_token_metadata_ptr()->tablets(), ksm)) {
         return;
     }
     for (const auto& s : ksm.tables()) {
-        if (s->id() != table.id()) {
+        // A Paxos state table goes along with its base table, so it doesn't count.
+        if (s->id() != table.id() && !paxos::paxos_store::try_get_base_table(s->cf_name())) {
             return;
         }
     }
@@ -603,7 +606,17 @@ static future<utils::chunked_vector<mutation>> do_prepare_new_column_families_an
                 ext->validate_new_table(*cfm);
             }
         }
-        validate_no_tablets_migration(sp, ksm, "create table");
+        // The Paxos state table of a table under migration shares its tablet map. LWT
+        // coordinators create it on demand.
+        const auto& tablets = sp.get_token_metadata_ptr()->tablets();
+        const bool paxos_state_tables_of_migrating_tables = std::ranges::all_of(cfms, [&] (const schema_ptr& cfm) {
+            const auto base = paxos::paxos_store::try_get_base_table(cfm->cf_name());
+            return base && db.has_schema(cfm->ks_name(), sstring(*base))
+                    && tablets.has_tablet_map(db.find_schema(cfm->ks_name(), sstring(*base))->id());
+        });
+        if (!paxos_state_tables_of_migrating_tables) {
+            validate_no_tablets_migration(sp, ksm, "create table");
+        }
 
         for (auto cfm : cfms) {
             mlogger.info("Create new ColumnFamily: {}", cfm);
