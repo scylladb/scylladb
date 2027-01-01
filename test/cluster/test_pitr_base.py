@@ -22,7 +22,7 @@ from cassandra.query import SimpleStatement
 
 from test.alternator.util import full_scan
 from test.cluster.test_alternator import alternator_config, get_alternator
-from test.cluster.test_pitr_archive import backup_objects
+from test.cluster.test_pitr_archive import backup_objects, read_node_object
 from test.cluster.util import disable_schema_agreement_wait, ensure_group0_leader_on, get_coordinator_host, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
 from test.pylib.object_storage import Storage
 from test.pylib.rest_client import read_barrier
@@ -1098,6 +1098,45 @@ async def test_removenode_while_loading_base(manager: ScyllaClusterManager, obje
         await wait_for_any_log(manager, others, r'Loaded \d+ sstables of the base|The base .* was already loaded', marks)
         for host in hosts:
             assert await contents(cql, f'{ks}.restored', host, ConsistencyLevel.ONE) == sorted(rows.items())
+
+
+# Check when there is a warning that the last writes of a node that left the
+# cluster may be missing. A decommissioned node uploaded all its writes before it
+# left, so there is no warning about it. There is one about a node that was
+# removed while it was down, until a snapshot is taken after that.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_warning_about_removed_node(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, ['r1'] * 4, config=FAST_SCHEDULER | {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False})
+    leader, other, decommissioned, removed = servers
+    ids = {server: await manager.get_host_id(server.server_id) for server in servers}
+    cql = manager.get_cql()
+    await ensure_group0_leader_on(manager, leader)
+    # Each node uploads only when it is asked to.
+    await cql.run_async('ALTER CLUSTER WITH continuous_backup_sealing_seconds = 3600')
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 8}") as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.src (p int PRIMARY KEY, v int) {PITR}')
+        rows = {p: p * 10 for p in range(200)}
+        await write(cql, f'{ks}.src', rows)
+        await manager.decommission_node(decommissioned.server_id)
+        cql, _ = await manager.get_ready_cql([leader, other, removed])
+        assert (await restore(cql, ks, 'src', 'dst1')).warnings is None
+        assert read_node_object(s3_storage, ids[decommissioned])['complete']
+        # The restore asked this node to upload, but it will not do so again.
+        assert not read_node_object(s3_storage, ids[removed])['complete']
+
+        await manager.server_stop(removed.server_id, convict=True)
+        await manager.remove_node(leader.server_id, removed.server_id)
+        cql, _ = await manager.get_ready_cql([leader, other])
+        warnings = (await restore(cql, ks, 'src', 'dst2')).warnings
+        assert warnings.startswith(f'Node {ids[removed]}, which was removed ') and '\n' not in warnings
+
+        # This is a way to get a snapshot immediately.
+        await cql.run_async(f'ALTER TABLE {ks}.src WITH continuous_backup_enabled = false')
+        await cql.run_async(f'ALTER TABLE {ks}.src {PITR}')
+        await wait_for_base(manager, ks, 'src')
+        assert (await restore(cql, ks, 'src', 'dst3')).warnings is None
+        for table in ('dst1', 'dst2', 'dst3'):
+            assert await contents(cql, f'{ks}.{table}') == sorted(rows.items())
 
 
 # The same, for a node that joined only after the base was loaded, and got a

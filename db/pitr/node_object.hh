@@ -10,6 +10,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
@@ -29,6 +30,8 @@ struct node_object {
     db_clock::time_point archived_until;
     sstring dc;
     sstring rack;
+    // The node left the cluster after it archived all its writes.
+    bool complete = false;
 };
 
 /// The key of the object of this node.
@@ -38,5 +41,7 @@ std::string to_json(const node_object& object, unsigned shards);
 
 /// Everything is empty if there is no such object, or if it can't be read.
 future<node_object> read_node_object(const archive_storage& storage, locator::host_id host, abort_source& as);
+/// The nodes that have such an object: all those that ever archived anything.
+future<std::vector<locator::host_id>> list_nodes(const archive_storage& storage, abort_source& as);
 
 }

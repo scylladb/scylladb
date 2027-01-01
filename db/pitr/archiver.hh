@@ -201,6 +201,12 @@ private:
     future<> store_node_object();
     void register_metrics();
 
+    // Used only by shard 0, for store_node_object(). Since when this node gets no
+    // more writes, because it is leaving the cluster.
+    std::optional<db_clock::time_point> _left_since;
+    // The object was last written when there was something to back up.
+    bool _was_active = false;
+
     config _cfg;
     replica::database& _db;
     db::system_keyspace& _sys_ks;

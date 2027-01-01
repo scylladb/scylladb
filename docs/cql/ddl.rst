@@ -1609,7 +1609,7 @@ restored as if they were made in another order.
 ``continuous_backup_sealing_seconds``, because the restore first asks all the nodes to back up their last writes. If a node is
 down, and it went down before it backed up all its writes until the given time, the restore waits until it is up again. If the
 node is lost and was removed from the cluster, its last writes are missing from the restored table, unless another replica
-received them. So the last writes are usually lost only if all the replicas of the same data are lost.
+received them, and there is a warning in ``system.table_restores``. So the last writes are usually lost only if all the replicas of the same data are lost.
 These are usually the writes of the last ``continuous_backup_sealing_seconds``, and more if the object storage was unreachable.
 
 **What isn't restored:**

@@ -125,8 +125,14 @@ lowres_clock::duration restore_patience() {
     return ms ? std::chrono::milliseconds(*ms) : std::chrono::minutes(10);
 }
 
-// How many problems progress::unreadable can have. The log has all of them.
-static constexpr size_t max_unreadable = 100;
+// How many problems progress::warnings can have. The log has all of them.
+static constexpr size_t max_warnings = 100;
+
+// A table may have writes of a node only if it existed before the node left the
+// cluster. We don't know when that was, only until when the node archived its
+// writes, which is normally about the same. This is how long before the table
+// was created it may be for the table to still get a warning.
+static constexpr std::chrono::hours max_archiving_delay{1};
 
 replayer::replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
         const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms,
@@ -411,6 +417,35 @@ void replayer::check_all_archived(const progress& progress) const {
     });
 }
 
+future<bool> replayer::add_lost_writes(progress& progress, api::timestamp_type since, api::timestamp_type until, abort_source& as) {
+    const auto storage = current_archive_storage(_ccm, _sstm);
+    bool added = false;
+    const auto to_writetime = [] (db_clock::time_point t) -> api::timestamp_type {
+        return std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();
+    };
+    co_await max_concurrent_for_each(co_await list_nodes(storage, as), 16, [&] (locator::host_id host) -> future<> {
+        if (progress.archived.contains(host) || (progress.base && progress.base->left_nodes.contains(host))) {
+            co_return;
+        }
+        const auto object = co_await read_node_object(storage, host, as);
+        if (object.complete || to_writetime(object.archived_until - max_write_delay) >= until || to_writetime(object.archived_until + max_archiving_delay) < since) {
+            co_return;
+        }
+        const sstring warning = fmt::format("Node {}, which was removed from the cluster or excluded, backed up only what it wrote until {:%Y-%m-%dT%H:%M:%S}Z. "
+                "If it was a replica of the table, what it wrote after that, until the requested time, is missing from the restored table, unless another "
+                "replica backed it up too",
+                host, fmt::gmtime(db_clock::to_time_t(object.archived_until)));
+        if (!progress.warnings.contains(warning)) {
+            rlogger.warn("The restore may be incomplete: {}", warning);
+            if (progress.warnings.size() < max_warnings) {
+                progress.warnings.insert(warning);
+                added = true;
+            }
+        }
+    });
+    co_return added;
+}
+
 // The names of the directories in this one, which ends with a slash. Doesn't
 // list what is in them: it needs one request for each directory.
 static future<std::vector<std::string>> list_directories(const archive_storage& storage, const std::string& parent, abort_source& as) {
@@ -538,7 +573,7 @@ replayer::writer replayer::writer_queue::take(const sstring& dc, const sstring& 
     return ret;
 }
 
-future<> replayer::replay_in_cluster(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+future<> replayer::replay_in_cluster(table_id table, table_id source_table, api::timestamp_type since, api::timestamp_type after, api::timestamp_type until, progress& progress,
         noncopyable_function<future<>()> save_progress, abort_source& as) {
     const auto holder = _gate.hold();
     // If this node became the leader during the restore, the requests of the
@@ -548,7 +583,7 @@ future<> replayer::replay_in_cluster(table_id table, table_id source_table, api:
     auto saving = make_ready_future<>();
     std::exception_ptr error;
     try {
-        co_await replay_in_rounds(table, source_table, after, until, progress, save_progress, saving, as);
+        co_await replay_in_rounds(table, source_table, since, after, until, progress, save_progress, saving, as);
     } catch (...) {
         error = std::current_exception();
     }
@@ -565,7 +600,7 @@ future<> replayer::replay_in_cluster(table_id table, table_id source_table, api:
     rlogger.info("Restored {} writes to table {}", progress.writes, table);
 }
 
-future<> replayer::replay_in_rounds(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+future<> replayer::replay_in_rounds(table_id table, table_id source_table, api::timestamp_type since, api::timestamp_type after, api::timestamp_type until, progress& progress,
         noncopyable_function<future<>()>& save_progress, future<>& saving, abort_source& as) {
     while (true) {
         check_nodes(progress);
@@ -633,6 +668,9 @@ future<> replayer::replay_in_rounds(table_id table, table_id source_table, api::
         progress.flushed = true;
         if (progress.left.empty()) {
             check_all_archived(progress);
+            if (co_await add_lost_writes(progress, since, until, as)) {
+                co_await save_progress();
+            }
             break;
         }
     }
@@ -765,8 +803,8 @@ future<> replayer::replay_left(table_id table, progress& progress, abort_source&
                 progress.writes += result.writes;
                 for (const auto& problem : result.unreadable) {
                     rlogger.warn("Restoring table {} without a part of the archive: {}", table, problem);
-                    if (progress.unreadable.size() < max_unreadable) {
-                        progress.unreadable.insert(problem);
+                    if (progress.warnings.size() < max_warnings) {
+                        progress.warnings.insert(problem);
                     }
                 }
                 archive.from = result.done_until;

@@ -14,7 +14,10 @@
 #include <seastar/util/closeable.hh>
 #include <seastar/util/short_streams.hh>
 
+#include "marshal_exception.hh"
 #include "sstables/object_storage_client.hh"
+#include "utils/UUID.hh"
+#include "utils/lister.hh"
 #include "utils/log.hh"
 #include "utils/rjson.hh"
 
@@ -40,6 +43,7 @@ std::string to_json(const node_object& object, unsigned shards) {
     rjson::add(doc, "rack", rjson::from_string(object.rack));
     rjson::add(doc, "shards", rjson::value(shards));
     rjson::add(doc, "archived_until_ms", rjson::value(int64_t(object.archived_until.time_since_epoch().count())));
+    rjson::add(doc, "complete", rjson::value(object.complete));
     return rjson::print(doc);
 }
 
@@ -61,15 +65,33 @@ future<node_object> read_node_object(const archive_storage& storage, locator::ho
         if (const auto version = rjson::get<int>(doc, "version"); version > json_format_version) {
             throw rjson::error(fmt::format("its format has version {}, which this version of Scylla doesn't know", version));
         }
+        const auto* complete = rjson::find(doc, "complete");
         co_return node_object{
             .archived_until = db_clock::time_point(std::chrono::milliseconds(rjson::get<int64_t>(doc, "archived_until_ms"))),
             .dc = rjson::get<std::string>(doc, "dc"),
             .rack = rjson::get<std::string>(doc, "rack"),
+            .complete = complete && complete->IsTrue(),
         };
     } catch (const rjson::error& e) {
         nlogger.warn("The object that node {} wrote about itself to the archive can't be read, so it is ignored: {}", host, e.what());
         co_return node_object{};
     }
+}
+
+future<std::vector<locator::host_id>> list_nodes(const archive_storage& storage, abort_source& as) {
+    std::vector<locator::host_id> ret;
+    auto lister = storage.client->make_object_lister(storage.loc.bucket, key_prefix(storage.loc),
+            [] (const std::filesystem::path&, const directory_entry&) { return true; }, &as);
+    co_await with_closeable(std::move(lister), coroutine::lambda([&] (abstract_lister& lister) -> future<> {
+        while (auto entry = co_await lister.get()) {
+            try {
+                ret.emplace_back(utils::UUID(std::string_view(entry->name)));
+            } catch (const marshal_exception&) {
+                // This isn't ours.
+            }
+        }
+    }));
+    co_return ret;
 }
 
 }

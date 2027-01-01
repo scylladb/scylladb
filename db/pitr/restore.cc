@@ -1536,6 +1536,21 @@ future<> restorer::run(restore r, abort_source& as) {
     rlogger.info("Stopped restoring {}.{} on this node (table id {})", r.keyspace_name, r.table_name, r.table);
 }
 
+// The history of the table that is being restored, and its period that has the
+// requested time, or nullopt if this is not kept any more.
+static future<std::optional<std::pair<backup_history, backup_period>>> find_source_period(cql3::query_processor& qp, const restore& r) {
+    std::optional<std::pair<backup_history, backup_period>> ret;
+    // There may have been other tables with this name, even with the same ID.
+    for (const auto& history : co_await read_backup_histories(qp, r.source_keyspace_name, r.source_table_name)) {
+        for (const auto& p : history.periods) {
+            if (history.table == r.source_table && p.start <= r.restore_timestamp) {
+                ret.emplace(history, p);
+            }
+        }
+    }
+    co_return ret;
+}
+
 future<> restorer::restore_data(restore& r, replayer::progress& progress, abort_source& as) {
     co_await utils::get_local_injector().inject("pitr_restore_pause", utils::wait_for_message(std::chrono::minutes(5), &as));
     utils::get_local_injector().inject("pitr_restore_temporary_failure", [] { throw std::runtime_error("injected failure"); });
@@ -1545,7 +1560,10 @@ future<> restorer::restore_data(restore& r, replayer::progress& progress, abort_
         co_await load_base(r, progress, as);
     }
     const auto save = [&] { return save_progress(r, progress, as); };
-    co_await _replayer.replay_in_cluster(r.table, r.source_table, r.restore_after.value_or(api::missing_timestamp), r.restore_timestamp, progress, save, as);
+    // If it isn't known any more, it was at least the retention period ago.
+    const auto source = co_await find_source_period(_qp, r);
+    const auto since = source ? source->second.start : api::min_timestamp;
+    co_await _replayer.replay_in_cluster(r.table, r.source_table, since, r.restore_after.value_or(api::missing_timestamp), r.restore_timestamp, progress, save, as);
     // If this node became the leader during the restore, the requests of the
     // previous leader may still be running.
     co_await _replayer.stop_in_cluster(r.table, as);
@@ -1785,20 +1803,11 @@ future<> restorer::load_base(restore& r, replayer::progress& progress, abort_sou
 
 future<bool> restorer::replace_base(restore& r, replayer::progress& progress, const archive_storage& storage, const bad_base& bad, std::string_view problem,
         bool even_partly, abort_source& as) {
-    // There may have been other tables with this name, even with the same ID.
-    std::optional<backup_history> source;
-    std::optional<backup_period> period;
-    for (const auto& history : co_await read_backup_histories(_qp, r.source_keyspace_name, r.source_table_name)) {
-        for (const auto& p : history.periods) {
-            if (history.table == r.source_table && p.start <= r.restore_timestamp) {
-                source = history;
-                period = p;
-            }
-        }
-    }
+    const auto source = co_await find_source_period(_qp, r);
+    const auto* period = source ? &source->second : nullptr;
     restore_plan plan{.source_table = r.source_table, .until = r.restore_timestamp};
     if (period) {
-        plan.from_base = co_await find_base(storage, *source, *period, r.restore_timestamp, as, &bad);
+        plan.from_base = co_await find_base(storage, source->first, *period, r.restore_timestamp, as, &bad);
     }
     const bool partly = !plan.from_base && !(period && period->starts_empty);
     if (partly && !even_partly) {
@@ -2044,7 +2053,7 @@ future<> restorer::save_progress(const restore& r, replayer::progress& progress,
             }
             const auto error = progress.key_problem.empty() ? sstring() : waiting_text(progress.key_problem_since, progress.key_problem);
             const bool waited = std::exchange(current->error, error) != error;
-            if (append_warnings(*current, progress.unreadable) || waited) {
+            if (append_warnings(*current, progress.warnings) || waited) {
                 co_await add_restore_mutation(_qp, *current, mc);
             }
             co_await add_progress_mutation(_qp, r, _replayer.save(r.table, progress), mc);

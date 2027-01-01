@@ -184,9 +184,10 @@ public:
         bool waiting = false;
         // How many times it was saved.
         uint64_t saves = 0;
-        // The parts of the archive that could not be read, and why. If there
-        // are very many, not all of them.
-        std::set<sstring> unreadable;
+        // What may be missing from the table, and why, such as a part of the
+        // archive that could not be read. If there are very many, not all of
+        // them.
+        std::set<sstring> warnings;
     };
 
     replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
@@ -198,7 +199,8 @@ public:
     /// after `after` (see replay_request) and until `until`, using all the live
     /// nodes. Fails if a part of it failed, and then can be called again with
     /// the same `progress`. Doesn't use the source table itself, which may no
-    /// longer exist.
+    /// longer exist. It had no data before the time `since`, or else the base has
+    /// all that it had then.
     ///
     /// Each write is sent to only one replica. When this returns, all the writes
     /// are in sstables, and a node for which has_no_data() is true has none of
@@ -207,7 +209,7 @@ public:
     ///
     /// Calls save_progress() at the beginning, at the end, and every few minutes
     /// between them.
-    future<> replay_in_cluster(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+    future<> replay_in_cluster(table_id table, table_id source_table, api::timestamp_type since, api::timestamp_type after, api::timestamp_type until, progress& progress,
             noncopyable_function<future<>()> save_progress, abort_source& as);
 
     /// The progress of restoring this table, for another node to continue if it
@@ -268,13 +270,17 @@ private:
     future<std::vector<locator::host_id>> archive_in_cluster(const progress& progress, api::timestamp_type until, abort_source& as);
     // Fails if any other node may still come back with writes to restore.
     void check_all_archived(const progress& progress) const;
+    // Adds a warning about each node that left the cluster and maybe didn't
+    // archive all its writes until the time `until`. Returns false if there is
+    // nothing new.
+    future<bool> add_lost_writes(progress& progress, api::timestamp_type since, api::timestamp_type until, abort_source& as);
     // The nodes that wrote anything to the archive, in all their parts. Also
     // decides progress.parts.
     future<utils::chunked_vector<replay_request>> find_writers(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until,
             progress& progress, abort_source& as);
 
     // What replay_in_cluster() does, except for waiting for `saving`.
-    future<> replay_in_rounds(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
+    future<> replay_in_rounds(table_id table, table_id source_table, api::timestamp_type since, api::timestamp_type after, api::timestamp_type until, progress& progress,
             noncopyable_function<future<>()>& save_progress, future<>& saving, abort_source& as);
     // Replays what is in progress.left, or a part of it if it takes long. Stops
     // early if something was lost.

@@ -417,6 +417,9 @@ and the [directory of the cluster](#settings):
 * `nodes/{host id}`: a JSON object with the node's `dc`, `rack` and number of
   `shards`, and `archived_until_ms`, its `archived_until` in milliseconds since
   the epoch. The node writes it again every `continuous_backup_sealing_seconds`.
+  `complete` is true if the node was decommissioned and uploaded all its writes
+  before it left. Restores use this object to know [if they miss
+  something](#which-nodes-a-restore-waits-for).
 
 All the JSON objects also have a `version`, now 1, the version of their format. A
 new version is needed only for a change that an old reader can't ignore. The
@@ -450,7 +453,8 @@ then continues to try for as long as the process runs, and the metric
 `scylla_pitr_pending_bytes` is 0 in all the shards when it is done. If the disk
 is deleted before that, the backup misses what this node recorded and didn't
 upload. This is the same as when a node is lost: the writes are still in the
-backup if other replicas recorded them too.
+backup if other replicas recorded them too. A restore that may miss such writes
+[has a warning](#which-nodes-a-restore-waits-for).
 
 ### Metrics
 
@@ -1228,6 +1232,8 @@ warning. `RESTORE TABLE` returns it, and it is also in the column `warnings` of
   known when this ended, so there is such a warning for every later time until
   the next `TRUNCATE` or load, or until PITR is disabled and enabled.
 * [A part of the archived commitlog can't be read](#errors-and-leader-changes).
+* A node [left the cluster before it uploaded all its
+  writes](#which-nodes-a-restore-waits-for).
 
 The backup itself can't show that something is missing from it. So the group0
 table `system.continuous_backup_periods` records when each table had PITR. A row
@@ -2237,6 +2243,12 @@ A restore doesn't end while one of these nodes is down:
   later than their timestamp, because they were slow or because the clocks
   aren't exactly the same. A node that was removed from the cluster, or was
   marked as permanently down by `nodetool excludenode`, isn't waited for.
+  Instead, there is a warning with its `archived_until`. Usually nothing is
+  missing, because other replicas have the same writes, but the restore can't
+  know this. There is no warning if the node was decommissioned and uploaded
+  everything first (`complete` in its object), if the base was taken after it
+  left, or if it stopped uploading more than an hour before the backup of the
+  table began.
 
 The leader first replays all that it can, and only then waits. The reason why it
 waits, with the ID of the node, is in the column `error` of

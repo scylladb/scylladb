@@ -867,6 +867,7 @@ future<> archiver::sync_node() {
 
 future<> archiver::archive_before_leaving() {
     try {
+        co_await container().invoke_on(0, [] (archiver& a) { a._left_since = db_clock::now(); });
         if (!(co_await node_status()).active) {
             co_return;
         }
@@ -934,7 +935,13 @@ future<archive_status> archiver::node_status() {
 
 future<> archiver::store_node_object() {
     const auto s = co_await node_status();
-    if (!s.active || !s.archived_until) {
+    // Once more after there is nothing to back up: what was written until the
+    // continuous backup of the last table ended was archived.
+    if (!s.archived_until || (!std::exchange(_was_active, s.active) && !s.active)) {
+        co_return;
+    }
+    if (!s.active && _ccm.resolve_text_config(*reg::find(reg::option_name::continuous_backup_location), {}).empty()) {
+        // It was allowed to remove the location, because no table needs it.
         co_return;
     }
     const auto dest = current_archive_storage(_ccm, _sstm);
@@ -943,6 +950,8 @@ future<> archiver::store_node_object() {
         .archived_until = *s.archived_until,
         .dc = topology.get_datacenter(),
         .rack = topology.get_rack(),
+        // It will never have more writes to archive.
+        .complete = _left_since && *s.archived_until >= *_left_since,
     }, this_smp_shard_count());
     ::memory_data_sink_buffers data;
     data.push_back(temporary_buffer<char>::copy_of(text));

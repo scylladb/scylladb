@@ -1194,8 +1194,10 @@ async def test_restore_after_node_is_removed(manager: ScyllaClusterManager, s3_s
     await cql.run_async('ALTER CLUSTER WITH continuous_backup_sealing_seconds = 3600')
     async with keyspace(manager, 2) as ks:
         await create_source(cql, ks)
-        await write(cql, f'{ks}.src', ROWS)
         leader, other, down = servers
+        # It uploaded everything until now, which is nothing.
+        await manager.api.client.post('/storage_service/continuous_backup/sync', host=down.ip_addr)
+        await write(cql, f'{ks}.src', ROWS)
         down_id = await manager.get_host_id(down.server_id)
         tablets = await get_all_tablet_replicas(manager, leader, ks, 'src')
         assert any(host == down_id for tablet in tablets for host, _ in tablet.replicas)
@@ -1208,8 +1210,9 @@ async def test_restore_after_node_is_removed(manager: ScyllaClusterManager, s3_s
         rows = await cql.run_async(f"SELECT status FROM system.table_restores WHERE keyspace_name = '{ks}' AND table_name = 'dst'")
         assert rows[0].status == 'RESTORING'
         await manager.remove_node(leader.server_id, down.server_id)
-        await wait_for_status(cql, ks, None, 'DONE')
+        row = await wait_for_status(cql, ks, None, 'DONE')
         assert await contents(cql, f'{ks}.dst') == ROWS
+        assert f'Node {down_id}, which was removed from the cluster or excluded, ' in row.warnings
 
 
 # Check that a table is restored correctly if its tablets were split, moved and
