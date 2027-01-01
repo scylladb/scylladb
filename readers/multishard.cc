@@ -353,7 +353,7 @@ void evictable_reader::update_next_position() {
 void evictable_reader::adjust_partition_slice() {
     _slice_override = std::make_unique<query::partition_slice>(_ps);
 
-    auto ranges = _slice_override->default_row_ranges();
+    auto ranges = _slice_override->row_ranges(*_schema, _last_pkey->key());
     query::trim_clustering_row_ranges_to(*_schema, ranges, _next_position_in_partition);
 
     _slice_override->clear_ranges();
