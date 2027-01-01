@@ -825,10 +825,9 @@ static void maybe_make_virtual(atomic_cell_or_collection& c, const column_defini
 
 }
 
-void create_virtual_column(schema_builder& builder, const bytes& name, const data_type& type) {
+data_type virtual_column_type(const bytes& name, const data_type& type) {
     if (type->is_atomic()) {
-        builder.with_column(name, empty_type, column_kind::regular_column, column_view_virtual::yes);
-        return;
+        return empty_type;
     }
     // A multi-cell collection or user type (a frozen collection
     // or user type is a single cell and handled in the is_atomic() case above).
@@ -839,19 +838,17 @@ void create_virtual_column(schema_builder& builder, const bytes& name, const dat
         if (ctype->is_list()) {
             // A list has timeuuids as keys, and values (the list's items).
             // We just need these timeuuids, i.e., a list of empty items.
-            builder.with_column(name, list_type_impl::get_instance(empty_type, true),
-                    column_kind::regular_column, column_view_virtual::yes);
+            return list_type_impl::get_instance(empty_type, true);
         } else if (ctype->is_map()) {
             // A map has keys and values. We don't need these values,
             // and can use empty values instead.
             auto mtype = static_pointer_cast<const map_type_impl>(type);
-            builder.with_column(name, map_type_impl::get_instance(mtype->get_keys_type(), empty_type, true),
-                    column_kind::regular_column, column_view_virtual::yes);
+            return map_type_impl::get_instance(mtype->get_keys_type(), empty_type, true);
         } else if (ctype->is_set()) {
             // A set's cell has nothing beyond the keys, so the
             // virtual version of a set is, unfortunately, a complete
             // copy of the set.
-            builder.with_column(name, type, column_kind::regular_column, column_view_virtual::yes);
+            return type;
         } else {
             // A collection can't be anything but a list, map or set...
             abort();
@@ -865,11 +862,15 @@ void create_virtual_column(schema_builder& builder, const bytes& name, const dat
         // 2. or use a map, which would require the make_empty function above
         //    to receive both the original type (UDT in this case) and virtual type (map in this case)
         //    to perform conversion correctly.
-        builder.with_column(name, type, column_kind::regular_column, column_view_virtual::yes);
+        return type;
     } else {
         throw exceptions::invalid_request_exception(
                 format("Unsupported unselected multi-cell non-collection, non-UDT column {} for Materialized View", name));
     }
+}
+
+void create_virtual_column(schema_builder& builder, const bytes& name, const data_type& type) {
+    builder.with_column(name, virtual_column_type(name, type), column_kind::regular_column, column_view_virtual::yes);
 }
 
 static void add_cells_to_view(const schema& base, const schema& view, column_kind kind, const row& base_cells, row& view_cells) {

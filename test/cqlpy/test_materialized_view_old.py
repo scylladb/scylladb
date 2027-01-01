@@ -514,6 +514,36 @@ def test_alter_incompatible_type(cql, test_keyspace, scylla_only):
             with pytest.raises(ConfigurationException, match='Cannot change c from type int to type blob'):
                 cql.execute(f"alter table {table} alter c type blob")
 
+# Changing the type of a base column which the view doesn't select must keep
+# the view's "virtual column" for it empty. Reproduces SCYLLADB-7573.
+def test_alter_type_of_unselected_column(cql, test_keyspace, scylla_only):
+    # old type, new type, type of the virtual column, old value, new value
+    cases = [
+        ('int', 'blob', 'empty', '1', '0x02'),
+        ('int', 'varint', 'empty', '1', '2'),
+        ('frozen<list<int>>', 'blob', 'empty', '[1]', '0x02'),
+        ('list<ascii>', 'list<text>', 'list<empty>', "['a']", "['b']"),
+        ('set<ascii>', 'set<text>', 'set<text>', "{'a'}", "{'b'}"),
+        ('set<bigint>', 'set<varint>', 'set<varint>', '{1, 2}', '{3, 4}'),
+        ('map<bigint, int>', 'map<varint, int>', 'map<varint, empty>', '{1: 1, 2: 1}', '{3: 1, 4: 1}'),
+        ('map<int, int>', 'map<int, blob>', 'map<int, empty>', '{1: 1}', '{1: 0x02}'),
+        ('map<ascii, int>', 'map<text, int>', 'map<text, empty>', "{'a': 1}", "{'b': 1}"),
+    ]
+    columns = ', '.join(f'x{i} {case[0]}' for i, case in enumerate(cases))
+    with new_test_table(cql, test_keyspace, f'p int, c int, {columns}, primary key (p, c)') as table:
+        with new_materialized_view(cql, table, 'p, c', 'c, p', 'p is not null and c is not null') as mv:
+            view = mv.split('.')[1]
+            for i, (old_type, new_type, virtual_type, old_value, value) in enumerate(cases):
+                # Rows with c=i have only the column x{i}, and live in the view only as long as it does.
+                cql.execute(f'UPDATE {table} USING TIMESTAMP 1 SET x{i} = {old_value} WHERE p=0 AND c={i}')
+                cql.execute(f'ALTER TABLE {table} ALTER x{i} TYPE {new_type}')
+                assert list(cql.execute(f"SELECT type FROM system_schema.view_virtual_columns WHERE keyspace_name='{test_keyspace}' AND table_name='{view}' AND column_name='x{i}'")) == [(virtual_type,)]
+                # The same timestamp keeps the old collection elements, so the view compares them with the new ones.
+                cql.execute(f'UPDATE {table} USING TIMESTAMP 1 SET x{i} = {value} WHERE p IN (0, 1) AND c={i}')
+                assert set(cql.execute(f'SELECT p FROM {mv} WHERE c={i}')) == {(0,), (1,)}
+                cql.execute(f'DELETE x{i} FROM {table} WHERE p=1 AND c={i}')
+                assert list(cql.execute(f'SELECT p FROM {mv} WHERE c={i}')) == [(0,)]
+
 # Dropping a materialized view which doesn't exist is an error - whether it
 # is the view or its whole keyspace which is missing - unless IF EXISTS is
 # used, and then it silently does nothing.
