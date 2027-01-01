@@ -53,6 +53,8 @@ private:
     circular_buffer<mutation> _buffer;
     std::optional<mutation_rebuilder_v2> _mut_builder;
     size_t _buffer_size{0};
+    // The current partition's tombstone, once it was flushed without the partition's remaining rows.
+    tombstone _flushed_partition_tombstone;
     noncopyable_function<future<row_locker::lock_holder>(mutation)> _view_update_pusher;
 
 private:
@@ -81,6 +83,7 @@ public:
 
     void consume_new_partition(const dht::decorated_key& dk) {
         _mut_builder.emplace(_schema);
+        _flushed_partition_tombstone = {};
         // Further accounting is inaccurate as we base it on the consumed
         // mutation-fragments, not on their final form in the mutation.
         // This is good enough, as long as the difference is small and mostly
@@ -107,6 +110,9 @@ public:
             return stop_iteration::yes;
         }
         _buffer_size += cr.memory_usage(*_schema);
+        // The tombstone is applied to the row, not to the new mutation, so that
+        // each flush doesn't read all the existing rows of the partition again.
+        cr.apply(_flushed_partition_tombstone);
         _mut_builder->consume(std::move(cr));
         maybe_flush_buffer_mid_partition();
         return stop_iteration::no;

@@ -3419,6 +3419,7 @@ void view_updating_consumer::end_builder() {
 void view_updating_consumer::maybe_flush_buffer_mid_partition() {
     if (_buffer_size >= _buffer_size_hard_limit) {
         flush_builder();
+        _flushed_partition_tombstone.apply(_buffer.back().partition().partition_tombstone());
         do_flush_buffer();
     }
 }
