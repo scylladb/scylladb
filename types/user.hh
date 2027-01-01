@@ -76,6 +76,12 @@ private:
 
 data_value make_user_value(data_type tuple_type, user_type_impl::native_type value);
 
+/// The same type, but with every user-defined type in it, at any depth, moved to
+/// this keyspace. Needed for data that came from another keyspace: according to
+/// is_value_compatible_with(), a user-defined type can't read the values of a
+/// type of another keyspace, even if they have the same fields.
+data_type with_user_types_in_keyspace(data_type type, const sstring& keyspace);
+
 constexpr size_t max_udt_fields = std::numeric_limits<int16_t>::max();
 
 // The following two functions are used to translate field indices (used to identify fields inside non-frozen UDTs)
