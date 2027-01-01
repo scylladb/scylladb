@@ -637,12 +637,14 @@ namespace {
 
 // The user-defined types for the restored table.
 struct restored_types {
-    // All the types that the keyspace of the new table will have.
+    // All the types that the keyspace of the new table will have. The types that
+    // the source used are found by the names that they had in the source.
     data_dictionary::user_types_metadata all;
     // Those of them that should be created, each after those that it uses.
     std::vector<user_type> missing;
-    // The names of those that have more fields than the source's types had.
-    std::set<sstring> extended;
+    // Those that have more fields than the source's types had: the names that
+    // they had in the source, by the names that they have now.
+    std::map<sstring, sstring> extended;
     std::vector<sstring> warnings;
 };
 
@@ -652,34 +654,137 @@ static sstring describe_fields(const type_definition& t) {
     return fmt::format("({})", fmt::join(t.fields | std::views::transform([] (const auto& f) { return fmt::format("{} {}", f.first, f.second); }), ", "));
 }
 
+// Throws if the user chose a name for something that the source didn't have.
+// `what` is what the names are of.
+static void check_names_exist(const restore_source& source, std::string_view what, const restored_names::map& names,
+        noncopyable_function<bool(const sstring&)> exists) {
+    for (const auto& name : names | std::views::keys) {
+        if (name != "*" && !exists(name)) {
+            throw cannot_restore(fmt::format("{} had no {} {} at the requested time", source.name(), what, name));
+        }
+    }
+}
+
+namespace {
+
+struct chosen_name {
+    // Otherwise, the user didn't choose anything.
+    bool is_chosen = false;
+    // nullopt if it should not be restored.
+    std::optional<sstring> name;
+};
+
+}
+
+static chosen_name find_chosen_name(std::string_view what, const restored_names::map& names, const sstring& old_name) {
+    auto it = names.find(old_name);
+    if (it == names.end()) {
+        it = names.find("*");
+    }
+    if (it == names.end()) {
+        return {};
+    }
+    if (!it->second) {
+        return {.is_chosen = true};
+    }
+    // Check this before replacing anything, because the new name can have many
+    // stars.
+    if (it->second->size() > schema::NAME_LENGTH) {
+        throw cannot_restore(fmt::format("the new name of the {} {} is longer than {} characters", what, old_name, schema::NAME_LENGTH));
+    }
+    std::string name(*it->second);
+    for (size_t pos = 0; (pos = name.find('*', pos)) != name.npos; pos += old_name.size()) {
+        name.replace(pos, 1, old_name);
+    }
+    const auto is_valid = [] (char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    if (name.size() > schema::NAME_LENGTH) {
+        throw cannot_restore(fmt::format("the new name of the {} {} is longer than {} characters", what, old_name, schema::NAME_LENGTH));
+    }
+    if (name.empty() || !std::ranges::all_of(name, is_valid)) {
+        throw cannot_restore(fmt::format("the new name of the {} {}, \"{}\", is not valid. It can have only letters, digits and underscores",
+                what, old_name, name));
+    }
+    return {.is_chosen = true, .name = std::move(name)};
+}
+
+// Whether a type with this name can be used in CQL: it isn't the name of a
+// built-in type.
+static bool is_valid_type_name(const user_type& type) {
+    data_dictionary::user_types_metadata types;
+    types.add_type(type);
+    try {
+        return db::cql_type_parser::parse(type->_keyspace, type->as_cql3_type().to_string(), types)->is_user_type();
+    } catch (const exceptions::request_validation_exception&) {
+        return false;
+    }
+}
+
+// The same types, each after those that it uses.
+static future<std::vector<type_definition>> sort_types(const data_dictionary::keyspace_metadata& ks, const std::vector<type_definition>& types) {
+    // Without the types that the keyspace has now.
+    data_dictionary::keyspace_metadata empty(ks.name(), ks.strategy_name(), ks.strategy_options(), ks.initial_tablets(), ks.consistency_option(), ks.durable_writes());
+    db::cql_type_parser::raw_builder builder(empty);
+    std::map<sstring, const type_definition*> by_name;
+    for (const auto& t : types) {
+        builder.add(t.name, t.fields | std::views::keys | std::ranges::to<std::vector>(), t.fields | std::views::values | std::ranges::to<std::vector>());
+        by_name.emplace(t.name, &t);
+    }
+    std::vector<type_definition> ret;
+    for (const auto& t : co_await builder.build("restored table")) {
+        ret.push_back(*by_name.at(t->get_name_as_string()));
+    }
+    co_return ret;
+}
+
 // Finds in the keyspace of the new table the types that the source used. Throws
 // if one of them exists and can't be used for the restored data. It can be used
 // if since then it only got more fields, or its fields got other names.
-static future<restored_types> find_types(data_dictionary::keyspace_metadata& ks, const restore_source& source, const std::vector<type_definition>& types) {
+static future<restored_types> find_types(const data_dictionary::keyspace_metadata& ks, const restore_source& source, const std::vector<type_definition>& types,
+        const restored_names::map& names) {
+    check_names_exist(source, "user-defined type", names, [&] (const sstring& name) { return std::ranges::contains(types, name, &type_definition::name); });
     restored_types ret{.all = ks.user_types()};
-    db::cql_type_parser::raw_builder builder(ks);
-    for (const auto& t : types) {
-        if (!ret.all.has_type(to_bytes(t.name))) {
-            builder.add(t.name, t.fields | std::views::keys | std::ranges::to<std::vector>(), t.fields | std::views::values | std::ranges::to<std::vector>());
+    std::map<sstring, sstring> old_names;
+    for (const auto& t : co_await sort_types(ks, types)) {
+        const auto chosen = find_chosen_name("user-defined type", names, t.name);
+        if (chosen.is_chosen && !chosen.name) {
+            throw cannot_restore(fmt::format("{} uses the user-defined type {}, so it can't be restored without it", source.name(), t.name));
+        }
+        const auto name = chosen.name.value_or(t.name);
+        if (const auto [it, inserted] = old_names.emplace(name, t.name); !inserted) {
+            throw cannot_restore(fmt::format("the user-defined types {} and {} can't both have the name {}", it->second, t.name, name));
+        }
+        // The fields use other types by their old names, which find the types
+        // with the new names.
+        const auto type = user_type_impl::get_instance(ks.name(), to_bytes(name),
+                t.fields | std::views::keys | std::views::transform([] (const sstring& s) { return to_bytes(s); }) | std::ranges::to<std::vector>(),
+                t.fields | std::views::values | std::views::transform([&] (const sstring& s) { return db::cql_type_parser::parse(ks.name(), s, ret.all); })
+                        | std::ranges::to<std::vector>(),
+                true);
+        if (name != t.name && !is_valid_type_name(type)) {
+            throw cannot_restore(fmt::format("the new name of the user-defined type {}, {}, is reserved", t.name, name));
+        }
+        if (!ks.user_types().has_type(to_bytes(name))) {
+            ret.missing.push_back(type);
+            ret.all.add_alias(to_bytes(t.name), type);
             continue;
         }
-        const auto existing = describe_type(*ret.all.get_type(to_bytes(t.name)));
-        if (!std::ranges::starts_with(existing.fields | std::views::values, t.fields | std::views::values)) {
-            throw cannot_restore(fmt::format("{} used a user-defined type {} with the fields {}, but the keyspace {} now has another type with this name, "
-                    "with the fields {}. Restore the table into a keyspace that doesn't have a type with this name, and the restore will create it",
-                    source.name(), t.name, describe_fields(t), ks.name(), describe_fields(existing)));
+        const auto existing_type = ks.user_types().get_type(to_bytes(name));
+        const auto existing = describe_type(*existing_type);
+        const auto wanted = describe_type(*type);
+        if (!std::ranges::starts_with(existing.fields | std::views::values, wanted.fields | std::views::values)) {
+            throw cannot_restore(fmt::format("{} used a user-defined type {} with the fields {}, but the keyspace {} now has another type with the name {}, "
+                    "with the fields {}. Use RESTORE TABLE ... WITH types = {{'{}': '<new name>'}} to give the restored type another name, or restore the "
+                    "table into a keyspace that doesn't have a type with this name",
+                    source.name(), t.name, describe_fields(wanted), ks.name(), name, describe_fields(existing), t.name));
         }
-        if (existing.fields.size() > t.fields.size()) {
-            ret.extended.insert(t.name);
+        if (existing.fields.size() > wanted.fields.size()) {
+            ret.extended.emplace(name, t.name);
         }
-        if (!std::ranges::starts_with(existing.fields | std::views::keys, t.fields | std::views::keys)) {
-            ret.warnings.push_back(fmt::format("{} used a user-defined type {} with the fields {}. This type now has fields with other names in the keyspace {}, {}, "
-                    "and the new table uses it", source.name(), t.name, describe_fields(t), ks.name(), describe_fields(existing)));
+        if (!std::ranges::starts_with(existing.fields | std::views::keys, wanted.fields | std::views::keys)) {
+            ret.warnings.push_back(fmt::format("{} used a user-defined type {} with the fields {}. The type {} now has fields with other names in the keyspace {}, {}, "
+                    "and the new table uses it", source.name(), t.name, describe_fields(t), name, ks.name(), describe_fields(existing)));
         }
-    }
-    ret.missing = co_await builder.build("restored table");
-    for (const auto& t : ret.missing) {
-        ret.all.add_type(t);
+        ret.all.add_alias(to_bytes(t.name), existing_type);
     }
     co_return ret;
 }
@@ -690,11 +795,12 @@ static future<restored_types> find_types(data_dictionary::keyspace_metadata& ks,
 // source may not exist, or the type may be in another keyspace.
 static void check_partition_key_types(const schema& s, const sstring& keyspace_name, const restored_types& types, const restore_source& source) {
     for (const auto& column : s.partition_key_columns()) {
-        for (const auto& name : types.extended) {
+        for (const auto& [name, old_name] : types.extended) {
             if (column.type->references_user_type(keyspace_name, to_bytes(name))) {
-                throw cannot_restore(fmt::format("{} used a user-defined type {} in its partition key, but in the keyspace {} this type now has more fields. "
-                        "Restore the table into a keyspace that doesn't have a type with this name, and the restore will create it",
-                        source.name(), name, keyspace_name));
+                throw cannot_restore(fmt::format("{} used a user-defined type {} in its partition key, but in the keyspace {} the type {} now has more fields. "
+                        "Use RESTORE TABLE ... WITH types = {{'{}': '<new name>'}} to give the restored type another name, or restore the table into a "
+                        "keyspace that doesn't have a type with this name",
+                        source.name(), old_name, keyspace_name, name, old_name));
             }
         }
     }
@@ -771,16 +877,17 @@ static void check_view_definition(data_dictionary::database db, const restore_so
     try {
         cql3::restrictions::analyze_view_restrictions(db, base, cql3::util::where_clause_to_relations(where, cql3::internal_dialect()), ctx);
     } catch (const exceptions::request_validation_exception& e) {
-        throw cannot_restore(fmt::format("{} had a materialized view {}, which can't be created now: {}.",
-                source.name(), view->cf_name(), e.what()));
+        throw cannot_restore(fmt::format("{} had a materialized view {}, which can't be created now: {}. Use RESTORE TABLE ... WITH views = {{'{}': null}} to not restore this view",
+                source.name(), view->cf_name(), e.what(), view->cf_name()));
     }
 }
 
 // The secondary indexes and materialized views of the new table: those that the
 // source had, with new IDs. A materialized view keeps its name, because its
-// users need to know it, so if the name is taken the restore is refused.
+// users need to know it, so if the name is taken the restore is refused. The
+// user can choose other names, or to not restore some of them.
 static restored_views choose_views(cql3::query_processor& qp, const restore_source& source, const table_definition& definition, const restore& r,
-        std::vector<sstring>& warnings) {
+        const restored_names& names, std::vector<sstring>& warnings) {
     const auto db = qp.db();
     restored_views ret;
     std::set<sstring> new_names{r.table_name};
@@ -816,20 +923,46 @@ static restored_views choose_views(cql3::query_processor& qp, const restore_sour
         const auto view = views.extract(secondary_index::index_table_name(index.name()));
         indexes.emplace_back(index, view ? view.mapped() : view_ptr(nullptr));
     }
-    for (const auto& [name, view] : views) {
+    check_names_exist(source, "materialized view", names.views, [&] (const sstring& name) { return views.contains(name); });
+    check_names_exist(source, "index", names.indexes, [&] (const sstring& name) {
+        return std::ranges::any_of(indexes, [&] (const auto& i) { return i.first.name() == name; });
+    });
+    for (const auto& [old_name, view] : views) {
+        const auto chosen = find_chosen_name("materialized view", names.views, old_name);
+        if (chosen.is_chosen && !chosen.name) {
+            continue;
+        }
+        const auto name = chosen.name.value_or(old_name);
+        if (chosen.name && !is_free(name)) {
+            throw cannot_restore(fmt::format("the materialized view {} can't have the name {}, because this name is taken in the keyspace {}",
+                    old_name, name, r.keyspace_name));
+        }
         if (!is_free(name)) {
             throw cannot_restore(fmt::format("{} had a materialized view {}, and the keyspace {} already has a table or a view with this name. "
-                    "Restore the table into a keyspace that doesn't", source.name(), name, r.keyspace_name));
+                    "Use RESTORE TABLE ... WITH views = {{'{}': '<new name>'}} to give the restored view another name, or WITH views = {{'{}': null}} "
+                    "to not restore it, or restore the table into another keyspace",
+                    source.name(), name, r.keyspace_name, name, name));
         }
         check_view_definition(db, source, view, base);
         add_view(view, name);
     }
+    const auto is_free_for_index = [&] (const sstring& name) {
+        return !index_names.contains(name) && is_free(secondary_index::index_table_name(name));
+    };
+    // First those whose name the user chose, so that no other index takes it.
+    std::ranges::stable_partition(indexes, [&] (const auto& i) { return find_chosen_name("index", names.indexes, i.first.name()).is_chosen; });
     for (const auto& [index, view] : indexes) {
+        const auto chosen = find_chosen_name("index", names.indexes, index.name());
+        if (chosen.is_chosen && !chosen.name) {
+            continue;
+        }
+        if (chosen.name && !is_free_for_index(*chosen.name)) {
+            throw cannot_restore(fmt::format("the index {} can't have the name {}, because this name is taken in the keyspace {}",
+                    index.name(), *chosen.name, r.keyspace_name));
+        }
         const auto default_name = default_index_name(index.name(), source.history.table_name, r.table_name);
-        const auto name = find_free_name(default_name.value_or(index.name()), [&] (const sstring& name) {
-            return !index_names.contains(name) && is_free(secondary_index::index_table_name(name));
-        });
-        if (!default_name && name != index.name()) {
+        const auto name = chosen.name ? *chosen.name : find_free_name(default_name.value_or(index.name()), is_free_for_index);
+        if (!chosen.name && !default_name && name != index.name()) {
             warnings.push_back(fmt::format("the name of the index {} is taken in the keyspace {}, so this index of the new table is {}",
                     index.name(), r.keyspace_name, name));
         }
@@ -843,7 +976,9 @@ static restored_views choose_views(cql3::query_processor& qp, const restore_sour
         try {
             db::view::validate_view_keyspace(db, r.keyspace_name, qp.proxy().get_token_metadata_ptr());
         } catch (const exceptions::invalid_request_exception& e) {
-            throw cannot_restore(fmt::format("{} had materialized views or secondary indexes. {}", source.name(), e.what()));
+            throw cannot_restore(fmt::format("{} had materialized views or secondary indexes, and the keyspace {} can't have them. "
+                    "Use RESTORE TABLE ... WITH views = null AND indexes = null to restore the table without them, or restore it into another keyspace. {}",
+                    source.name(), r.keyspace_name, e.what()));
         }
     }
     return ret;
@@ -935,7 +1070,7 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
 
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
         sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc,
-        const alternator_target* alternator) {
+        const alternator_target* alternator, const restored_names& names) {
     const auto db = qp.db();
     if (!db.features().point_in_time_recovery) {
         throw cannot_restore("not all the nodes in the cluster support it yet");
@@ -976,7 +1111,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
     const auto& source = choose_source(sources, *plan);
     co_await check_location(qp, source, *std::ranges::find(source.history.periods, plan->period_start, &backup_period::start));
     const auto saved_definition = alternator ? co_await find_last_definition(qp, source) : co_await find_definition(qp, source, plan->until);
-    const auto types = co_await find_types(*ks, source, saved_definition.types);
+    const auto types = co_await find_types(*ks, source, saved_definition.types, names.types);
     const auto definition = co_await load_table_definition(db, saved_definition, types.all);
     check_partition_key_types(*definition.schema, keyspace_name, types, source);
 
@@ -1001,7 +1136,7 @@ future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace
                     "changed later, and the retention period passed since then. The new table gets those that the table had at {}", format_time(since)));
         }
     }
-    const auto views = alternator ? restored_views() : choose_views(qp, source, definition, r, warnings);
+    const auto views = alternator ? restored_views() : choose_views(qp, source, definition, r, names, warnings);
     r.warnings = fmt::to_string(fmt::join(warnings, "\n"));
     const auto s = make_restored_schema(definition.schema, r, plan->from_base, alternator, views);
     if (auto reason = unsupported_reason(*ks, *s)) {

@@ -31,7 +31,7 @@ namespace cql3 {
 namespace statements {
 
 void restore_table_properties::validate() const {
-    property_definitions::validate({KW_RESTORE_TIMESTAMP});
+    property_definitions::validate({KW_RESTORE_TIMESTAMP, KW_VIEWS, KW_INDEXES, KW_TYPES});
 }
 
 std::optional<api::timestamp_type> restore_table_properties::restore_timestamp() const {
@@ -60,6 +60,24 @@ std::optional<api::timestamp_type> restore_table_properties::restore_timestamp()
     } catch (const marshal_exception& e) {
         throw exceptions::invalid_request_exception(fmt::format("Invalid {}: {}", KW_RESTORE_TIMESTAMP, e.what()));
     }
+}
+
+db::pitr::restored_names restore_table_properties::names() const {
+    const auto get_names = [&] (const char* property) {
+        db::pitr::restored_names::map ret;
+        if (is_null_keyword(property)) {
+            ret.emplace("*", std::nullopt);
+            return ret;
+        }
+        for (auto& [name, new_name] : get_map(property).value_or(map_type())) {
+            // The parser gives us the same text for null and for 'null'. This
+            // is not a problem: null is a reserved word, so nobody is likely
+            // to want this name.
+            ret.emplace(name, new_name == "null" ? std::nullopt : std::optional(new_name));
+        }
+        return ret;
+    };
+    return {.types = get_names(KW_TYPES), .indexes = get_names(KW_INDEXES), .views = get_names(KW_VIEWS)};
 }
 
 restore_table_statement::restore_table_statement(cf_name name, cf_name source, std::optional<sstring> timestamp,
@@ -98,8 +116,9 @@ void restore_table_statement::prepare_keyspace(const service::client_state& stat
 std::unique_ptr<prepared_statement> restore_table_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
     validate_new_table_name(column_family());
     _properties->validate();
-    // Check that it is valid.
+    // Check that they are valid.
     restore_timestamp();
+    _properties->names();
     return std::make_unique<prepared_statement>(audit_info(), ::make_shared<restore_table_statement>(*this));
 }
 
@@ -147,7 +166,7 @@ future<::shared_ptr<messages::result_message>> restore_table_statement::execute(
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>> restore_table_statement::prepare_schema_mutations(
         query_processor& qp, service::query_state&, const query_options&, service::group0_batch& mc) const {
     const auto restore = co_await db::pitr::start_restore(qp, _source.get_keyspace(), _source.get_column_family(),
-            keyspace(), column_family(), _plan, mc);
+            keyspace(), column_family(), _plan, mc, nullptr, _properties->names());
     co_return std::make_tuple(
             ::make_shared<event_t>(event_t::change_type::CREATED, event_t::target_type::TABLE, keyspace(), column_family()),
             restore.warnings.empty() ? cql3::cql_warnings_vec() : cql3::cql_warnings_vec(std::from_range, std::views::split(restore.warnings, '\n')

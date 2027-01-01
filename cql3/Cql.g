@@ -1232,7 +1232,7 @@ truncateStatement returns [std::unique_ptr<raw::truncate_statement> stmt]
     ;
 
 /**
- * RESTORE TABLE <new table> FROM TABLE <table> [USING TIMESTAMP <long>] [WITH restore_timestamp = <time>];
+ * RESTORE TABLE <new table> FROM TABLE <table> [USING TIMESTAMP <long>] [WITH <option> = <value> [AND ...]];
  */
 restoreTableStatement returns [std::unique_ptr<restore_table_statement> stmt]
     @init {

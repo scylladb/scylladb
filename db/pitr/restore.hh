@@ -187,12 +187,27 @@ struct alternator_target {
     rjson::value indexes;
 };
 
+/// The names that the user chose for the user-defined types, indexes and
+/// materialized views that are restored with a CQL table. Without a choice, they
+/// are all restored, with the names that start_restore() decides.
+struct restored_names {
+    // By the name that it had in the source, the new name, or nullopt to not
+    // restore it. The name "*" is for all those that are not in the map, and a
+    // "*" in a new name stands for the old name.
+    using map = std::map<sstring, std::optional<sstring>>;
+    map types;
+    map indexes;
+    map views;
+};
+
 /// Adds to `mc` the mutations that start to restore the table
 /// `source_keyspace_name.source_table_name` into a new table: they create the
 /// table and register the restore. Later, the group0 leader runs it (see
 /// restorer). Throws if there can be no such restore, for example if the new
 /// table exists, and restore_plan_needed as explained above. `alternator` is
 /// needed if the tables are Alternator's, and must be nullptr if they are not.
+/// Throws also if a name in `names` can't be used, for example if the source had
+/// no such view at the time to restore to, or the new name is taken.
 ///
 /// The new table gets the schema that the source had at the time to restore to.
 /// But an Alternator table gets its last schema, as in DynamoDB.
@@ -200,7 +215,7 @@ struct alternator_target {
 /// Doesn't check permissions.
 future<restore> start_restore(cql3::query_processor& qp, sstring source_keyspace_name, sstring source_table_name,
         sstring keyspace_name, sstring table_name, const std::optional<restore_plan>& plan, service::group0_batch& mc,
-        const alternator_target* alternator = nullptr);
+        const alternator_target* alternator = nullptr, const restored_names& names = {});
 
 /// The times that a table can be restored to, both included. There may be times
 /// between them that it can't be restored to: from when continuous backup was

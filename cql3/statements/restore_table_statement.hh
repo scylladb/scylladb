@@ -26,14 +26,26 @@ namespace statements {
 class restore_table_properties final : public property_definitions {
 public:
     static constexpr auto KW_RESTORE_TIMESTAMP = "restore_timestamp";
+    static constexpr auto KW_VIEWS = "views";
+    static constexpr auto KW_INDEXES = "indexes";
+    static constexpr auto KW_TYPES = "types";
 
     void validate() const;
     // nullopt if it isn't given.
     std::optional<api::timestamp_type> restore_timestamp() const;
+    db::pitr::restored_names names() const;
 };
 
 /// RESTORE TABLE <new table> FROM TABLE <table>
-///     [USING TIMESTAMP <microseconds> | WITH restore_timestamp = '<date>']
+///     [USING TIMESTAMP <microseconds>] [WITH <option> = <value> [AND ...]]
+///
+/// The options are:
+///
+/// * restore_timestamp = '<date>', instead of USING TIMESTAMP.
+/// * views, indexes, types = {'<old name>': '<new name>', ...}: other names for
+///   the materialized views, indexes and user-defined types that are restored
+///   with the table, or null to not restore them. See db::pitr::restored_names.
+///   Without a map, null is for all of them.
 ///
 /// Creates the new table and starts to restore the data of the other table, at
 /// the given time, into it. Doesn't wait for the restore to end.

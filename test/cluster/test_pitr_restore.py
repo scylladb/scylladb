@@ -567,8 +567,8 @@ async def test_restore_without_replica(manager: ScyllaClusterManager, s3_storage
 
 
 # Check that a table with an index isn't restored into a keyspace that can't have
-# views, because its replication factor isn't the number of racks. Without the
-# index, it can be restored there.
+# views, because its replication factor isn't the number of racks, unless the
+# user asks to restore it without the index.
 async def test_restore_index_to_keyspace_without_views(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
     await add_servers(manager, s3_storage, 2, property_file={'dc': 'dc1', 'rack': 'r1'}, config={
         'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False})
@@ -577,10 +577,9 @@ async def test_restore_index_to_keyspace_without_views(manager: ScyllaClusterMan
         await create_source(cql, ks1)
         await write(cql, f'{ks1}.src', ROWS)
         await cql.run_async(f'CREATE INDEX idx ON {ks1}.src (v)')
-        with pytest.raises(InvalidRequest, match=f"indexes are not supported on the keyspace '{ks2}'"):
+        with pytest.raises(InvalidRequest, match=f"WITH views = null AND indexes = null .*indexes are not supported on the keyspace '{ks2}'"):
             await cql.run_async(f'RESTORE TABLE {ks2}.dst FROM TABLE {ks1}.src')
-        await cql.run_async(f'DROP INDEX {ks1}.idx')
-        await cql.run_async(f'RESTORE TABLE {ks2}.dst FROM TABLE {ks1}.src')
+        await cql.run_async(f'RESTORE TABLE {ks2}.dst FROM TABLE {ks1}.src WITH views = null AND indexes = null')
         await wait_for_status(cql, ks2, None, 'DONE')
         assert await contents(cql, f'{ks2}.dst') == ROWS
 

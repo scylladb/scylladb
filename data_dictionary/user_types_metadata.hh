@@ -30,6 +30,11 @@ public:
         SCYLLA_ASSERT(i == _user_types.end() || type->is_compatible_with(*i->second));
         _user_types.insert_or_assign(i, type->_name, type);
     }
+    // Makes get_type() of this name return a type that has another name. Needed to
+    // read an old definition that uses the type under this name.
+    void add_alias(const bytes& name, user_type type) {
+        _user_types.insert_or_assign(name, std::move(type));
+    }
     void remove_type(user_type type) {
         _user_types.erase(type->_name);
     }

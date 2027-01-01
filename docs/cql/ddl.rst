@@ -1507,7 +1507,7 @@ A table that is backed up continuously can be restored to its state at an earlie
 .. code-block::
 
    restore_table_statement: RESTORE TABLE `table_name` FROM TABLE `table_name`
-                          : [ WITH restore_timestamp = `string` | USING TIMESTAMP `integer` ]
+                          : [ USING TIMESTAMP `integer` ] [ WITH `options` ]
 
 For example::
 
@@ -1528,7 +1528,8 @@ Without a time, the new table has everything that was written before the stateme
 
 ``RESTORE TABLE`` is based on the `statement of Amazon Keyspaces
 <https://docs.aws.amazon.com/keyspaces/latest/devguide/cql.ddl.table.html>`_, and isn't available in Apache Cassandra.
-``USING TIMESTAMP`` is an extension of ScyllaDB. Of the options of Keyspaces, only ``restore_timestamp`` is supported.
+``USING TIMESTAMP`` and the options ``views``, ``indexes`` and ``types`` are extensions of ScyllaDB. Of the options of Keyspaces,
+only ``restore_timestamp`` is supported.
 
 **Waiting for the restore.** The statement returns after it created the table, and the data is restored in the background.
 Until it is complete, the table can't be read, written or changed. To know when it is ready, read its row in
@@ -1613,7 +1614,8 @@ These are usually the writes of the last ``continuous_backup_sealing_seconds``, 
 
 The new table has the columns and options that the source table had at the given time, also if they were changed later. It can be
 in another keyspace, also with a different replication. The user-defined types that the table used are created there, unless
-the keyspace already has them. If it has a different type with the same name, the statement returns an error.
+the keyspace already has them. If it has a different type with the same name, the statement returns an error, unless you choose
+another name for the restored type, as explained below.
 
 **Indexes and materialized views.** The new table also has the secondary indexes and materialized views that the source table had
 at the given time. They are built after the data was restored, and the restore ends when they are ready:
@@ -1621,11 +1623,31 @@ at the given time. They are built after the data was restored, and the restore e
 * An index with a default name, such as ``old_v_idx``, gets the default name for the new table, ``new_v_idx``. An index with any
   other name keeps it, unless another index in this keyspace has this name. Then a number is added to it, and there is a warning.
 * A materialized view keeps its name. If the keyspace already has a view or a table with this name, the statement returns an error.
-  So a table that still has materialized views can be restored only into another keyspace.
+  So to restore a table that still has materialized views into the same keyspace, choose other names for the new views, as explained
+  below.
 
 If the source table had indexes or materialized views, the keyspace of the new table must be able to have them. In particular, it
 must be :term:`RF-rack-valid <RF-rack-valid keyspace>`. Otherwise, the statement returns an error, and you can restore the table
-into another keyspace.
+into another keyspace, or without its indexes and materialized views.
+
+**Choosing names, or what not to restore.** The options ``views`` and ``indexes`` can give the restored materialized views and
+indexes other names, or not restore them::
+
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH views = {'by_name': 'new_by_name', 'by_age': null};
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH views = {'*': 'new_*'} AND indexes = null;
+
+* Each key in the map is the name of a view or an index of the source table, in the exact letter case. The value is its new name,
+  or ``null`` to not restore it. The key ``'*'`` is for all those that are not in the map.
+* A new name can have only letters, digits and underscores, up to 192 of them. It can't be ``null``, also not as a string.
+* A ``*`` in a new name stands for the old name. So in the second example, the view ``by_name`` is restored as ``new_by_name``.
+* ``null`` instead of a map means to restore none of them.
+* Those that are not in the map are restored with the names described above. If a name that you chose is taken, the statement returns
+  an error.
+
+The option ``types`` gives other names to user-defined types in the same way. It is needed if the keyspace has a different type with
+the same name. It can't have ``null``, because the table needs all its types::
+
+  RESTORE TABLE ks.new FROM TABLE ks.old WITH types = {'address': 'old_address'};
 
 **Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
 STORAGE``. The user gets all the permissions on the new table.

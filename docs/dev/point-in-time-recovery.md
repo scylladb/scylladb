@@ -1147,7 +1147,7 @@ each of them, in the keyspace of the new table:
   different keys, so the restored rows couldn't be found by their key.
 * Otherwise, the restore is refused. The values couldn't be read, and would
   silently be missing from the new table. The user can restore the table into
-  another keyspace.
+  another keyspace, or [choose another name](#choosing-names) for the type.
 
 `ALTER TYPE` also changes the tables that use the type, so it also saves their
 old schemas, with the old type.
@@ -1196,13 +1196,15 @@ the restored ones may need new names:
 * A materialized view always keeps its name, because the users read it by this
   name. If the name is taken, also by another restore that didn't create its
   views yet, the restore is refused, and the user can restore the table into
-  another keyspace. This always happens if the view still exists and the table
-  is restored into its own keyspace.
+  another keyspace, or [choose another name](#choosing-names) for the view. This
+  always happens if the view still exists and the table is restored into its own
+  keyspace.
 
 The restore is also refused if the keyspace of the new table can't have views,
 for example because its replication factor isn't the number of racks
 (`validate_view_keyspace()`, the same check as in `CREATE MATERIALIZED VIEW`).
-Here too, the user can restore the table into another keyspace.
+Here too, the user can restore the table into another keyspace, or without its
+views and indexes.
 
 If a materialized view calls a user-defined function in its `WHERE`, and this
 function doesn't exist any more, the restore is refused too: functions aren't in
@@ -1211,6 +1213,39 @@ the backup, and without this function the view could never be built.
 If the name of a view was free when the restore started, and it is taken when the
 view should be created, the restore continues without this view, with a warning.
 The data was already restored, so this is better than to drop it.
+
+### Choosing names
+
+With the options `views`, `indexes` and `types` of `RESTORE TABLE`, the user can
+give other names to the views, indexes and types of the new table. Each option
+is a map from the old name to the new one, or to `null` to not restore it (a
+type is always needed, so it can't be `null`). The key `'*'` is for all those
+that are not in the map, a `*` in a new name stands for the old name, and `null`
+instead of a map is the same as `{'*': null}`:
+
+```
+RESTORE TABLE ks.new FROM TABLE ks.old
+    WITH views = {'by_name': 'new_by_name', '*': null}
+    AND indexes = null
+    AND types = {'address': 'old_address'};
+```
+
+An old name that the table didn't have at the requested time is an error, and
+not ignored, because it is probably a mistake. A new name that is taken is an
+error too, also for an index, which without a choice would get a number. (If it
+gets taken only during the restore, this is handled as without a choice: a view
+isn't created, an index gets a number, and there is a warning.)
+
+The names matter only when the restore starts: all that is saved for its
+continuation already has the new names. A table's old schema has the names of
+the types that it uses, so to read it, each of these names is an alias of the
+type with the new name (`user_types_metadata::add_alias()`). The backup also has
+the old names of the types, but they don't matter when it is read, only the
+types of the fields.
+
+The REST API doesn't have these options. In Alternator,
+`GlobalSecondaryIndexOverride` and `LocalSecondaryIndexOverride` [do the same
+for indexes](#restoring-an-alternator-table), as in DynamoDB.
 
 ### How recent a restore can be
 

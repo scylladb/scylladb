@@ -1249,7 +1249,8 @@ def test_restore_view_name_taken(cql, keyspace, s3_location):
         try:
             cql.execute(f'INSERT INTO {source} (p, v) VALUES (1, 2)')
             with_view = now_micros()
-            with pytest.raises(InvalidRequest, match="already has a table or a view with this name"):
+            # The error explains how to restore the table anyway.
+            with pytest.raises(InvalidRequest, match=f"already has a table or a view with this name.*WITH views = {{'{mv.split('.')[1]}': '<new name>'}}"):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
             cql.execute(f'DROP MATERIALIZED VIEW {mv}')
             cql.execute(f'DROP TABLE {source}')
@@ -1272,6 +1273,155 @@ def test_restore_view_name_taken(cql, keyspace, s3_location):
             assert contents(cql, mv) == [(2, 1)]
         finally:
             cql.execute(f'DROP MATERIALIZED VIEW IF EXISTS {mv}')
+
+
+# Check the options "views" and "indexes", which choose other names for the views
+# and indexes of the new table, or not to restore some of them. So a table that
+# has materialized views can be restored also into its own keyspace.
+def test_restore_choose_views_and_indexes(cql, keyspace, s3_location):
+    def views_and_indexes(table):
+        ks, cf = table.split('.')
+        views = {r.view_name for r in cql.execute(f"SELECT view_name, base_table_name FROM system_schema.views WHERE keyspace_name = '{ks}'") if r.base_table_name == cf}
+        indexes = {r.index_name for r in cql.execute(f"SELECT index_name FROM system_schema.indexes WHERE keyspace_name = '{ks}' AND table_name = '{cf}'")}
+        return views - {f'{index}_index' for index in indexes}, indexes
+    with new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int, w int, x int, vec vector<float, 3>', PITR) as source, new_name(cql, keyspace) as target:
+        mv1, mv2, mv3, ind, vector_ind, new = [unique_name() for i in range(6)]
+        # A name that needs quotes.
+        mv3 = mv3.upper()
+        default_ind, new_default_ind = [f"{t.split('.')[1]}_w_idx" for t in [source, target]]
+        try:
+            for mv in [mv1, mv2, mv3]:
+                cql.execute(f'CREATE MATERIALIZED VIEW {keyspace}."{mv}" AS SELECT * FROM {source} WHERE v IS NOT NULL AND p IS NOT NULL PRIMARY KEY (v, p)')
+            cql.execute(f'CREATE INDEX {ind} ON {source} (v)')
+            cql.execute(f'CREATE INDEX ON {source} (w)')
+            # This index has no view.
+            cql.execute(f"CREATE CUSTOM INDEX {vector_ind} ON {source} (vec) USING 'vector_index'")
+            cql.execute(f'INSERT INTO {source} (p, v, w, x) VALUES (1, 2, 3, 4)')
+            # The expected indexes are those of the columns v, w and vec.
+            for options, views, indexes in [
+                    (f"views = {{'{mv1}': '{new}', '{mv2}': null, '*': '*_r'}}", {new, f'{mv3}_r'}, (f'{ind}_1', new_default_ind, f'{vector_ind}_1')),
+                    (f"views = {{'*': 'R_*'}} AND indexes = {{'{ind}': '{new}'}}", {f'R_{mv}' for mv in [mv1, mv2, mv3]}, (new, new_default_ind, f'{vector_ind}_1')),
+                    (f"views = {{'*': null}} AND indexes = {{'{ind}': 'null', '*': '*_*'}}", set(), (None, f'{default_ind}_{default_ind}', f'{vector_ind}_{vector_ind}')),
+                    # The chosen name is the default name of the other index.
+                    (f"views = null AND indexes = {{'{ind}': '{new_default_ind}', '{vector_ind}': null}}", set(), (new_default_ind, f'{new_default_ind}_1', None)),
+                    ("views = {'*': null} AND indexes = null", set(), (None, None, None))]:
+                restore_and_wait(cql, target, source, f' USING TIMESTAMP {now_micros()} WITH {options}')
+                assert views_and_indexes(target) == (views, set(indexes) - {None})
+                assert contents(cql, target, 'p, v, w, x') == [(1, 2, 3, 4)]
+                for view in views:
+                    assert contents(cql, f'{keyspace}."{view}"', 'v, p, w, x') == [(2, 1, 3, 4)]
+                for index, restriction in zip(indexes, ['v = 2', 'w = 3']):
+                    if index:
+                        assert list(cql.execute(f'SELECT p FROM {target} WHERE {restriction}')) == [(1,)]
+                    else:
+                        with pytest.raises(InvalidRequest, match='ALLOW FILTERING'):
+                            cql.execute(f'SELECT p FROM {target} WHERE {restriction}')
+                for view in views:
+                    cql.execute(f'DROP MATERIALIZED VIEW {keyspace}."{view}"')
+                cql.execute(f'DROP TABLE {target}')
+            skip_views = "views = {'*': null}"
+            for options, error in [
+                    ("views = {'no_such': 'x'}", 'had no materialized view no_such at the requested time'),
+                    # The view that belongs to an index has no name of its own.
+                    (f"views = {{'{ind}_index': 'x'}}", 'had no materialized view'),
+                    (f"{skip_views} AND indexes = {{'no_such': null}}", 'had no index no_such at the requested time'),
+                    (f"views = {{'{mv3.lower()}': null}}", 'had no materialized view'),
+                    (f"views = {{'{mv1}': '{mv2}', '*': '*_r'}}", f'the materialized view {mv1} can.t have the name {mv2}, because this name is taken'),
+                    ("views = {'*': 'same'}", 'this name is taken'),
+                    (f"views = {{'*': '{target.split('.')[1]}'}}", 'this name is taken'),
+                    (f"views = {{'{mv1}': '{new}'}}", 'already has a table or a view with this name'),
+                    # Without a choice, an index would get another name.
+                    (f"{skip_views} AND indexes = {{'{ind}': '{default_ind}'}}", 'this name is taken'),
+                    ("views = {'*': 'a-b'}", 'is not valid'), ("views = {'*': ''}", 'is not valid'), ("views = {'*': '../*'}", 'is not valid'),
+                    (f"{skip_views} AND indexes = {{'*': '{'x' * 200}'}}", 'is longer than 192'), ("views = {'*': '**********'}", 'is longer than 192'),
+                    # Replacing so many stars would take long.
+                    (f"views = {{'*': '{'*' * 100000}'}}", 'is longer than 192')]:
+                with pytest.raises(InvalidRequest, match=error):
+                    cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} WITH {options}')
+            for options in ["views = 'x'", "indexes = 'null'", "views = {'a': {'b': 'c'}}", "views = {'a': ['b']}", "views = {'a': 'b', 'a': 'c'}"]:
+                with pytest.raises(SyntaxException):
+                    cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} WITH {options}')
+            assert not table_exists(cql, target)
+            # Names that were chosen in another restore, which didn't create its
+            # views and indexes yet, are taken too.
+            with rest_api.scylla_inject_error(cql, 'pitr_restore_pause'):
+                cql.execute(f"RESTORE TABLE {target} FROM TABLE {source} WITH views = {{'*': '*_r'}} AND indexes = {{'{ind}': '{new}'}}")
+                for options in ["views = {'*': '*_r'}", f"views = null AND indexes = {{'{vector_ind}': '{new}'}}"]:
+                    with pytest.raises(InvalidRequest, match='this name is taken'):
+                        cql.execute(f'RESTORE TABLE {target}_2 FROM TABLE {source} WITH {options}')
+                cql.execute(f'DROP TABLE {target}')
+        finally:
+            for table in [source, target]:
+                for view in views_and_indexes(table)[0]:
+                    cql.execute(f'DROP MATERIALIZED VIEW {keyspace}."{view}"')
+
+
+# Check the option "types", which chooses other names for the user-defined types
+# that the new table uses. Use types inside other types, in the key and in a
+# materialized view, and an extreme case where two types exchange their names.
+# One row is restored from a snapshot, and the other from the commitlog.
+def test_restore_choose_types(cql, keyspace, s3_location):
+    with new_tablets_keyspace(cql) as other, new_name(cql, other) as target, \
+            new_type(cql, keyspace, '(a int, b text)') as full_inner, \
+            new_type(cql, keyspace, f"(x int, y frozen<{full_inner.split('.')[1]}>)") as full_outer:
+        inner, outer, mv = full_inner.split('.')[1], full_outer.split('.')[1], unique_name()
+        schema = f'p frozen<{inner}>, c frozen<{outer}>, u {outer}, l list<frozen<{inner}>>, v int, PRIMARY KEY (p, c)'
+        with new_source_table(cql, keyspace, schema) as source:
+            i = "{a: 1, b: 'x'}"
+            o = f'{{x: 2, y: {i}}}'
+            insert = f'INSERT INTO {source} (p, c, u, l, v) VALUES ({i}, {o}, {o}, [{i}], 5)'
+            cql.execute(insert)
+            cql.execute(f'CREATE MATERIALIZED VIEW {keyspace}.{mv} AS SELECT * FROM {source} WHERE v IS NOT NULL AND p IS NOT NULL AND c IS NOT NULL PRIMARY KEY (v, p, c)')
+            try:
+                cql.execute(f'ALTER TABLE {source} {PITR}')
+                wait_for_snapshot(cql, source)
+                cql.execute(insert.replace('a: 1', 'a: 2'))
+                # Types with these names already exist, and they are different.
+                cql.execute(f'CREATE TYPE {other}.{inner} (something text)')
+                cql.execute(f'CREATE TYPE {other}.{outer} (something int)')
+                for options, error in [
+                        (f"{{'{inner}': 'x'}}", f'another type with the name {outer}'),
+                        ("{'no_such': 'x'}", 'had no user-defined type no_such'),
+                        (f"{{'{inner}': null, '*': '*_r'}}", "can't be restored without it"),
+                        ('null', "can't be restored without it"),
+                        ("{'*': 'same'}", "can't both have the name same"),
+                        ("{'*': 'int'}", 'is reserved'), ("{'*': 'empty'}", 'is reserved'), ("{'*': 'date'}", 'is reserved'),
+                        ("{'*': 'a b'}", 'is not valid')]:
+                    with pytest.raises(InvalidRequest, match=error):
+                        cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} WITH types = {options}')
+                assert not table_exists(cql, target)
+                expected = contents(cql, source, 'JSON *')
+                assert len(expected) == 2
+                def check(options, new_inner, new_outer):
+                    assert restore_and_wait(cql, target, source, f' WITH types = {options}').warnings is None
+                    assert contents(cql, target, 'JSON *') == expected
+                    assert contents(cql, f'{other}.{mv}', 'JSON p, c, l, u, v') == expected
+                    assert type_fields(cql, other, new_inner) == [('a', 'int'), ('b', 'text')]
+                    assert type_fields(cql, other, new_outer) == [('x', 'int'), ('y', f'frozen<{new_inner}>')]
+                    types = {r.column_name: r.type for r in cql.execute(f"SELECT column_name, type FROM system_schema.columns WHERE keyspace_name = '{other}' AND table_name = '{target.split('.')[1]}'")}
+                    assert types == {'p': f'frozen<{new_inner}>', 'c': f'frozen<{new_outer}>', 'u': new_outer, 'l': f'list<frozen<{new_inner}>>', 'v': 'int'}
+                    # The new table can be written to.
+                    cql.execute(f'UPDATE {target} SET u.x = 8 WHERE p = {i} AND c = {o}')
+                    assert cql.execute(f'SELECT u.x FROM {target} WHERE p = {i} AND c = {o}').one()[0] == 8
+                    cql.execute(f'DROP MATERIALIZED VIEW {other}.{mv}')
+                    cql.execute(f'DROP TABLE {target}')
+                check("{'*': '*_r'}", f'{inner}_r', f'{outer}_r')
+                # Now these types exist. One of them is used again.
+                check(f"{{'{inner}': '{inner}_r', '{outer}': 'new'}}", f'{inner}_r', 'new')
+                # A chosen type may have other names of fields, with a warning.
+                cql.execute(f'ALTER TYPE {other}.new RENAME x TO z')
+                row = restore_and_wait(cql, target, source, f" WITH views = null AND types = {{'{inner}': '{inner}_r', '{outer}': 'new'}}")
+                assert 'The type new now has fields with other names' in row.warnings
+                assert cql.execute(f'SELECT u.z FROM {target}').one()[0] == 2
+                cql.execute(f'DROP TABLE {target}')
+                cql.execute(f'DROP TYPE {other}.{inner}')
+                cql.execute(f'DROP TYPE {other}.{outer}')
+                with pytest.raises(InvalidRequest, match="can't both have the name"):
+                    cql.execute(f"RESTORE TABLE {target} FROM TABLE {source} WITH types = {{'{inner}': '{outer}'}}")
+                check(f"{{'{inner}': '{outer}', '{outer}': '{inner}'}}", outer, inner)
+            finally:
+                cql.execute(f'DROP MATERIALIZED VIEW IF EXISTS {other}.{mv}')
+                cql.execute(f'DROP MATERIALIZED VIEW {keyspace}.{mv}')
 
 
 # Check that if the name of a vector index gets taken during the restore, the
@@ -1313,8 +1463,10 @@ def test_restore_view_with_function(cql, keyspace, s3_location):
                 assert contents(cql, f'{other}.{mv}') == [(4, 2)]
                 cql.execute(f'DROP MATERIALIZED VIEW {other}.{mv}')
                 cql.execute(f'DROP TABLE {target}')
-            with pytest.raises(InvalidRequest, match='Unknown function'):
+            with pytest.raises(InvalidRequest, match=f"Unknown function.*WITH views = {{'{mv}': null}}"):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}{time}')
+            assert restore_and_wait(cql, target, source, f"{time} WITH views = {{'{mv}': null}}").warnings is None
+            assert contents(cql, target) == [(1, 3), (2, 4)]
         finally:
             cql.execute(f'DROP MATERIALIZED VIEW IF EXISTS {other}.{mv}')
             cql.execute(f'DROP MATERIALIZED VIEW {keyspace}.{mv}')
@@ -1386,7 +1538,7 @@ def test_restore_with_existing_type(cql, keyspace, s3_location):
                 cql.execute(f'DROP TYPE {keyspace}.{udt}')
                 for fields in ['(a text, b text)', '(a int)', '(b text, a int)']:
                     cql.execute(f'CREATE TYPE {keyspace}.{udt} {fields}')
-                    with pytest.raises(InvalidRequest, match=re.escape(f'now has another type with this name, with the fields {fields}')):
+                    with pytest.raises(InvalidRequest, match=re.escape(f"now has another type with the name {udt}, with the fields {fields}. Use RESTORE TABLE ... WITH types = {{'{udt}': '<new name>'}}")):
                         cql.execute(f'RESTORE TABLE {target} FROM TABLE {source} USING TIMESTAMP {before}')
                     cql.execute(f'DROP TYPE {keyspace}.{udt}')
                 # If it doesn't exist, it is created as it was at that time.
@@ -1409,11 +1561,20 @@ def test_restore_with_extended_type_in_partition_key(cql, keyspace, s3_location)
         cql.execute(f'INSERT INTO {source} (p, v) VALUES ([{{a: 1}}], 2)')
         cql.execute(f'DROP TABLE {source}')
         cql.execute(f'ALTER TYPE {udt} ADD b int')
-        with pytest.raises(InvalidRequest, match=f"user-defined type {udt.split('.')[1]} in its partition key"):
+        with pytest.raises(InvalidRequest, match=f"user-defined type {udt.split('.')[1]} in its partition key.*WITH types = {{'{udt.split('.')[1]}': '<new name>'}}"):
             cql.execute(f'RESTORE TABLE {source} FROM TABLE {source}')
-        # It can be restored into a keyspace without this type.
+        # It can be restored into a keyspace without this type, or with another
+        # name for the type.
         restore_and_wait(cql, target, source)
         assert cql.execute(f'SELECT v FROM {target} WHERE p = [{{a: 1}}]').one().v == 2
+        old_type = unique_name()
+        restore_and_wait(cql, source, source, f" WITH types = {{'{udt.split('.')[1]}': '{old_type}'}}")
+        try:
+            assert cql.execute(f'SELECT v FROM {source} WHERE p = [{{a: 1}}]').one().v == 2
+            assert type_fields(cql, keyspace, old_type) == [('a', 'int')]
+        finally:
+            cql.execute(f'DROP TABLE {source}')
+            cql.execute(f'DROP TYPE {keyspace}.{old_type}')
 
 
 # Check that a table can't be restored to a keyspace that keeps no replicas. A
