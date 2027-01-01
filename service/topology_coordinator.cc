@@ -4479,9 +4479,10 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 const auto id = _topo_sm._topology.global_request_id.value();
                 const auto entry = co_await _sys_ks.get_topology_request_entry(id);
                 if (entry.error.empty()) {
-                    // The request's ID has the time when it was made.
+                    // The request's ID has the time when it was made, but like that
+                    // of any group0 command, it may be later than the real time.
                     co_await db::pitr::record_truncate_table(_sys_ks.query_processor(), entry.truncate_table_id,
-                            utils::UUID_gen::micros_timestamp(id), mutations, timestamp);
+                            utils::UUID_gen::micros_timestamp(id), entry.start_time, mutations, timestamp);
                 }
             }
         );

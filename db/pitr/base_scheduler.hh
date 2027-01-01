@@ -98,6 +98,9 @@ private:
     future<> fiber();
     // The tables that should have bases. Also updates _oldest_base.
     future<utils::chunked_vector<open_period>> find_tables();
+    // Sets real_start of those of the tables whose period began in the future,
+    // which is how we notice that a clock was ahead and was corrected.
+    future<> correct_starts(utils::chunked_vector<open_period>& tables, abort_source& as);
     // Takes one base, if any table needs it.
     future<> round(abort_source& as);
     future<> take_base(utils::chunked_vector<open_period> tables, abort_source& as);

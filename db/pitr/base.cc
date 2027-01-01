@@ -355,7 +355,7 @@ static future<std::optional<base_summary>> choose_base(const archive_storage& st
 
 future<std::optional<base_summary>> find_base(const archive_storage& storage, const backup_history& source, const backup_period& period, api::timestamp_type until,
         abort_source& as, const bad_base* bad) {
-    const auto first = period.start - max_clock_difference;
+    const auto first = std::min(period.start, period.first_time()) - max_clock_difference;
     const auto last = until + max_clock_difference;
     // There may be thousands of bases, so don't begin by listing all of them.
     // Usually the last one before the requested time is good. The object

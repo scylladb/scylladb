@@ -18,6 +18,7 @@
 #include <seastar/core/future.hh>
 
 #include "db/pitr/changed_keyspaces.hh"
+#include "db_clock.hh"
 #include "mutation/mutation.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
@@ -80,9 +81,21 @@ struct backup_period {
     // When the table was dropped. It is set only in its last period. This is also
     // the end of the period, unless continuous backup was disabled before.
     std::optional<api::timestamp_type> dropped;
+    // Set only if `start` is later than the time when the period really began.
+    // The timestamps of group0 commands never go back, so after the clock of a
+    // node was ahead and was corrected, they remain ahead until the real time
+    // passes them. But users' writes get the real time again, so they are
+    // earlier than `start` although they belong to this period. This is the
+    // time when the period began, by a clock that was already correct, or if the
+    // period began before the correction, when this was noticed.
+    std::optional<api::timestamp_type> real_start;
     // For a period that ended, how many seconds are left until it is forgotten:
     // the retention period, less the time that passed since then.
     std::optional<int32_t> ttl;
+
+    /// From what time the table can be restored by this period, if it has all the
+    /// data.
+    api::timestamp_type first_time() const { return real_start.value_or(start); }
 };
 
 /// A table, also one that was dropped. A table with the same name and ID may have
@@ -164,6 +177,11 @@ std::vector<restorable_range> find_restorable_ranges(std::span<const backup_peri
 /// The same, for this table, by disabling_gives_up_backup().
 std::vector<restorable_range> find_restorable_ranges(const backup_history& history);
 
+/// How much later than the present the start of a period should be to set its
+/// real_start. The clocks of the nodes are never exactly the same, and if our
+/// clock is the wrong one, because it is behind, real_start is too early.
+inline constexpr api::timestamp_type max_early_start = 60'000'000;
+
 /// The value of continuous_backup_enabled in one scope, or nullopt if it isn't
 /// set there.
 using enabled_option = std::optional<bool>;
@@ -194,8 +212,11 @@ future<> record_alter_keyspace(cql3::query_processor& qp, const data_dictionary:
         utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command changes continuous_backup_enabled in the CLUSTER scope.
 future<> record_alter_cluster(cql3::query_processor& qp, enabled_option cluster_option, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
-/// The table was truncated, by a request that was made at the time `requested`.
-future<> record_truncate_table(cql3::query_processor& qp, table_id table, api::timestamp_type requested, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+/// The table was truncated, by a request with the timestamp `requested`, which was
+/// made at the time `request_clock` by the clock of the node that got it. They are
+/// different only if `requested` is ahead: see backup_period::real_start.
+future<> record_truncate_table(cql3::query_processor& qp, table_id table, api::timestamp_type requested, db_clock::time_point request_clock,
+        utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// Data is added to the table as sstables, for example by "nodetool refresh",
 /// so it isn't in the commitlog. This is called twice: before any of it is
 /// added, so that it can't be forgotten, and with `done` after all of it was
@@ -204,6 +225,9 @@ future<> record_loaded_sstables(cql3::query_processor& qp, table_id table, bool 
 /// There is a new base of the table, of this time. Does nothing if the period
 /// ended.
 future<> record_base(cql3::query_processor& qp, const open_period& p, api::timestamp_type time, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
+/// The period began at a time which is still in the future, `now`. Sets its
+/// real_start, unless the period ended.
+future<> record_real_start(cql3::query_processor& qp, const open_period& p, api::timestamp_type now, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command changes the schema of the table, whose current schema is `s`.
 future<> record_schema_change(cql3::query_processor& qp, const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp);
 /// The command drops the table.

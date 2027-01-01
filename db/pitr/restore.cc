@@ -474,7 +474,7 @@ static std::vector<restorable_times> get_restorable_times(const backup_history& 
     const auto now = api::new_timestamp();
     for (const auto& range : find_restorable_ranges(history)) {
         const restorable_times times{
-            .backup_start = range.period.start,
+            .backup_start = range.period.first_time(),
             .earliest = std::max(range.earliest, oldest),
             .latest = std::min(now, range.latest.value_or(now)),
         };
@@ -536,7 +536,7 @@ future<std::vector<restorable_table>> list_restorable_tables(cql3::query_process
                 .table_name = s->cf_name(),
                 .table = s->id(),
                 .ranges = std::move(ranges),
-                .backup_start = history.periods.empty() ? 0 : history.periods.front().start,
+                .backup_start = history.periods.empty() ? 0 : history.periods.front().first_time(),
             });
         }
     }
@@ -551,7 +551,7 @@ future<std::vector<restorable_table>> list_restorable_tables(cql3::query_process
         const auto oldest = *last.end - last.ttl.value_or(0) * api::timestamp_type(1'000'000);
         if (auto ranges = get_restorable_times(h, oldest); !ranges.empty()) {
             ret.push_back({.keyspace_name = h.keyspace_name, .table_name = h.table_name, .table = h.table, .ranges = std::move(ranges),
-                    .backup_start = h.periods.front().start, .dropped = last.dropped});
+                    .backup_start = h.periods.front().first_time(), .dropped = last.dropped});
         }
     }
     co_return ret;
@@ -602,14 +602,19 @@ static const restore_source& choose_source(const std::vector<restore_source>& so
     if (!t) {
         return sources.back();
     }
-    const auto it = std::ranges::find_if(sources, [&] (const restore_source& s) { return s.current || *t < *s.history.periods.back().dropped; });
+    // The next one may have really begun before this one was dropped.
+    const auto it = std::ranges::find_if(sources, [&] (const restore_source& s) {
+        const auto* next = &s == &sources.back() ? nullptr : &s + 1;
+        const bool next_began = next && !next->history.periods.empty() && *t >= next->history.periods.front().first_time();
+        return s.current || (*t < *s.history.periods.back().dropped && !next_began);
+    });
     if (it == sources.end()) {
         throw invalid_restore_time(fmt::format("{} was dropped at {}, before the requested time, {}",
                 sources.back().name(), format_time(*sources.back().history.periods.back().dropped), format_time(*t)));
     }
-    if (it != sources.begin() && !it->history.periods.empty() && *t < it->history.periods.front().start) {
+    if (it != sources.begin() && !it->history.periods.empty() && *t < it->history.periods.front().first_time()) {
         throw invalid_restore_time(fmt::format("{} was dropped at {}, and the backup of the next table with this name begins at {}. The requested time is {}",
-                it->name(), format_time(*std::prev(it)->history.periods.back().dropped), format_time(it->history.periods.front().start), format_time(*t)));
+                it->name(), format_time(*std::prev(it)->history.periods.back().dropped), format_time(it->history.periods.front().first_time()), format_time(*t)));
     }
     return *it;
 }
@@ -1036,7 +1041,7 @@ static void check_base_of_plan(restore_plan& plan, const backup_period& period, 
         plan.warnings.push_back(fmt::format("the table was truncated (or created with the ID of an older table) at {}, and no snapshot of the table was "
                 "backed up between then and the requested time. Restoring only the writes whose timestamp is after {}. If data with older timestamps "
                 "was written to the table later, it is not restored, and writes that were made during the TRUNCATE are restored even if it deleted them",
-                format_time(period.start), format_time(*plan.after)));
+                format_time(period.first_time()), format_time(*plan.after)));
     }
 }
 
@@ -1049,7 +1054,7 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
     // This node's clock may be behind that of the node that began the backup, or
     // dropped the table.
     const auto& last_periods = sources.back().history.periods;
-    const auto now = std::max(api::new_timestamp(), last_periods.empty() ? api::min_timestamp : last_periods.back().end.value_or(last_periods.back().start));
+    const auto now = std::max(api::new_timestamp(), last_periods.empty() ? api::min_timestamp : last_periods.back().end.value_or(last_periods.back().first_time()));
     if (restore_timestamp && *restore_timestamp > now) {
         throw invalid_restore_time("the time to restore to is in the future");
     }
@@ -1079,9 +1084,14 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
         plan.warnings.push_back(fmt::format("{}{}. Restoring the table to its state before that", describe_end(source.history, last),
                 enabled ? ", and no snapshot of the table was backed up since then" : ""));
     }
+    if (until < range.period.start) {
+        plan.warnings.push_back(fmt::format("the backup of the table has the wrong start time {}, probably because the clock of some node was ahead and was "
+                "corrected later. Writes that got their timestamps from this clock seem to be later than they really were, so they may be missing from "
+                "the restored table", format_time(range.period.start)));
+    }
     if (range.period.loading) {
         plan.warnings.push_back(fmt::format("sstables began to be loaded into the table (for example by nodetool refresh) at {}, before the requested "
-                "time, and this was not known to end by then. The restored table may have only some of their data", format_time(range.period.start)));
+                "time, and this was not known to end by then. The restored table may have only some of their data", format_time(range.period.first_time())));
     }
     if (base_name) {
         const auto storage = co_await open_storage(qp);
@@ -1543,7 +1553,7 @@ static future<std::optional<std::pair<backup_history, backup_period>>> find_sour
     // There may have been other tables with this name, even with the same ID.
     for (const auto& history : co_await read_backup_histories(qp, r.source_keyspace_name, r.source_table_name)) {
         for (const auto& p : history.periods) {
-            if (history.table == r.source_table && p.start <= r.restore_timestamp) {
+            if (history.table == r.source_table && p.first_time() <= r.restore_timestamp) {
                 ret.emplace(history, p);
             }
         }
@@ -1562,7 +1572,7 @@ future<> restorer::restore_data(restore& r, replayer::progress& progress, abort_
     const auto save = [&] { return save_progress(r, progress, as); };
     // If it isn't known any more, it was at least the retention period ago.
     const auto source = co_await find_source_period(_qp, r);
-    const auto since = source ? source->second.start : api::min_timestamp;
+    const auto since = source ? source->second.first_time() : api::min_timestamp;
     co_await _replayer.replay_in_cluster(r.table, r.source_table, since, r.restore_after.value_or(api::missing_timestamp), r.restore_timestamp, progress, save, as);
     // If this node became the leader during the restore, the requests of the
     // previous leader may still be running.
@@ -1821,7 +1831,7 @@ future<bool> restorer::replace_base(restore& r, replayer::progress& progress, co
     std::set<sstring> warnings(plan.warnings.begin(), plan.warnings.end());
     if (partly) {
         warnings.insert(fmt::format("{}, and there is no earlier snapshot without this problem. What was written before continuous backup was enabled{} "
-                "may be missing from the restored table", problem, period ? fmt::format(" at {}", format_time(period->start)) : ""));
+                "may be missing from the restored table", problem, period ? fmt::format(" at {}", format_time(period->first_time())) : ""));
     } else {
         warnings.insert(fmt::format("{}. Restoring {}{}", problem,
                 plan.from_base ? fmt::format("from the snapshot {} instead", plan.from_base->name) : "only from the archived commitlog",

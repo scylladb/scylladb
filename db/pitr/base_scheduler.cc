@@ -81,7 +81,7 @@ static std::optional<api::timestamp_type> base_time(const open_period& t) {
         return t.period.last_base;
     }
     // A table that was empty is like one with a base that has nothing.
-    return t.period.starts_empty && !t.period.older_writes_until ? std::make_optional(t.period.start) : std::nullopt;
+    return t.period.starts_empty && !t.period.older_writes_until ? std::make_optional(t.period.first_time()) : std::nullopt;
 }
 
 utils::chunked_vector<open_period> choose_tables_for_base(utils::chunked_vector<open_period> tables, api::timestamp_type now, std::chrono::seconds interval) {
@@ -243,10 +243,50 @@ future<utils::chunked_vector<open_period>> base_scheduler::find_tables() {
     tables.erase(not_ready.begin(), not_ready.end());
     _oldest_base.reset();
     if (!tables.empty()) {
-        const auto& oldest = *std::ranges::min_element(tables, {}, [] (const open_period& t) { return base_time(t).value_or(t.period.start); });
-        _oldest_base = base_time(oldest).value_or(oldest.period.start);
+        const auto& oldest = *std::ranges::min_element(tables, {}, [] (const open_period& t) { return base_time(t).value_or(t.period.first_time()); });
+        _oldest_base = base_time(oldest).value_or(oldest.period.first_time());
     }
     co_return tables;
+}
+
+future<> base_scheduler::correct_starts(utils::chunked_vector<open_period>& tables, abort_source& as) {
+    const auto now = api::new_timestamp();
+    const auto is_early = [&] (const open_period& t) { return !t.period.real_start && t.period.start - now > max_early_start; };
+    if (std::ranges::none_of(tables, is_early)) {
+        co_return;
+    }
+    blogger.warn("The timestamps of schema changes are in the future, so either the clock of some node was ahead and was corrected, or the clock of "
+            "this node is behind. Tables whose continuous backup began meanwhile can be restored to the times since then, but what was written with "
+            "a clock that was ahead has later timestamps");
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            utils::chunked_vector<mutation> mutations;
+            for (const auto& t : tables) {
+                if (is_early(t)) {
+                    co_await record_real_start(_qp, t, now, mutations, mc.write_timestamp());
+                }
+            }
+            if (!mutations.empty()) {
+                mc.add_mutations(std::move(mutations));
+                auto [muts, guard] = co_await std::move(mc).extract();
+                co_await _mm.announce(std::move(muts), std::move(guard), "Correct when continuous backup of tables began", std::nullopt, &as);
+            }
+            break;
+        } catch (const service::group0_concurrent_modification&) {
+            blogger.debug("Concurrent change of group0 while correcting when continuous backup of tables began, trying again");
+        } catch (...) {
+            // The snapshots should not wait for this.
+            as.check();
+            blogger.info("Failed to correct when continuous backup of tables began, will try again: {}", std::current_exception());
+            co_return;
+        }
+    }
+    for (auto& t : tables) {
+        if (is_early(t)) {
+            t.period.real_start = now;
+        }
+    }
 }
 
 future<> base_scheduler::round(abort_source& as) {
@@ -255,6 +295,7 @@ future<> base_scheduler::round(abort_source& as) {
     }
     // Also for the metrics, if this waits for a node that is down.
     auto tables = co_await find_tables();
+    co_await correct_starts(tables, as);
     co_await compare_encryption(tables);
     if (_new_leader) {
         if (lowres_clock::now() < _next_attempt) {
@@ -511,7 +552,7 @@ future<utils::chunked_vector<base_scheduler::table_in_snapshot>> base_scheduler:
         const auto time = std::ranges::max(cut->nodes | std::views::values | std::views::transform(&snapshot_node_cut::cut_time));
         // The nodes' clocks may differ, but the snapshot was taken after the
         // period began.
-        ret.push_back({*period, std::max(to_writetime(time), period->period.start)});
+        ret.push_back({*period, std::max(to_writetime(time), period->period.first_time())});
     }
     co_return ret;
 }

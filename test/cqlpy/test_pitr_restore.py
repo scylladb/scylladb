@@ -231,6 +231,76 @@ def test_restore_time(cql, keyspace, location):
                 cql.execute(restore + bad)
 
 
+# Check restores after the clock of a node was an hour ahead and was corrected.
+# From then on, and for an hour, the timestamps of schema changes are later than
+# those of the users' writes, because they never go back. So the backup of a
+# table seems to begin in the future, but it can be restored to a time before
+# that, when it really existed.
+def test_restore_after_clock_was_ahead(cql, s3_location, clock):
+    def now():
+        time.sleep(0.002)
+        return now_micros() - 3600_000_000
+
+    def write(table, p, timestamp):
+        cql.execute(f'INSERT INTO {table} (p) VALUES ({p}) USING TIMESTAMP {timestamp}')
+
+    def check(source, timestamp, expected):
+        with new_name(cql, ks) as target:
+            row = restore_and_wait(cql, target, source, f' USING TIMESTAMP {timestamp}' if timestamp else '')
+            assert contents(cql, target) == [(p,) for p in expected]
+            return row.warnings or ''
+
+    with new_tablets_keyspace(cql) as ks, new_source_table(cql, ks, 'p int PRIMARY KEY', PITR) as before, new_name(cql, ks) as after:
+        write(before, 0, now_micros())
+        # The present time is the wrong one.
+        clock.jump(-3600)
+        cql.execute(f'CREATE TABLE {after} (p int PRIMARY KEY) {PITR}')
+
+        def corrected():
+            assert backup_periods(cql, before)[-1].real_start_writetime
+        eventually(corrected)
+        for table in [before, after]:
+            [period] = backup_periods(cql, table)
+            assert now() - 60_000_000 < period.real_start_writetime < now() < period.start_writetime
+            write(table, 1, now())
+            middle = now()
+            write(table, 2, now())
+            for timestamp, expected in [(middle, [1]), (now(), [1, 2]), (None, [1, 2])]:
+                assert 'the clock of some node was ahead' in check(table, timestamp, expected)
+            with pytest.raises(InvalidRequest, match='earliest time'):
+                check(table, period.real_start_writetime - 1, [])
+        # This table had data before, so restoring it needs a snapshot, which is
+        # also earlier than the start of the period.
+        with new_source_table(cql, ks, 'p int PRIMARY KEY') as existing:
+            write(existing, 1, now())
+            cql.execute(f'ALTER TABLE {existing} {PITR}')
+            wait_for_snapshot(cql, existing)
+            after_snapshot = now()
+            write(existing, 2, now())
+            check(existing, after_snapshot, [1])
+            check(existing, now(), [1, 2])
+        # Two periods, and then two tables with the same name.
+        before_truncate = now()
+        cql.execute(f'TRUNCATE {after}')
+        write(after, 3, now())
+        check(after, now(), [3])
+        check(after, before_truncate, [1, 2])
+        before_drop = now()
+        cql.execute(f'DROP TABLE {after}')
+        cql.execute(f'CREATE TABLE {after} (p int PRIMARY KEY) {PITR}')
+        write(after, 4, now())
+        check(after, now(), [4])
+        check(after, before_drop, [3])
+        # Two tables with the same ID too.
+        before_drop = now()
+        table_id = backup_periods(cql, after)[-1].table_id
+        cql.execute(f'DROP TABLE {after}')
+        cql.execute(f'CREATE TABLE {after} (p int PRIMARY KEY) {PITR} AND id = {table_id}')
+        write(after, 5, now())
+        check(after, now(), [5])
+        check(after, before_drop, [4])
+
+
 # RESTORE is a new keyword. Check that it can still be used as a name.
 def test_restore_is_not_reserved(cql, keyspace):
     with new_test_table(cql, keyspace, 'restore int PRIMARY KEY') as table:

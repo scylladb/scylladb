@@ -221,6 +221,11 @@ BOOST_AUTO_TEST_CASE(test_restorable_ranges) {
             {.start = 30, .starts_empty = false, .first_base = 35}}) == (ranges{{10, 19}, {35, 0}}));
     BOOST_REQUIRE(find({{.start = 10, .end = 20, .starts_empty = false}, {.start = 20, .end = 30, .starts_empty = false, .first_base = 30},
             {.start = 30, .starts_empty = false}}) == ranges{});
+    // A clock was ahead and was corrected, so the second one really began before
+    // the first one ended. Then also the first one did.
+    BOOST_REQUIRE(find({{.start = 10, .end = 50, .starts_empty = true}, {.start = 50, .starts_empty = true, .real_start = 20}}) == (ranges{{10, 19}, {20, 0}}));
+    BOOST_REQUIRE(find({{.start = 40, .end = 50, .starts_empty = true, .real_start = 10}, {.start = 50, .starts_empty = false, .first_base = 25, .real_start = 20}})
+            == (ranges{{10, 19}, {25, 0}}));
 }
 
 // Which entries of a node's commitlogs are from before a cut.

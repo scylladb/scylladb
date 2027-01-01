@@ -1234,6 +1234,8 @@ warning. `RESTORE TABLE` returns it, and it is also in the column `warnings` of
 * [A part of the archived commitlog can't be read](#errors-and-leader-changes).
 * A node [left the cluster before it uploaded all its
   writes](#which-nodes-a-restore-waits-for).
+* The backup of the table seems to begin after the requested time, because [a
+  clock was ahead](#a-clock-that-was-ahead).
 
 The backup itself can't show that something is missing from it. So the group0
 table `system.continuous_backup_periods` records when each table had PITR. A row
@@ -1268,6 +1270,8 @@ is a period in which every write to the table is backed up:
   of the last [base](#base-backups) in this period, or null.
 * `loading`: whether the period began when sstables began to be loaded into the
   table. It ends when they were loaded.
+* `real_start_writetime`: when the period really began, if `start_writetime` is
+  wrong because [a clock was ahead](#a-clock-that-was-ahead). Otherwise null.
 
 Every group0 command that changes whether a table has PITR, in any scope, also
 changes this table (`db/pitr/backup_period.hh`): `CREATE TABLE`, `ALTER TABLE`,
@@ -1589,6 +1593,37 @@ Repair also brings old data to a replica late, but it isn't a problem:
   same write more than once, also in objects that were uploaded much later. All
   the copies have the same timestamp, so a restore treats them in the same way,
   and restoring a write twice has no effect.
+
+### A clock that was ahead
+
+Suppose that the clock of a node was an hour ahead for some time, and then was
+corrected. Users' writes now have the right timestamps again. But the timestamps
+of group0 commands never go back, so for the next hour each new one is only a
+microsecond after the previous one, and is in the future. So the `CREATE TABLE`
+of a new table with PITR has a later timestamp than the writes to this table, and
+the backup period of the table seems to begin in the future. The same happens if
+PITR was enabled, or the table was truncated, before the clock was corrected.
+
+The writes in the backup are still right, so the table can be restored also to a
+time before the `start_writetime` of the period, with a warning. For this, the
+row of the period has another time, `real_start_writetime`:
+
+* If the timestamp of the command that begins the period is more than a minute
+  ahead of the clock of the node that runs it, this is the time by this clock.
+  A smaller difference is ignored, because the clock that is wrong may be this
+  one: if it is behind, a restore to a time just before a `TRUNCATE` would get
+  the new period, which is empty.
+* If the clock was corrected later, the group0 leader notices that the start of
+  the period is in the future, and this is the time when it noticed. It checks
+  this every 10 seconds (`base_scheduler::correct_starts()`).
+
+If the table was truncated, or dropped and created again, the previous period
+ends when the next one really began, so a restore to a time after that has only
+the new data.
+
+Writes that got their timestamps from the wrong clock remain in the future, like
+any [write with a wrong timestamp](#write-timestamps-must-be-real-times), and a
+restore to an earlier time doesn't have them.
 
 ### The state of a restore
 

@@ -27,11 +27,14 @@
 #include "schema/schema.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"
+#include "utils/log.hh"
 
 // Defined in replica/distributed_loader.cc.
 bool is_internal_keyspace(std::string_view name);
 
 namespace db::pitr {
+
+static logging::logger plogger("pitr_periods");
 
 namespace reg = db::cluster_config_registry;
 
@@ -72,20 +75,36 @@ static future<> add_period_mutation(cql3::query_processor& qp, const schema& s, 
     service::query_state state(cs, empty_service_permit());
     auto muts = co_await qp.get_mutations_internal(
             fmt::format("INSERT INTO system.{} (keyspace_name, table_name, start_writetime, end_writetime, table_id, location, starts_empty, "
-                    "first_base_writetime, last_base_writetime, loading, older_writes_until, drop_writetime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
+                    "first_base_writetime, last_base_writetime, loading, older_writes_until, drop_writetime, real_start_writetime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS),
             state, timestamp, {
                 s.ks_name(), s.cf_name(), p.start, optional_time(p.end), s.id().uuid(),
                 p.location ? data_value(*p.location) : data_value::make_null(utf8_type), p.starts_empty,
-                optional_time(p.first_base), optional_time(p.last_base), p.loading, optional_time(p.older_writes_until), optional_time(p.dropped), ttl,
+                optional_time(p.first_base), optional_time(p.last_base), p.loading, optional_time(p.older_writes_until), optional_time(p.dropped), optional_time(p.real_start), ttl,
             });
     for (auto& m : muts) {
         mutations.push_back(std::move(m));
     }
 }
 
+// If this timestamp of a group0 command, which is being made now, is ahead of our
+// clock, returns the time by our clock. See backup_period::real_start.
+static std::optional<api::timestamp_type> real_time(api::timestamp_type timestamp) {
+    const auto now = api::new_timestamp();
+    return timestamp - now > max_early_start ? std::make_optional(now) : std::nullopt;
+}
+
 // Begins a period like `p`, but at `timestamp`, and in the current location.
 static future<> begin_period(cql3::query_processor& qp, const schema& s, backup_period p, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
     p.start = timestamp;
+    p.real_start = real_time(timestamp);
+    if (p.real_start) {
+        if (p.older_writes_until) {
+            // It began after this. Maybe our clock is behind.
+            p.real_start = std::min(std::max(*p.real_start, *p.older_writes_until), timestamp);
+        }
+        plogger.warn("The timestamp of the schema change that begins the backup of {}.{} is {} seconds ahead of this node's clock, so either the "
+                "clock of some node was ahead, or the clock of this node is behind", s.ks_name(), s.cf_name(), (timestamp - *p.real_start) / 1'000'000);
+    }
     p.location = co_await read_location_text(qp);
     co_await add_period_mutation(qp, s, p, 0, mutations, timestamp);
 }
@@ -129,6 +148,7 @@ static backup_period parse_period(const cql3::untyped_result_set_row& row) {
         .last_base = row.get_opt<int64_t>("last_base_writetime"),
         .loading = row.get_as<bool>("loading"),
         .dropped = row.get_opt<int64_t>("drop_writetime"),
+        .real_start = row.get_opt<int64_t>("real_start_writetime"),
         .ttl = row.get_opt<int32_t>("ttl"),
     };
 }
@@ -136,7 +156,7 @@ static backup_period parse_period(const cql3::untyped_result_set_row& row) {
 // The rows, with what parse_period() needs.
 static sstring select_periods(std::string_view where = "") {
     return fmt::format("SELECT keyspace_name, table_name, start_writetime, end_writetime, table_id, location, starts_empty, first_base_writetime, last_base_writetime, "
-            "loading, older_writes_until, drop_writetime, TTL(table_id) AS ttl FROM system.{} {}", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS, where);
+            "loading, older_writes_until, drop_writetime, real_start_writetime, TTL(table_id) AS ttl FROM system.{} {}", db::system_keyspace::CONTINUOUS_BACKUP_PERIODS, where);
 }
 
 // Adds the period to the last history, or begins another one if it is of another
@@ -280,9 +300,12 @@ std::vector<restorable_range> find_restorable_ranges(std::span<const backup_peri
             --first;
         }
     }
-    for (const auto& p : periods.subspan(first)) {
-        const auto earliest = p.starts_empty ? std::optional(p.start) : p.first_base;
-        const auto latest = p.end.transform([] (api::timestamp_type end) { return end - 1; });
+    for (; first < periods.size(); ++first) {
+        const auto& p = periods[first];
+        const auto earliest = p.starts_empty ? std::optional(p.first_time()) : p.first_base;
+        // The next one may have really begun before this one ended.
+        const auto next = first + 1 < periods.size() ? periods[first + 1].first_time() : api::max_timestamp;
+        const auto latest = p.end.transform([&] (api::timestamp_type end) { return std::min(end, next) - 1; });
         if (earliest && (!latest || *earliest <= *latest)) {
             ret.push_back({.period = p, .earliest = *earliest, .latest = latest});
         }
@@ -299,7 +322,7 @@ future<> record_create_table(cql3::query_processor& qp, const data_dictionary::k
     if (qp.db().features().point_in_time_recovery && is_backed_up(qp, ks, s, table_option, co_await stored_cluster_option(qp))) {
         co_await begin_period(qp, s, {
             .starts_empty = data != new_table_data::other,
-            .older_writes_until = data == new_table_data::reused_id ? std::make_optional(timestamp) : std::nullopt,
+            .older_writes_until = data == new_table_data::reused_id ? std::make_optional(real_time(timestamp).value_or(timestamp)) : std::nullopt,
         }, mutations, timestamp);
     }
 }
@@ -366,7 +389,13 @@ static future<> begin_another_period(cql3::query_processor& qp, table_id table, 
     }
 }
 
-future<> record_truncate_table(cql3::query_processor& qp, table_id table, api::timestamp_type requested, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+future<> record_truncate_table(cql3::query_processor& qp, table_id table, api::timestamp_type requested, db_clock::time_point request_clock,
+        utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    // Writes that were made after the request are not older than this.
+    const auto by_clock = std::chrono::duration_cast<std::chrono::microseconds>(request_clock.time_since_epoch()).count();
+    if (by_clock > 0 && requested - by_clock > max_early_start) {
+        requested = by_clock;
+    }
     return begin_another_period(qp, table, {.starts_empty = true, .older_writes_until = requested}, mutations, timestamp);
 }
 
@@ -384,6 +413,14 @@ future<> record_base(cql3::query_processor& qp, const open_period& p, api::times
     // It exists, or it wouldn't have a period.
     const auto s = qp.db().try_find_table(p.table)->schema();
     co_await add_period_mutation(qp, *s, *period, 0, mutations, timestamp);
+}
+
+future<> record_real_start(cql3::query_processor& qp, const open_period& p, api::timestamp_type now, utils::chunked_vector<mutation>& mutations, api::timestamp_type timestamp) {
+    auto period = co_await find_open(qp, p);
+    if (period && !period->real_start) {
+        period->real_start = std::max(now, period->older_writes_until.value_or(now));
+        co_await add_period_mutation(qp, *qp.db().try_find_table(p.table)->schema(), *period, 0, mutations, timestamp);
+    }
 }
 
 // How long to keep the schema that the table `s` has now, which the command
