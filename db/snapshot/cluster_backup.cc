@@ -781,7 +781,7 @@ static future<> mark_sstable_backed_up(db::snapshot_ctl& snap, const std::string
 }
 
 future<>
-db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, abort_source& as) {
+db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, abort_source& as, bool skip_backed_up) {
     auto& db = snap.db().local();
     // This is not super efficient. We need to match files on disk, but we do want to use 
     // "proper" ids like sstable_id for designating tables to backup. We could open files
@@ -824,6 +824,14 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
     if (sstables.size() < sstable_ids.size()) {
         throw std::runtime_error(fmt::format("Backup of snapshot {}: the snapshot catalog has {} of the {} requested SSTables",
                 tag, sstables.size(), sstable_ids.size()));
+    }
+    if (skip_backed_up) {
+        sstables.erase(std::remove_if(sstables.begin(), sstables.end(), [] (const db::snapshot_sstable_entry& e) {
+            return e.state >= db::snapshot_state::remote_and_local;
+        }), sstables.end());
+        if (sstables.empty()) {
+            co_return;
+        }
     }
 
     snap_log.debug("Found {} sstables not yet backed up", sstables.size());

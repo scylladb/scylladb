@@ -14,6 +14,7 @@
 
 #include <unordered_map>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include <seastar/core/abort_source.hh>
@@ -207,6 +208,10 @@ private:
         abort_source as;
     };
     utils::scoped_item_list<sstables_backup> _sstables_backups;
+    // The snapshots, tables and locations that backup_sstables() uploads now.
+    // A second upload of the same files waits until the first one ends.
+    std::set<std::string> _uploading;
+    condition_variable _upload_ended;
     bool _stopping = false;
 
     future<> check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter = {});

@@ -62,8 +62,10 @@ future<tasks::task_id>
 start_global_backup(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::set<std::pair<sstring, sstring>> named_tables, std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files);
 
 // Backs up SSTables of this node. An abort of `as` stops its S3 calls. Must run on shard 0.
+// With `skip_backed_up`, another backup to the same location may have backed up some of
+// the SSTables since the request was made, and they are not backed up again.
 future<>
-backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, abort_source& as);
+backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move, abort_source& as, bool skip_backed_up);
 
 // Clears a cluster snapshot. It deletes the snapshot directories of the tag, the
 // references of its object-storage tables and its catalog rows. A backup of it stays.

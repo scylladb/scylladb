@@ -3314,6 +3314,56 @@ async def test_cluster_backup_abort(manager: ScyllaClusterManager, object_storag
                                         topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
 
 
+async def run_two_cluster_backups(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
+                                  servers: list[ServerInfo]):
+    """
+    Helper. Starts a backup, and while the nodes upload its files, starts another backup of the same
+    snapshot from another node.
+    """
+    prefix = unique_name('twice_')
+    injection = 'backup_task_pre_upload'
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+
+    async def start_backup(coordinator: ServerInfo) -> str:
+        return await manager.api.backup_cluster_snapshot_to_locations(coordinator.ip_addr, ks, snapshot_name,
+                                                                      [cluster_backup_location(coordinator, object_storage, prefix)],
+                                                                      tables=[cf], move_files=True)
+
+    # Pauses the upload of only one file in each shard, so it doesn't pause the second backup.
+    await asyncio.gather(*(manager.api.enable_injection(s.ip_addr, injection, one_shot=True) for s in servers))
+    first = await start_backup(servers[0])
+    await asyncio.gather(*(manager.api.wait_for_injection_enter(s.ip_addr, injection) for s in servers))
+    second = await start_backup(servers[1])
+    # Either all the nodes wait with the second backup, or it ends before the first one.
+    waits = asyncio.gather(*(log.wait_for('Another backup already uploads snapshot', timeout=60) for log in logs))
+    ends = asyncio.create_task(manager.api.wait_task(servers[1].ip_addr, second))
+    await asyncio.wait([waits, ends], return_when=asyncio.FIRST_COMPLETED)
+    waits.cancel()
+    await asyncio.gather(*(manager.api.message_injection(s.ip_addr, injection) for s in servers))
+    for status in [await manager.api.wait_task(servers[0].ip_addr, first), await ends]:
+        assert status['state'] == 'done', status
+
+    objects = bucket_objects(object_storage, f'{prefix}/')
+    manifest = json.load(object_storage.get_resource().Bucket(object_storage.bucket_name).
+                         Object(f'{prefix}/snapshots/{ks}/{cf}/{snapshot_name}/manifest.json').get()['Body'])
+    assert backup_references(manifest, prefix, snapshot_name) <= objects.keys()
+    for log in logs:
+        uploaded = [match.group(1) for _, match in await log.grep('Marking (.*) as uploaded')]
+        assert uploaded
+        assert len(uploaded) == len(set(uploaded)), 'A node uploaded the same SSTable twice'
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_two_cluster_backups_of_one_snapshot(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that two backups of the same snapshot can run at the same time, also if they delete the local
+    files after the upload. A node uploads each SSTable for only one of them.
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_two_cluster_backups, object_storage), object_storage,
+                                        topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
+
+
 async def run_cluster_backup_shutdown_and_retry(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
                                                 servers: list[ServerInfo]):
     """

@@ -767,6 +767,7 @@ and creates a backup reference `bucket/bk/sstables/3gqe…tor/refs/backups/<tag>
 Finally one manifest per destination is written at `bucket/bk/snapshots/ks/t/tagalong/manifest.json` and `snapshot_remote_locations` flips to the final state.
 The backup ref is the uploaded SSTable's only claim; if multiple backups reference the SSTable, it is destroyed on object storage when the last ref goes.
 A failed or aborted backup keeps its refs, because another backup of the same tag can use the same refs.
+If a node is asked to upload a table of a snapshot while it already uploads it to the same location for another backup of the same tag, it waits until that upload ends, and then uploads only what is still missing.
 After an abort, the coordinator stops the uploads on each node, and the backup ends after they end. An upload can still continue in these cases:
 - The connection between the coordinator and the node breaks.
 - S3 completes a call that was in progress at the time of the abort.

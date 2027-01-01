@@ -20,6 +20,7 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/util/defer.hh>
 #include "db/snapshot-ctl.hh"
 #include "db/snapshot/backup_task.hh"
 #include "db/snapshot/cluster_backup.hh"
@@ -521,7 +522,28 @@ snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_lo
     snap_log.info("Got backup request for snapshot {}, backup {}, table {}, sstables {} ({}:{}) -> {}", tag, run_id ? fmt::to_string(*run_id) : "without an id",
             table_id, sstable_ids, first_token, last_token, location);
     co_await coroutine::switch_to(_config.backup_sched_group);
-    co_await snapshot::backup_sstables(*this, table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move, backup.get().as);
+
+    // Another backup of the same snapshot may still upload the same files: a
+    // user started the backup twice, or its coordinator died and the backup was
+    // started again. Wait for it, and then back up only what it didn't.
+    auto& as = backup.get().as;
+    const auto key = fmt::format("{} {} {}", tag, table_id, location);
+    const auto stop_waiting = as.subscribe([this] () noexcept { _upload_ended.broadcast(); });
+    bool waited = false;
+    while (_uploading.contains(key)) {
+        as.check();
+        if (!waited) {
+            snap_log.info("Another backup already uploads snapshot {}, table {} to {}, waiting for it", tag, table_id, location);
+            waited = true;
+        }
+        co_await _upload_ended.wait();
+    }
+    _uploading.insert(key);
+    const auto ended = defer([&] () noexcept {
+        _uploading.erase(key);
+        _upload_ended.broadcast();
+    });
+    co_await snapshot::backup_sstables(*this, table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move, as, waited);
 }
 
 future<> snapshot_ctl::stop_sstables_backups(backup_run_id run_id) {
