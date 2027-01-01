@@ -63,6 +63,8 @@ struct snapshot_options {
     bool skip_flush = false;
     gc_clock::time_point created_at = gc_clock::now();
     std::optional<gc_clock::time_point> expires_at;
+    // The cluster backup takes the snapshot itself, so the backup may clear it.
+    bool taken_by_backup = false;
 };
 
 class snapshot_ctl : public peering_sharded_service<snapshot_ctl> {

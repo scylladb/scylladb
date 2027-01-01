@@ -439,6 +439,8 @@ public:
         bool snapshot_skip_flush;
         // The attempt whose RPCs the coordinator sent last; see db/snapshot_types.hh.
         std::optional<utils::UUID> snapshot_attempt;
+        // The cluster backup took the snapshot itself, see db::snapshot_options.
+        bool snapshot_taken_by_backup = false;
         std::optional<sstring> finalize_migration_ks_name;
         std::optional<sstring> prepare_migration_ks_name;
         // The tables which had no tablet map when the request was made, each with the

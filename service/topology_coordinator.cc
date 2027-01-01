@@ -4531,7 +4531,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 co_await sth.insert_snapshot_attempt(tag, a.attempt, db::snapshot_attempt_committed::no);
             }
         }
-        co_await sth.insert_snapshot_attempt(tag, *entry.snapshot_attempt, db::snapshot_attempt_committed::yes);
+        co_await sth.insert_snapshot_attempt(tag, *entry.snapshot_attempt, db::snapshot_attempt_committed::yes,
+                db::snapshot_taken_by_backup(entry.snapshot_taken_by_backup));
 
         // The snapshots row is the commit marker, it goes last.
         co_await sth.insert_snapshot(db::snapshot_entry{

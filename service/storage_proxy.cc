@@ -1361,13 +1361,15 @@ private:
                 if (global_request == global_topology_request::snapshot_tables) {
                     const std::optional<topology::transition_state>& tstate = _topology_state_machine._topology.tstate;
                     if (!tstate || *tstate != topology::transition_state::snapshot_tables) {
-                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag;
+                        // A snapshot the backup takes is the backup's to clear, never join it to a caller's.
+                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag
+                                && entry.snapshot_taken_by_backup == opts.taken_by_backup;
                     }
                 }
                 return false;
             }
             , [&](topology_request_tracking_mutation_builder& trbuilder) {
-                trbuilder.set_snapshot_tables_data(ids, tag, opts.skip_flush)
+                trbuilder.set_snapshot_tables_data(ids, tag, opts.skip_flush, db::snapshot_taken_by_backup(opts.taken_by_backup))
                          .set("done", false)
                          .set("start_time", db_clock::now());
                 if (opts.expires_at) {
