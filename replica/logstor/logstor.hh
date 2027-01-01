@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <seastar/core/scheduling.hh>
+#include <seastar/util/noncopyable_function.hh>
 #include "db/cache_tracker.hh"
 #include "readers/mutation_reader.hh"
 #include "readers/mutation_reader_fwd.hh"
@@ -134,11 +135,19 @@ public:
     // the table are removed and no write, stream or read of the table is left.
     void drop_table_state(table_id table) noexcept;
 
-    future<> write(const mutation&, write_target target, db::timeout_clock::time_point timeout) noexcept;
+    // Writes a mutation, and calls `on_persisted` once, when the content of the write is on disk and
+    // in the index. This includes a write that stores nothing, because the index already has a
+    // record that is newer or that contains the write.
+    // `on_persisted` does not run when the write fails.
+    // `on_persisted` runs while the holders of `target` are still held.
+    future<> write(const mutation&, write_target target, db::timeout_clock::time_point timeout,
+            noncopyable_function<void() noexcept> on_persisted = {}) noexcept;
 
-    // Writes a frozen mutation without unfreezing it. s must be the schema version that the
-    // mutation was frozen with.
-    future<> write(const frozen_mutation&, const schema& s, write_target target, db::timeout_clock::time_point timeout) noexcept;
+    // Writes a frozen mutation without unfreezing it, and calls `on_persisted` as the other write()
+    // does.
+    // `s` must be the schema version that the mutation was frozen with.
+    future<> write(const frozen_mutation&, const schema& s, write_target target, db::timeout_clock::time_point timeout,
+            noncopyable_function<void() noexcept> on_persisted = {}) noexcept;
 
     // Creates a mutation reader for a partition range.
     // The reader fails with key_mismatch_error if the record or the cached partition at the indexed
@@ -165,7 +174,7 @@ private:
     future<> do_flush_to_separator();
 
     future<> do_write(const schema&, dht::decorated_key, api::timestamp_type, record_value,
-            write_target target, db::timeout_clock::time_point timeout);
+            write_target target, db::timeout_clock::time_point timeout, noncopyable_function<void() noexcept> on_persisted);
 
     // Writes `incoming` over `stored`, the index value of a record of its key with the same
     // timestamp. The content of the two records decides what the index keeps:
