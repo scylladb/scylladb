@@ -440,6 +440,8 @@ public:
         return _gossiper;
     };
 
+    netw::messaging_service& messaging() noexcept;
+
     locator::effective_replication_map_factory& get_erm_factory() noexcept {
         return _erm_factory;
     }

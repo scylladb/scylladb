@@ -184,6 +184,10 @@ void check_raft_rpc_scheduling_group(const replica::database& db, const gms::fea
 
 static constexpr std::chrono::seconds wait_for_live_nodes_timeout{30};
 
+netw::messaging_service& storage_service::messaging() noexcept {
+    return _messaging.local();
+}
+
 storage_service::storage_service(abort_source& abort_source,
     sharded<replica::database>& db, gms::gossiper& gossiper,
     sharded<db::system_keyspace>& sys_ks,
