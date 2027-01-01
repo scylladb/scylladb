@@ -1874,6 +1874,16 @@ const storage_group_map& table::storage_groups() const {
     return _sg_manager->storage_groups();
 }
 
+std::vector<locator::tablet_id> table::local_tablet_ids() const {
+    const auto& sgs = storage_groups();
+    std::vector<locator::tablet_id> ids;
+    ids.reserve(sgs.size());
+    for (const auto& [id, sg] : sgs) {
+        ids.push_back(locator::tablet_id(id));
+    }
+    return ids;
+}
+
 future<> table::for_each_sstable_in_storage_snapshot(dht::token_range tr, noncopyable_function<future<>(const sstables::shared_sstable&)> func) {
     for (auto& sg : storage_groups_for_token_range(tr)) {
         co_await utils::get_local_injector().inject("take_storage_snapshot", utils::wait_for_message(60s));
