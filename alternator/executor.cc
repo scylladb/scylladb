@@ -2834,6 +2834,26 @@ static std::unordered_map<bytes, search_schema_attribute_info> search_schema_att
     }
 }
 
+// Give the role which added an index to an existing table the permissions on
+// the index that it has on the table itself. We must not give it more: adding
+// an index needs only the ALTER permission on the table, but the index holds a
+// copy of the table's data, so a role without the SELECT permission could use
+// a new index to read data that it isn't allowed to read. And a role without
+// the AUTHORIZE permission could let other roles read this data.
+static future<> grant_permissions_of_table(const service::client_state& client_state, const schema& table, const auth::resource& index, service::group0_batch& mc) {
+    if (!client_state.user() || auth::is_anonymous(*client_state.user())) {
+        co_return;
+    }
+    const auto table_resource = auth::make_data_resource(table.ks_name(), table.cf_name());
+    auth::permission_set permissions;
+    for (auth::permission p : index.applicable_permissions()) {
+        if (co_await client_state.check_has_permission(auth::command_desc(p, table_resource))) {
+            permissions.set(p);
+        }
+    }
+    co_await auth::grant_permissions(*client_state.get_auth_service(), *client_state.user()->name, permissions, index, mc);
+}
+
 future<executor::request_return_type> executor::update_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.update_table++;
     elogger.trace("Updating table {}", request);
@@ -3417,8 +3437,9 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                 auto m2 = co_await service::prepare_view_drop_announcement(p.local(), schema->ks_name(), view_name, group0_guard.write_timestamp());
                 std::move(m2.begin(), m2.end(), std::back_inserter(m));
             }
-            // If a role is allowed to create a GSI, we should give it permissions
-            // to read the GSI it just created. This is known as "auto-grant".
+            // When a role creates a GSI, we give it the permissions on the new GSI
+            // that it has on the table itself, so that it can read the GSI if it
+            // can read the table. This is known as "auto-grant".
             // Also, when we delete a GSI we should revoke any permissions set on
             // it - so if it's ever created again the old permissions wouldn't be
             // remembered for the new GSI. This is known as "auto-revoke"
@@ -3426,9 +3447,7 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                 service::group0_batch mc(std::move(group0_guard));
                 mc.add_mutations(std::move(m));
                 for (view_ptr view : new_views) {
-                    auto resource = auth::make_data_resource(view->ks_name(), view->cf_name());
-                    co_await auth::grant_applicable_permissions(
-                        *local_client_state.get_auth_service(), *local_client_state.user(), resource, mc);
+                    co_await grant_permissions_of_table(local_client_state, *schema, auth::make_data_resource(view->ks_name(), view->cf_name()), mc);
                 }
                 for (const auto& view_name : dropped_views) {
                     auto resource = auth::make_data_resource(schema->ks_name(), view_name);

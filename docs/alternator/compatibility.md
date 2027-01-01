@@ -211,6 +211,21 @@ If you don't know the name of the table, you can try a forbidden operation
 and the AccessDeniedException error will contain the name of the table
 that was lacking permissions.
 
+When a role creates a table, it automatically gets all permissions on the
+new table and its GSIs and LSIs. When a role adds a GSI to an existing table
+with UpdateTable, it automatically gets on the new GSI the permissions that it
+has on the table. In particular, a GSI holds a copy of the table's data, so a
+role which is allowed to change a table (`ALTER`) but not to read it
+(`SELECT`) can add a GSI, but can't read it unless given permission with an
+explicit GRANT. Similarly, a role which is allowed to read a table, but not to
+give other roles permissions on it (`AUTHORIZE`), can't let other roles read a
+GSI that it adds.
+
+The permissions on a table and on its GSIs are separate. So if a role added a
+GSI and later loses its permissions on the table - by a REVOKE on the table or
+its keyspace, or of another role that it inherited them from - it keeps the
+permissions on the GSI until you REVOKE them too.
+
 ## Workload Isolation
 
 In DynamoDB read/write capacity of each table can be defined either to a fixed
