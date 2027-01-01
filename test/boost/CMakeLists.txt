@@ -447,6 +447,7 @@ add_scylla_test(combined_tests
     pitr_archive_builder_test.cc
     pitr_archive_test.cc
     pitr_base_cut_test.cc
+    pitr_restore_test.cc
     pitr_trim_test.cc
     pluggable_test.cc
     querier_cache_test.cc

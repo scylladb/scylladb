@@ -60,6 +60,7 @@
 #include "service/migration_listener.hh"
 #include "cell_locking.hh"
 #include "view_info.hh"
+#include "db/pitr/restore_mark.hh"
 #include "db/schema_tables.hh"
 #include "compaction/compaction_manager.hh"
 #include "gms/feature_service.hh"
@@ -2772,6 +2773,15 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
     // Signal to view building code that a write is in progress,
     // so it knows when new writes start being sent to a new view.
     auto op = cf.write_in_progress();
+
+    // A node that doesn't know yet that the restore of this table ended may
+    // still send it writes of the restore. Now that users write to the table,
+    // such an old write could bring back to life what they deleted, if the
+    // tombstone was already purged.
+    if (s->version() != cf.schema()->version() && !cf.is_being_restored() && db::pitr::is_being_restored(*s)) [[unlikely]] {
+        co_await coroutine::return_exception(std::runtime_error(fmt::format("refused a late write of a restore to {}.{}, which was already restored",
+                s->ks_name(), s->cf_name())));
+    }
 
     db::large_data_violation_type violations = db::large_data_violation_type::none;
     row_locker::lock_holder lock;

@@ -1931,6 +1931,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/pitr_archive_builder_test.cc',
     'test/boost/pitr_archive_test.cc',
     'test/boost/pitr_base_cut_test.cc',
+    'test/boost/pitr_restore_test.cc',
     'test/boost/pitr_trim_test.cc',
     'test/boost/pluggable_test.cc',
     'test/boost/querier_cache_test.cc',

@@ -2116,10 +2116,21 @@ it. For example, `tombstone_gc` is not `disabled` any more, so an old tombstone
 may already have been purged. So before the leader makes the table ready, it
 asks every live node to stop all the requests of this restore, including those
 of a previous leader, and waits until they stopped. A node also doesn't write to
-a table that isn't marked as being restored. There is still a small hole: a node
-that the leader can't reach, but that can reach the replicas, may continue its
-last request for about 10 seconds. The same is true for a request of the
-previous leader that arrives only after its node was asked to stop.
+a table that isn't marked as being restored.
+
+This isn't enough if a node that the leader can't reach can still reach the
+replicas: it doesn't know that the table is ready, and continues its request
+for a while. So the replicas check this too, in
+`database::do_apply()`. Each write comes with the version of the schema that its
+sender has. If this schema has the mark, and the table no longer has it, the
+replica refuses the write. Only the restore sends writes with such a schema. A
+replica that also doesn't know that the table is ready accepts the write. This
+is harmless: this replica still has the mark, so it doesn't purge tombstones,
+and the other replicas already have the same write.
+
+While the table is being restored, a late write of an earlier request or of a
+previous leader is harmless too, because it is a copy of what the restore writes
+anyway.
 
 `continuous_backup_location` can't be changed or removed during a restore.
 
