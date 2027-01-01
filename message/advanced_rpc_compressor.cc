@@ -60,6 +60,18 @@ static shared_dict::dict_id get_dict_id(dict_ptr d) {
     return d ? (**d).id : null_dict.id;
 }
 
+static std::string format_dict_id(const shared_dict::dict_id& id) {
+    return fmt::format("{{timestamp={}, origin_node={}, content_sha256={}}}", id.timestamp, id.origin_node, fmt_hex(id.content_sha256));
+}
+
+static std::string format_dict_ptr(const dict_ptr& d) {
+    if (!d) {
+        return "null";
+    }
+    const auto& id = (**d).id;
+    return format_dict_id(id);
+}
+
 void control_protocol_frame::one_side::serialize(std::span<std::byte, serialized_size> out_span) {
     char* out = reinterpret_cast<char*>(out_span.data());
     seastar::write_le<uint8_t>(&out[0], header);
@@ -123,8 +135,12 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
         _sender_has_commit = false;
         request_progress();
     } else if (cpf.receiver.header == control_protocol_frame::COMMIT && cpf.receiver.epoch == _sender_protocol_epoch) {
+        // The header comes from the peer, so an inconsistent one must fail the connection, not the node.
+        if (_sender_has_update) {
+            seastar::on_internal_error(arc_logger, fmt::format("RPC compression: COMMIT from the peer for dictionary {} before the UPDATE for {} was sent",
+                    format_dict_id(cpf.receiver.dict), format_dict_ptr(_sender_recent_dict)));
+        }
         _sender_has_commit = true;
-        SCYLLA_ASSERT(!_sender_has_update);
         if (get_dict_id(_sender_committed_dict) != cpf.receiver.dict) {
             _sender_committed_dict = _sender_current_dict;
         }
@@ -142,8 +158,9 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
     } else if (cpf.sender.header == control_protocol_frame::COMMIT) {
         if (cpf.sender.dict == get_dict_id(_receiver_committed_dict)) {
             _receiver_current_dict = _receiver_committed_dict;
-        } else {
-            SCYLLA_ASSERT(cpf.sender.dict == get_dict_id(_receiver_current_dict));
+        } else if (cpf.sender.dict != get_dict_id(_receiver_current_dict)) {
+            seastar::on_internal_error(arc_logger, fmt::format("RPC compression: COMMIT of unknown dictionary {} from the peer, negotiated {}, in use {}",
+                    format_dict_id(cpf.sender.dict), format_dict_ptr(_receiver_committed_dict), format_dict_ptr(_receiver_current_dict)));
         }
     }
 }
@@ -638,18 +655,6 @@ public:
         return rpc::rcv_buf({std::make_move_iterator(pieces.begin()), std::make_move_iterator(pieces.end())}, n);
     }
 };
-
-static std::string format_dict_id(const shared_dict::dict_id& id) {
-    return fmt::format("{{timestamp={}, origin_node={}, content_sha256={}}}", id.timestamp, id.origin_node, fmt_hex(id.content_sha256));
-}
-
-static std::string format_dict_ptr(const dict_ptr& d) {
-    if (!d) {
-        return "null";
-    }
-    const auto& id = (**d).id;
-    return format_dict_id(id);
-}
 
 static std::string format_control_protocol(const control_protocol& cp) {
     return fmt::format(
