@@ -10,6 +10,7 @@
 import pytest
 from .util import new_test_table, unique_key_int
 from cassandra.protocol import InvalidRequest
+from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from .rest_api import scylla_inject_error
 
 @pytest.fixture(scope="module")
@@ -73,3 +74,33 @@ def test_counter_update_while_table_dropped(cql, test_keyspace):
     with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, c counter") as table, \
          scylla_inject_error(cql, "apply_counter_update_delay_5s", one_shot=True):
         cql.execute_async(f'UPDATE {table} SET c = c + 1 WHERE p = 0')
+
+# Test that SCYLLA_COUNTER_SHARD_LIST, which sets the internal representation
+# of a counter (sstableloader uses it), does the same in a batch as outside of
+# one. The batch used to handle the shards as an increment of the counter,
+# which replaced them and stored a meaningless value.
+# Reproduces SCYLLADB-7432.
+@pytest.mark.parametrize("batch_type", ["COUNTER", "UNLOGGED"])
+@pytest.mark.parametrize("in_cql", [True, False])
+def test_counter_shard_list_in_batch(cql, test_keyspace, scylla_only, batch_type, in_cql):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, c counter") as table:
+        shard1 = "00000000-0000-1000-8000-000000000001"
+        shard2 = "00000000-0000-1000-8000-000000000002"
+        def write(*shard_lists):
+            # A shard is a tuple of its kind ('g' for global), id, clock and value
+            updates = [f"UPDATE {table} SET c = SCYLLA_COUNTER_SHARD_LIST([{', '.join(f'({ord('g')}, {id}, {clock}, {value})' for id, clock, value in shards)}]) WHERE p = {p}"
+                       for p, shards in enumerate(shard_lists)]
+            if in_cql:
+                cql.execute(f"BEGIN {batch_type} BATCH {'; '.join(updates)}; APPLY BATCH")
+            else:
+                batch = BatchStatement(batch_type=getattr(BatchType, batch_type))
+                for update in updates:
+                    batch.add(SimpleStatement(update))
+                cql.execute(batch)
+        def read():
+            return dict(cql.execute(f"SELECT p, c FROM {table}"))
+        write([(shard1, 5, 10), (shard2, 5, 20)], [(shard1, 5, 7)])
+        assert read() == {0: 30, 1: 7}
+        # The ids and clocks are preserved, so of each shard the newer one wins
+        write([(shard1, 4, 1000), (shard2, 6, 21)], [(shard2, 1, 1)])
+        assert read() == {0: 31, 1: 8}

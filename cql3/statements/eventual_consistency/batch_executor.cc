@@ -170,7 +170,10 @@ future<coordinator_result<>> execute_without_conditions(const batch_statement& b
             mutate_atomic = false;
         }
     }
-    return qp.proxy().mutate_with_triggers(std::move(mutations), cl, timeout, mutate_atomic, std::move(tr_state), std::move(permit), db::allow_per_partition_rate_limit::yes, false, {
+    // validate() rejects a batch which mixes raw and regular counter statements.
+    const auto& statements = batch.get_statements();
+    const bool raw_counters = !statements.empty() && statements.front().statement->is_raw_counter_shard_write();
+    return qp.proxy().mutate_with_triggers(std::move(mutations), cl, timeout, mutate_atomic, std::move(tr_state), std::move(permit), db::allow_per_partition_rate_limit::yes, raw_counters, {
         .violations_out = violations,
     });
 }
