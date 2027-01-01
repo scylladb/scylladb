@@ -36,6 +36,7 @@ from typing import Callable, Coroutine
 from cassandra import ConsistencyLevel
 from cassandra.cluster import Session as CassandraSession, NoHostAvailable
 from cassandra.protocol import ConfigurationException
+from cassandra.query import SimpleStatement
 from cassandra.auth import PlainTextAuthProvider
 
 import pytest
@@ -82,6 +83,42 @@ async def test_file_streaming_respects_encryption(manager: ScyllaClusterManager,
 
     rows = cql.execute("SELECT * from ks.t WHERE pk = 'alamakota'")
     assert len(list(rows)) == 1
+
+
+def local_key_file_options(path: str) -> str:
+    """scylla_encryption_options with a local key file"""
+    return f"""scylla_encryption_options = {{
+        'key_provider': 'LocalFileSystemKeyProviderFactory',
+        'cipher_algorithm': 'AES/CBC/PKCS5Padding',
+        'secret_key_strength': 128,
+        'secret_key_file': '{path}'}}"""
+
+
+async def test_bad_secret_key_file_does_not_isolate_node(manager: ScyllaClusterManager):
+    """A key file which is bad only on a node that didn't handle CREATE TABLE must fail the flush there,
+    but not isolate the node, and the flush must succeed once the file is fixed. Reproduces SCYLLADB-7608."""
+    servers = [await manager.server_add(cmdline=['--smp=1'], property_file={"dc": "dc1", "rack": rack}) for rack in ("r1", "r2")]
+    cql, hosts = await manager.get_ready_cql(servers)
+
+    # A relative path is a different file on each node
+    path = os.path.join(await manager.server_get_workdir(servers[1].server_id), "key_file")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("word:42:not_base64!\n")
+
+    async with await create_ks(manager, replication_factor=2) as ks, \
+            new_test_table(manager, ks, "pk int PRIMARY KEY", f"WITH {local_key_file_options('key_file')}", host=hosts[0]) as table:
+        cf = table.split('.')[1]
+        await cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk) VALUES (1)", consistency_level=ConsistencyLevel.ALL))
+
+        log = await manager.server_open_log(servers[1].server_id)
+        flush = asyncio.create_task(manager.api.keyspace_flush(servers[1].ip_addr, ks, cf))
+        try:
+            await log.wait_for("Memtable flush failed due to: .*key_file.*Will retry", timeout=60)
+            assert not await log.grep("Shutting down communications")
+        finally:
+            os.remove(path)
+            await asyncio.wait_for(flush, 60)
+        assert os.path.exists(path)
 
 
 def filter_ciphers(kp: KeyProviderFactory, ciphers=dict[str, list[int]]) -> list[tuple[str, len]]:
