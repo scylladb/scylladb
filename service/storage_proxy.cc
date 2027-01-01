@@ -1264,14 +1264,16 @@ private:
                 // Note that we can not do this for a truncate which the topology coordinator has already started processing,
                 // only for a truncate which is still waiting.
                 if (_topology_state_machine._topology.global_request) {
-                    utils::UUID ongoing_global_request_id = _topology_state_machine._topology.global_request_id.value();
-                    const auto topology_requests_entry = co_await _sys_ks.local().get_topology_request_entry(ongoing_global_request_id);
-                    auto global_request = std::get<service::global_topology_request>(topology_requests_entry.request_type);
+                    const auto global_request = *_topology_state_machine._topology.global_request;
 
-                    if (can_replace_op(topology_requests_entry, global_request)) {
-                        global_request_id = ongoing_global_request_id;
-                        slogger.info("Ongoing {} (global request ID {}) detected; waiting for it to complete", desc, global_request_id);
-                        break;
+                    // Cleanup and new CDC generation requests have no ID here.
+                    if (const auto ongoing_global_request_id = _topology_state_machine._topology.global_request_id) {
+                        const auto topology_requests_entry = co_await _sys_ks.local().get_topology_request_entry(*ongoing_global_request_id);
+                        if (can_replace_op(topology_requests_entry, global_request)) {
+                            global_request_id = *ongoing_global_request_id;
+                            slogger.info("Ongoing {} (global request ID {}) detected; waiting for it to complete", desc, global_request_id);
+                            break;
+                        }
                     }
 
                     slogger.warn("Another global topology request ({}) is ongoing during attempt to {}", global_request, desc);
