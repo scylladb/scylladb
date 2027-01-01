@@ -567,6 +567,10 @@ messaging_service::messaging_service(config cfg, scheduling_config scfg, std::sh
                 f.ignore_ready_future();
                 co_return rpc::no_wait;
             }
+            // Register a connection once, or repeated messages grow _host_connections without bound.
+            if (ci.retrieve_auxiliary_opt<locator::host_id>("host_id")) {
+                co_return rpc::no_wait;
+            }
             ci.attach_auxiliary("host_id", peer_host_id);
             ci.attach_auxiliary("baddr", broadcast_address);
             ci.attach_auxiliary("src_cpu_id", src_cpu_id);
@@ -591,6 +595,21 @@ messaging_service::messaging_service(config cfg, scheduling_config scfg, std::sh
                         ++b;
                     }
                 }
+            }
+            // A peer which never uses the same host ID again leaves entries that the loop above doesn't see.
+            if (_host_connections.size() >= _host_connections_sweep_size) {
+                std::unordered_map<rpc::server*, std::unordered_set<uint64_t>> live;
+                std::erase_if(_host_connections, [&live](const auto& entry) {
+                    const auto& conn_ref = entry.second;
+                    auto [it, first] = live.try_emplace(&conn_ref.server);
+                    if (first) {
+                        conn_ref.server.foreach_connection([&ids = it->second](const rpc::server::connection& c) {
+                            ids.insert(c.get_connection_id().id());
+                        });
+                    }
+                    return !it->second.contains(conn_ref.conn_id.id());
+                });
+                _host_connections_sweep_size = std::max<size_t>(64, 2 * _host_connections.size());
             }
             _host_connections.emplace(peer_host_id, connection_ref {
                 .server = ci.server,

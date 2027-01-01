@@ -1893,6 +1893,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/logstor_segment_pool_test.cc',
     'test/boost/logstor_write_buffer_test.cc',
     'test/boost/memtable_test.cc',
+    'test/boost/messaging_service_test.cc',
     'test/boost/multishard_combining_reader_as_mutation_source_test.cc',
     'test/boost/multishard_query_test.cc',
     'test/boost/mutation_reader_test.cc',

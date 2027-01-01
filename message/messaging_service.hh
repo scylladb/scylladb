@@ -386,6 +386,10 @@ private:
 
     struct connection_ref;
     std::unordered_multimap<locator::host_id, connection_ref> _host_connections;
+    // At this size, the entries of all closed connections are erased.
+    size_t _host_connections_sweep_size = 64;
+    // Lets test/boost/messaging_service_test.cc see the size of _host_connections.
+    friend struct messaging_service_test_access;
     std::unordered_set<locator::host_id> _banned_hosts;
     gms::gossip_address_map& _address_map;
     gms::generation_type _current_generation;
