@@ -291,7 +291,7 @@ class ScyllaRESTAPIClient:
     async def enable_injection(self, node_ip: str, injection: str, one_shot: bool, parameters: dict[str, Any] = {}) -> None:
         """Enable error injection named `injection` on `node_ip`. Depending on `one_shot`,
            the injection will be executed only once or every time the process passes the injection point.
-           Note: this only has an effect in specific build modes: debug,dev,sanitize.
+           Note: this only works in specific build modes: debug,dev,sanitize. It raises HTTPError in others.
         """
         await self.client.post(f"/v2/error_injection/injection/{quote(injection, safe='')}",
                                host=node_ip, params={"one_shot": str(one_shot)}, json={ key: str(value) for key, value in parameters.items() })
