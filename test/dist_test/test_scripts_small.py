@@ -744,3 +744,65 @@ def test_cpuset_setup_container_same_args(scripts):
     scripts.file('/etc/scylla.d/cpuset.conf', 'CPUSET="--smp 2 "\n')
     assert scripts.run('scylla_cpuset_setup', '--smp', '2', uid=1000) == 0
     assert scripts.fs.exists('/etc/scylla.d/perftune.yaml')  # unchanged config keeps perftune.yaml
+
+
+def test_node_health_check_hides_credentials(tmp_path):
+    """The credentials of scylla.yaml aren't in the report, and what the script leaves behind is private. Reproduces SCYLLADB-7376."""
+    etc, bin_dir, cwd = (tmp_path / d for d in ('etc', 'bin', 'cwd'))
+    for d in (etc / 'scylla', etc / 'scylla.d', etc / 'sysconfig', bin_dir, cwd):
+        d.mkdir(parents=True)
+    (etc / 'os-release').write_text('ID=fedora\n')
+    (etc / 'scylla' / 'scylla.yaml').write_text('''
+cluster_name: visible1
+kmip_hosts:
+  kmip1:
+    hosts: visible2
+    # password: commented
+    password: s3cret,s3cret
+    username: visible3
+  kmip2: {hosts: h, "password" : "s3cret"}
+kms_hosts:
+  kms1:
+    aws_secret_access_key: | # comment
+      s3cret
+
+      s3cret
+    aws_session_token:
+      s3cret
+    aws_region: visible4
+azure_hosts:
+  azure1:
+    azure_client_secret: 's3cret
+      s3cret'
+    azure_tenant_id: visible5
+auth_superuser_salted_password: s3cret
+ldap_bind_passwd: s3cret
+num_tokens: 256
+user_info_encryption:
+  secret_key_strength: 128
+  secret_key_file: visible6
+''')
+    # Scylla isn't running, and the other commands print nothing
+    for cmd in ('nodetool', 'ps', 'cqlsh'):
+        (bin_dir / cmd).write_text('#!/bin/sh\nexit 1\n')
+    for cmd in ('sudo', 'ss', 'scylla', 'rpm', 'journalctl', 'ifconfig', 'ethtool', 'netstat', 'lscpu', 'vmstat', 'df'):
+        (bin_dir / cmd).write_text('#!/bin/sh\n')
+    (bin_dir / 'hostname').write_text('#!/bin/sh\necho node1\n')
+    for cmd in bin_dir.iterdir():
+        cmd.chmod(0o755)
+    report = cwd / 'node1-health-check-report.txt'
+    for old in (report, cwd / 'output_files.tgz'):  # left by a previous run
+        old.touch(0o644)
+
+    script = tmp_path / 'node_health_check'
+    script.write_text(SOURCES['node_health_check'].replace('/etc/', f'{etc}/'))
+    subprocess.run(['bash', str(script)], cwd=cwd, umask=0o022, env={'PATH': f'{bin_dir}:{os.environ["PATH"]}'}, check=True)
+
+    text = report.read_text()
+    config = text[text.index('scylla.yaml ##'):text.index('scylla-server ##')]
+    assert 's3cret' not in config
+    for i in range(1, 7):
+        assert f'visible{i}' in config
+    assert 'num_tokens: 256' in config
+    assert 'secret_key_strength: 128' in config
+    assert {p.name: oct(p.stat().st_mode & 0o777) for p in cwd.iterdir()} == {report.name: '0o600', 'output_files.tgz': '0o600'}
