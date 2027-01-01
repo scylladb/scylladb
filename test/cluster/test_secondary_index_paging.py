@@ -15,7 +15,7 @@ from cassandra.protocol import InvalidRequest  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
 from test import DEBUG_MODES
-from test.cluster.util import new_test_keyspace
+from test.cluster.util import new_test_keyspace, new_test_table
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_server import ScyllaVersionDescription
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_view
@@ -199,3 +199,44 @@ async def test_resuming_a_pre_plan_paging_state_is_not_refused(manager: ScyllaCl
         except InvalidRequest as e:
             logger.info("the new coordinator refused the page: %s", e)
             assert "no longer available" not in str(e)
+
+
+@pytest.mark.skip_mode(mode='release', reason='dev mode is enough for this test')
+@pytest.mark.skip_mode(mode=DEBUG_MODES, reason='dev mode is enough for this test')
+async def test_write_table_with_column_named_like_index_token(manager: ScyllaClusterManager,
+        scylla_2026_1: ScyllaVersionDescription, scylla_binary: str) -> None:
+    """Older versions allowed adding a column with the name of the token column
+    of an index's view. Such a table must be writable after an upgrade, and its
+    index must get the token, not the value of the unrelated column.
+    Reproduces SCYLLADB-7754."""
+    server = await manager.server_add(version=scylla_2026_1)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "with replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks, \
+            new_test_table(manager, ks, "p int, c int, v int, PRIMARY KEY (p, c)") as table:
+        await cql.run_async(f"CREATE INDEX by_c ON {table}(c)")
+        await cql.run_async(f"CREATE INDEX by_v ON {table}(v)")
+        for index in ("by_c", "by_v"):
+            await wait_for_view(cql, f"{index}_index", 1)
+        await cql.run_async(f"ALTER TABLE {table} ADD idx_token int")
+
+        await manager.server_change_version(server.server_id, str(scylla_binary))
+        cql, _ = await manager.get_ready_cql([server])
+
+        await cql.run_async(f"INSERT INTO {table} (p, c, v) VALUES (0, 2, 3)")
+        for p in range(1, 4):
+            await cql.run_async(f"INSERT INTO {table} (p, c, v, idx_token) VALUES ({p}, 2, 3, 7)")
+        await cql.run_async(f"UPDATE {table} SET idx_token = 8 WHERE p = 1 AND c = 2")
+        await cql.run_async(f"DELETE FROM {table} WHERE p = 3 AND c = 2")
+
+        async def indexes_updated():
+            # Flush, to also check that the view's keys can be written.
+            await manager.api.keyspace_flush(server.ip_addr, ks)
+            results = [sorted(await cql.run_async(f"SELECT p, idx_token FROM {table} WHERE {restriction}"))
+                       for restriction in ("c = 2", "v = 3")]
+            return results == [[(0, None), (1, 8), (2, 7)]] * 2 or None
+        await wait_for(indexes_updated, time.time() + 60)
+
+        # All the entries are valid, so PRUNE must not delete them.
+        for index in ("by_c", "by_v"):
+            await cql.run_async(f"PRUNE MATERIALIZED VIEW {ks}.{index}_index")
+        assert await indexes_updated()
