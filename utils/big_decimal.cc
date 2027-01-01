@@ -96,7 +96,8 @@ boost::multiprecision::cpp_rational big_decimal::as_rational() const {
     boost::multiprecision::cpp_int ten(10);
     auto unscaled_value = static_cast<const boost::multiprecision::cpp_int&>(_unscaled_value);
     boost::multiprecision::cpp_rational r = unscaled_value;
-    int32_t abs_scale = std::abs(_scale);
+    // The absolute value of the minimum scale doesn't fit in int32_t.
+    auto abs_scale = static_cast<unsigned>(std::abs(int64_t(_scale)));
     auto pow = boost::multiprecision::pow(ten, abs_scale);
     if (_scale < 0) {
         r *= pow;

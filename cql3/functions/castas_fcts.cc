@@ -117,14 +117,37 @@ static data_value castas_fctn_from_floating_to_varint(data_value from) {
     return utils::multiprecision_int(val_from);
 }
 
-template<typename ToType>
+// The base-2 logarithm of the magnitude of a nonzero decimal. It's up to 1 too low, and has
+// a rounding error of about 1e-6 for the largest scales. Its cost doesn't depend on the scale.
+static double log2_magnitude(const big_decimal& v) {
+    static const double log2_10 = std::log2(10.0);
+    return boost::multiprecision::msb(boost::multiprecision::cpp_int(boost::multiprecision::abs(v.unscaled_value()))) - v.scale() * log2_10;
+}
+
+template<std::floating_point ToType>
 static data_value castas_fctn_from_decimal_to_float(data_value from) {
-    auto val_from = value_cast<big_decimal>(from);
+    using limits = std::numeric_limits<ToType>;
+    const auto& val_from = value_cast<big_decimal>(from);
+    const auto sign = val_from.unscaled_value().sign();
+    if (sign == 0) {
+        return ToType(0);
+    }
+    const auto log2 = log2_magnitude(val_from);
+    if (log2 > limits::max_exponent + 1) {
+        return sign * limits::infinity();
+    }
+    // Less than half of the smallest subnormal number.
+    if (log2 < limits::min_exponent - limits::digits - 3) {
+        return sign * ToType(0);
+    }
     return static_cast<ToType>(val_from.as_rational());
 }
 
 static utils::multiprecision_int from_decimal_to_cppint(const data_value& from) {
     const auto& val_from = value_cast<big_decimal>(from);
+    if (val_from.unscaled_value().is_zero() || log2_magnitude(val_from) < -2) {
+        return utils::multiprecision_int(0);
+    }
     auto r = val_from.as_rational();
     return utils::multiprecision_int(numerator(r)/denominator(r));
 }
@@ -137,6 +160,10 @@ static data_value castas_fctn_from_varint_to_integer(data_value from) {
 
 template<typename ToType>
 static data_value castas_fctn_from_decimal_to_integer(data_value from) {
+    // The result keeps only the low 64 bits, and they are all zero in a multiple of 10^64.
+    if (value_cast<big_decimal>(from).scale() <= -64) {
+        return ToType(0);
+    }
     auto varint = from_decimal_to_cppint(from);
     return static_cast<ToType>(from_varint_to_integer(varint));
 }

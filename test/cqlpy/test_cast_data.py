@@ -27,6 +27,7 @@ from .util import new_test_table, unique_key_int, is_scylla
 from cassandra.protocol import InvalidRequest
 from cassandra.util import Date
 from ctypes import c_float
+from fractions import Fraction
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):
@@ -503,3 +504,44 @@ def test_identity_casts(cql, table3):
         assert list(rs) == list(cql.execute(f'SELECT {col} FROM {table3} WHERE p = {p}')), col
 
 # TODO: test casts from more types.
+
+# A decimal is stored as an unscaled integer and a 32-bit power of ten, so a few
+# bytes can hold a number with billions of digits. Casting it to a type that
+# can't hold such a number should not calculate all these digits.
+# Reproduces SCYLLADB-7434.
+@pytest.mark.parametrize("exponent", [2**31 - 1, 10**9, 400, -400, -10**9, 1 - 2**31])
+@pytest.mark.parametrize("unscaled", [7, -7, 0])
+def test_cast_from_decimal_with_extreme_scale(cql, table3, unscaled, exponent):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table3} (p, dec) VALUES ({p}, {unscaled}e{exponent})")
+    # The integer types keep the low bits, which are all zero in a big power of ten,
+    # and a number below 1 truncates to 0.
+    types = ["tinyint", "smallint", "int", "bigint"]
+    # A cast of a huge number to varint still calculates all its digits.
+    if exponent < 0 or unscaled == 0:
+        types.append("varint")
+    for t in types:
+        assert [(0,)] == list(cql.execute(f"SELECT CAST(dec AS {t}) FROM {table3} WHERE p={p}"))
+    expected = math.copysign(math.inf, unscaled) if exponent > 0 and unscaled != 0 else 0.0
+    for t in ["float", "double"]:
+        assert [(expected,)] == list(cql.execute(f"SELECT CAST(dec AS {t}) FROM {table3} WHERE p={p}"))
+
+# Check decimals around the limits of the types they are cast to, where the
+# digits do matter.
+@pytest.mark.parametrize("unscaled", [1, -1, 3, 99999999999999999999999, -12345678901234567890123])
+@pytest.mark.parametrize("exponent", [65, 64, 63, 62, 19, 1, 0, -1, -22, -23, -24, -300])
+def test_cast_from_decimal_near_limits(cql, table3, unscaled, exponent):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table3} (p, dec) VALUES ({p}, {unscaled}e{exponent})")
+    v = int(Fraction(unscaled) * Fraction(10) ** exponent)
+    assert [(v,)] == list(cql.execute(f"SELECT CAST(dec AS varint) FROM {table3} WHERE p={p}"))
+    for t, bits in [("tinyint", 8), ("smallint", 16), ("int", 32), ("bigint", 64)]:
+        half = 2**(bits - 1)
+        assert [((v + half) % (2 * half) - half,)] == list(cql.execute(f"SELECT CAST(dec AS {t}) FROM {table3} WHERE p={p}"))
+
+@pytest.mark.parametrize("number", ["1.7976931348623157e308", "-1.7976931348623157e308", "1.8e308", "4.9e-324", "-4.9e-324", "1e-324", "3.4e38", "3.5e38", "1.5e-45", "1e-46"])
+def test_cast_from_decimal_near_float_limits(cql, table3, number):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table3} (p, dec) VALUES ({p}, {number})")
+    assert [(float(number),)] == list(cql.execute(f"SELECT CAST(dec AS double) FROM {table3} WHERE p={p}"))
+    assert [(c_float(float(number)).value,)] == list(cql.execute(f"SELECT CAST(dec AS float) FROM {table3} WHERE p={p}"))
