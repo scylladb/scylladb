@@ -272,6 +272,8 @@ private:
     // called: the failure is reported with the number from when it began.
     uint64_t _sync_calls = 0;
     future<> report_failure(uint64_t sync_calls, std::exception_ptr error);
+    // This shard failed in the last round because of this.
+    bool _missing_encryption_key = false;
     condition_variable _wake_up;
 
     abort_source _as;

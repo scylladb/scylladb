@@ -1665,7 +1665,9 @@ the source wasn't encrypted then but is encrypted now, the new table isn't encry
 restore needs every key that encrypted the table since the last snapshot before the given time. If a key doesn't exist any more,
 what it encrypted is missing from the new table, and there is a warning in ``system.table_restores``. If the key is in a local file
 (``LocalFileSystemKeyProviderFactory``), all the nodes must have the same file. A statement that enables continuous backup for such a
-table returns a warning, which says which nodes have different keys.
+table returns a warning, which says which nodes have different keys. If the key of a table isn't available now, for example because
+the key server is down, nothing is backed up until it is available again, and the metric ``scylla_pitr_missing_encryption_key`` is
+1. The backup then continues from where it stopped.
 
 **Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
 STORAGE``. The user gets all the permissions on the new table.

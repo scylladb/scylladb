@@ -20,11 +20,12 @@ from pathlib import Path
 import pytest
 
 from test.cluster.test_alternator import alternator_config, get_alternator
-from test.cluster.test_pitr_archive import add_server, backup_objects, sync
+from test.cluster.test_pitr_archive import add_server, backup_objects, metric, sync
 from test.cluster.test_pitr_base import add_servers, restore, wait_for_base, wait_for_restore
 from test.cluster.util import new_test_keyspace
 from test.pylib.encryption_provider import KeyProvider, KeyProviderFactory, make_key_provider_factory
 from test.pylib.object_storage import Storage
+from test.pylib.rest_client import HTTPError
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 TABLETS = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 4}"
@@ -153,6 +154,41 @@ async def test_dropped_encrypted_tables(manager: ScyllaClusterManager, s3_storag
                 restored = await restore(cql, ks, table, table)
                 assert not restored.warnings
                 assert await contents(cql, f'{ks}.{table}') == sorted(rows[table])
+
+
+# Check that if the encryption key of a table isn't available, nothing is
+# uploaded in plain text and a metric tells about this, until the key is
+# available again. Then all the writes are uploaded.
+async def test_archive_while_key_server_is_down(manager: ScyllaClusterManager, s3_storage: Storage, tmpdir, suite_log_dir, scylla_binary) -> None:
+    async with make_key_provider_factory(KeyProvider.azure, tmpdir, suite_log_dir, scylla_binary) as key_provider:
+        server = await add_server(manager, s3_storage, config=key_provider.configuration_parameters())
+        cql = manager.get_cql()
+        # Only the calls to sync() upload.
+        await cql.run_async('ALTER CLUSTER WITH continuous_backup_sealing_seconds = 3600')
+        rows = new_rows(50)
+        # When Scylla starts, it checks the key server by getting a 128-bit key.
+        options = key_provider.additional_cf_options() | {'cipher_algorithm': 'AES/CBC/PKCS5Padding', 'secret_key_strength': '256'}
+        async with new_test_keyspace(manager, TABLETS) as ks:
+            await cql.run_async(f'CREATE TABLE {ks}.encrypted (p text PRIMARY KEY, {COLUMN} blob) '
+                                f'WITH {PITR} AND scylla_encryption_options = {cql_map(options)}')
+            assert await metric(manager, server, 'missing_encryption_key') == 0
+            # A node keeps the key in memory even if the server is down for a
+            # long time, but not after a restart.
+            await manager.server_restart(server.server_id)
+            cql, _ = await manager.get_ready_cql([server])
+            async with key_provider.create_error_state_object() as key_server:
+                key_server.enter_error_state(True)
+                await write(cql, f'{ks}.encrypted', rows)
+                with pytest.raises(HTTPError, match=f'cannot get the encryption key of table {ks}.encrypted'):
+                    await sync(manager, server)
+                assert await metric(manager, server, 'missing_encryption_key') > 0
+                key_server.enter_error_state(False)
+            await sync(manager, server)
+            assert await metric(manager, server, 'missing_encryption_key') == 0
+            assert count_values(read_objects(s3_storage, 'commitlog/'), rows) == 0
+            restored = await restore(cql, ks, 'encrypted', 'restored')
+            assert not restored.warnings
+            assert await contents(cql, f'{ks}.restored') == sorted(rows)
 
 
 # Check that a backup whose key was lost, and replaced by another one, is not

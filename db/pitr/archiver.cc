@@ -33,6 +33,7 @@
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstables_manager.hh"
 #include "utils/error_injection.hh"
+#include "utils/exceptions.hh"
 #include "utils/lister.hh"
 #include "utils/log.hh"
 #include "utils/memory_data_sink.hh"
@@ -79,6 +80,13 @@ public:
     const char* what() const noexcept override {
         return "no table has continuous backup";
     }
+};
+
+// The encryption key of a table isn't available, so its writes can't be
+// uploaded.
+class missing_encryption_key : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
 };
 
 }
@@ -376,9 +384,9 @@ future<std::optional<section_key>> archiver::find_key(table_id id) {
                         s->ks_name(), s->cf_name(), std::current_exception());
                 co_return std::nullopt;
             }
-            std::throw_with_nested(std::runtime_error(fmt::format("cannot use the encryption key of table {}.{}", s->ks_name(), s->cf_name())));
+            std::throw_with_nested(missing_encryption_key(fmt::format("cannot use the encryption key of table {}.{}", s->ks_name(), s->cf_name())));
         } catch (...) {
-            std::throw_with_nested(std::runtime_error(fmt::format("cannot get the encryption key of table {}.{}", s->ks_name(), s->cf_name())));
+            std::throw_with_nested(missing_encryption_key(fmt::format("cannot get the encryption key of table {}.{}", s->ks_name(), s->cf_name())));
         }
     }
     co_return ret;
@@ -663,9 +671,11 @@ future<archiver::shard_writes> archiver::read_new_writes() {
                 co_await delete_archived_files();
             }
         }
+        _missing_encryption_key = false;
         co_return ret;
     } catch (const nothing_to_archive&) {
         // The next round deletes what waits to be archived.
+        _missing_encryption_key = false;
     } catch (...) {
         ex = std::current_exception();
     }
@@ -674,6 +684,7 @@ future<archiver::shard_writes> archiver::read_new_writes() {
     ret.failed = true;
     if (ex) {
         _as.check();
+        _missing_encryption_key = try_catch<missing_encryption_key>(ex) != nullptr;
         archiver_log.error("Failed to archive the commitlog, will retry: {:t}", ex);
         co_await report_failure(sync_calls, std::move(ex));
     }
@@ -948,6 +959,9 @@ void archiver::register_metrics() {
                 sm::description("Bytes of archive objects that continuous backup uploaded to the object storage")),
         sm::make_counter("errors", _stats.errors,
                 sm::description("Number of failed attempts of continuous backup to archive the commitlog. They are retried")),
+        sm::make_gauge("missing_encryption_key", [this] { return int(_missing_encryption_key); },
+                sm::description("1 if continuous backup can't upload anything now, because the encryption key of some table isn't available, otherwise 0. "
+                        "The log says which table. Archiving continues when the key is available")),
         sm::make_gauge("pending_bytes", [this] { return _active ? pending_bytes() : 0; },
                 sm::description("Bytes of the commitlog that continuous backup didn't archive yet")),
         sm::make_gauge("archive_directory_bytes", [this] { return moved_bytes(); },

@@ -464,6 +464,9 @@ Each shard has these metrics:
   directory, and `scylla_pitr_archive_directory_max_bytes`, its limit. When it
   approaches the limit, writes are about to stop.
 * `scylla_pitr_errors`: failed attempts to upload. They are retried.
+* `scylla_pitr_missing_encryption_key`: 1 while nothing is uploaded because the
+  [encryption key](#encryption) of some table isn't available, otherwise 0. The
+  log, and the status call below, say which table.
 * `scylla_pitr_uploaded_objects` and `scylla_pitr_uploaded_bytes`.
 * `scylla_pitr_snapshots` and `scylla_pitr_snapshot_errors`: how many
   [bases](#base-backups) this node took as the group0 leader, and how many
@@ -476,6 +479,17 @@ Each shard has these metrics:
 * `scylla_pitr_restored_writes` and `scylla_pitr_restored_bytes`: what this shard
   replayed to restore tables. A write is counted once for each replica that
   received it. `scylla_pitr_restore_errors`: requests to replay that failed.
+
+Scylla only exports metrics, and Scylla Monitoring has the rules that turn them
+into alerts. These are good reasons for an alert:
+
+* `scylla_pitr_missing_encryption_key > 0` for a few minutes.
+* `scylla_pitr_lag_seconds > 300`: the last 5 minutes would be lost in a
+  disaster. This covers any reason for which nothing is uploaded.
+* `scylla_pitr_archive_directory_bytes` is more than half of
+  `scylla_pitr_archive_directory_max_bytes`.
+* The maximum of `scylla_pitr_oldest_snapshot_age_seconds` over the nodes is
+  more than twice `continuous_backup_snapshot_interval_seconds`.
 
 ### The status call
 
@@ -617,7 +631,11 @@ implements (`sstable_key_provider`):
   which are in `system.continuous_backup_schemas`.
 * If the key isn't available, nothing is uploaded in plain text instead: the
   shard's archiving fails and is tried again, as when the object storage is
-  unreachable. This also delays the other tables of the shard. Only if the table
+  unreachable. This also stops the archiving of the other tables of the shard,
+  because an archive object has the writes of all of them, and the metric
+  `scylla_pitr_missing_encryption_key` is 1 until the key is available. If
+  this lasts too long, the `archive` directory reaches its limit and [writes
+  stop](#following-the-commitlog). Only if the table
   was dropped and its key can never be used, for example because the key was
   deleted too, its last writes are skipped, with an error in the log.
 
