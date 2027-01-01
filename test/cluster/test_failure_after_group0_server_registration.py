@@ -58,3 +58,26 @@ async def test_failure_after_group0_server_registration(manager: ScyllaClusterMa
     # the node shut down cleanly. The fix ensures abort_and_drain()/destroy()
     # can find and clean up the raft server even when startup fails.
     logger.info("Server failed startup and shut down cleanly (no abort)")
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_failure_to_register_group0_shard(manager: ScyllaClusterManager) -> None:
+    """Test that a node shuts down cleanly when start_server_for_group() itself fails after it added the server.
+
+    raft_group0 does not know about the server in this case, so
+    start_server_for_group() has to abort and destroy it. Otherwise
+    raft_group_registry::stop() finds it and the node aborts.
+
+    Reproduces SCYLLADB-1787.
+    """
+    srv = await manager.server_add()
+    await manager.server_stop_gracefully(srv.server_id)
+
+    log = await manager.server_open_log(srv.server_id)
+    mark = await log.mark()
+    await manager.server_update_config(srv.server_id,
+                                       key='error_injections_at_startup',
+                                       value=['raft_group_registry_fail_to_register_group_shard'])
+    await manager.server_start(srv.server_id,
+                               expected_error="Startup failed: .*injected failure to register the shard of a raft group")
+    assert await log.grep("Shutting down Raft was successful", from_mark=mark)
