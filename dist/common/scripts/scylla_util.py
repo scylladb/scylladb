@@ -7,7 +7,9 @@ import io
 import os
 import platform
 import re
+import stat
 import subprocess
+import tempfile
 import yaml
 import sys
 import time
@@ -24,14 +26,48 @@ import traceback
 import traceback_with_variables
 import logging
 
+DEBUG_LOG_DIR = '/var/tmp/scylla'
+
+
+def debug_log_dir():
+    """Return a directory for debug logs that no other user can write to.
+
+    /var/tmp is world-writable, so another local user may have created
+    DEBUG_LOG_DIR first, or made it a symlink, and could then plant symlinks
+    where a script running as root writes its log. Use DEBUG_LOG_DIR only if
+    it is a real directory owned by root or by us that nobody else can write
+    to; otherwise use a new private directory.
+    """
+    try:
+        os.makedirs(DEBUG_LOG_DIR, mode=0o755, exist_ok=True)
+    except FileExistsError:  # not a directory; the lstat check below rejects it
+        pass
+    st = os.lstat(DEBUG_LOG_DIR)
+    if stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.geteuid()) and not st.st_mode & 0o022:
+        return DEBUG_LOG_DIR
+    print(f'{DEBUG_LOG_DIR} is not a private directory owned by root or by us; ignoring it')
+    return tempfile.mkdtemp(prefix='scylla-', dir=os.path.dirname(DEBUG_LOG_DIR))
+
+
 def scylla_excepthook(etype, value, tb):
-    os.makedirs('/var/tmp/scylla', mode=0o755, exist_ok=True)
     traceback.print_exception(etype, value, tb)
     exc_logger = logging.getLogger(__name__)
     exc_logger.setLevel(logging.DEBUG)
-    exc_logger_file = f'/var/tmp/scylla/{os.path.basename(sys.argv[0])}-{os.getpid()}-debug.log'
-    exc_logger.addHandler(logging.FileHandler(exc_logger_file))
-    traceback_with_variables.print_exc(e=value, file_=traceback_with_variables.LoggerAsFile(exc_logger))
+    exc_logger_file = f'{debug_log_dir()}/{os.path.basename(sys.argv[0])}-{os.getpid()}-debug.log'
+    # The log holds local variables, so keep it private, and never follow a symlink.
+    fd = os.open(exc_logger_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    # The mode above applies only to a new file; an older version may have left this one 0644.
+    os.fchmod(fd, 0o600)
+    # scylla_prepare calls this hook directly and keeps running, so remove the handler
+    # afterwards, or a later exception would log through it twice.
+    handler = logging.StreamHandler(os.fdopen(fd, 'a'))
+    exc_logger.addHandler(handler)
+    try:
+        traceback_with_variables.print_exc(e=value, file_=traceback_with_variables.LoggerAsFile(exc_logger))
+    finally:
+        exc_logger.removeHandler(handler)
+        handler.close()
+        handler.stream.close()
     print(f'Debug log created: {exc_logger_file}')
 
 sys.excepthook = scylla_excepthook
