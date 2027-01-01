@@ -2668,6 +2668,22 @@ void sstable::write_component(component_type type) {
 
 future<> sstable::load_metadata(sstable_open_config cfg) noexcept {
     co_await read_toc(cfg);
+    // Not in read_toc(), which a stream sink calls only to find the version.
+    // Only listed components are linked, moved and deleted, so an unlisted one would be left behind.
+    auto require = [this] (component_type c) {
+        if (!has_component(c)) {
+            throw_malformed_sstable_exception(format("The required component {} is not listed", c), toc_filename());
+        }
+    };
+    require(component_type::Data);
+    require(component_type::Statistics);
+    if (has_summary_and_index(*_version)) {
+        require(component_type::Index);
+    } else {
+        require(component_type::Partitions);
+        require(component_type::Rows);
+    }
+    require(component_type::TOC);
     // read scylla-meta after toc. Might need it to parse
     // rest (hint extensions)
     co_await read_scylla_metadata();
