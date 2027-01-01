@@ -156,7 +156,9 @@ async def test_backup_endpoint_config_is_live_updateable(manager: ScyllaClusterM
        after updating the config, it should succeed'''
 
     cfg = {'enable_user_defined_functions': False,
-           'task_ttl_in_seconds': 300
+           'task_ttl_in_seconds': 300,
+           # test.py configures its S3 server by default.
+           'object_storage_endpoints': [],
            }
     cmd = ['--logger-log-level', 'sstables_manager=debug']
     server = await manager.server_add(config=cfg, cmdline=cmd)

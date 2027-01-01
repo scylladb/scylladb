@@ -34,7 +34,6 @@ from cassandra.util import Duration
 import yaml
 
 from test import llvm_profile_env
-from test.pylib.object_storage import s3_server
 from test.pylib.sstable_files import glob_data_files, is_data_file, sstable_prefix
 
 
@@ -268,7 +267,7 @@ def upload_folder_to_s3(folder_path, s3_server):
 
 @pytest.mark.parametrize("what", ["index", "compression-info", "summary", "statistics", "scylla-metadata"])
 @pytest.mark.parametrize("where", ["s3", "mixed"])
-def test_scylla_sstable_dump_component_with_s3(skip_s3_tests, cql, test_keyspace, scylla_path, scylla_data_dir,
+def test_scylla_sstable_dump_component_with_s3(cql, test_keyspace, scylla_path, scylla_data_dir,
                                                scylla_home_dir, what,
                                                where, s3_server):
     objconf = s3_server.create_endpoint_conf()
@@ -289,7 +288,7 @@ def test_scylla_sstable_dump_component_with_s3(skip_s3_tests, cql, test_keyspace
 
 
 @pytest.mark.parametrize("where", ["s3", "mixed"])
-def test_scylla_sstable_dump_data_with_s3(skip_s3_tests, cql, test_keyspace, scylla_path, scylla_data_dir,
+def test_scylla_sstable_dump_data_with_s3(cql, test_keyspace, scylla_path, scylla_data_dir,
                                           scylla_home_dir, where,
                                           s3_server):
     objconf = s3_server.create_endpoint_conf()
