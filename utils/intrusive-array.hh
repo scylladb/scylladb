@@ -129,6 +129,9 @@ public:
     template <typename... Args>
     intrusive_array(intrusive_array& from, grow_tag grow, Args&&... args) {
         // The add_pos is strongly _expected_ to be within bounds
+        // This can throw, so do it before any element is moved from the original array.
+        new (&_data[grow.add_pos].object) T(std::forward<Args>(args)...);
+
         int i, off = 0;
         bool tail = false;
 
@@ -143,8 +146,6 @@ public:
         }
 
         SCYLLA_ASSERT(grow.add_pos <= i && i < max_len);
-
-        new (&_data[grow.add_pos].object) T(std::forward<Args>(args)...);
 
         _data[0].object.set_head(true);
         _data[0].object.set_train(false);
