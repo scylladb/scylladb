@@ -33,6 +33,7 @@ class database;
 struct minimal_sst_info;
 class download_progress;
 class tablet_restore_progress;
+struct manifest_summary;
 struct restore_result {
 };
 
@@ -136,6 +137,10 @@ private:
 
     future<seastar::shared_ptr<const locator::effective_replication_map>> await_topology_quiesced_and_get_erm(table_id table_id);
     future<> download_tablet_sstables(locator::global_tablet_id tid, locator::tablet_metadata_guard&);
+
+    // Fills system_distributed.snapshot_sstables from the manifests of dc's backup location. Only the
+    // nodes of dc are known to have access to the location, so one of them reads the manifests.
+    future<manifest_summary> load_snapshot_manifests(sstring keyspace, sstring table, sstring snap_name, sstring dc, tablet_restore_location location);
 
 public:
     sstables_loader(sharded<replica::database>& db,

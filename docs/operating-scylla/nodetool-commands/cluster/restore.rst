@@ -5,6 +5,7 @@ Nodetool cluster restore
 
 The destination table must exist and must use tablets. The replicas of each tablet download the SSTables that belong to
 the tablet from the backup location of their datacenter, so the download streams no data between nodes.
+Only the nodes of a datacenter need access to the backup location of that datacenter.
 See :ref:`Restore a cluster backup <restore-cluster-backup>` for the whole procedure.
 
 The restore runs as a background task. Without ``--nowait``, the command waits for the task to finish and prints its final status.
