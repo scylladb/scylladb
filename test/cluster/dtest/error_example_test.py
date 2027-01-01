@@ -18,10 +18,12 @@ class TestExample(Tester):
         session = self.patient_cql_connection(node)
         create_ks(session=session, name="ks", rf=rf)
 
+        # test.py may enable injections at startup.
+        at_startup = self.list_errors(MY_NODE)
         self.enable_error("error1", MY_NODE)
         self.enable_error("error2", MY_NODE, one_shot=True)
-        assert sorted(self.list_errors(MY_NODE)) == sorted(["error1", "error2"])
+        assert sorted(self.list_errors(MY_NODE)) == sorted(at_startup + ["error1", "error2"])
         self.disable_error("error1", MY_NODE)
-        assert self.list_errors(MY_NODE) == ["error2"]
+        assert sorted(self.list_errors(MY_NODE)) == sorted(at_startup + ["error2"])
         self.disable_errors(MY_NODE)
         assert self.list_errors(MY_NODE) == []
