@@ -2310,3 +2310,45 @@ async def test_restarted_node_has_its_memory_usage_before_logstor_starts(manager
         assert "logstor memory at" in str(failure.value), str(failure.value)
         # An overwrite adds no key to the index, so it passes.
         await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (0, 1)")
+
+
+async def test_separator_raises_memtable_group_shares(manager: ScyllaClusterManager):
+    """
+    The separator runs in the memtable scheduling group, whose shares the memtable flush controller
+    sets from the memtable backlog. A logstor table has no memtables, so the separator reports the
+    shares it needs instead: the controller has to give the group at least the separator's floor
+    while it is active. Once the separator is idle again, it asks for nothing, and the shares of the
+    group go back below the floor.
+    """
+    floor_shares = 300
+    cmdline = ['--logger-log-level', 'logstor=debug', '--smp=1']
+    servers = await manager.servers_add(1, cmdline=cmdline)
+    server = servers[0]
+    cql = manager.get_cql()
+
+    async def get_shares() -> tuple[float, float]:
+        """Returns the shares the separator asks for and the shares the memtable group has"""
+        metrics = await manager.metrics.query(server.ip_addr)
+        return (metrics.get("scylla_logstor_sm_separator_wanted_shares") or 0,
+                metrics.get("scylla_scheduler_shares", {'group': 'memtable'}) or 0)
+
+    async with new_test_keyspace(manager, "WITH tablets={'initial':1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+
+        next_pk = 0
+        async def separator_active():
+            # write on every attempt, so that the separator is still active when it is sampled
+            nonlocal next_pk
+            await cql.run_async(insert, [next_pk, next_pk])
+            next_pk += 1
+            wanted, memtable = await get_shares()
+            # the controller maps the shares to a backlog and back, which is not exact in floats
+            return True if wanted >= floor_shares and memtable >= floor_shares * 0.99 else None
+        await wait_for(separator_active, time.time() + 60)
+
+        async def separator_idle():
+            wanted, memtable = await get_shares()
+            # the memtable backlog alone asks for much less than the floor here
+            return True if wanted == 0 and memtable < floor_shares else None
+        await wait_for(separator_idle, time.time() + 60)

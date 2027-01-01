@@ -21,12 +21,18 @@
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/try_future.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/util/log.hh>
 #include <seastar/util/optimized_optional.hh>
+
+#include "utils/error_injection.hh"
 
 namespace replica::logstor {
 
 extern seastar::logger logstor_logger;
+
+// Makes each take() wait until the injection gets a message, also when the pool has a segment.
+static constexpr std::string_view segment_wait_injection = "logstor_segment_pool_wait";
 
 namespace {
 
@@ -138,11 +144,12 @@ future<seg_ptr> segment_pool::take(write_source src, abort_source* as) noexcept 
             on_internal_error(logstor_logger, "Cannot take a segment from a stopped segment pool");
         }
         const auto t = tier_of(src);
-        if (_waiters[static_cast<size_t>(t)].empty() && can_take(t)) {
+        const bool injected = utils::get_local_injector().is_enabled(segment_wait_injection);
+        if (_waiters[static_cast<size_t>(t)].empty() && can_take(t) && !injected) {
             return make_ready_future<seg_ptr>(pop(src));
         }
         _stats.segments_wait[static_cast<size_t>(src)]++;
-        return wait_for_segment(src, as);
+        return wait_for_segment(src, as, injected);
     } catch (...) {
         return current_exception_as_future<seg_ptr>();
     }
@@ -218,7 +225,15 @@ seg_ptr segment_pool::pop(write_source src) noexcept {
     return seg;
 }
 
-future<seg_ptr> segment_pool::wait_for_segment(write_source src, abort_source* as) {
+future<seg_ptr> segment_pool::wait_for_segment(write_source src, abort_source* as, bool injected) {
+    auto& waiter_count = _stats.waiters[static_cast<size_t>(src)];
+    ++waiter_count;
+    auto stop_waiting = defer([&waiter_count] noexcept { --waiter_count; });
+
+    if (injected) {
+        co_await utils::get_local_injector().inject(segment_wait_injection, utils::wait_for_message(std::chrono::seconds{60}, as));
+    }
+
     auto& waiters = _waiters[static_cast<size_t>(tier_of(src))];
     waiter w(src);
     auto f = w.pr.get_future();
@@ -235,6 +250,10 @@ future<seg_ptr> segment_pool::wait_for_segment(write_source src, abort_source* a
         }
     }
     waiters.push_back(w);
+    if (injected) {
+        // The pool can hold a segment for this waiter, and a full pool gets no put() that serves it.
+        serve_waiters();
+    }
     co_return co_await coroutine::try_future(std::move(f));
 }
 

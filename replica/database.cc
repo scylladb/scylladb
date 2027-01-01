@@ -439,6 +439,16 @@ database::database(const db::config& cfg, database_config dbcfg, service::migrat
         if (_dirty_memory_manager.has_extraneous_flushes_requested()) {
             backlog = std::max(backlog, _memtable_controller.backlog_of_shares(200));
         }
+        // The logstor separator runs in the memtable group and has no memtable backlog, so it
+        // reports the shares that it needs, which are 0 while it is idle.
+        // The separator and the memtable flushes are two consumers of one group, so the group gets
+        // the sum of their shares.
+        if (_logstor) {
+            if (auto separator_shares = _logstor->get_segment_manager().separator_wanted_shares(); separator_shares > 0) {
+                const auto memtable_shares = _memtable_controller.shares_of_backlog(backlog);
+                backlog = _memtable_controller.backlog_of_shares(memtable_shares + separator_shares);
+            }
+        }
         return backlog;
     }))
     // No timeouts or queue length limits - a failure here can kill an entire repair.
@@ -563,10 +573,12 @@ void backlog_controller::adjust() {
         update_controller(_static_shares);
         return;
     }
+    update_controller(shares_of_backlog(backlog));
+}
 
+float backlog_controller::shares_of_backlog(float backlog) const {
     if (backlog >= _control_points.back().input) {
-        update_controller(_control_points.back().output);
-        return;
+        return _control_points.back().output;
     }
 
     // interpolate to find out which region we are. This run infrequently and there are a fixed
@@ -576,10 +588,9 @@ void backlog_controller::adjust() {
         idx++;
     }
 
-    control_point& cp = _control_points[idx];
-    control_point& last = _control_points[idx - 1];
-    float result = last.output + (backlog - last.input) * (cp.output - last.output)/(cp.input - last.input);
-    update_controller(result);
+    const control_point& cp = _control_points[idx];
+    const control_point& last = _control_points[idx - 1];
+    return last.output + (backlog - last.input) * (cp.output - last.output)/(cp.input - last.input);
 }
 
 float backlog_controller::backlog_of_shares(float shares) const {

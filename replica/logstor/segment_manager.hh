@@ -217,6 +217,11 @@ public:
     shard_segment_totals& shard_segment_stats() noexcept;
     const shard_segment_totals& shard_segment_stats() const noexcept;
 
+    // Returns the CPU shares that the separator needs: 0 while it is idle, a floor while it is
+    // active, and more as its task queue fills, but only the floor while a separator flush waits for
+    // a segment. The separator stays active for a short time after its last work.
+    float separator_wanted_shares() const noexcept;
+
     // Returns the path of the file holding the given segment (for debug/introspection).
     // The path is computed from the segment id, the segment is not looked up, so the file
     // does not have to hold a live segment. The file names are shard local, so this has to

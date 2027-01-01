@@ -387,6 +387,9 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_keeps_the_separator_reserve) {
     auto sw = tp.p.take(write_source::separator);
     BOOST_REQUIRE(!sw.available());
     BOOST_REQUIRE_EQUAL(tp.p.get_stats().segments_wait[static_cast<size_t>(write_source::separator)], 1);
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::separator)], 1);
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::normal)], 1);
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::compaction)], 0);
 
     auto c0 = tp.take_now(write_source::compaction);
     BOOST_REQUIRE_EQUAL(tp.p.size(), 0);
@@ -399,6 +402,8 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_keeps_the_separator_reserve) {
     tp.free(std::move(s0));
     BOOST_REQUIRE(eventually_true([&] { return sw.available(); }));
     sw.get();
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::separator)], 0);
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::normal)], 1);
     BOOST_REQUIRE_EQUAL(tp.p.size(), 1);
     BOOST_REQUIRE(!nw.available());
     tp.free(std::move(n0));
@@ -407,6 +412,7 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_keeps_the_separator_reserve) {
     tp.free(std::move(n1));
     BOOST_REQUIRE(eventually_true([&] { return nw.available(); }));
     nw.get();
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::normal)], 0);
 }
 
 // Checks that a new segment goes to a waiting compaction before a waiting separator flush, and to
@@ -460,6 +466,7 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_abort_ends_only_the_aborted_wait) {
     auto w1 = tp.p.take(write_source::compaction, &as);
     auto w2 = tp.p.take(write_source::compaction);
     BOOST_REQUIRE(!w1.available() && !w2.available());
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::compaction)], 2);
 
     as.request_abort();
     BOOST_REQUIRE(is_aborted(w1));
@@ -467,6 +474,7 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_abort_ends_only_the_aborted_wait) {
 
     auto w3 = tp.p.take(write_source::compaction, &as);
     BOOST_REQUIRE(is_aborted(w3));
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::compaction)], 1);
 
     tp.free(std::move(c));
     BOOST_REQUIRE(eventually_true([&] { return w2.available(); }));
@@ -516,6 +524,8 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_failed_refill_fails_the_waiters) {
     BOOST_REQUIRE(eventually_true([&] { return w1.available() && cw.available(); }));
     BOOST_REQUIRE_THROW(w1.get(), std::runtime_error);
     BOOST_REQUIRE_THROW(cw.get(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::normal)], 0);
+    BOOST_REQUIRE_EQUAL(tp.p.get_stats().waiters[static_cast<size_t>(write_source::compaction)], 0);
     // The refill tries again after each short delay, so it can fail again before this check.
     BOOST_REQUIRE_GE(tp.p.get_stats().refill_failures, 1);
 

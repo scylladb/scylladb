@@ -281,6 +281,55 @@ struct separator_task {
     utils::phased_barrier::operation write_op;
 };
 
+// Calculates the CPU shares that the separator needs from its activity, the fill of its task queue,
+// and the wait of its flushes for a segment.
+class separator_cpu_demand {
+    // The shares that an active separator needs with an empty task queue. The value is two times
+    // the shares at which writes stopped waiting for the separator in the worst case that was
+    // measured, which had small records and a statement group that was never idle.
+    static constexpr float floor_shares = 300;
+    // The shares that the separator needs with a full task queue, when writes wait for it. Seastar
+    // recommends shares of at most 1000 for a scheduling group.
+    static constexpr float max_shares = 1000;
+    // The time for which the separator stays active after its last work. The memtable flush
+    // controller reads the shares every 50 ms, and a separator that works in bursts is often idle
+    // at a read. Without this time, the shares would go to 0 between the bursts and return only
+    // after the queue filled.
+    static constexpr auto active_hold = std::chrono::seconds(1);
+
+    lowres_clock::time_point _last_active = lowres_clock::now() - active_hold;
+    // The number of separator tasks and separator buffer flushes that run now.
+    size_t _running{0};
+
+public:
+    // Marks the separator as active until the returned object is destroyed, and for `active_hold`
+    // after that.
+    [[nodiscard]] auto start_work() noexcept {
+        ++_running;
+        return defer([this] noexcept {
+            --_running;
+            _last_active = lowres_clock::now();
+        });
+    }
+
+    // Returns the shares for a task queue whose fill is `queue_fill`, from 0 when the queue is empty
+    // to 1 when it is full. `segment_waiters` is the number of separator flushes that wait for a
+    // segment.
+    // Returns 0 while the separator is idle, and at most the floor while a flush waits for a segment.
+    float wanted_shares(float queue_fill, size_t segment_waiters) const noexcept {
+        const bool active = _running > 0 || queue_fill > 0 || lowres_clock::now() - _last_active < active_hold;
+        if (!active) {
+            return 0;
+        }
+        // The queue can fill because the flushes have no segment to write to. More CPU for the
+        // separator does not free a segment, and it takes CPU from the compaction that does.
+        if (segment_waiters > 0) {
+            return floor_shares;
+        }
+        return floor_shares + (max_shares - floor_shares) * queue_fill;
+    }
+};
+
 // The largest read buffer of a segment scan. It is the largest segment size today
 // (segment_descriptor_hist_options), so a scan reads a segment in one buffer.
 static constexpr size_t max_scan_buffer_size = 128 * 1024;
@@ -310,6 +359,8 @@ class segment_manager_impl {
         uint64_t live_record_count{0};
         uint64_t separator_task_failures{0};
         uint64_t kept_segments{0};
+        uint64_t separator_enqueue_waits{0};
+        std::chrono::steady_clock::duration separator_enqueue_wait_time{0};
     };
 
     segment_geometry _geometry;
@@ -381,6 +432,7 @@ class segment_manager_impl {
     }
 
     static constexpr size_t separator_queue_depth = 16;
+    separator_cpu_demand _separator_cpu_demand;
 
     seastar::queue<separator_task> _separator_task_queue;
     seastar::semaphore _separator_enqueue_sem{1};
@@ -580,6 +632,15 @@ public:
         return capacity ? double(_stats.live_padded_record_bytes) / double(capacity) : 0;
     }
 
+    [[nodiscard]] auto start_separator_work() noexcept {
+        return _separator_cpu_demand.start_work();
+    }
+
+    float separator_wanted_shares() const noexcept {
+        return _separator_cpu_demand.wanted_shares(float(_separator_task_queue.size()) / separator_queue_depth,
+                _segment_pool.get_stats().waiters[static_cast<size_t>(write_source::separator)]);
+    }
+
     sstring get_segment_file_path(log_segment_id segment_id) const {
         return sstring(_file_mgr.file_path(_geometry.position_of(segment_id).file_id).native());
     }
@@ -664,6 +725,8 @@ private:
     segment_sequence allocate_segment_seq() noexcept {
         return _next_segment_seq++;
     }
+    // Puts the task in the separator task queue, and waits while the queue has no room.
+    future<> enqueue_separator_task(separator_task);
     future<> run_separator_fiber();
 
     future<> write_to_separator(std::vector<separator_record>&, segment_position chunk_position, segment_ref, segment_sequence);
@@ -1013,6 +1076,12 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config, table_
                        sm::description("Number of segments that are not freed until the node restarts, because the index can still point into them.")),
         sm::make_gauge("separator_task_queue_size", [this]() { return _separator_task_queue.size(); },
                        sm::description("Current number of pending tasks in the separator task queue.")),
+        sm::make_counter("separator_enqueue_waits", _stats.separator_enqueue_waits,
+                       sm::description("Counts the flushes of a write buffer that waited for room in the separator task queue.")),
+        sm::make_counter("separator_enqueue_wait_time_ms", [this] { return std::chrono::duration<double, std::milli>(_stats.separator_enqueue_wait_time).count(); },
+                       sm::description("Counts the milliseconds that flushes of a write buffer waited for room in the separator task queue.")),
+        sm::make_gauge("separator_wanted_shares", [this] { return separator_wanted_shares(); },
+                       sm::description("Number of CPU shares that the separator needs, which is 0 while it is idle, a floor while it is active, and more as its task queue fills.")),
     });
 }
 
@@ -1100,6 +1169,20 @@ future<> segment_manager_impl::stop() {
     logstor_logger.info("Segment manager stopped");
 }
 
+future<> segment_manager_impl::enqueue_separator_task(separator_task task) {
+    std::optional<std::chrono::steady_clock::time_point> wait_start;
+    if (_separator_task_queue.full() || _separator_enqueue_sem.available_units() <= 0) {
+        ++_stats.separator_enqueue_waits;
+        wait_start = std::chrono::steady_clock::now();
+    }
+    co_await with_semaphore(_separator_enqueue_sem, 1, [&] {
+        return _separator_task_queue.push_eventually(std::move(task));
+    });
+    if (wait_start) {
+        _stats.separator_enqueue_wait_time += std::chrono::steady_clock::now() - *wait_start;
+    }
+}
+
 future<> segment_manager_impl::run_separator_fiber() {
     while (true) {
         separator_task task;
@@ -1108,6 +1191,8 @@ future<> segment_manager_impl::run_separator_fiber() {
         } catch (seastar::abort_requested_exception&) {
             co_return;
         }
+
+        auto running = start_separator_work();
 
         try {
             co_await write_to_separator(task.records, task.chunk_position, task.keep_guard.ref(), task.seq_num);
@@ -1176,14 +1261,12 @@ future<> segment_manager_impl::write(mixed_write_buffer& wb) {
             keep_guard.cancel();
             break;
         }
-        co_await with_semaphore(_separator_enqueue_sem, 1, [&] {
-            return _separator_task_queue.push_eventually(separator_task{
-                .records = std::move(records),
-                .chunk_position = pos,
-                .keep_guard = std::move(keep_guard),
-                .seq_num = seq_num,
-                .write_op = std::move(write_op),
-            });
+        co_await enqueue_separator_task(separator_task{
+            .records = std::move(records),
+            .chunk_position = pos,
+            .keep_guard = std::move(keep_guard),
+            .seq_num = seq_num,
+            .write_op = std::move(write_op),
         });
         break;
     }
@@ -2115,6 +2198,9 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
                 utils::wait_for_message(std::chrono::seconds{60}), false);
 
         if (!buf.empty()) {
+            // The flush can wait for a segment or for the disk for a long time, and it needs CPU after
+            // each wait.
+            auto running = _sm.start_separator_work();
             co_await with_scheduling_group(_cfg.separator_sg, [&] {
                 return _sm.write_full_segment(*buf.buf, cg, write_source::separator);
             });
@@ -2706,6 +2792,10 @@ shard_segment_totals& segment_manager::shard_segment_stats() noexcept {
 
 const shard_segment_totals& segment_manager::shard_segment_stats() const noexcept {
     return _impl->shard_segment_stats();
+}
+
+float segment_manager::separator_wanted_shares() const noexcept {
+    return _impl->separator_wanted_shares();
 }
 
 sstring segment_manager::get_segment_file_path(log_segment_id segment_id) const {
