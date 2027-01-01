@@ -98,12 +98,12 @@ std::vector<std::string_view> config_option_names_for_scope(db::cluster_config_r
 template <typename Range, typename Describer>
     requires std::is_invocable_r_v<description, Describer, std::ranges::range_value_t<Range>>
 future<utils::chunked_vector<description>> generate_descriptions(Range&& range, const Describer& describer, bool sort_by_name = true) {
+    // The range can be a view of a container that changes while this yields, like the function registry.
+    const auto elements = range | std::ranges::to<std::vector>();
     utils::chunked_vector<description> result{};
-    if constexpr (std::ranges::sized_range<Range>) {
-        result.reserve(std::ranges::size(range));
-    }
+    result.reserve(elements.size());
 
-    for (const auto& element : range) {
+    for (const auto& element : elements) {
         result.push_back(describer(element));
         co_await coroutine::maybe_yield();
     }
