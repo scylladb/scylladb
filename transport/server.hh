@@ -501,7 +501,9 @@ class cql_server::event_notifier : public service::migration_listener,
     // has started listening for CQL requests.
     std::unordered_set<gms::inet_address> _endpoints_pending_joined_notification;
 
-    void send_join_cluster(const gms::inet_address& endpoint);
+    gms::inet_address get_event_address(const gms::inet_address& endpoint, const locator::host_id& hid,
+            std::optional<gms::inet_address> cql_address = std::nullopt) const;
+    void send_join_cluster(const gms::inet_address& endpoint, const locator::host_id& hid);
 public:
     explicit event_notifier(cql_server& s) noexcept : _server(s) {}
     void register_event(cql_transport::event::event_type et, cql_server::connection* conn);
@@ -534,7 +536,7 @@ public:
     virtual future<> on_effective_service_levels_cache_reloaded() override;
 
     virtual void on_join_cluster(const gms::inet_address& endpoint, locator::host_id hid) override;
-    virtual void on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid) override;
+    virtual void on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& hid, std::optional<gms::inet_address> cql_address) override;
     virtual void on_up(const gms::inet_address& endpoint, locator::host_id hid) override;
     virtual void on_down(const gms::inet_address& endpoint, locator::host_id hid) override;
 

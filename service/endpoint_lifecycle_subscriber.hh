@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "gms/inet_address.hh"
 #include "locator/host_id.hh"
 #include "utils/atomic_vector.hh"
@@ -43,8 +45,9 @@ public:
      *
      * @param endpoint the IP of the endpoint that is leaving.
      * @param host_id the host ID of the endpoint that is leaving.
+     * @param cql_address the CQL address of the endpoint, if known. Its gossiper state is already gone.
      */
-    virtual void on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& host_id) {}
+    virtual void on_leave_cluster(const gms::inet_address& endpoint, const locator::host_id& host_id, std::optional<gms::inet_address> cql_address) {}
 
     /**
      * Called when a node is no longer in topology and doesn't own any tokens.
@@ -77,7 +80,7 @@ public:
     future<> unregister_subscriber(endpoint_lifecycle_subscriber* subscriber) noexcept;
 
     future<> notify_down(gms::inet_address endpoint, locator::host_id host_id);
-    future<> notify_left(gms::inet_address endpoint, locator::host_id host_id);
+    future<> notify_left(gms::inet_address endpoint, locator::host_id host_id, std::optional<gms::inet_address> cql_address);
     future<> notify_released(locator::host_id host_id);
     future<> notify_up(gms::inet_address endpoint, locator::host_id host_id);
     future<> notify_joined(gms::inet_address endpoint, locator::host_id host_id);
