@@ -193,20 +193,25 @@ end: {end_time}
         assert res.stdout == expected_output
 
 
-def test_cluster_backup_tables(nodetool):
+# The positional keyspaces reproduce SCYLLADB-5643.
+@pytest.mark.parametrize("selection,params,tables,message", [
+    pytest.param(("--tables", "ks1:tbl1", "--tables", "ks2"), {}, [{"keyspace": "ks1", "table": "tbl1"}, {"keyspace": "ks2"}], "ks1:tbl1, ks2", id="tables"),
+    pytest.param(("--keyspaces", "ks1", "--keyspaces", "ks2"), {"keyspace": "ks1,ks2"}, None, "ks1,ks2", id="keyspaces_option"),
+    pytest.param(("ks1", "ks2"), {"keyspace": "ks1,ks2"}, None, "ks1,ks2", id="positional_keyspaces"),
+    pytest.param(("--table", "tbl1", "ks1"), {"keyspace": "ks1", "table": "tbl1"}, None, "ks1", id="table_positional_keyspace"),
+])
+def test_cluster_backup_selection(nodetool, selection, params, tables, message):
     task_id = "2c4a3e5f"
     locations = [{"datacenter": "dc1", "endpoint": "s3.us-east-2.amazonaws.com", "bucket": "bucket-foo", "prefix": "foo"}]
-    tables = [{"keyspace": "ks1", "table": "tbl1"}, {"keyspace": "ks2"}]
     res = nodetool("cluster", "backup",
-                   "--tables", "ks1:tbl1",
-                   "--tables", "ks2",
+                   *selection,
                    "--snapshot", "ss",
                    "--location", "dc1,s3.us-east-2.amazonaws.com,bucket-foo,foo",
                    "--nowait",
                    expected_requests=[
                        expected_request("POST", "/storage_service/tablets/backup",
-                                        {"snapshot": "ss", "move_files": "false"},
+                                        {"snapshot": "ss", "move_files": "false", **params},
                                         response=task_id,
-                                        body={"locations": locations, "tables": tables})])
-    assert "Requested cluster backup(s) for [ks1:tbl1, ks2] with snapshot name [ss]" in res.stdout
+                                        body={"locations": locations, "tables": tables} if tables else locations)])
+    assert f"Requested cluster backup(s) for [{message}] with snapshot name [ss]" in res.stdout
     assert task_id in res.stdout

@@ -4446,7 +4446,7 @@ For more information, see: {}
                             typed_option<>("move-files", "Move the SSTable files instead of copying them"),
                         },
                         {
-                            typed_option<std::vector<sstring>>("keyspaces", "The keyspaces to backup"),
+                            typed_option<std::vector<sstring>>("keyspaces", "The keyspaces to backup", -1),
                         },
                     },
                     {
