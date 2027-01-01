@@ -70,6 +70,8 @@ We recommend upgrading the Monitoring Stack to the latest version.
   Clients that support only TLS 1.1 or older must be upgraded.
 * If an HTTPS vector store does not support TLS 1.3, set ``priority_string`` in
   ``vector_store_encryption_options`` to the same value.
+* If the URI of an HTTPS vector store has an IP address, its certificate must have
+  this address in its ``subjectAltName``. Earlier versions did not check it.
 * If Encryption at Rest uses a key server (KMIP, KMS, GCP or Azure) that does not
   support TLS 1.3, set that key provider's ``priority_string`` to the same value.
   See :ref:`Encryption at Rest key providers <ear-key-providers>`.

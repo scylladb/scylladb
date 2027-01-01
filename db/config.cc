@@ -1451,7 +1451,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "When any of these mechanisms detects that a node is unreachable within this window, the client fails over to the next available vector store node. "
         "Keepalive can't detect an unreachable node in less than 2 seconds, so with a smaller value it uses 2 seconds.")
     , vector_store_encryption_options(this, "vector_store_encryption_options", value_status::Used, {},
-        "Options for encrypted connections to the vector store. These options are used for HTTPS URIs in `vector_store_primary_uri` and `vector_store_secondary_uri`. The available options are:\n"
+        "Options for encrypted connections to the vector store. These options are used for HTTPS URIs in `vector_store_primary_uri` and `vector_store_secondary_uri`. If the URI has an IP address, the certificate of the vector store must have this address in its subjectAltName. The available options are:\n"
         "* truststore: (Default: <not set, use system truststore>) Location of the truststore containing the trusted certificate for authenticating remote servers.\n"
         "* priority_string: (Default: SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048, i.e. TLS 1.3 only) GnuTLS priority string controlling TLS algorithms used/allowed.")
     , enable_cassio_compatibility(this, "enable_cassio_compatibility", liveness::LiveUpdate, value_status::Used, false,
