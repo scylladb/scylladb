@@ -112,7 +112,6 @@ in derive ({
     ]))
     ragel
     rustc
-    stow
   ] ++ (devInputs { inherit pkgs llvm; });
 
   buildInputs = with pkgs; [
@@ -142,7 +141,6 @@ in derive ({
     lua54Packages.lua
     lz4
     nettle
-    numactl
     openssl
     p11-kit
     protobuf
@@ -150,7 +148,6 @@ in derive ({
     snappy
     systemd
     valgrind
-    xorg.libpciaccess
     xxHash
     zlib
     zstd
@@ -162,7 +159,7 @@ in derive ({
 }
 // (if shell then {
 
-  configurePhase = "./configure.py${if verbose then " --verbose" else ""} --disable-dpdk";
+  configurePhase = "./configure.py${if verbose then " --verbose" else ""}";
 
 } else {
 

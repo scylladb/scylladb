@@ -853,10 +853,8 @@ arg_parser.add_argument('--compiler-cache', action='store', dest='compiler_cache
 # Workaround for https://github.com/mozilla/sccache/issues/2575
 arg_parser.add_argument('--sccache-rust', action=argparse.BooleanOptionalAction, default=False,
                         help='Use sccache for rust code (if sccache is selected as compiler cache). Doesn\'t work with distributed builds.')
-add_tristate(arg_parser, name='dpdk', dest='dpdk', default=False,
-                        help='Use dpdk (from seastar dpdk sources)')
-arg_parser.add_argument('--dpdk-target', action='store', dest='dpdk_target', default='',
-                        help='Path to DPDK SDK target location (e.g. <DPDK SDK dir>/x86_64-native-linuxapp-gcc)')
+# Ignored: existing build.ninja files replay it when they reconfigure.
+arg_parser.add_argument('--disable-dpdk', action='store_true', help=argparse.SUPPRESS)
 arg_parser.add_argument('--debuginfo', action='store', dest='debuginfo', type=int, default=1,
                         help='Enable(1)/disable(0)compiler debug information generation')
 arg_parser.add_argument('--optimization-level', action='append', dest='mode_o_levels', metavar='MODE=LEVEL', default=[],
@@ -2730,6 +2728,7 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         '-DSeastar_SCHEDULING_GROUPS_COUNT=27',
         '-DSeastar_IO_URING=ON',
         '-DSeastar_OPENSSL=OFF',
+        '-DSeastar_DOCS=OFF', # Seastar's docs need doxygen at configure time; we don't build them
         '-DSeastar_LTTNG=OFF', # https://scylladb.atlassian.net/browse/SCYLLADB-3797, https://bugs.lttng.org/issues/1438
     ]
 
@@ -2756,9 +2755,6 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         stack_guards = 'ON' if args.stack_guards else 'OFF'
         seastar_cmake_args += ['-DSeastar_STACK_GUARDS={}'.format(stack_guards)]
 
-    dpdk = args.dpdk
-    if dpdk:
-        seastar_cmake_args += ['-DSeastar_DPDK=ON', '-DSeastar_DPDK_MACHINE=x86-64-v3']
     if args.split_dwarf:
         seastar_cmake_args += ['-DSeastar_SPLIT_DWARF=ON']
     if args.alloc_failure_injector:
@@ -2776,17 +2772,11 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
 
     cmake_args = seastar_cmake_args[:]
     seastar_cmd = ['cmake', '-G', 'Ninja', real_relpath(args.seastar_path, seastar_build_dir)] + cmake_args
-    cmake_dir = seastar_build_dir
-    if dpdk:
-        # need to cook first
-        cmake_dir = args.seastar_path # required by cooking.sh
-        relative_seastar_build_dir = os.path.join('..', seastar_build_dir)  # relative to seastar/
-        seastar_cmd = ['./cooking.sh', '-i', 'dpdk', '-d', relative_seastar_build_dir, '--'] + seastar_cmd[4:]
 
     if args.verbose:
         print(" \\\n  ".join(seastar_cmd))
     os.makedirs(seastar_build_dir, exist_ok=True)
-    subprocess.check_call(seastar_cmd, shell=False, cwd=cmake_dir)
+    subprocess.check_call(seastar_cmd, shell=False, cwd=seastar_build_dir)
 
 
 def fmt_build_dir(build_dir, mode):
