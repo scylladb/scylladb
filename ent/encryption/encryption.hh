@@ -120,6 +120,9 @@ public:
     virtual ~key_provider()
     {}
     virtual future<std::tuple<key_ptr, opt_bytes>> key(const key_info&, opt_bytes = {}) = 0;
+    // The key of existing data. Unlike key(), it never creates a key, and
+    // throws if it doesn't exist.
+    virtual future<key_ptr> existing_key(const key_info& info, opt_bytes id);
     virtual future<> validate() const {
         return make_ready_future<>();
     }

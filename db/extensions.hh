@@ -28,6 +28,7 @@ class file_io_extension;
 
 namespace db {
 class commitlog_file_extension;
+class data_key_provider;
 
 class extensions {
 public:
@@ -92,6 +93,18 @@ public:
     void add_commitlog_file_extension(sstring n, commitlog_file_extension_ptr);
 
     /**
+     * Init time method to set what gives the keys of encryption at rest to code
+     * that stores the data of user tables in another way than sstables.
+     */
+    void set_data_key_provider(std::unique_ptr<db::data_key_provider>);
+    /**
+     * Returns null if this process has no encryption at rest.
+     */
+    db::data_key_provider* get_data_key_provider() const {
+        return _data_key_provider.get();
+    }
+
+    /**
      * Allows forcible modification of schema extensions of a schema. This should
      * not be done lightly however. In fact, it should only be done on startup
      * at most, and thus this method is non-const, i.e. you can only use it on
@@ -119,6 +132,7 @@ private:
     std::map<sstring, schema_ext_create_func> _schema_extensions;
     std::map<sstring, sstable_file_io_extension> _sstable_file_io_extensions;
     std::map<sstring, commitlog_file_extension_ptr> _commitlog_file_extensions;
+    std::unique_ptr<db::data_key_provider> _data_key_provider;
     std::unordered_set<std::string> _extension_internal_keyspaces;
 };
 

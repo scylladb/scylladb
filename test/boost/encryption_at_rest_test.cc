@@ -49,11 +49,13 @@
 #include "test/lib/azure_kms_fixture.hh"
 #include "test/lib/gcp_kms_fixture.hh"
 #include "db/config.hh"
+#include "db/data_key_provider.hh"
 #include "db/extensions.hh"
 #include "db/system_keyspace.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "init.hh"
+#include "schema/schema_builder.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction/compaction_manager.hh"
@@ -1595,6 +1597,254 @@ SEASTAR_TEST_CASE(test_kmip_key_cache_metrics, *check_run_test_decorator("ENABLE
 #endif // HAVE_KMIP
 
 std::string make_aws_host(std::string_view aws_region, std::string_view service);
+
+// Runs the test with the provider of the keys of data that isn't in sstables.
+static future<> with_data_key_provider(const tmpdir& tmp, const std::string& yaml, noncopyable_function<void(cql_test_env&, db::data_key_provider&)> func) {
+    auto ext = std::make_shared<db::extensions>();
+    auto cfg = seastar::make_shared<db::config>(ext);
+    cfg->data_file_directories({tmp.path().string()});
+    {
+        boost::program_options::options_description desc;
+        boost::program_options::options_description_easy_init init(&desc);
+        configurable::append_all(*cfg, init);
+    }
+    cfg->read_from_yaml(yaml);
+    co_await do_with_cql_env_thread([&] (cql_test_env& env) {
+        func(env, *ext->get_data_key_provider());
+    }, cfg, {}, cql_test_init_configurables{ *ext });
+}
+
+static schema_ptr make_table(cql_test_env& env, std::string_view name, std::string_view options) {
+    env.execute_cql(fmt::format("CREATE TABLE {} (p int PRIMARY KEY){}", name,
+            options.empty() ? "" : fmt::format(" WITH scylla_encryption_options = {{{}}}", options))).get();
+    return env.local_db().find_schema("ks", sstring(name));
+}
+
+static noncopyable_function<future<std::vector<schema_ptr>>()> known_schemas(std::vector<schema_ptr> schemas = {}) {
+    return [schemas = std::move(schemas)] { return make_ready_future<std::vector<schema_ptr>>(schemas); };
+}
+
+// Check that the key of a table can be found again from what is stored with the
+// data, and that reading never creates or changes a key file, whatever the data
+// says.
+SEASTAR_TEST_CASE(test_data_key_local_file) {
+    tmpdir tmp;
+    const auto key_file = (tmp.path() / "key").string();
+    co_await with_data_key_provider(tmp, "", [&] (cql_test_env& env, db::data_key_provider& keys) {
+        BOOST_REQUIRE(!keys.key_for_write(*make_table(env, "plain", "")).get());
+        BOOST_REQUIRE(!keys.key_for_write(*make_table(env, "none", "'key_provider': 'none'")).get());
+
+        const auto s = make_table(env, "encrypted", fmt::format("'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{}'", key_file));
+        const auto key = keys.key_for_write(*s).get().value();
+        BOOST_REQUIRE_EQUAL(key.key.size(), 128 / 8);
+        BOOST_REQUIRE(!key.id);
+        BOOST_REQUIRE(keys.key_for_read(key.options, key.id, known_schemas()).get() == key.key);
+
+        auto check_fails = [&] (std::map<sstring, sstring> options, const std::string& path) {
+            const auto existed = fs::exists(path);
+            options["secret_key_file"] = path;
+            BOOST_REQUIRE_THROW(keys.key_for_read(options, std::nullopt, known_schemas()).get(), std::exception);
+            BOOST_REQUIRE_EQUAL(fs::exists(path), existed);
+            BOOST_REQUIRE(!fs::exists(path + ".tmp"));
+        };
+        check_fails(key.options, (tmp.path() / "missing").string());
+        check_fails(key.options, (tmp.path() / "missing_directory" / "key").string());
+        BOOST_REQUIRE(!fs::exists(tmp.path() / "missing_directory"));
+        // A file without such a key, one which is too large, and a directory.
+        const auto before = read_text_file_fully(key_file).get();
+        auto other_algorithm = key.options;
+        other_algorithm["secret_key_strength"] = "256";
+        check_fails(other_algorithm, key_file);
+        const auto after = read_text_file_fully(key_file).get();
+        BOOST_REQUIRE(before == after);
+        const auto large = (tmp.path() / "large").string();
+        write_text_file_fully(large, std::string(100'000, 'x')).get();
+        check_fails(key.options, large);
+        check_fails(key.options, tmp.path().string());
+        // Writing a key to a file that was missing when it was read still works.
+        const auto missing = (tmp.path() / "missing").string();
+        const auto s2 = make_table(env, "encrypted2", fmt::format("'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{}'", missing));
+        const auto key2 = keys.key_for_write(*s2).get().value();
+        BOOST_REQUIRE(keys.key_for_read(key2.options, key2.id, known_schemas()).get() == key2.key);
+
+        // If the file is missing, the administrator can copy it, so trying again
+        // may help, but only if this table ever had this file.
+        const auto lost = make_table(env, "lost", fmt::format("'key_provider': 'LocalFileSystemKeyProviderFactory', 'secret_key_file': '{}', "
+                "'secret_key_strength': '256'", key_file));
+        auto lost_options = keys.key_for_write(*lost).get().value().options;
+        write_text_file_fully(key_file + "2", std::string(before.get(), before.size())).get();
+        lost_options["secret_key_file"] = key_file + "2";
+        BOOST_REQUIRE_THROW(keys.key_for_read(lost_options, std::nullopt, known_schemas()).get(), db::data_key_unusable);
+        const auto lost2 = schema_builder(s).add_extension("scylla_encryption_options",
+                env.local_db().extensions().schema_extensions().at("scylla_encryption_options")(lost_options)).build();
+        BOOST_REQUIRE_THROW(keys.key_for_read(lost_options, std::nullopt, known_schemas({s, lost2})).get(), encryption::configuration_error);
+        // The file is read again, although it was already read.
+        const auto with_key = read_text_file_fully(key_file).get();
+        write_text_file_fully(key_file + "2", std::string(with_key.get(), with_key.size())).get();
+        BOOST_REQUIRE(keys.key_for_read(lost_options, std::nullopt, known_schemas()).get() == keys.key_for_write(*lost).get().value().key);
+
+        // An option that doesn't make sense is a permanent error.
+        auto options = key.options;
+        options["secret_key_strength"] = "x";
+        BOOST_REQUIRE_THROW(keys.key_for_read(options, std::nullopt, known_schemas()).get(), db::data_key_unusable);
+    });
+}
+
+// The same for the replicated provider. It has the keys in a table, and if it
+// can't use the table, it uses a key in a local file. The ID says which.
+SEASTAR_TEST_CASE(test_data_key_replicated) {
+    tmpdir tmp;
+    const auto system_keys = tmp.path() / "system_keys";
+    const auto local_file = tmp.path() / "local" / "key";
+    co_await with_data_key_provider(tmp, fmt::format("system_key_directory: {}", system_keys.string()), [&] (cql_test_env& env, db::data_key_provider& keys) {
+        auto system_key = make_shared<symmetric_key>(key_info{"AES/CBC/PKCS5Padding", 128});
+        fs::create_directories(system_keys);
+        write_text_file_fully((system_keys / "system_key").string(), fmt::format("AES/CBC/PKCS5Padding:128:{}", base64_encode(system_key->key()))).get();
+
+        // The provider's format: a version, a UUID, and the MD5 of the UUID.
+        auto make_id = [] (const utils::UUID& uuid) {
+            const auto u = uuid.serialize();
+            return bytes(size_t(1), int8_t(0)) + u + calculate_md5(u);
+        };
+        const std::map<sstring, sstring> options{
+                {"key_provider", "ReplicatedKeyProviderFactory"}, {"secret_key_file", local_file.string()}, {"secret_key_strength", "128"}};
+        auto check_unusable = [&] (const std::optional<bytes>& id) {
+            BOOST_REQUIRE_THROW(keys.key_for_read(options, id, known_schemas()).get(), db::data_key_unusable);
+            BOOST_REQUIRE(!fs::exists(local_file.parent_path()));
+        };
+        auto check_all_unusable = [&] {
+            // The ID of the local key, when there is no such key.
+            check_unusable(make_id(utils::UUID(0, 0)));
+            check_unusable(make_id(utils::UUID_gen::get_time_UUID()));
+            check_unusable(make_id(utils::make_random_uuid()));
+            auto wrong = make_id(utils::UUID_gen::get_time_UUID());
+            wrong[20] ^= 1;
+            check_unusable(wrong);
+            check_unusable(bytes(size_t(1), int8_t(0)));
+            check_unusable(bytes());
+            check_unusable(std::nullopt);
+        };
+        auto count_keys = [&] { return env.execute_cql("SELECT key_id FROM system_replicated_keys.encrypted_keys").get(); };
+        check_all_unusable();
+        assert_that(count_keys()).is_rows().is_empty();
+
+        const auto s = make_table(env, "encrypted", fmt::format("'key_provider': 'ReplicatedKeyProviderFactory', 'secret_key_file': '{}'", local_file.string()));
+        const auto key = keys.key_for_write(*s).get().value();
+        BOOST_REQUIRE(key.id);
+        assert_that(count_keys()).is_rows().with_size(1);
+        BOOST_REQUIRE(keys.key_for_read(key.options, key.id, known_schemas()).get() == key.key);
+        check_all_unusable();
+        assert_that(count_keys()).is_rows().with_size(1);
+    });
+}
+
+#ifdef HAVE_KMIP
+// Check that the key of a table can be found again in a KMIP server, and that
+// an ID that was damaged is refused, and never causes a read outside of it.
+SEASTAR_TEST_CASE(test_data_key_kmip, *check_run_test_decorator("ENABLE_KMIP_TEST", true)) {
+    co_await kmip_test_helper([] (const kmip_test_info& info, const tmpdir& tmp) -> future<> {
+        const auto yaml = fmt::format(R"foo(
+            kmip_hosts:
+                kmip_test:
+                    hosts: {}
+                    certificate: {}
+                    keyfile: {}
+                    truststore: {}
+                    priority_string: {}
+                    )foo", info.host, info.cert, info.key, info.ca, info.prio);
+        co_await with_data_key_provider(tmp, yaml, [] (cql_test_env& env, db::data_key_provider& keys) {
+            const auto s = make_table(env, "encrypted", "'key_provider': 'KmipKeyProviderFactory', 'kmip_host': 'kmip_test', "
+                    "'cipher_algorithm': 'AES/CBC/PKCS5Padding', 'secret_key_strength': 128");
+            const auto key = keys.key_for_write(*s).get().value();
+            BOOST_REQUIRE(key.id);
+            BOOST_REQUIRE(keys.key_for_read(key.options, key.id, known_schemas({s})).get() == key.key);
+            // The last byte is the size of the padding.
+            for (const auto& id : {bytes(), bytes(1, int8_t(0x80)), bytes(1, int8_t(0)), bytes(3, int8_t(4)), bytes(200, int8_t(-1))}) {
+                BOOST_REQUIRE_THROW(keys.key_for_read(key.options, id, known_schemas({s})).get(), db::data_key_unusable);
+            }
+        });
+    });
+}
+#endif
+
+// The options and the ID of a key can name a server and credentials. Check that
+// if they come with the data, they are used only if
+// scylla.yaml or the schema of the table also have them. Nothing listens on
+// these ports, so the trusted ones fail with another error.
+SEASTAR_TEST_CASE(test_data_key_untrusted_server) {
+    tmpdir tmp;
+    const std::string yaml = R"foo(
+        gcp_hosts:
+            gcp1:
+                gcp_project_id: project
+                gcp_location: global
+                gcp_credentials_file: /nonexistent
+                endpoint: http://127.0.0.1:1
+        azure_hosts:
+            azure1:
+                azure_tenant_id: tenant
+                azure_client_id: client
+                azure_client_secret: secret
+                azure_authority_host: http://127.0.0.1:1
+        kms_hosts:
+            kms1:
+                endpoint: http://127.0.0.1:1
+                aws_access_key_id: id
+                aws_secret_access_key: secret
+                aws_region: us-east-1
+    )foo";
+    co_await with_data_key_provider(tmp, yaml, [&] (cql_test_env& env, db::data_key_provider& keys) {
+        auto is_used = [&] (const std::map<sstring, sstring>& options, std::string_view id, std::vector<schema_ptr> schemas = {}) {
+            try {
+                keys.key_for_read(options, to_bytes(id), known_schemas(std::move(schemas))).get();
+            } catch (const db::data_key_unusable& e) {
+                const auto refused = std::string_view(e.what()).contains("this is not used");
+                testlog.info("{} {}: {}", options, id, e.what());
+                return !refused;
+            } catch (...) {
+                testlog.info("{} {}: {}", options, id, std::current_exception());
+            }
+            return true;
+        };
+        // CREATE TABLE would try to use the servers.
+        auto schema_with = [&] (const std::map<sstring, sstring>& options) {
+            return schema_builder(this_smp_shard_count(), "ks", "cf")
+                    .with_column("p", int32_type, column_kind::partition_key)
+                    .add_extension("scylla_encryption_options", env.local_db().extensions().schema_extensions().at("scylla_encryption_options")(options))
+                    .build();
+        };
+        const std::map<sstring, sstring> gcp{{"key_provider", "GcpKeyProviderFactory"}, {"gcp_host", "gcp1"}};
+        BOOST_REQUIRE(is_used(gcp, "ring/key:abcd"));
+        for (const auto* name : {"gcp_iam_endpoint_override", "gcp_impersonate_service_account", "gcp_credentials_file", "something_new"}) {
+            auto options = gcp;
+            options[name] = "http://127.0.0.1:2";
+            BOOST_REQUIRE(!is_used(options, "ring/key:abcd"));
+            BOOST_REQUIRE(!is_used(options, "ring/key:abcd", {schema_with(gcp)}));
+            BOOST_REQUIRE(is_used(options, "ring/key:abcd", {schema_with(gcp), schema_with(options)}));
+        }
+        const std::map<sstring, sstring> kms{{"key_provider", "KmsKeyProviderFactory"}, {"kms_host", "kms1"}};
+        BOOST_REQUIRE(is_used(kms, "12345678-1234-1234-1234-123456789012:abcd"));
+        auto options = kms;
+        options["aws_assume_role_arn"] = "arn:aws:iam::123456789012:role/other";
+        BOOST_REQUIRE(!is_used(options, "12345678-1234-1234-1234-123456789012:abcd"));
+
+        const std::map<sstring, sstring> azure{{"key_provider", "AzureKeyProviderFactory"}, {"azure_host", "azure1"}};
+        options = azure;
+        options["master_key"] = "http://127.0.0.1:1/key";
+        const auto azure_schema = schema_with(options);
+        BOOST_REQUIRE(!is_used(azure, "http://127.0.0.1:1/key/1:abcd"));
+        BOOST_REQUIRE(is_used(azure, "http://127.0.0.1:1/key/1:abcd", {azure_schema}));
+        BOOST_REQUIRE(is_used(azure, "vault-name/key/1:abcd"));
+        for (const auto* id : {"http://127.0.0.1:2/key/1:abcd", "https://127.0.0.1:1/key/1:abcd", "http://127.0.0.1:11/key/1:abcd", "127.0.0.1:2/key/1:abcd",
+                               "http://127.0.0.1:1@127.0.0.1:2/key/1:abcd", "http://", ""}) {
+            BOOST_REQUIRE(!is_used(azure, id, {azure_schema}));
+        }
+        // An option of the data itself can't make its server trusted.
+        options = azure;
+        options["master_key"] = "http://127.0.0.1:2/key";
+        BOOST_REQUIRE(!is_used(options, "http://127.0.0.1:2/key/1:abcd", {azure_schema}));
+    });
+}
 
 BOOST_AUTO_TEST_SUITE(aws_kms, *seastar::testing::async_fixture<aws_kms_fixture>())
 
