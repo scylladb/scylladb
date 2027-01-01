@@ -50,6 +50,7 @@ from test.pylib.driver_utils import control_connection_query_fallback_options, m
 from test.pylib.host_registry import Host, HostRegistry
 from test.pylib.internal_types import ServerNum, IPAddress, HostID, ServerInfo, ServerUpState, SeastarIOMetricName
 from test.pylib.log_browsing import ScyllaLogFile
+from test.pylib.random_events import add_config_options
 from test.pylib.rest_client import HTTPError, ScyllaMetricsClient, ScyllaRESTAPIClient
 from test.pylib.scylla_server import (
     SCYLLA_CMDLINE_OPTIONS,
@@ -519,13 +520,15 @@ class ScyllaCluster:
             # 2. version-specific options
             # 3. cluster-wide options (the suite's "extra_scylla_config_options")
             # 4. options from the test (when servers are added during a test)
-            config_options = make_scylla_conf(
+            # The error injections of the test are added to the cluster-wide ones
+            # (see random_events.py), and do not replace them.
+            config_options = add_config_options(make_scylla_conf(
                 mode=self.mode,
                 host_addr=ip_addr,
                 seed_addrs=seeds,
                 cluster_name=self.name,
                 server_encryption=server_encryption,
-            ) | version.config | self.config_options | extra_config
+            ) | version.config | self.config_options, extra_config)
 
             # make_scylla_conf() names no snitch of its own, so a snitch here
             # is one the version, the suite or the test asked for.

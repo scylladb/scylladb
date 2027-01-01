@@ -3377,8 +3377,21 @@ public:
         return true;
     }
 
+    // The injection's optional value is the percentage of the time in which to
+    // shuffle, 100 by default. Shuffling all the time keeps the tablets so busy
+    // that other work on them, such as a repair, may never get its turn. So a
+    // lower percentage shuffles only in the beginning of every 4 seconds. When
+    // no tablet migrates, the balancer is called only once in
+    // tablet_load_stats_refresh_interval_in_seconds, so if this is 1 second, the
+    // percentage should be at least 25.
     bool in_shuffle_mode() const {
-        return utils::get_local_injector().enter("tablet_allocator_shuffle");
+        auto& injector = utils::get_local_injector();
+        if (!injector.enter("tablet_allocator_shuffle")) {
+            return false;
+        }
+        const auto percent = injector.inject_parameter<int>("tablet_allocator_shuffle").value_or(100);
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(db_clock::now().time_since_epoch());
+        return now.count() % 4000 < 40 * percent;
     }
 
     bool is_balanced(load_type min_load, load_type max_load) const {

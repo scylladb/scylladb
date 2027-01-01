@@ -100,6 +100,7 @@ from collections.abc import Iterable
 from scripts import coverage
 from test import ALL_MODES, BUILD_DIR, HOST_ID, TOP_SRC_DIR, path_to, use_traditional_build, DEBUG_MODES, SANITIZE_MODE
 from test.pylib import coverage_utils, lcov_utils
+from test.pylib.random_events import RANDOM_EVENTS
 from test.pylib.runner import drop_disabled_tests
 from test.pylib.util import LogPrefixAdapter, get_configured_modes, palette
 
@@ -274,6 +275,9 @@ def parse_cmd_line() -> argparse.Namespace:
     scylla_additional_options.add_argument('--extra-scylla-cmdline-options', action="store", default="", type=str,
                                            help="Passing extra scylla cmdline options for all tests. Options should be space separated:"
                                                 "'--logger-log-level raft=trace --default-log-level error'")
+    scylla_additional_options.add_argument('--random-events', action="append", default=[], choices=sorted(RANDOM_EVENTS),
+                                           help="Make this kind of event happen at random times in the Scylla clusters of all tests, "
+                                                "to find bugs that only such events expose. Can be given more than once.")
 
     boost_group = parser.add_argument_group('boost suite options')
     boost_group.add_argument('--random-seed', action="store",
@@ -454,6 +458,7 @@ def run_pytest(options: argparse.Namespace) -> int:
         args.append(f'-k={options.k}')
     if options.extra_scylla_cmdline_options:
         args.append(f'--extra-scylla-cmdline-options={options.extra_scylla_cmdline_options}')
+    args.extend(f'--random-events={event}' for event in options.random_events)
     if options.exe_path:
         args.append(f'--exe-path={options.exe_path}')
     if options.exe_url:

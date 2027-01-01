@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include <iterator>
+#include <random>
 #include <source_location>
 #include <fmt/ranges.h>
 
@@ -223,6 +224,27 @@ const raft::server_id& raft_group0::load_my_id() {
     return _raft_gr.get_my_raft_id();
 }
 
+// For tests: the injection "group0_random_leader_changes" makes the leader of
+// group0 pass the leadership to another node at random times, on average once
+// in the injection's value, in milliseconds. Called on every tick.
+static void maybe_step_down_at_random(raft::server& srv) {
+    static constexpr auto name = "group0_random_leader_changes";
+    if (!utils::get_local_injector().is_enabled(name) || !srv.is_leader() || srv.get_configuration().current.size() < 2) {
+        return;
+    }
+    const auto average_ms = utils::get_local_injector().inject_parameter<unsigned>(name).value_or(10000);
+    static thread_local std::default_random_engine random_engine{std::random_device{}()};
+    if (std::uniform_int_distribution<unsigned>(0, average_ms)(random_engine) >= raft_tick_interval / 1ms) {
+        return;
+    }
+    group0_log.info("{}: stepping down", name);
+    // This can fail, for example if there is no other voter or if the previous
+    // stepdown didn't finish yet. The next try may succeed.
+    (void)srv.stepdown(raft::logical_clock::duration(10s / raft_tick_interval), {}).handle_exception([] (std::exception_ptr ep) {
+        group0_log.info("{}: could not step down: {}", name, ep);
+    });
+}
+
 raft_server_for_group raft_group0::create_server_for_group0(raft::group_id gid, raft::server_id my_id, service::storage_service& ss, cql3::query_processor& qp,
                                                             service::migration_manager& mm, bool enable_sm_immediately,
                                                             lw_shared_ptr<raft::server_stats> server_stats) {
@@ -256,7 +278,10 @@ raft_server_for_group raft_group0::create_server_for_group0(raft::group_id gid, 
             std::move(storage), _raft_gr.failure_detector(), config, std::move(server_stats));
 
     // initialize the corresponding timer to tick the raft server instance
-    auto ticker = std::make_unique<raft_ticker_type>([srv = server.get()] { srv->tick(); });
+    auto ticker = std::make_unique<raft_ticker_type>([srv = server.get()] {
+        srv->tick();
+        maybe_step_down_at_random(*srv);
+    });
     return raft_server_for_group{
         .gid = std::move(gid),
         .server = std::move(server),
