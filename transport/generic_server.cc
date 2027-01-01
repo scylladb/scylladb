@@ -16,6 +16,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
+#include <deque>
 #include <utility>
 
 namespace generic_server {
@@ -114,6 +115,18 @@ connection::connection(server& server, connected_socket&& fd, named_semaphore& s
 
 connection::~connection()
 {
+}
+
+const connection::ssl_info* connection::intern_ssl_info(const sstring& protocol, const sstring& cipher_suite) {
+    // Few entries (libssl's protocol x cipher pairs), so scan in place: a hit allocates nothing.
+    // Connections point into the deque: emplace_back never moves entries.
+    static thread_local std::deque<ssl_info> interned;
+    for (const auto& e : interned) {
+        if (e.protocol == protocol && e.cipher_suite == cipher_suite) {
+            return &e;
+        }
+    }
+    return &interned.emplace_back(protocol, cipher_suite);
 }
 
 connection::execute_under_tenant_type
@@ -418,15 +431,16 @@ future<> server::do_accepts(int which, bool keepalive, socket_address server_add
                 conn->shutdown();
                 continue;
             }
-            conn->_ssl_enabled = is_tls;
+            if (is_tls) {
+                conn->_ssl_info = connection::intern_ssl_info({}, {});
+            }
             // Move the processing into the background.
             (void)futurize_invoke([this, conn, is_tls] {
                 return (is_tls
                     ? tls::get_protocol_version(conn->_fd).then([conn](const sstring& protocol) {
                             return tls::get_cipher_suite(conn->_fd).then(
                                 [conn, protocol](const sstring& cipher_suite) mutable {
-                                    conn->_ssl_protocol = protocol;
-                                    conn->_ssl_cipher_suite = cipher_suite;
+                                    conn->_ssl_info = connection::intern_ssl_info(protocol, cipher_suite);
                                     return make_ready_future<bool>(true);
                                 });
                         }).handle_exception([conn](std::exception_ptr ep) {
