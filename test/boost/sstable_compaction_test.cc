@@ -7107,6 +7107,38 @@ SEASTAR_FIXTURE_TEST_CASE(cleanup_during_offstrategy_incremental_compaction_test
                                    test_env_config{.storage = make_test_object_storage_options("GS")});
 }
 
+// A successful cleanup tells the caller that the table holds no unowned data, so cleanup
+// has to fail when the compaction manager is disabled, as it is while the node is above
+// the critical disk utilization level.
+// Reproducer for SCYLLADB-7942.
+SEASTAR_TEST_CASE(cleanup_fails_when_compaction_manager_is_disabled_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto pks = ss.make_pkeys(2);
+
+        auto make_mut = [&] (auto pkey) {
+            auto mut = mutation(s, pkey);
+            mut.partition().apply_insert(*s, ss.make_ckey(0), ss.new_timestamp());
+            return mut;
+        };
+
+        auto t = env.make_table_for_tests(s);
+        auto close_t = deferred_stop(t);
+
+        auto sst = make_sstable_containing(env.make_sst_factory(s), {make_mut(pks[0]), make_mut(pks[1])}).get();
+        t->add_sstable_and_update_cache(sst).get();
+
+        // The node owns only the first partition, so the sstable requires cleanup.
+        dht::token_range_vector owned_token_ranges = {dht::token_range::make_singular(pks[0].token())};
+        auto owned_ranges_ptr = make_lw_shared<const dht::token_range_vector>(std::move(owned_token_ranges));
+
+        t->get_compaction_manager().drain().get();
+
+        BOOST_REQUIRE_THROW(t->perform_cleanup_compaction(owned_ranges_ptr, tasks::make_empty_task_info()).get(), compaction::compaction_stopped_exception);
+    });
+}
+
 future<> test_sstables_excluding_staging_correctness(test_env_config cfg) {
     return test_env::do_with_async([] (test_env& env) {
         simple_schema ss;

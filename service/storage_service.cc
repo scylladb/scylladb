@@ -1058,6 +1058,10 @@ public:
 // }}} ip_address_updater
 
 future<> storage_service::sstable_vnodes_cleanup_fiber(raft::server& server, gate::holder group0_holder, sharded<service::storage_proxy>& proxy) noexcept {
+    // An attempt takes a group0 guard and flushes all the tables on all the shards before
+    // it can fail, and the reason of the failure can stay for hours, e.g. when the node is
+    // above the critical disk utilization level.
+    exponential_backoff_retry cleanup_retry(std::chrono::seconds(1), std::chrono::seconds(60));
     while (!_group0_as.abort_requested()) {
         bool err = false;
         try {
@@ -1161,7 +1165,9 @@ future<> storage_service::sstable_vnodes_cleanup_fiber(raft::server& server, gat
              err = true;
         }
         if (err) {
-            co_await sleep_abortable(std::chrono::seconds(1), _group0_as);
+            co_await cleanup_retry.retry(_group0_as);
+        } else {
+            cleanup_retry.reset();
         }
     }
 }
