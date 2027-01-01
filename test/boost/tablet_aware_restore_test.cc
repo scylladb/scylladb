@@ -313,6 +313,7 @@ future<sstring> backup(cql_test_env& env, sstring endpoint, sstring bucket) {
         , std::ref(env.get_storage_proxy())
         , std::ref(env.qp())
         , std::ref(env.get_messaging_service())
+        , std::ref(env.gossiper())
         , std::ref(env.get_task_manager())
         , std::ref(env.get_sstorage_manager())
         , db::snapshot_ctl::config{}

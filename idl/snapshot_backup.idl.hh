@@ -8,9 +8,28 @@
 
 #include "message/messaging_service.hh"
 
+#include "db/snapshot/cluster_backup.hh"
 #include "utils/chunked_vector.hh"
 #include "idl/uuid.idl.hh"
 #include "idl/sstables.idl.hh"
+
+namespace db {
+
+namespace snapshot {
+
+class backup_manifest_info {
+    sstring snapshot_name;
+    sstring keyspace_name;
+    sstring table_name;
+    std::unordered_set<sstring> datacenters;
+    uint64_t size;
+    uint64_t num_sstables;
+    uint64_t num_nodes;
+};
+
+}
+
+}
 
 // RPC verb for cluster level backup. Sent by coordinator to sstable owning nodes.
 // "endpoint" is an object storage endpoint reference. Needs to be equivalent across
@@ -22,3 +41,9 @@ verb [[]] backup_snapshot_sstables(table_id table_id, sstring tag, sstring endpo
 // RPC verb for cluster level clearsnapshot. Sent by the node running the clear to the
 // nodes which hold the snapshot. Removes the node's snapshot directories of the tag.
 verb [[cancellable]] clear_snapshot_directory(sstring tag);
+
+// Sent by the node that handles a backup listing request to a node of another datacenter, which
+// can access the backup location of that datacenter. `ks_tables` maps a keyspace to its tables to
+// list, where an empty table name selects the whole keyspace; an empty map selects all keyspaces.
+// An empty snapshot name selects all snapshots.
+verb [[cancellable]] list_backup_manifests(sstring snapshot_name, std::unordered_map<sstring, std::vector<sstring>> ks_tables, sstring endpoint, sstring bucket, sstring prefix) -> utils::chunked_vector<db::snapshot::backup_manifest_info>;

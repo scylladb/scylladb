@@ -19,6 +19,7 @@
 #include <seastar/core/sharded.hh>
 #include <seastar/util/bool_class.hh>
 #include <seastar/core/future.hh>
+#include "locator/host_id.hh"
 #include "replica/database_fwd.hh"
 #include "tasks/task_manager.hh"
 #include "sstables/types.hh"
@@ -29,6 +30,7 @@
 using namespace seastar;
 
 namespace netw { class messaging_service; }
+namespace gms { class gossiper; }
 namespace sstables { class storage_manager; }
 namespace service { class storage_proxy; }
 
@@ -89,7 +91,7 @@ public:
 
     using db_snapshot_details = std::vector<table_snapshot_details_ext>;
 
-    snapshot_ctl(sharded<replica::database>& db, sharded<service::storage_proxy>& sp, sharded<cql3::query_processor>& qp, netw::messaging_service& ms, tasks::task_manager& tm, sstables::storage_manager& sstm, config cfg);
+    snapshot_ctl(sharded<replica::database>& db, sharded<service::storage_proxy>& sp, sharded<cql3::query_processor>& qp, netw::messaging_service& ms, gms::gossiper& gossiper, tasks::task_manager& tm, sstables::storage_manager& sstm, config cfg);
 
     future<> stop();
 
@@ -157,8 +159,11 @@ public:
     // rows. A backup of the tag stays.
     future<tasks::task_id> clear_cluster_snapshot(sstring tag);
 
+    // Each location comes with the datacenter whose nodes can access it. A location of
+    // another datacenter is listed by a node of that datacenter, and one with an empty
+    // datacenter by this node.
     future<std::vector<db::snapshot::backup_location_info>>
-    list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
+    list_global_backups(std::vector<std::pair<sstring, snapshot_dc_location>> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
 
     future<> disable_all_operations();
 
@@ -182,6 +187,7 @@ private:
     sharded<service::storage_proxy>& _sp;
     sharded<cql3::query_processor>& _qp;
     netw::messaging_service& _ms;
+    gms::gossiper& _gossiper;
     seastar::rwlock _lock;
     seastar::named_gate _ops;
     shared_ptr<snapshot::task_manager_module> _task_manager_module;
@@ -196,6 +202,9 @@ private:
     };
     std::vector<expiration_info> _expiration_queue;
     future<> _delete_expired_snapshots = make_ready_future<>();
+
+    // The node to list a location of the datacenter on, or nullopt for this node.
+    std::optional<locator::host_id> pick_listing_node(const sstring& datacenter) const;
 
     future<> check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter = {});
 

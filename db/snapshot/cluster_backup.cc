@@ -1100,14 +1100,16 @@ static auto ensure_array(const rjson::value& v, std::string_view elem) {
 };
 
 future<std::vector<db::snapshot::backup_location_info>>
-db::snapshot::list_backups(sstables::storage_manager& sstm, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<snapshot_dc_location> locations, abort_source* as) {
+db::snapshot::list_backups(sstables::storage_manager& sstm, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<std::pair<sstring, snapshot_dc_location>> locations, abort_source* as) {
     std::vector<backup_location_info> result;
 
-    co_await max_concurrent_for_each(locations, max_concurrent_listings, [&](this auto, const snapshot_dc_location& loc) -> future<> {
+    co_await max_concurrent_for_each(locations, max_concurrent_listings, [&](this auto, const std::pair<sstring, snapshot_dc_location>& dc_loc) -> future<> {
+        const auto& loc = dc_loc.second;
         auto client = sstm.get_endpoint_client(loc.endpoint);
         auto manifests = co_await list_manifests(*client, snapshot_name, ks_tables, loc, as);
 
         backup_location_info blinfo = {
+            .datacenter = dc_loc.first,
             .location = loc
         };
 
@@ -1119,15 +1121,9 @@ db::snapshot::list_backups(sstables::storage_manager& sstm, std::string snapshot
             };
 
             try {
-                auto& table_obj = rjson::get(parsed, "table");
-
-                minfo.table_info.snapshot_name = name;
-                minfo.table_info.keyspace_name = ks;
-                minfo.table_info.table_name = cf;
-                minfo.table_info.table_id = table_id(utils::UUID{std::string_view(rjson::get<std::string>(table_obj, "table_id"))});
-                minfo.table_info.tablet_layout = rjson::get<std::string>(table_obj, "tablets_type");
-                // TODO: type and schema not recorded atm. Do we need?
-                minfo.table_info.type = snapshot_table_type::cql_table;
+                minfo.snapshot_name = name;
+                minfo.keyspace_name = ks;
+                minfo.table_name = cf;
 
                 auto nodes = ensure_array(parsed, "nodes");
                 minfo.num_nodes = nodes.Size();
