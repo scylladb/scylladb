@@ -12,7 +12,8 @@ import re
 import pytest
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
-from .util import new_test_keyspace, new_test_table, new_type, unique_name, new_function
+from .util import new_test_keyspace, new_test_table, new_type, unique_name, new_function, is_scylla
+from test.pylib.skip_types import skip_bug
 
 # Test that if we have an overloaded function (i.e., two functions with the
 # same name, just with different parameters), DROP FUNCTION requires
@@ -187,3 +188,49 @@ def test_udf_overload(cql, test_keyspace, has_java_udf):
         finally:
             for arg in ['int', 'text', 'ascii']:
                 cql.execute(f'DROP FUNCTION IF EXISTS {fun}({arg})')
+
+# Test that an empty collection passed to a function is an empty collection,
+# not a null. In a non-frozen collection column, an empty collection is the
+# same as null, but a function argument isn't a column, and should be able to
+# distinguish the two. A null collection, e.g., an unset column, should still
+# be passed as a null.
+# Reproduces #11286 (an empty collection literal passed to a function was
+# passed as null).
+@pytest.mark.parametrize("typ,literal,empty", [("list<text>", "[]", []), ("set<text>", "{}", set()), ("map<text, text>", "{}", {})])
+def test_udf_empty_collection_argument(cql, test_keyspace, has_java_udf, typ, literal, empty):
+    if has_java_udf:
+        size_body = "LANGUAGE java AS 'return val == null ? \"null\" : \"size \" + val.size();'"
+        called_body = "LANGUAGE java AS 'return \"called\";'"
+    else:
+        size_body = "LANGUAGE lua AS 'if val == nil then return \"null\" end local n = 0 for _ in pairs(val) do n = n + 1 end return \"size \" .. n'"
+        called_body = "LANGUAGE lua AS 'return \"called\"'"
+    with new_test_table(cql, test_keyspace, f"p int PRIMARY KEY, v {typ}") as table:
+        cql.execute(f"INSERT INTO {table} (p) VALUES (1)")
+        with new_function(cql, test_keyspace, f"(val {typ}) CALLED ON NULL INPUT RETURNS text {size_body}") as size, \
+             new_function(cql, test_keyspace, f"(val {typ}) RETURNS NULL ON NULL INPUT RETURNS text {called_body}") as called:
+            assert list(cql.execute(f"SELECT {test_keyspace}.{size}({literal}) FROM {table}")) == [("size 0",)]
+            assert list(cql.execute(f"SELECT {test_keyspace}.{called}({literal}) FROM {table}")) == [("called",)]
+            stmt = cql.prepare(f"SELECT {test_keyspace}.{size}(?) FROM {table}")
+            assert list(cql.execute(stmt, [empty])) == [("size 0",)]
+            assert list(cql.execute(f"SELECT {test_keyspace}.{size}(v) FROM {table}")) == [("null",)]
+
+# Like test_udf_empty_collection_argument, but the empty collection literal
+# passed to the function has a type hint, e.g. "(list<text>)[]". Such a cast
+# isn't allowed in a SELECT clause, so the function is called in an INSERT.
+# Scylla can't call a user-defined function in an INSERT yet (#13746). The
+# attempt is an on_internal_error(), which aborts Scylla in CI (test.py runs
+# Scylla with --abort-on-internal-error), so on Scylla this test is skipped,
+# not marked xfail. When #13746 is fixed, this test checks that the fix for
+# #11286 works for these arguments too.
+@pytest.mark.parametrize('typ,literal', [('list<text>', '(list<text>)[]'), ('set<text>', '(set<text>){}'), ('map<text, text>', '(map<text, text>){}')])
+def test_udf_empty_collection_argument_with_type_hint(cql, test_keyspace, has_java_udf, typ, literal):
+    if is_scylla(cql):
+        skip_bug(link='https://github.com/scylladb/scylladb/issues/13746', reason='Scylla does not support UDF calls in INSERT')
+    if has_java_udf:
+        size_body = "LANGUAGE java AS 'return val == null ? \"null\" : \"size \" + val.size();'"
+    else:
+        size_body = "LANGUAGE lua AS 'if val == nil then return \"null\" end local n = 0 for _ in pairs(val) do n = n + 1 end return \"size \" .. n'"
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v text') as table:
+        with new_function(cql, test_keyspace, f'(val {typ}) CALLED ON NULL INPUT RETURNS text {size_body}') as size:
+            cql.execute(f'INSERT INTO {table} (p, v) VALUES (1, {test_keyspace}.{size}({literal}))')
+            assert list(cql.execute(f'SELECT v FROM {table} WHERE p = 1')) == [('size 0',)]

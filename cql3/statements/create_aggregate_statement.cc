@@ -74,6 +74,23 @@ seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement:
         expr::verify_no_aggregate_or_search_functions(initcond_expr, "INITCOND clause");
         auto initcond_term = expr::evaluate(initcond_expr, query_options::DEFAULT);
         initcond = std::move(initcond_term).to_managed_bytes_opt();
+        // An empty collection literal prepared for a non-frozen collection
+        // type is null, because in a non-frozen collection column an empty
+        // collection is the same as null. But the aggregate's state isn't a
+        // column, so an empty collection INITCOND should be an empty
+        // collection. So if the literal, under any type hints, is an empty
+        // collection, prepare it again as a frozen value, which keeps it an
+        // empty collection.
+        if (!initcond) {
+            const expr::expression* e = &*_ival;
+            while (auto c = expr::as_if<expr::cast>(e)) {
+                e = &c->arg;
+            }
+            if (auto cc = expr::as_if<expr::collection_constructor>(e); cc && cc->elements.empty()) {
+                auto frozen_spec = make_lw_shared<column_specification>("", "", dummy_ident, state_type->freeze());
+                initcond = expr::evaluate(prepare_expression(*e, db, _name.keyspace, nullptr, {frozen_spec}), query_options::DEFAULT).to_managed_bytes_opt();
+            }
+        }
     }
     // Without an initial condition the state starts as null, so a state
     // function which isn't called on null input would never be called, and
