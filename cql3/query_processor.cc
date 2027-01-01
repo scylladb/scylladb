@@ -26,6 +26,7 @@
 #include "service/strong_consistency/coordinator.hh"
 #include "cql3/CqlParser.hpp"
 #include "cql3/parser.hh"
+#include "cql3/statements/authorization_statement.hh"
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
@@ -891,6 +892,9 @@ query_processor::get_statement(utils::chunked_string_view query, const service::
     std::unique_ptr<raw::parsed_statement> statement = parse_statement(query, d);
 
     // Set keyspace for statement that require login
+    if (auto auth_stmt = dynamic_cast<statements::authorization_statement*>(statement.get())) {
+        auth_stmt->prepare_keyspace(client_state);
+    }
     auto cf_stmt = dynamic_cast<raw::cf_statement*>(statement.get());
     if (cf_stmt) {
         // A re-derived statement keeps the keyspace it was prepared with; the

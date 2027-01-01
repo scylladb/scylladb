@@ -27,7 +27,7 @@ future<> cql3::statements::authorization_statement::check_access(query_processor
     return make_ready_future<>();
 }
 
-void cql3::statements::authorization_statement::maybe_correct_resource(auth::resource& resource, const service::client_state& state, query_processor& qp) {
+void cql3::statements::authorization_statement::qualify_table_resource(auth::resource& resource, const service::client_state& state) {
     if (resource.kind() == auth::resource_kind::data) {
         const auto data_view = auth::data_resource_view(resource);
         const auto keyspace = data_view.keyspace();
@@ -36,7 +36,11 @@ void cql3::statements::authorization_statement::maybe_correct_resource(auth::res
         if (table && keyspace->empty()) {
             resource = auth::make_data_resource(state.get_keyspace(), *table);
         }
-    } else if (resource.kind() == auth::resource_kind::functions) {
+    }
+}
+
+void cql3::statements::authorization_statement::maybe_correct_resource(auth::resource& resource, query_processor& qp) {
+    if (resource.kind() == auth::resource_kind::functions) {
         // Maybe correct the resource for a specific function.
         const auto functions_view = auth::functions_resource_view(resource);
         const auto keyspace = functions_view.keyspace();

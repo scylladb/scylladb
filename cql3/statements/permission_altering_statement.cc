@@ -36,9 +36,13 @@ cql3::statements::permission_altering_statement::permission_altering_statement(
                 , _role_name(rn.to_string()) {
 }
 
+void cql3::statements::permission_altering_statement::prepare_keyspace(const service::client_state& state) {
+    qualify_table_resource(_resource, state);
+}
+
 future<> cql3::statements::permission_altering_statement::check_access(query_processor& qp, const service::client_state& state) const {
     state.ensure_not_anonymous();
-    maybe_correct_resource(_resource, state, qp);
+    maybe_correct_resource(_resource, qp);
 
     return state.ensure_exists(_resource).then([this, &state] {
         if (_resource.kind() == auth::resource_kind::functions) {

@@ -12,7 +12,7 @@ import time
 from . import rest_api
 from cassandra.protocol import SyntaxException, InvalidRequest, Unauthorized, ConfigurationException
 from cassandra.query import BatchStatement, BatchType
-from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table, new_secondary_index
+from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table, new_secondary_index, new_cql
 from contextlib import contextmanager
 from test.pylib.skip_types import skip_env
 
@@ -1976,3 +1976,81 @@ def test_search_indexing_permissions_are_isolated(cql, test_keyspace, skip_witho
         eventually_unauthorized(lambda: bob_session.execute(f'SELECT * FROM {t2}'))
         with pytest.raises(Unauthorized, match=none_of(bob, listed2)):
             bob_session.execute(f'SELECT * FROM {t2}')
+
+# Two keyspaces with a table "t" in each, for statements naming just "t".
+@contextmanager
+def two_tables_named_t(cql):
+    opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+    with new_test_keyspace(cql, opts) as ks1, new_test_keyspace(cql, opts) as ks2:
+        for ks in (ks1, ks2):
+            cql.execute(f"CREATE TABLE {ks}.t (p int PRIMARY KEY)")
+        yield ks1, ks2
+
+# A user with no permissions prepares `query` in ks1 and tries to execute it
+# while using ks2. The admin then prepares and executes the same text in ks1,
+# getting the statement the server cached for that user.
+def execute_after_unprivileged_user(cql, ks1, ks2, query):
+    with new_user(cql) as mallory, new_session(cql, mallory) as session, new_cql(cql) as admin:
+        session.execute(f"USE {ks1}")
+        prepared = session.prepare(query)
+        session.execute(f"USE {ks2}")
+        with pytest.raises(Unauthorized):
+            session.execute(prepared)
+        admin.execute(f"USE {ks1}")
+        admin.execute(admin.prepare(query))
+
+def granted_tables(cql, role):
+    return {r.resource for r in cql.execute(f"LIST ALL PERMISSIONS OF {role} NORECURSIVE")}
+
+# The prepared statement tests below reproduce SCYLLADB-7574: GRANT, REVOKE and
+# LIST PERMISSIONS must keep the keyspace which was current at PREPARE.
+# Cassandra has the same bug.
+def test_prepared_grant_unqualified_table_shared(cql, cassandra_bug):
+    with two_tables_named_t(cql) as (ks1, ks2), new_user(cql) as bob:
+        execute_after_unprivileged_user(cql, ks1, ks2, f"GRANT SELECT ON t TO {bob}")
+        assert granted_tables(cql, bob) == {f"<table {ks1}.t>"}
+
+def test_prepared_revoke_unqualified_table_shared(cql, cassandra_bug):
+    with two_tables_named_t(cql) as (ks1, ks2), new_user(cql) as bob:
+        for ks in (ks1, ks2):
+            cql.execute(f"GRANT SELECT ON {ks}.t TO {bob}")
+        execute_after_unprivileged_user(cql, ks1, ks2, f"REVOKE SELECT ON t FROM {bob}")
+        assert granted_tables(cql, bob) == {f"<table {ks2}.t>"}
+
+def test_prepared_grant_unqualified_table_use_before_execute(cql, cassandra_bug):
+    with two_tables_named_t(cql) as (ks1, ks2), new_user(cql) as bob, new_cql(cql) as session:
+        session.execute(f"USE {ks1}")
+        prepared = session.prepare(f"GRANT SELECT ON t TO {bob}")
+        session.execute(f"USE {ks2}")
+        session.execute(prepared)
+        assert granted_tables(cql, bob) == {f"<table {ks1}.t>"}
+
+def test_prepared_list_permissions_unqualified_table_use_before_execute(cql, cassandra_bug):
+    with two_tables_named_t(cql) as (ks1, ks2), new_user(cql) as bob, new_cql(cql) as session:
+        for ks in (ks1, ks2):
+            cql.execute(f"GRANT SELECT ON {ks}.t TO {bob}")
+        session.execute(f"USE {ks1}")
+        prepared = session.prepare(f"LIST SELECT ON t OF {bob} NORECURSIVE")
+        session.execute(f"USE {ks2}")
+        assert {r.resource for r in session.execute(prepared)} == {f"<table {ks1}.t>"}
+
+# Unlike a prepared statement, an unprepared one uses the current keyspace.
+def test_unprepared_grant_unqualified_table(cql):
+    with two_tables_named_t(cql) as (ks1, ks2), new_user(cql) as bob, new_cql(cql) as session:
+        for ks in (ks1, ks2):
+            session.execute(f"USE {ks}")
+            session.execute(f"GRANT SELECT ON t TO {bob}")
+        assert granted_tables(cql, bob) == {f"<table {ks1}.t>", f"<table {ks2}.t>"}
+
+# Without a current keyspace, an unqualified table name is refused, both
+# unprepared and prepared.
+def test_grant_unqualified_table_without_keyspace(cql):
+    with new_user(cql) as bob, new_cql(cql) as session:
+        query = f"GRANT SELECT ON t TO {bob}"
+        with pytest.raises(InvalidRequest, match="No keyspace has been specified"):
+            session.execute(query)
+        with pytest.raises(InvalidRequest, match="No keyspace has been specified"):
+            prepared = session.prepare(query)
+            # Cassandra only notices when executing.
+            assert not is_scylla(cql)
+            session.execute(prepared)

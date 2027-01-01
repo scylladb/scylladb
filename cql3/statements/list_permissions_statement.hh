@@ -38,6 +38,8 @@ public:
 
     void validate(query_processor&, const service::client_state&) const override;
 
+    void prepare_keyspace(const service::client_state&) override;
+
     future<> check_access(query_processor& qp, const service::client_state&) const override;
 
     future<::shared_ptr<cql_transport::messages::result_message>>

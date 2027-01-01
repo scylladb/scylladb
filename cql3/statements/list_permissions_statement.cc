@@ -52,9 +52,15 @@ void cql3::statements::list_permissions_statement::validate(
     state.ensure_not_anonymous();
 }
 
+void cql3::statements::list_permissions_statement::prepare_keyspace(const service::client_state& state) {
+    if (_resource) {
+        qualify_table_resource(*_resource, state);
+    }
+}
+
 future<> cql3::statements::list_permissions_statement::check_access(query_processor& qp, const service::client_state& state) const {
     if (_resource) {
-        maybe_correct_resource(*_resource, state, qp);
+        maybe_correct_resource(*_resource, qp);
         return state.ensure_exists(*_resource);
     }
 
