@@ -640,11 +640,12 @@ future<> evictable_reader::fill_buffer() {
 }
 
 future<> evictable_reader::next_partition() {
-    _next_position_in_partition = position_in_partition::for_partition_start();
     clear_buffer_to_next_partition();
     if (!is_buffer_empty()) {
+        // The next position still follows the last buffered fragment.
         co_return;
     }
+    _next_position_in_partition = position_in_partition::for_partition_start();
     auto reader = co_await resume_or_create_reader();
     co_await reader.next_partition();
     maybe_pause(std::move(reader));
