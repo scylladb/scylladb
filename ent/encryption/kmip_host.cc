@@ -816,6 +816,10 @@ sstring kmip_host::impl::id_to_kmip_string(const id_type& id) const {
         auto uuid = utils::UUID_gen::get_UUID(id);
         return fmt::format("{}", uuid);
     }
+    // The ID is stored with the data, so it may be damaged.
+    if (id.empty() || id.back() < 1 || size_t(id.back()) > id.size()) {
+        throw missing_resource_error("The ID of the encryption key has a wrong format");
+    }
     auto len = id.size() - id.back();
     return sstring(id.begin(), id.begin() + len);
 }
