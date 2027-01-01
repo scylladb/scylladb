@@ -908,3 +908,89 @@ async def test_read_repair_per_partition_limit(manager: ScyllaClusterManager, sc
         res = cql.execute(SimpleStatement(f"SELECT pk, ck FROM {ks}.t {where} PER PARTITION LIMIT 2 LIMIT {limit}",
                                           consistency_level=ConsistencyLevel.ALL, fetch_size=None))
         assert [(pks.index(row.pk), row.ck) for row in res] == expected
+
+
+async def read_repair_spare_cluster(manager: ScyllaClusterManager):
+    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
+    servers = await manager.servers_add(3, cmdline=cmdline, auto_rack_dc="dc1")
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    return servers, hosts, cql
+
+
+async def write_rows_failing_on(manager: ScyllaClusterManager, cql, ks: str, failing: list[ServerInfo], rows: int, cl: ConsistencyLevel) -> None:
+    injection_args = {"ks_name": ks, "cf_name": "tbl", "what": "throw"}
+    for srv in failing:
+        await manager.api.enable_injection(srv.ip_addr, "database_apply", one_shot=False, parameters=injection_args)
+    insert = cql.prepare(f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, ?, ?)")
+    insert.consistency_level = cl
+    await asyncio.gather(*[cql.run_async(insert, (ck, ck)) for ck in range(rows)])
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("speculative_retry, where", [("NONE", "pk = 0 AND ck = {}"), ("ALWAYS", "pk = 0 AND ck = {}"), ("NONE", "ck = {} ALLOW FILTERING")],
+                         ids=["NONE", "ALWAYS", "range"])
+async def test_read_repair_replaces_failed_read_target(manager: ScyllaClusterManager, speculative_retry: str, where: str):
+    """A target whose mutation data read fails during read repair is replaced
+    by a spare replica and the read succeeds."""
+    servers, hosts, cql = await read_repair_spare_cluster(manager)
+    stale, stale_host = servers[0], hosts[0]
+    rows = 20
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = '{speculative_retry}'")
+        # At CL=TWO, so that both other replicas have the rows before the reads.
+        await write_rows_failing_on(manager, cql, ks, [stale], rows, ConsistencyLevel.TWO)
+        await manager.api.disable_injection(stale.ip_addr, "database_apply")
+        await manager.api.enable_injection(stale.ip_addr, "fail_mutation_query", one_shot=False, parameters={"ks_name": ks, "cf_name": "tbl"})
+
+        # The stale replica coordinates, so it is always one of the targets. With
+        # ALWAYS, the digests match if the other two replicas answer first.
+        for ck in range(rows):
+            res = await cql.run_async(SimpleStatement(f"SELECT * FROM {ks}.tbl WHERE {where.format(ck)}", consistency_level=ConsistencyLevel.QUORUM), host=stale_host)
+            assert res == [(0, ck, ck)]
+        # Each read repair includes the stale replica, so its failed data read is redirected
+        # once per read repair. Without ALWAYS, every read compares it and repairs.
+        metrics = await manager.metrics.query(stale.ip_addr)
+        repairs = metrics.get("scylla_storage_proxy_coordinator_foreground_read_repairs") or 0
+        redirects = metrics.get("scylla_storage_proxy_coordinator_read_repair_spare_read_redirects") or 0
+        assert redirects == repairs
+        if speculative_retry != "ALWAYS":
+            assert repairs == rows
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("where", ["pk = 0 AND ck = {}", "ck = {} ALLOW FILTERING"], ids=["single_partition", "range"])
+async def test_read_repair_replaces_failed_write_target(manager: ScyllaClusterManager, where: str):
+    """A target whose write fails during read repair is replaced by a spare
+    replica, the read succeeds and what it returned is on the spare too."""
+    servers, hosts, cql = await read_repair_spare_cluster(manager)
+    _, failing, spare = servers
+    _, failing_host, spare_host = hosts
+    rows = 50
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}") as ks:
+        # Only one replica, the holder, has the rows at first. Without speculative retry,
+        # each read picks the coordinator and one of the other two replicas at random, so
+        # about half of them reconcile the holder with the failing replica.
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+        await write_rows_failing_on(manager, cql, ks, [failing, spare], rows, ConsistencyLevel.ONE)
+        await manager.api.disable_injection(spare.ip_addr, "database_apply")
+
+        # The failing replica coordinates, so it is always a target, and its
+        # repair write fails.
+        returned = []
+        for ck in range(rows):
+            res = await cql.run_async(SimpleStatement(f"SELECT * FROM {ks}.tbl WHERE {where.format(ck)}", consistency_level=ConsistencyLevel.QUORUM), host=failing_host)
+            if res:
+                assert res == [(0, ck, ck)]
+                returned.append(ck)
+        logger.info(f"rows returned while only the holder had them: {returned}")
+        assert returned
+        metrics = await manager.metrics.query(failing.ip_addr)
+        assert metrics.get("scylla_storage_proxy_coordinator_read_repair_spare_write_redirects")
+
+        # A read must not return a row which only one replica has, the next QUORUM
+        # read could miss it. The failing replica rejects it, so the spare has it.
+        res = await cql.run_async(f"SELECT ck, partition_region FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=spare_host)
+        assert set(returned) <= {row.ck for row in res if row.partition_region == 2}
