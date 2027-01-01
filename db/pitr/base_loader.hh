@@ -80,4 +80,9 @@ future<> load_base(service::storage_service& ss, cql3::query_processor& qp, cons
 future<std::unordered_set<sstables::sstable_id>> find_bad_sstables(service::storage_service& ss, cql3::query_processor& qp, const archive_storage& storage,
         const base& b, schema_ptr table, bool also_damaged, loaded_sstables& loaded, abort_source& as);
 
+/// Throws if it seems that the reason that these sstables of the base can't be
+/// loaded is that the server with their encryption keys can't be reached now.
+future<> check_key_server(sharded<replica::database>& db, const archive_storage& storage, const base& b, table_id table,
+        const std::unordered_set<sstables::sstable_id>& sstables);
+
 }

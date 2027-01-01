@@ -17,9 +17,11 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 from test.cluster.test_alternator import alternator_config, get_alternator
 from test.cluster.test_pitr_archive import add_server, backup_objects, sync
-from test.cluster.test_pitr_base import add_servers, restore, wait_for_base
+from test.cluster.test_pitr_base import add_servers, restore, wait_for_base, wait_for_restore
 from test.cluster.util import new_test_keyspace
 from test.pylib.encryption_provider import KeyProvider, KeyProviderFactory, make_key_provider_factory
 from test.pylib.object_storage import Storage
@@ -193,6 +195,43 @@ async def test_restore_with_lost_key(manager: ScyllaClusterManager, s3_storage: 
         restored = await restore(cql, ks, 'other', 'dst3')
         assert not restored.warnings
         assert await contents(cql, f'{ks}.dst3') == sorted(other_rows)
+
+
+# Check that a restore doesn't give up on the sstables of a snapshot, as if they
+# were damaged, if the server with their keys is down. It waits for this server.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_while_key_server_is_down(manager: ScyllaClusterManager, s3_storage: Storage, tmpdir, suite_log_dir, scylla_binary) -> None:
+    async with make_key_provider_factory(KeyProvider.azure, tmpdir, suite_log_dir, scylla_binary) as key_provider:
+        [server] = await add_servers(manager, s3_storage, ['r1'], config=key_provider.configuration_parameters() | {
+            'abort_on_malformed_sstable_error': False,
+            'error_injections_at_startup': [{'name': 'pitr_base_check_interval_ms', 'value': '100'}, {'name': 'pitr_restore_patience_ms', 'value': '0'}]})
+        cql = manager.get_cql()
+        rows = new_rows(50)
+        async with new_test_keyspace(manager, TABLETS) as ks:
+            await cql.run_async(f'CREATE TABLE {ks}.src (p text PRIMARY KEY, {COLUMN} blob) '
+                                f'WITH scylla_encryption_options = {cql_map(key_provider.additional_cf_options())}')
+            await write(cql, f'{ks}.src', rows)
+            await cql.run_async(f'ALTER TABLE {ks}.src WITH {PITR}')
+            await wait_for_base(manager, ks, 'src')
+            # After the restart, the node doesn't have the key in its cache.
+            await cql.run_async(f'DROP TABLE {ks}.src')
+            await manager.server_restart(server.server_id)
+            cql, _ = await manager.get_ready_cql([server])
+            async with key_provider.create_error_state_object() as key_server:
+                # Creating an encrypted table needs the key server.
+                pause = 'pitr_restore_pause'
+                await manager.api.enable_injection(server.ip_addr, pause, one_shot=True)
+                await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+                await manager.api.wait_for_injection_enter(server.ip_addr, pause)
+                key_server.enter_error_state(True)
+                await manager.api.message_injection(server.ip_addr, pause)
+                # The users see this error too, but only if it happens again.
+                log = await manager.server_open_log(server.server_id)
+                await log.wait_for('Failed to restore .*will try again: the encryption key of the sstable', timeout=60)
+                key_server.enter_error_state(False)
+            restored = await wait_for_restore(cql, ks, 'dst')
+            assert restored.status == 'DONE' and restored.warnings is None
+            assert await contents(cql, f'{ks}.dst') == sorted(rows)
 
 
 async def warning_of(cql, statement: str, host) -> str:

@@ -314,34 +314,46 @@ def test_restore_damaged_backup(cql, keyspace, s3_server):
 # its manifest is damaged, a file is missing, or a file is damaged. If the table
 # was empty when its backup was enabled, the archived commitlog has everything,
 # so the restore continues without the snapshot, and has a warning. Otherwise it
-# waits, says why, and continues when the snapshot is good again.
-@pytest.mark.parametrize('problem,was_empty', [('bad manifest', True), ('missing file', True), ('damaged file', True), ('missing file', False)])
-def test_restore_bad_snapshot(cql, keyspace, s3_server, problem, was_empty):
-    with new_s3_location(cql, s3_server) as prefix, new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', PITR if was_empty else '') as source, new_name(cql, keyspace) as target:
-        for i in range(10):
+# waits, says why, and continues when the snapshot is good again. But not
+# forever: after some time it restores what it can, without the data of these
+# files, and has a warning.
+@pytest.mark.parametrize('problem,what_happens', [
+    ('bad manifest', 'was empty'), ('missing files', 'was empty'), ('missing files', 'solved'),
+    ('bad manifest', 'not solved'), ('missing and damaged files', 'not solved')])
+def test_restore_bad_snapshot(cql, keyspace, s3_server, problem, what_happens):
+    was_empty = what_happens == 'was empty'
+    with new_s3_location(cql, s3_server) as prefix, new_source_table(cql, keyspace, 'p int PRIMARY KEY, v int', "WITH compaction = {'class': 'SizeTieredCompactionStrategy', 'enabled': 'false'}" + (PITR.replace('WITH', ' AND') if was_empty else '')) as source, new_name(cql, keyspace) as target:
+        # Each row is in another sstable.
+        for i in range(3):
             cql.execute(f'INSERT INTO {source} (p, v) VALUES ({i}, {i})')
+            nodetool.flush(cql, source)
         # A table that was empty gets its first snapshot only when the interval passes.
         with rest_api.scylla_inject_error(cql, 'pitr_base_interval_seconds', parameters={'value': '0' if was_empty else '1000'}):
             # Any ALTER TABLE causes an immediate check if a snapshot is needed.
             cql.execute(f'ALTER TABLE {source} {PITR}')
             wait_for_snapshot(cql, source)
         cql.execute(f'INSERT INTO {source} (p, v) VALUES (100, 100)')
-        suffix = {'bad manifest': '/manifest.json', 'missing file': '-Data.db', 'damaged file': '-Statistics.db'}[problem]
         good = {}
-        # Damages these files of every snapshot that exists now.
+        # Damages every snapshot that exists now: the manifests, or sstables.
         def damage():
-            for o in s3_server.get_resource().Bucket(s3_server.bucket_name).objects.filter(Prefix=f'{prefix}/'):
-                if o.key.endswith(suffix):
-                    good[o.key] = o.get()['Body'].read()
-            assert good
-            for key, body in good.items():
-                if problem == 'missing file':
-                    s3_server.get_resource().Object(s3_server.bucket_name, key).delete()
-                else:
-                    s3_server.put_object(key, bytes(len(body)))
+            objects = {o.key: o for o in s3_server.get_resource().Bucket(s3_server.bucket_name).objects.filter(Prefix=f'{prefix}/')}
+            data_files = [key for key in objects if key.endswith('-Data.db')]
+            assert len(data_files) >= 3
+            missing, damaged = {
+                'bad manifest': ([], [key for key in objects if key.endswith('/manifest.json')]),
+                'missing files': (data_files, []),
+                'missing and damaged files': (data_files[:1], [data_files[1].replace('-Data.db', '-Statistics.db')]),
+            }[problem]
+            assert missing or damaged
+            for key in missing + damaged:
+                good[key] = objects[key].get()['Body'].read()
+            for key in missing:
+                objects[key].delete()
+            for key in damaged:
+                s3_server.put_object(key, bytes(len(good[key])))
         # If the manifest is damaged before the restore, it uses another snapshot.
         # In development builds, by default a malformed sstable crashes the node.
-        with rest_api.scylla_inject_error(cql, 'pitr_restore_patience_ms', parameters={'value': '0'}), \
+        with rest_api.scylla_inject_error(cql, 'pitr_restore_patience_ms', parameters={'value': '1000000' if what_happens == 'solved' else '0'}), \
                 config_value_context(cql, 'abort_on_malformed_sstable_error', 'false'):
             with rest_api.scylla_inject_error(cql, 'pitr_restore_pause', one_shot=True):
                 cql.execute(f'RESTORE TABLE {target} FROM TABLE {source}')
@@ -349,7 +361,7 @@ def test_restore_bad_snapshot(cql, keyspace, s3_server, problem, was_empty):
                 assert name
                 damage()
                 rest_api.message_injection(cql, 'pitr_restore_pause')
-            if not was_empty:
+            if what_happens == 'solved':
                 deadline = time.monotonic() + 60
                 while not (error := restore_row(cql, target).error):
                     assert time.monotonic() < deadline
@@ -360,7 +372,22 @@ def test_restore_bad_snapshot(cql, keyspace, s3_server, problem, was_empty):
                     s3_server.put_object(key, body)
             row = wait_until_ended(cql, target)
         assert row.status == 'DONE', row.error
-        assert sorted(contents(cql, target)) == [(i, i) for i in [*range(10), 100]]
+        expected = [(i, i) for i in [*range(3), 100]]
+        restored = sorted(contents(cql, target))
+        if what_happens == 'not solved':
+            assert f"the snapshot {name} can't be used, because " in row.warnings
+            assert 'may be missing from the restored table' in row.warnings
+            if problem == 'bad manifest':
+                # The archive usually also has the last writes before the backup was
+                # enabled. Here this may be all of them.
+                assert set(restored) <= set(expected) and (100, 100) in restored
+                assert not row.snapshot_name
+            else:
+                assert len(restored) == 2 and set(restored) < set(expected) and (100, 100) in restored
+                assert '2 of its 3 ' in row.warnings
+                assert row.snapshot_name == name
+            return
+        assert restored == expected
         if was_empty:
             assert not row.snapshot_name
             assert f"the snapshot {name} can't be used, because " in row.warnings

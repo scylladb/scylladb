@@ -110,6 +110,16 @@ std::string printable_error(const std::exception& e) {
     return ret;
 }
 
+std::string printable_error(const std::exception_ptr& error) {
+    try {
+        std::rethrow_exception(error);
+    } catch (const std::exception& e) {
+        return printable_error(e);
+    } catch (...) {
+        return "unknown error";
+    }
+}
+
 lowres_clock::duration restore_patience() {
     const auto ms = utils::get_local_injector().inject_parameter<int64_t>("pitr_restore_patience_ms");
     return ms ? std::chrono::milliseconds(*ms) : std::chrono::minutes(10);

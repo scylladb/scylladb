@@ -282,11 +282,13 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   and GlobalSecondaryIndexOverride, are stored and returned by DescribeTable,
   but not enforced. OnDemandThroughputOverride is ignored, and
   SSESpecificationOverride can't enable encryption.
-* If a part of the backup is damaged, or was written by a newer version of
-  ScyllaDB, the rest is restored. The CQL table `system.table_restores` has
-  warnings about this. A temporary problem that lasts more than 10 minutes, for
-  example a key server that is down, can look like damage. The restored data is
-  the same, but the restore may take much longer. If the problem is already
+* If a part of the backup can't be used, because it is damaged, its encryption
+  key was lost, or it was written by a newer version of ScyllaDB, the rest is
+  restored. The CQL table `system.table_restores` has warnings about this. If the
+  missing file or key may still be brought back, the restore first waits for it
+  for 10 minutes. The same table says why a restore is stuck, for example because
+  a node is down. A temporary problem that lasts more than 10 minutes, for
+  example disks that are full, can look like damage. If such a problem is already
   solved, the new table can be deleted and restored again.
 * As in DynamoDB, when a table that has PITR is deleted, it gets a backup of type
   SYSTEM, which ListBackups, DescribeBackup and RestoreTableFromBackup can use

@@ -70,6 +70,7 @@ class archiver;
 /// what is in an object of the archive, which can be anything, so this replaces
 /// unusual characters, and limits the length.
 std::string printable_error(const std::exception& e);
+std::string printable_error(const std::exception_ptr& e);
 
 /// How long a restore tries again after a problem that the administrator may
 /// solve, such as a lost key, before it continues without some of the data and
@@ -133,6 +134,9 @@ public:
         std::unordered_set<locator::host_id> base_nodes;
         // Since when every attempt to load the base fails.
         std::optional<lowres_clock::time_point> base_fails_since;
+        // Those of the base that could not be loaded when we last checked each
+        // of them, if this failed for a long time.
+        std::unordered_set<sstables::sstable_id> bad_sstables;
         // The nodes that archived all their writes until the time to restore to.
         // A node that isn't here is down, or was when we last checked.
         std::unordered_set<locator::host_id> archived;

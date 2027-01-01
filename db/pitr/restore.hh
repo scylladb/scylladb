@@ -331,9 +331,12 @@ private:
     // missing or damaged, changes `r` to use an earlier base, and loads it.
     future<> load_base(restore& r, replayer::progress& progress, abort_source& as);
     // Changes `r` to use an earlier base, or none if the archived commitlog has
-    // everything, and adds a warning that says `why`. Fails if there is no
-    // other way to restore the table.
-    future<> replace_base(restore& r, replayer::progress& progress, const archive_storage& storage, const bad_base& bad, std::string_view why, abort_source& as);
+    // everything, and adds a warning that says `problem`. If there is no such
+    // way to restore the table, returns false. With `even_partly`, if none of
+    // the sstables of this base can be used, restores only what is in the
+    // archived commitlog, even if it isn't everything.
+    future<bool> replace_base(restore& r, replayer::progress& progress, const archive_storage& storage, const bad_base& bad, std::string_view problem,
+            bool even_partly, abort_source& as);
     // If a node that may have had the only copy of a part of the base is lost,
     // throws, and then the base will be loaded again.
     void check_base_nodes(replayer::progress& progress) const;

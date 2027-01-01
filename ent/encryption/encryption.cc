@@ -1070,6 +1070,31 @@ public:
         co_return std::nullopt;
     }
 
+    bool is_key_server_error(std::exception_ptr error) const override {
+        // An error may have other errors inside it. The first one that the
+        // providers threw says what they know.
+        while (error) {
+            try {
+                std::rethrow_exception(error);
+            } catch (const missing_resource_error&) {
+                return false;
+            } catch (const malformed_response_error&) {
+                return false;
+            } catch (const service_error&) {
+                return true;
+            } catch (const permission_error&) {
+                return false;
+            } catch (const configuration_error&) {
+                return false;
+            } catch (const std::nested_exception& e) {
+                error = e.nested_ptr();
+            } catch (...) {
+                return false;
+            }
+        }
+        return false;
+    }
+
 private:
     static bool is_local(const options& opts) {
         opt_wrapper get_opt(opts);

@@ -1512,13 +1512,7 @@ future<> restorer::run(restore r, abort_source& as) {
                 break;
             }
             rlogger.warn("Failed to restore {}.{} (table id {}), will try again: {}", r.keyspace_name, r.table_name, r.table, std::current_exception());
-            try {
-                throw;
-            } catch (const std::exception& e) {
-                temporary_error = printable_error(e);
-            } catch (...) {
-                temporary_error = "unknown error";
-            }
+            temporary_error = printable_error(std::current_exception());
         }
         if (!temporary_error.empty()) {
             const auto saves_now = progress ? progress->saves : 0;
@@ -1681,6 +1675,20 @@ future<> restorer::load_base(restore& r, replayer::progress& progress, abort_sou
     while (!r.base_name.empty()) {
         bad_base bad{.name = r.base_name};
         sstring why;
+        // Whether it failed for so long that it is better to continue without
+        // some of the data.
+        std::optional<bool> no_patience_any_more;
+        const auto no_patience = [&] {
+            // First called after the failure. The attempt itself may be long.
+            if (!no_patience_any_more) {
+                const auto now = lowres_clock::now();
+                if (!progress.base_fails_since) {
+                    progress.base_fails_since = now;
+                }
+                no_patience_any_more = now - *progress.base_fails_since >= restore_patience();
+            }
+            return *no_patience_any_more;
+        };
         std::optional<base> b;
         try {
             b = co_await read_base(storage, r.source_keyspace_name, r.source_table_name, r.base_name, as);
@@ -1725,32 +1733,58 @@ future<> restorer::load_base(restore& r, replayer::progress& progress, abort_sou
                 co_return;
             }
             as.check();
-            const auto now = lowres_clock::now();
-            if (!progress.base_fails_since) {
-                progress.base_fails_since = now;
-            }
-            const bool also_damaged = now - *progress.base_fails_since >= restore_patience();
             auto find = [&] () -> future<> {
-                bad.sstables = co_await find_bad_sstables(_ss, _qp, storage, *b, s, also_damaged, loaded, as);
+                bad.sstables = co_await find_bad_sstables(_ss, _qp, storage, *b, s, no_patience(), loaded, as);
             };
             co_await show_if_stuck(r, what, count_left, find(), as);
             if (bad.sstables.empty()) {
                 std::rethrow_exception(std::move(error));
             }
-            if (also_damaged) {
-                // Checking this is slow. If there is no other base, don't do it
-                // again in each attempt.
-                progress.base_fails_since = now;
+            if (no_patience()) {
+                // Maybe nothing is wrong with them, and the problem is only very
+                // long.
+                try {
+                    co_await check_key_server(_qp.proxy().get_db(), storage, *b, r.table, bad.sstables);
+                } catch (...) {
+                    // Looking for damaged sstables is slow, so don't do it again
+                    // in each attempt.
+                    progress.base_fails_since = lowres_clock::now();
+                    throw;
+                }
             }
-            why = fmt::format("{} of its {} sstables are missing or damaged, for example {}", bad.sstables.size(), b->sstables.size(), *bad.sstables.begin());
+            why = fmt::format("{} of its {} sstables are missing or damaged, for example {} (the error was: {})", bad.sstables.size(), b->sstables.size(),
+                    *bad.sstables.begin(), printable_error(error));
         }
         bad.tablets = _ss.get_token_metadata_ptr()->tablets().get_tablet_map(r.table).tablet_count();
-        co_await replace_base(r, progress, storage, bad, why, as);
+        const auto problem = fmt::format("the snapshot {} can't be used, because {}", r.base_name, why);
+        if (co_await replace_base(r, progress, storage, bad, problem, !b && no_patience(), as)) {
+            continue;
+        }
+        if (!no_patience()) {
+            throw std::runtime_error(fmt::format("{}, and there is no earlier snapshot without this problem. If this isn't solved, the restore will "
+                    "continue later without this data", problem));
+        }
+        // Maybe it failed only now, for example because a node just crashed and
+        // we don't know it yet. So check again after a while.
+        if (!std::ranges::all_of(bad.sstables, [&] (const auto& id) { return progress.bad_sstables.contains(id); })) {
+            progress.bad_sstables = bad.sstables;
+            progress.base_fails_since = lowres_clock::now() - restore_patience() * 9 / 10;
+            throw std::runtime_error(fmt::format("{}, and there is no earlier snapshot without this problem. If this isn't solved, the restore will "
+                    "soon continue without this data", problem));
+        }
+        // find_bad_sstables() already loaded all the others.
+        rlogger.warn("Restoring {}.{} without these sstables of the snapshot {}: {}", r.keyspace_name, r.table_name, r.base_name, fmt::join(bad.sstables, ", "));
+        co_await add_warnings(r, {fmt::format("{}, and there is no earlier snapshot without this problem. What these sstables had may be missing "
+                "from the restored table", problem)}, as);
+        progress.base = std::move(b->positions);
+        progress.base_loaded = true;
+        progress.base_fails_since.reset();
+        co_return;
     }
 }
 
-future<> restorer::replace_base(restore& r, replayer::progress& progress, const archive_storage& storage, const bad_base& bad, std::string_view why, abort_source& as) {
-    const auto problem = fmt::format("the snapshot {} can't be used, because {}", r.base_name, why);
+future<bool> restorer::replace_base(restore& r, replayer::progress& progress, const archive_storage& storage, const bad_base& bad, std::string_view problem,
+        bool even_partly, abort_source& as) {
     // There may have been other tables with this name, even with the same ID.
     std::optional<backup_history> source;
     std::optional<backup_period> period;
@@ -1766,16 +1800,24 @@ future<> restorer::replace_base(restore& r, replayer::progress& progress, const 
     if (period) {
         plan.from_base = co_await find_base(storage, *source, *period, r.restore_timestamp, as, &bad);
     }
-    if (!plan.from_base && (!period || !period->starts_empty)) {
-        throw std::runtime_error(fmt::format("{}, and there is no earlier snapshot without this problem", problem));
+    const bool partly = !plan.from_base && !(period && period->starts_empty);
+    if (partly && !even_partly) {
+        co_return false;
     }
-    check_base_of_plan(plan, *period, false);
+    if (period) {
+        check_base_of_plan(plan, *period, false);
+    }
     // What was already loaded can stay: it is a part of what the table should
     // have.
     std::set<sstring> warnings(plan.warnings.begin(), plan.warnings.end());
-    warnings.insert(fmt::format("{}. Restoring {}{}", problem,
-            plan.from_base ? fmt::format("from the snapshot {} instead", plan.from_base->name) : "only from the archived commitlog",
-            plan.warnings.empty() ? ", which takes longer but restores the same data" : ""));
+    if (partly) {
+        warnings.insert(fmt::format("{}, and there is no earlier snapshot without this problem. What was written before continuous backup was enabled{} "
+                "may be missing from the restored table", problem, period ? fmt::format(" at {}", format_time(period->start)) : ""));
+    } else {
+        warnings.insert(fmt::format("{}. Restoring {}{}", problem,
+                plan.from_base ? fmt::format("from the snapshot {} instead", plan.from_base->name) : "only from the archived commitlog",
+                plan.warnings.empty() ? ", which takes longer but restores the same data" : ""));
+    }
     rlogger.warn("The restore of {}.{} has problems: {}", r.keyspace_name, r.table_name, fmt::join(warnings, "\n"));
     while (true) {
         try {
@@ -1799,6 +1841,7 @@ future<> restorer::replace_base(restore& r, replayer::progress& progress, const 
     }
     // It was relative to the previous base.
     progress = {};
+    co_return true;
 }
 
 void restorer::check_base_nodes(replayer::progress& progress) const {

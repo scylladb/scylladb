@@ -1562,8 +1562,8 @@ happens when there is a problem depends on whether waiting can solve it:
   one](#if-the-base-cant-be-loaded), which is also a warning. This is permanent:
   warnings are never removed, also not when `error` is cleared, and they are
   still there when the restore is `DONE`.
-* If only an administrator may solve it, for example if a key was lost, the
-  restore first waits for 10 minutes, and `error` says
+* If only an administrator may solve it, for example if a key or a file of the
+  only base is missing, the restore first waits for 10 minutes, and `error` says
   why. Then it continues without this data, and adds a warning.
 
 So no problem ends a restore that began without giving the user a table.
@@ -1874,10 +1874,13 @@ The leader decides this as follows (`restorer::load_base()`):
   for 10 minutes, although all the nodes are up and the object storage can be
   reached, the leader tries to load each of the remaining sstables alone. Those
   that no replica can load are considered damaged. This also happens if they are
-  encrypted with a key that was lost. But the leader can't tell these from a
-  problem that is only very long, such as a key server that is down for 10
-  minutes, or disks that are full. Then the restore continues with an earlier
-  base although it didn't have to, and may be much slower. It is still correct.
+  encrypted with a key that was lost. If the server of their keys can't be
+  reached now, the leader continues to wait for it, because it can't know if the
+  keys still exist. But it can't tell damaged sstables from some other problems
+  that are only very long, such as disks that are full. Then the restore
+  continues with an earlier base although it didn't have to, and may be much
+  slower. It is still correct. Only if there is no earlier base can some of the
+  data be missing, as explained below, and then there is a warning.
   The restore doesn't return to the later base when the problem is solved. A
   user who knows that there was such a problem, and that it is over, can drop
   the new table and restore again: a new restore begins with the latest base,
@@ -1901,8 +1904,23 @@ be used.
 
 If there is no such base, but the table was empty when the backup period began,
 the archived commitlog has everything, and the restore continues without a base.
-If this isn't so either, the restore can't continue: it tries again until the
-files are back or the user drops the new table, and `error` says what is wrong.
+
+If this isn't so either, some of the data is lost, unless an administrator can
+bring the files back. So the restore tries again for 10 minutes since the first
+failure, and `error` says what is wrong. Then it continues with what it has, and
+adds a warning:
+
+* If some of the base's sstables are bad, it uses the base without them. An
+  sstable is left out only if two checks, at least a minute apart, failed to
+  load it, and the warning includes the error of the last one. What is after the
+  base is replayed as usual, so what is missing is only what was written before
+  the base and is only in these sstables. Usually each of the replicas had its
+  own sstables, so the same data may also be in another one.
+* If the manifest is bad, there is no base, and the restore has only what the
+  archived commitlog has: what was written since the backup was enabled, and
+  usually also the last writes before that.
+
+If the leader changes before the load ends, the 10 minutes begin again.
 
 The sstables that were already loaded from the first base stay in the new table.
 They have only writes that the restored table should have. Those that the

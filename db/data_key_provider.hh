@@ -75,6 +75,11 @@ public:
     /// this node. Unlike key_for_write(), it never creates the file. nullopt if
     /// this node doesn't have such a key in a file, or can't read it.
     virtual future<std::optional<bytes>> existing_local_key(std::map<sstring, sstring> options) = 0;
+
+    /// Whether this error, from key_for_read() or from opening an encrypted
+    /// sstable, says that the key server can't be reached or doesn't work now.
+    /// Then nobody knows if the key still exists.
+    virtual bool is_key_server_error(std::exception_ptr error) const = 0;
 };
 
 }

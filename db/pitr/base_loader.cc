@@ -23,15 +23,21 @@
 
 #include "bytes.hh"
 #include "cql3/query_processor.hh"
+#include "data_dictionary/storage_options.hh"
+#include "db/config.hh"
+#include "db/data_key_provider.hh"
+#include "db/extensions.hh"
 #include "db/snapshot_types.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "replica/database.hh"
+#include "replica/distributed_loader.hh"
 #include "schema/schema.hh"
 #include "service/storage_service.hh"
 #include "sstables/object_storage_client.hh"
+#include "sstables/sstables_manager.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/hashers.hh"
 #include "utils/log.hh"
@@ -400,6 +406,43 @@ future<std::unordered_set<sstables::sstable_id>> find_bad_sstables(service::stor
         }
     }
     co_return bad;
+}
+
+future<> check_key_server(sharded<replica::database>& db, const archive_storage& storage, const base& b, table_id table,
+        const std::unordered_set<sstables::sstable_id>& sstables) {
+    const auto* keys = db.local().extensions().get_data_key_provider();
+    if (!keys) {
+        co_return;
+    }
+    const auto endpoints = db.local().get_config().object_storage_endpoints();
+    const auto endpoint = std::ranges::find(endpoints, storage.loc.endpoint, [] (const auto& e) { return e.key(); });
+    if (endpoint == endpoints.end()) {
+        throw std::runtime_error(fmt::format("the endpoint {} isn't in object_storage_endpoints any more", storage.loc.endpoint));
+    }
+    const auto type = endpoint->type();
+    const sstables::sstable_open_config config{.load_bloom_filter = false};
+    // If there are many, there is probably one reason for all.
+    constexpr size_t max_checked = 100;
+    size_t checked = 0;
+    co_await max_concurrent_for_each(b.sstables, 16, [&] (const auto& sst) -> future<> {
+        if (!sstables.contains(sst.id) || ++checked > max_checked) {
+            co_return;
+        }
+        std::exception_ptr error;
+        try {
+            // Opening it needs the key.
+            co_await replica::distributed_loader::get_sstables_from_object_store(db, table, {sst.toc_name}, [&] {
+                return data_dictionary::make_object_storage_options(storage.loc.endpoint, type, storage.loc.bucket,
+                        fmt::format("{}{}{}", storage.loc.prefix, storage.loc.prefix.empty() ? "" : "/", base_sstable_prefix(sst.id)), nullptr,
+                        data_dictionary::storage_options::object_storage_layout::foreign);
+            }, config);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        if (error && keys->is_key_server_error(error)) {
+            throw std::runtime_error(fmt::format("the encryption key of the sstable {} can't be read now: {:t}", sst.id, error));
+        }
+    });
 }
 
 }
