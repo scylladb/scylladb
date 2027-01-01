@@ -912,20 +912,6 @@ static double to_epoch_seconds(db_clock::time_point tp) {
     return std::chrono::duration<double>(tp.time_since_epoch()).count();
 }
 
-// For the export operations, DynamoDB reports a malformed ARN as ValidationException. parse_arn,
-// which other operations also use, reports some malformed ARNs as AccessDeniedException, so this
-// function changes that error to ValidationException.
-static arn_parts parse_arn_reporting_validation(std::string_view arn, std::string_view arn_field_name, std::string_view type_name, std::string_view expected_postfix) {
-    try {
-        return parse_arn(arn, arn_field_name, type_name, expected_postfix);
-    } catch (const api_error& e) {
-        if (e._type == "AccessDeniedException") {
-            throw api_error::validation(e._msg);
-        }
-        throw;
-    }
-}
-
 future<executor::request_return_type> executor::export_table_to_point_in_time(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.export_table_to_point_in_time++;
 

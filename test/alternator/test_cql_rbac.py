@@ -27,6 +27,7 @@ from .test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
 from .test_gsi import assert_index_query
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore, need_tablets_for_vector_search
 from .test_export import unknown_export_id
+from .test_import import unknown_import_arn
 
 @contextmanager
 def new_dynamodb_streams(dynamodb, role, key):
@@ -951,14 +952,28 @@ def describe_unknown_export(client, table_arn):
         if e.response['Error']['Code'] != 'ExportNotFoundException':
             raise
 
-# Test that DescribeExport and ListExports, with or without a TableArn, need
-# just the SELECT permission on ALL OBJECT STORAGE, and none on the table.
-# MODIFY on ALL OBJECT STORAGE, which allows exporting, does not allow them.
+def describe_unknown_import(client, table_arn):
+    import_arn = unknown_import_arn(table_arn)
+    try:
+        client.describe_import(ImportArn=import_arn)
+        pytest.fail(f'DescribeImport found {import_arn}')
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ImportNotFoundException':
+            raise
+
+# Test that DescribeExport, ListExports, DescribeImport and ListImports, with
+# or without a TableArn, need just the SELECT permission on ALL OBJECT
+# STORAGE, and none on the table. MODIFY on ALL OBJECT STORAGE, which allows
+# exporting, does not allow them.
 @pytest.mark.parametrize('call', [describe_unknown_export,
         lambda client, table_arn: client.list_exports(TableArn=table_arn),
-        lambda client, table_arn: client.list_exports()],
-    ids=['DescribeExport', 'ListExports_TableArn', 'ListExports'])
-def test_rbac_exports(dynamodb, cql, test_table_s, call):
+        lambda client, table_arn: client.list_exports(),
+        describe_unknown_import,
+        lambda client, table_arn: client.list_imports(TableArn=table_arn),
+        lambda client, table_arn: client.list_imports()],
+    ids=['DescribeExport', 'ListExports_TableArn', 'ListExports',
+         'DescribeImport', 'ListImports_TableArn', 'ListImports'])
+def test_rbac_exports_imports(dynamodb, cql, test_table_s, call):
     table_arn = get_table_arn(test_table_s)
     with new_role(cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
