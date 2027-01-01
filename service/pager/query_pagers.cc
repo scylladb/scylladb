@@ -17,6 +17,7 @@
 #include "service/storage_proxy.hh"
 #include "utils/result_combinators.hh"
 #include "db/view/delete_ghost_rows_visitor.hh"
+#include "exceptions/exceptions.hh"
 
 #include <fmt/ranges.h>
 
@@ -38,6 +39,38 @@ struct noop_visitor {
 static bool has_clustering_keys(const schema& s, const query::read_command& cmd) {
     return s.clustering_key_size() > 0
             && !cmd.slice.options.contains<query::partition_slice::option::distinct>();
+}
+
+// Valid paging states can have empty values, and strings which aren't valid UTF-8 (from Alternator).
+template <typename Key>
+static bool key_matches(const schema& s, const Key& key, bool check_values) {
+    const auto& types = Key::get_compound_type(s)->types();
+    auto type = types.begin();
+    for (const managed_bytes_view& component : key.components(s)) {
+        if (type == types.end()) {
+            return false;
+        }
+        const auto& t = *type++;
+        if (!check_values || component.empty() || t->is_string()) {
+            continue;
+        }
+        try {
+            t->validate(component);
+        } catch (const marshal_exception&) {
+            return false;
+        } catch (const exceptions::invalid_request_exception&) { // from vectors
+            return false;
+        }
+    }
+    // The token of an incomplete partition key is unrelated to the position of the page. An empty key is valid.
+    return !std::is_same_v<Key, partition_key> || type == types.begin() || type == types.end();
+}
+
+bool query_pagers::keys_match(const schema& s, const paging_state& state, bool has_clustering_keys) {
+    const auto pos = state.get_position_in_partition();
+    // The partition key's values are compared only if the query continues inside the partition, and ALTER TABLE
+    // can leave values which aren't valid for the new type.
+    return key_matches(s, state.get_partition_key(), has_clustering_keys && pos.has_key()) && (!pos.has_key() || key_matches(s, pos.key(), has_clustering_keys));
 }
 
 query_pager::query_pager(service::storage_proxy& p, schema_ptr query_schema,
@@ -91,6 +124,10 @@ future<result<service::storage_proxy::coordinator_query_result>> query_pager::do
         _max = state->get_remaining();
         _last_pkey = state->get_partition_key();
         _last_pos = state->get_position_in_partition();
+        if (!query_pagers::keys_match(*_query_schema, *state, _has_clustering_keys)) {
+            return make_exception_future<result<service::storage_proxy::coordinator_query_result>>(
+                    exceptions::invalid_request_exception("The keys in the paging state don't match the table"));
+        }
         _query_uuid = state->get_query_uuid();
         _last_replicas = state->get_last_replicas();
         _rows_fetched_for_last_partition = state->get_rows_fetched_for_last_partition();
@@ -401,7 +438,7 @@ void query_pager::handle_result(
 
         // If per partition limit is defined, we need to accumulate rows fetched for last partition key if the key matches
         if (_cmd->slice.partition_row_limit() < query::max_rows_if_set) {
-            if (_last_pkey && v.last_pkey && _last_pkey->equal(*_query_schema, *v.last_pkey)) {
+            if (_last_pkey && v.last_pkey && _last_pkey->representation() == v.last_pkey->representation()) {
                 _rows_fetched_for_last_partition += v.last_partition_row_count;
             } else {
                 _rows_fetched_for_last_partition = v.last_partition_row_count;

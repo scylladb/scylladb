@@ -667,7 +667,11 @@ generate_base_key_from_index_pk(const partition_key& index_pk, const std::option
             throw std::runtime_error(format("Mismatched types for base and view columns {}: {} and {}",
                     base_col.name_as_text(), base_col.type->cql3_type_name(), view_col->type->cql3_type_name()));
         }
+        // The key may come from a client's paging state, which can have any number of components.
         if (view_col->is_partition_key()) {
+            if (index_pk.size(view_schema) <= view_col->id) {
+                throw exceptions::invalid_request_exception("The keys in the paging state don't match the index");
+            }
             exploded_base_key.push_back(index_pk.get_component(view_schema, view_col->id));
         } else {
             if (!view_col->is_clustering_key()) {
@@ -675,9 +679,9 @@ generate_base_key_from_index_pk(const partition_key& index_pk, const std::option
                         format("Base primary key column {} is not a primary key column in the index (kind: {})",
                                 view_col->name_as_text(), to_sstring(view_col->kind)));
             }
-            if (!index_ck) {
-                throw std::runtime_error(format("Column {} was expected to be provided "
-                        "in the index clustering key, but the whole index clustering key is missing", view_col->name_as_text()));
+            // The base clustering key can be a prefix, if the page ended at a range tombstone.
+            if (!index_ck || (std::is_same_v<KeyType, partition_key> && index_ck->size(view_schema) <= view_col->id)) {
+                throw exceptions::invalid_request_exception("The keys in the paging state don't match the index");
             }
             exploded_base_key.push_back(index_ck->get_component(view_schema, view_col->id));
         }
@@ -1562,6 +1566,11 @@ view_indexed_table_select_statement::read_posting_list(query_processor& qp,
 
     int32_t page_size = options.get_page_size();
     if (page_size <= 0 || !service::pager::query_pagers::may_need_paging(*_view_schema, page_size, *cmd, partition_ranges)) {
+        // The base table read continues from the paging state also without a pager, which checks it.
+        if (auto paging_state = options.get_paging_state(); paging_state && !service::pager::query_pagers::keys_match(*_view_schema, *paging_state, true)) {
+            return make_exception_future<coordinator_result<::shared_ptr<cql_transport::messages::result_message::rows>>>(
+                    exceptions::invalid_request_exception("The keys in the paging state don't match the table"));
+        }
         return qp.proxy().query_result(_view_schema, cmd, std::move(partition_ranges), options.get_consistency(), {timeout, state.get_permit(), state.get_client_state(), state.get_trace_state()})
         .then(utils::result_wrap([this, now, &options, selection = std::move(selection), partition_slice = std::move(partition_slice)] (service::storage_proxy::coordinator_query_result qr)
                 -> coordinator_result<::shared_ptr<cql_transport::messages::result_message::rows>> {

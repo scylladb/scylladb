@@ -377,13 +377,17 @@ PROTOCOL_ERROR = 0x000A
 PARTITION_START = 0
 CLUSTERED = 2
 
-# A paging state for partition p = 0 that ends at the given position, laid out
-# as in idl/paging_state.idl.hh. The fields after the position are left out.
-def _paging_state(region=CLUSTERED, weight=0, c=None):
-    def key(value):
-        return struct.pack("<III", 16, 1, 4) + struct.pack(">i", value)  # size, one 4-byte component
-    fields = key(0)
-    fields += b"\x00" if c is None else b"\x01" + key(c)
+INT_0 = struct.pack(">i", 0)
+
+# A paging state that ends at the given position, laid out as in
+# idl/paging_state.idl.hh. The keys are lists of components. The fields after
+# the position are left out.
+def _paging_state(pk, ck, region=CLUSTERED, weight=0):
+    def key(components):
+        body = struct.pack("<I", len(components)) + b"".join(struct.pack("<I", len(c)) + c for c in components)
+        return struct.pack("<I", 4 + len(body)) + body
+    fields = key(pk)
+    fields += b"\x00" if ck is None else b"\x01" + key(ck)
     fields += struct.pack("<I", 100)  # rows remaining
     fields += bytes(16 + 4 + 1 + 12)  # no query id, last replicas, read repair decision or rows fetched
     fields += struct.pack("<bB", weight, region)
@@ -392,18 +396,153 @@ def _paging_state(region=CLUSTERED, weight=0, c=None):
 @pytest.fixture(scope="module")
 def select_partition(cql, test_keyspace):
     with new_test_table(cql, test_keyspace, "p int, c int, PRIMARY KEY (p, c)") as table:
+        for c in range(6):
+            cql.execute(f"INSERT INTO {table} (p, c) VALUES (0, {c})")
         yield cql.prepare(f"SELECT * FROM {table} WHERE p = ?").query_id
 
 # Reproduces SCYLLADB-3884.
-@pytest.mark.parametrize("position", [
-    pytest.param(dict(), id="clustered_without_key"),
-    pytest.param(dict(region=200), id="unknown_region"),
-    pytest.param(dict(c=1, weight=77), id="unknown_weight"),
-    pytest.param(dict(c=1, region=PARTITION_START), id="partition_start_with_key"),
+@pytest.mark.parametrize("ck, position", [
+    pytest.param(None, dict(), id="clustered_without_key"),
+    pytest.param(None, dict(region=200), id="unknown_region"),
+    pytest.param([INT_0], dict(weight=77), id="unknown_weight"),
+    pytest.param([INT_0], dict(region=PARTITION_START), id="partition_start_with_key"),
 ])
-def test_paging_state_invalid_position(scylla_only, no_ssl, request, host, select_partition, position):
+def test_paging_state_invalid_position(scylla_only, no_ssl, request, host, select_partition, ck, position):
     with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
-        response = cql_frames.execute(sock, select_partition, [0], page_size=100, paging_state=_paging_state(**position))
+        response = cql_frames.execute(sock, select_partition, [0], page_size=100, paging_state=_paging_state([INT_0], ck, **position))
     assert response.opcode == cql_frames.ERROR
     assert response.body.read_int() == PROTOCOL_ERROR
     assert response.body.read_string() == "Invalid position in the paging state"
+
+INVALID_REQUEST = 0x2200
+
+# The keys in the paging state must match the table's schema. Reproduces SCYLLADB-7771.
+@pytest.mark.parametrize("pk, ck", [
+    pytest.param([INT_0], [bytes(8)], id="clustering_component_wrong_size"),
+    pytest.param([INT_0], [INT_0, INT_0], id="too_many_clustering_components"),
+    pytest.param([bytes(8)], [INT_0], id="partition_component_wrong_size"),
+])
+def test_paging_state_invalid_key(scylla_only, no_ssl, request, host, select_partition, pk, ck):
+    with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+        response = cql_frames.execute(sock, select_partition, [0], page_size=100, paging_state=_paging_state(pk, ck))
+    assert response.opcode == cql_frames.ERROR
+    assert response.body.read_int() == INVALID_REQUEST
+    assert "keys in the paging state" in response.body.read_string()
+
+@pytest.mark.parametrize("type, value, bad_value", [
+    pytest.param("tinyint", "1", bytes(2), id="tinyint"),
+    pytest.param("smallint", "1", bytes(4), id="smallint"),
+    pytest.param("date", "'2024-01-01'", bytes(8), id="date"),
+    pytest.param("time", "'00:00:01'", bytes(4), id="time"),
+    pytest.param("decimal", "1", bytes(3), id="decimal"),
+    pytest.param("frozen<list<int>>", "[1]", bytes(3), id="list"),
+])
+def test_paging_state_invalid_value_of_type(cql, test_keyspace, scylla_only, no_ssl, request, host, type, value, bad_value):
+    with new_test_table(cql, test_keyspace, f"p int, c {type}, PRIMARY KEY (p, c)") as table:
+        cql.execute(f"INSERT INTO {table} (p, c) VALUES (0, {value})")
+        select = cql.prepare(f"SELECT * FROM {table} WHERE p = ?").query_id
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            response = cql_frames.execute(sock, select, [0], page_size=100, paging_state=_paging_state([INT_0], [bad_value]))
+    assert response.opcode == cql_frames.ERROR
+    assert response.body.read_int() == INVALID_REQUEST
+    assert "keys in the paging state" in response.body.read_string()
+
+# The scan would continue from the token of the incomplete key.
+def test_paging_state_incomplete_partition_key(cql, test_keyspace, scylla_only, no_ssl, request, host):
+    with new_test_table(cql, test_keyspace, "p1 int, p2 int, c int, PRIMARY KEY ((p1, p2), c)") as table:
+        select = cql.prepare(f"SELECT * FROM {table}").query_id
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            response = cql_frames.execute(sock, select, [], page_size=100, paging_state=_paging_state([INT_0], [INT_0]))
+    assert response.opcode == cql_frames.ERROR
+    assert response.body.read_int() == INVALID_REQUEST
+    assert "keys in the paging state" in response.body.read_string()
+
+# Scylla itself makes paging states with these values, although they aren't valid for the type.
+@pytest.mark.parametrize("type, value, component", [
+    pytest.param("frozen<list<int>>", "[1]", b"", id="empty_collection"),
+    pytest.param("text", "'a'", b"\xff", id="not_utf8"),
+])
+def test_paging_state_accepted_key_component(cql, test_keyspace, scylla_only, no_ssl, request, host, type, value, component):
+    with new_test_table(cql, test_keyspace, f"p int, c {type}, PRIMARY KEY (p, c)") as table:
+        cql.execute(f"INSERT INTO {table} (p, c) VALUES (0, {value})")
+        select = cql.prepare(f"SELECT * FROM {table} WHERE p = ?").query_id
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            response = cql_frames.execute(sock, select, [0], page_size=100, paging_state=_paging_state([INT_0], [component]))
+    assert response.opcode == cql_frames.RESULT
+
+# Vectors report an invalid value with another exception than the other types.
+@pytest.mark.parametrize("type, value, bad_value", [
+    pytest.param("vector<int, 2>", "[1, 2]", bytes(3), id="too_short"),
+    pytest.param("vector<text, 2>", "['a', 'b']", bytes(2), id="empty_element"),
+])
+def test_paging_state_invalid_vector(cql, test_keyspace, scylla_only, no_ssl, request, host, type, value, bad_value):
+    with new_test_table(cql, test_keyspace, f"p int, c {type}, PRIMARY KEY (p, c)") as table:
+        cql.execute(f"INSERT INTO {table} (p, c) VALUES (0, {value})")
+        select = cql.prepare(f"SELECT * FROM {table} WHERE p = ?").query_id
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            response = cql_frames.execute(sock, select, [0], page_size=100, paging_state=_paging_state([INT_0], [bad_value]))
+    assert response.opcode == cql_frames.ERROR
+    assert response.body.read_int() == INVALID_REQUEST
+    assert "keys in the paging state" in response.body.read_string()
+
+# The keys in the paging state of an index query are those of the index's view. Reproduces SCYLLADB-7771.
+@pytest.mark.parametrize("limit, page_size, view_pk, view_ck", [
+    pytest.param("LIMIT 1", 100, [INT_0], [bytes(8), INT_0, bytes(8)], id="wrong_size_with_limit_1"),
+    pytest.param("", None, [INT_0], [bytes(8), INT_0, bytes(8)], id="wrong_size_without_page_size"),
+    pytest.param("", 1, [INT_0], [struct.pack(">q", -2**63 + 1)], id="without_base_key"),  # the lowest token
+    pytest.param("", None, [], [bytes(8), INT_0, INT_0], id="without_partition_key"),
+])
+def test_paging_state_invalid_index_key(cql, test_keyspace, scylla_only, no_ssl, request, host, limit, page_size, view_pk, view_ck):
+    with new_test_table(cql, test_keyspace, "p1 int, p2 int, c int, PRIMARY KEY ((p1, p2), c)") as table:
+        cql.execute(f"CREATE INDEX ON {table} (p2)")
+        for c in range(3):
+            cql.execute(f"INSERT INTO {table} (p1, p2, c) VALUES (0, 0, {c})")
+        select = cql.prepare(f"SELECT * FROM {table} WHERE p2 = ? {limit}").query_id
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            response = cql_frames.execute(sock, select, [0], page_size=page_size, paging_state=_paging_state(view_pk, view_ck))
+    assert response.opcode == cql_frames.ERROR
+    assert response.body.read_int() == INVALID_REQUEST
+    assert "keys in the paging state" in response.body.read_string()
+
+# ALTER TABLE keeps the stored bytes of a key, and they may not be valid for the new type.
+@pytest.mark.parametrize("schema, values, altered, select", [
+    pytest.param("p vector<int, 2> PRIMARY KEY, v int", "(p, v) VALUES ([{i}, {i}], {i})", "p", "SELECT * FROM {table}", id="scan"),
+    pytest.param("p vector<int, 2> PRIMARY KEY, v int", "(p, v) VALUES ([{i}, {i}], {i})", "p",
+                 "SELECT * FROM {table} WHERE v >= 0 ALLOW FILTERING", id="filtering"),
+    pytest.param("p vector<int, 2>, c int, PRIMARY KEY (p, c)", "(p, c) VALUES ([{i}, {i}], 0)", "p",
+                 "SELECT DISTINCT p FROM {table}", id="distinct"),
+    pytest.param("p int, c vector<int, 2>, PRIMARY KEY (p, c)", "(p, c) VALUES ({i}, [0, 0])", "c",
+                 "SELECT DISTINCT p FROM {table}", id="distinct_clustering_key"),
+])
+def test_paging_over_altered_key(cql, test_keyspace, scylla_only, no_ssl, request, host, schema, values, altered, select):
+    with new_test_table(cql, test_keyspace, schema) as table:
+        for i in range(3):
+            cql.execute(f"INSERT INTO {table} {values.format(i=i)}")
+        cql.execute(f"ALTER TABLE {table} ALTER {altered} TYPE vector<varint, 2>")
+        statement = cql.prepare(select.format(table=table)).query_id
+        # Not with the driver, which can't decode the old values.
+        state, pages = None, 0
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            while state or not pages:
+                state = cql_frames.paging_state_of(cql_frames.execute(sock, statement, [], page_size=1, paging_state=state))
+                pages += 1
+        assert pages >= 3
+
+# If a page ends inside a partition, the key in the paging state is compared with
+# others, which stopped the node if it isn't valid for the new type.
+@pytest.mark.parametrize("schema, values, altered", [
+    pytest.param("p int, c vector<int, 2>, PRIMARY KEY (p, c)", "(p, c) VALUES (0, [{i}, 1])", "c", id="clustering_key"),
+    pytest.param("p vector<int, 2>, c int, PRIMARY KEY (p, c)", "(p, c) VALUES ([1, 1], {i})", "p", id="partition_key"),
+])
+def test_paging_inside_altered_partition(cql, test_keyspace, scylla_only, no_ssl, request, host, schema, values, altered):
+    with new_test_table(cql, test_keyspace, schema) as table:
+        for i in range(3):
+            cql.execute(f"INSERT INTO {table} {values.format(i=i)}")
+        cql.execute(f"ALTER TABLE {table} ALTER {altered} TYPE vector<varint, 2>")
+        statement = cql.prepare(f"SELECT * FROM {table}").query_id
+        with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+            state = cql_frames.paging_state_of(cql_frames.execute(sock, statement, [], page_size=1, paging_state=None))
+            response = cql_frames.execute(sock, statement, [], page_size=1, paging_state=state)
+    assert response.opcode == cql_frames.ERROR
+    assert response.body.read_int() == INVALID_REQUEST
+    assert "keys in the paging state" in response.body.read_string()

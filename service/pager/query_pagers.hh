@@ -30,6 +30,9 @@ class query_pagers {
 public:
     static bool may_need_paging(const schema& s, uint32_t page_size, const query::read_command&,
             const dht::partition_range_vector&);
+    // Whether the keys in a paging state, which a client can set to anything, can be keys of the table.
+    // has_clustering_keys: whether the query returns clustering rows.
+    static bool keys_match(const schema&, const paging_state&, bool has_clustering_keys);
     static std::unique_ptr<query_pager> pager(service::storage_proxy& p, schema_ptr,
             shared_ptr<const cql3::selection::selection>,
             service::query_state&,
