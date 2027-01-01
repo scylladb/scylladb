@@ -52,6 +52,8 @@
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
+#include "schema/schema_builder.hh"
+#include "schema/schema_registry.hh"
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 
@@ -1722,8 +1724,8 @@ struct replayed_writes_fixture {
 // the previous one or replaces its end, and add_batch() refuses one that starts further
 // on: a segment holding the entries in between is gone. The first batch read may be
 // preceded by entries in deleted segments, so what is missing in front of it shows only
-// later: when an entry is applied, which must happen at or below the index after the
-// row's, or in finalize(), where the log left must continue the commit index. The
+// in finalize(), where the log left must continue what was applied. An entry that does
+// not follow the row's index or the last entry applied is not applied. The
 // refusal needs no damage report: a segment file that is simply missing leaves the same
 // evidence.
 SEASTAR_TEST_CASE(test_replay_refuses_a_hole_in_the_log) {
@@ -1764,15 +1766,15 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_hole_in_the_log) {
         }
 
         // The first batch read starts at 4 over a row of 0, and the header of the next
-        // batch commits it. 1..3 are committed too and are in no segment, so applying 4
-        // is refused.
+        // batch commits it. 1..3 are committed too, so 4 is not applied: a later batch
+        // could still bring 1..3, and the end of the pass finds that none did.
         {
             const auto gid = make_group_id();
             seed_hosted_group(env, table, gid, raft::index_t(0), raft::term_t(0));
             auto buffer = make_replay_buffer(env);
             replay_batch(buffer, gid, raft::index_t(0), dummies(1, 4, 6));
-            require_refused_over_a_hole(buffer, gid, raft::index_t(6), dummies(1, 7, 8),
-                    "is missing indexes 1 to 3");
+            replay_batch(buffer, gid, raft::index_t(6), dummies(1, 7, 8));
+            require_refused_over_a_hole([&] { finalize(buffer); }, "is missing indexes 1 to 3");
         }
 
         // A crash while the old segments were being deleted after a replay. The group's
@@ -2583,8 +2585,10 @@ SEASTAR_TEST_CASE(test_replay_applies_again_the_entries_at_or_below_the_row_inde
 
 // Test: a batch header that no run of the group can have written is an internal error,
 // not a damaged log. A group's commit index never goes back, also across a restart:
-// replay leaves the row at or above every commit index the old batches carried. And a
-// batch is written after the entries its commit index covers, so it holds none of them.
+// replay leaves the row at or above every commit index the old batches carried, or,
+// when it stopped applying, rewrites the log with a header right below its first index.
+// And a batch is written after the entries its commit index covers, so it holds none of
+// them.
 SEASTAR_TEST_CASE(test_replay_treats_an_impossible_batch_header_as_an_internal_error) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         const auto table = table_id(utils::UUID_gen::get_time_UUID());
@@ -2610,6 +2614,18 @@ SEASTAR_TEST_CASE(test_replay_treats_an_impossible_batch_header_as_an_internal_e
             replay_batch(buffer, gid, raft::index_t(3), dummies(1, 4, 5));
             fails_with(buffer, gid, raft::index_t(2), dummies(1, 6, 6),
                     "a raft batch of indexes 6 to 6 carries commit index 2, after one that carried 3");
+        }
+
+        // The header goes down to right below the batch's first index, as in a tail that
+        // a replay which stopped applying rewrote. But this batch holds 5, which is applied.
+        {
+            const auto gid = make_group_id();
+            seed_hosted_group(env, table, gid, raft::index_t(3), raft::term_t(1));
+            auto buffer = make_replay_buffer(env);
+            replay_batch(buffer, gid, raft::index_t(3), dummies(1, 4, 5));
+            replay_batch(buffer, gid, raft::index_t(5), dummies(1, 6, 6));
+            fails_with(buffer, gid, raft::index_t(4), dummies(1, 5, 6),
+                    "a raft batch of indexes 5 to 6 carries commit index 4, after one that carried 5");
         }
 
         // The commit index is not below the batch's first index: the header says 1 is
@@ -3164,6 +3180,132 @@ SEASTAR_TEST_CASE(test_flush_request_for_dropped_table_keeps_live_handles) {
         auto cloned = handle.clone(make_table_id());
         BOOST_REQUIRE(bool(cloned));
     }, std::move(db_cfg_ptr));
+}
+
+namespace {
+
+// Writes to `d` at the index `idx`, with pk = v = `idx`, in two schema versions: the
+// table's and one this node never learned, as a replica holds when group0 has not
+// brought it the version yet.
+struct unknown_version_writes {
+    const replayed_writes_fixture& fx;
+    schema_ptr unknown;
+
+    explicit unknown_version_writes(const replayed_writes_fixture& fx_)
+        : fx(fx_)
+        , unknown(schema_builder(fx.schema).with_column("w", int32_type).build())
+    {}
+
+    raft::log_entry_ptr known(int idx) const {
+        return fx.write(raft::term_t{1}, raft::index_t(idx), idx, idx, 1000);
+    }
+
+    raft::log_entry_ptr in_unknown_version(int idx) const {
+        return make_mutation_entry(unknown, raft::term_t{1}, raft::index_t(idx), idx, idx, 1000);
+    }
+};
+
+} // anonymous namespace
+
+// Test: replay stops applying a group at a committed write in a schema version this node
+// does not have (SCYLLADB-5027). The write and everything after it, known writes included,
+// go back to raft, and the row stops right below them. Another group is applied as usual.
+// At or below the row's index raft never hands an entry over again, so there the unknown
+// version is an internal error.
+SEASTAR_TEST_CASE(test_replay_leaves_a_write_of_an_unknown_schema_version_to_the_state_machine) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        replayed_writes_fixture fx(env);
+        const unknown_version_writes w(fx);
+        const auto term = raft::term_t(1);
+        // The second group needs a table of its own: a table has one tablet map.
+        env.execute_cql("create table ks.g2 (pk int primary key)").get();
+
+        const auto gid = make_group_id();
+        const auto row_config = raft::configuration{{raft::config_member{
+                raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes}}};
+        seed_hosted_group(env, fx.group_table, gid, raft::index_t(0), raft::term_t(0), row_config);
+        const auto other = make_group_id();
+        seed_hosted_group(env, env.local_db().find_schema("ks", "g2")->id(), other, raft::index_t(0), raft::term_t(0));
+
+        auto buffer = make_replay_buffer(env);
+        replay_batch(buffer, gid, raft::index_t(0), {w.known(1), w.known(2)});
+        replay_batch(buffer, gid, raft::index_t(2), {w.in_unknown_version(3), w.known(4),
+                make_config_entry(term, raft::index_t(5)),
+                make_truncate_entry(term, raft::index_t(6), utils::UUID_gen::get_time_UUID(), 2000)});
+        replay_batch(buffer, gid, raft::index_t(6), {w.known(7)});
+        // Read after the first group stopped.
+        replay_batch(buffer, other, raft::index_t(0), {fx.write(term, raft::index_t(1), 11, 11, 1000)});
+        replay_batch(buffer, other, raft::index_t(1), {fx.write(term, raft::index_t(2), 12, 12, 1000)});
+        auto logs = finalize(buffer);
+
+        BOOST_REQUIRE_EQUAL(log_shape(take_log(logs, gid).entries), "1:3,1:4,1:5,1:6,1:7");
+        const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+                env.local_qp(), gid, this_shard_id()).get();
+        BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(2));
+        BOOST_REQUIRE_EQUAL(persisted->term, term);
+        // The configuration at 5 and the truncate at 6 are committed, and not applied.
+        BOOST_REQUIRE(persisted->config.current == row_config.current);
+        BOOST_REQUIRE_EQUAL(persisted->truncate.truncate_index, raft::index_t(0));
+        BOOST_REQUIRE_EQUAL(log_shape(take_log(logs, other).entries), "1:2");
+        fx.require_rows({{1, 1}, {2, 2}, {11, 11}});
+
+        const auto floored = make_group_id();
+        seed_hosted_group(env, fx.group_table, floored, raft::index_t(3), raft::term_t(1));
+        seastar::testing::scoped_no_abort_on_internal_error no_abort;
+        BOOST_REQUIRE_EXCEPTION(replay_pass(env, floored, {{raft::index_t(2), {w.in_unknown_version(3)}}}),
+                std::runtime_error, [] (const std::runtime_error& e) {
+                    return sstring(e.what()).find("couldn't find schema") != sstring::npos;
+                });
+    }, sc_replay_config());
+}
+
+// Test: a crash before or while the old segments are deleted, after a replay that stopped
+// applying at 3. That replay rewrote 3..7 with header 2, below the old headers, and the
+// next replay must read the rewrite after them. When the deletion took the segment with
+// 1..3, the old batches commit 4 and 5, which do not follow the row's 2. They wait for
+// the rewrite, which brings 3.
+SEASTAR_TEST_CASE(test_second_replay_reads_the_tail_of_a_replay_that_stopped_applying) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        replayed_writes_fixture fx(env);
+        const unknown_version_writes w(fx);
+        const auto gid = make_group_id();
+        seed_hosted_group(env, fx.group_table, gid, raft::index_t(0), raft::term_t(0));
+
+        const auto oldest = replayed_batch{raft::index_t(0), {w.known(1), w.known(2), w.in_unknown_version(3)}};
+        const std::vector<replayed_batch> rest = {
+            {raft::index_t(3), {w.known(4), w.known(5)}},
+            {raft::index_t(5), {w.known(6), w.known(7)}},
+        };
+        const auto rewrite = replayed_batch{raft::index_t(2),
+                {w.in_unknown_version(3), w.known(4), w.known(5), w.known(6), w.known(7)}};
+        const auto pass = [&] (std::vector<replayed_batch> batches) {
+            const auto log = replay_pass(env, gid, batches);
+            BOOST_REQUIRE_EQUAL(log_shape(log.entries), "1:3,1:4,1:5,1:6,1:7");
+            fx.require_rows({{1, 1}, {2, 2}});
+            const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
+                    env.local_qp(), gid, this_shard_id()).get();
+            BOOST_REQUIRE_EQUAL(persisted->idx, raft::index_t(2));
+        };
+
+        auto old_segments = rest;
+        old_segments.insert(old_segments.begin(), oldest);
+        pass(old_segments);
+        old_segments.push_back(rewrite);
+        pass(old_segments);
+        auto after_partial_deletion = rest;
+        after_partial_deletion.push_back(rewrite);
+        pass(after_partial_deletion);
+
+        // A start that learned the version: the group stored 8 under the row's index, then
+        // 9 under 8. Replay after another crash applies 3..8 and moves the row to 8.
+        local_schema_registry().learn(w.unknown);
+        const auto log = replay_pass(env, gid, {rewrite,
+                {raft::index_t(2), {w.known(8)}}, {raft::index_t(8), {w.known(9)}}});
+        BOOST_REQUIRE_EQUAL(log_shape(log.entries), "1:9");
+        fx.require_rows({{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {8, 8}});
+        BOOST_REQUIRE_EQUAL(service::strong_consistency::raft_groups_storage::load_descriptor(
+                env.local_qp(), gid, this_shard_id()).get()->idx, raft::index_t(8));
+    }, sc_replay_config());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
