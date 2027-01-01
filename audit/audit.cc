@@ -361,6 +361,13 @@ future<> audit::log_with_sinks(audit_sink_set sinks, const audit_info& audit_inf
         return make_ready_future<>();
     }
     if (!_storage_started) {
+        if (_cfg.maintenance_mode()) {
+            // Maintenance mode never starts the storage, so this log line is the only record.
+            logger.error("Audit log dropped (maintenance mode): node_ip {} category {} cl {} error {} keyspace {} query '{}' client_ip {} table {} username {}",
+                node_ip, audit_info.category_string(), cl, error, audit_info.keyspace(),
+                audit_info.query(), client_ip, audit_info.table(), username);
+            return make_ready_future<>();
+        }
         on_internal_error_noexcept(logger, fmt::format("Audit log dropped (storage not ready): node_ip {} category {} cl {} error {} keyspace {} query '{}' client_ip {} table {} username {}",
             node_ip, audit_info.category_string(), cl, error, audit_info.keyspace(),
             audit_info.query(), client_ip, audit_info.table(), username));
@@ -508,6 +515,11 @@ future<> audit::log_login(const sstring& username, socket_address client_ip, boo
     }
     socket_address node_ip = _token_metadata.get()->get_topology().my_address().addr();
     if (!_storage_started) {
+        if (_cfg.maintenance_mode()) {
+            logger.error("Audit login log dropped (maintenance mode): node_ip {} client_ip {} username {} error {}",
+                node_ip, client_ip, username, error ? "true" : "false");
+            return make_ready_future<>();
+        }
         on_internal_error_noexcept(logger, fmt::format("Audit login log dropped (storage not ready): node_ip {} client_ip {} username {} error {}",
             node_ip, client_ip, username, error ? "true" : "false"));
         return make_ready_future<>();

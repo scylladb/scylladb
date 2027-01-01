@@ -91,7 +91,7 @@ private:
     // Guards only the startup window: set once when start_storage() finishes and
     // never reset. The pending-writes gate handles shutdown by draining and
     // rejecting writes, so this flag just prevents writes from reaching the
-    // storage helper before it is started.
+    // storage helper before it is started. Never set in maintenance mode.
     bool _storage_started = false;
     seastar::named_gate _pending_writes;
     std::unique_ptr<audit_schema_listener> _schema_listener;
