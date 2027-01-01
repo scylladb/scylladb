@@ -8,12 +8,13 @@ When converting to Lua, these types are mapped to Lua strings.
 
 When converting to CQL, types that Lua coerces to string are
 accepted. The values are verified to be valid ASCII or UTF8 as
-appropriate.
+appropriate. A string is returned as is, even if it looks like a
+number.
 
 ## BLOB
 
 Lua strings can hold arbitrary data, so blobs are converted to and
-from Lua strings.
+from Lua strings, which are returned as is.
 
 ## TINYINT, SMALLINT, INT and BIGINT
 
