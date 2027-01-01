@@ -1626,6 +1626,7 @@ alternator = [
        'alternator/auth.cc',
        'alternator/streams.cc',
        'alternator/ttl.cc',
+       'alternator/backups.cc',
        'alternator/continuous_backups.cc',
        'alternator/http_compression.cc',
        'alternator/export.cc',

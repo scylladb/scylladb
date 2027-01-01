@@ -7,6 +7,7 @@
 
 import json
 import os
+import re
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -346,29 +347,30 @@ def wait_until_restorable(table, t=None):
 def restore(source, target_name, **kwargs):
     client = source.meta.client
     request = {'SourceTableName': source.name, 'TargetTableName': target_name} | kwargs
-    if 'RestoreDateTime' in kwargs and Version(botocore.__version__) < Version('1.43.93'):
-        return restore_with_old_botocore(client, request)['TableDescription']
-    return client.restore_table_to_point_in_time(**request)['TableDescription']
+    return with_exact_times(client, 'RestoreTableToPointInTime', request)['TableDescription']
 
-# Our tests need RestoreDateTime with a fraction of a second, because they write
-# many times in one second. Both DynamoDB and Alternator accept this, but
-# botocore before version 1.43.93 silently drops the fraction, and so asks to
+# Our tests need times with a fraction of a second, because they write many times
+# in one second. Both DynamoDB and Alternator accept this, but botocore before
+# version 1.43.93 silently drops the fraction, and so, for example, asks to
 # restore to the beginning of the second, before the writes of the test (see
 # https://github.com/boto/botocore/issues/3255). To support these versions, this
-# function replaces the time in the request that botocore built, before botocore
-# signs and sends it, by the exact time. When we no longer need to support these
-# versions, this function and its call can be deleted.
-def restore_with_old_botocore(client, request):
-    def set_exact_time(params, **_):
+# function replaces the times in the request that botocore built, before botocore
+# signs and sends it, by the exact times. When we no longer need to support these
+# versions, this function can be deleted and its callers can use the client.
+def with_exact_times(client, operation, request):
+    def set_exact_times(params, **_):
         body = json.loads(params['body'])
-        body['RestoreDateTime'] = request['RestoreDateTime'].timestamp()
+        body |= {name: value.timestamp() for name, value in request.items() if isinstance(value, datetime)}
         params['body'] = json.dumps(body).encode()
-    event = 'before-call.dynamodb.RestoreTableToPointInTime'
-    client.meta.events.register(event, set_exact_time)
+    event = f'before-call.dynamodb.{operation}'
+    method = getattr(client, botocore.xform_name(operation))
+    if Version(botocore.__version__) >= Version('1.43.93'):
+        return method(**request)
+    client.meta.events.register(event, set_exact_times)
     try:
-        return client.restore_table_to_point_in_time(**request)
+        return method(**request)
     finally:
-        client.meta.events.unregister(event, set_exact_time)
+        client.meta.events.unregister(event, set_exact_times)
 
 def describe(table):
     return table.meta.client.describe_table(TableName=table.name)['Table']
@@ -381,10 +383,11 @@ def wait_for_restore(table):
         time.sleep(5 if aws else 0.02)
     return description
 
-# A table that doesn't exist yet. If it exists at the end, it is deleted.
+# A table that doesn't exist yet, whose name ends with the given suffix. If it
+# exists at the end, it is deleted.
 @contextmanager
-def new_table_name(dynamodb):
-    table = dynamodb.Table(unique_table_name())
+def new_table_name(dynamodb, suffix=''):
+    table = dynamodb.Table(unique_table_name() + suffix)
     try:
         yield table
     finally:
@@ -1229,3 +1232,348 @@ def test_cql_restore_of_alternator_table(dynamodb, scylla_only, cql, pitr_locati
         update_pitr(table, PointInTimeRecoveryEnabled=True)
         with pytest.raises(Exception, match='RestoreTableToPointInTime'):
             cql.execute(f'RESTORE TABLE "alternator_{table.name}".x FROM TABLE "alternator_{table.name}"."{table.name}"')
+
+#############################################################################
+# Tests for ListBackups, DescribeBackup and RestoreTableFromBackup. When a table
+# that has PITR is deleted, it gets a backup of type SYSTEM that can restore it
+# to its last state. On-demand backups, of type USER, aren't supported yet.
+#############################################################################
+
+# A place for backups, for tests that don't restore them, so they aren't slow on
+# AWS.
+@pytest.fixture(scope='function')
+def backup_location(dynamodb, request):
+    if not is_aws(dynamodb):
+        request.getfixturevalue('pitr_s3_location')
+
+# The system backups of the tables that had this name, from the oldest.
+def system_backups(table, **kwargs):
+    request = {'TableName': table.name, 'BackupType': 'SYSTEM'} | kwargs
+    summaries = []
+    while True:
+        response = table.meta.client.list_backups(**request)
+        summaries += response['BackupSummaries']
+        if 'LastEvaluatedBackupArn' not in response:
+            return summaries
+        # DynamoDB can have fewer backups than the limit, or none, before the
+        # last page.
+        assert len(response['BackupSummaries']) <= request.get('Limit', 100)
+        request['ExclusiveStartBackupArn'] = response['LastEvaluatedBackupArn']
+
+# Creates a table with PITR that has these items, and deletes it. Returns the
+# description of the table, and its backup.
+def create_and_delete_table(table, items, schema, recovery_period=None):
+    previous = len(system_backups(table))
+    with existing_table(table, schema):
+        update_pitr(table, PointInTimeRecoveryEnabled=True, **({'RecoveryPeriodInDays': recovery_period} if recovery_period else {}))
+        wait_until_restorable(table)
+        for item in items:
+            table.put_item(Item=item)
+        description = describe(table)
+    deadline = time.monotonic() + 60
+    while len(backups := system_backups(table)) == previous:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    return description, backups[-1]
+
+# Creates a table with this name, and at the end deletes it and waits until the
+# name can be used again. On AWS, this takes a few seconds.
+@contextmanager
+def existing_table(table, schema):
+    client = table.meta.client
+    client.create_table(TableName=table.name, **({'BillingMode': 'PAY_PER_REQUEST'} | schema))
+    client.get_waiter('table_exists').wait(TableName=table.name, WaiterConfig={'Delay': 1, 'MaxAttempts': 300})
+    yield
+    delete_and_wait(table)
+
+def delete_and_wait(table):
+    table.meta.client.delete_table(TableName=table.name)
+    table.meta.client.get_waiter('table_not_exists').wait(TableName=table.name, WaiterConfig={'Delay': 1, 'MaxAttempts': 300})
+
+# Test what ListBackups and DescribeBackup return about the backup of a deleted
+# table, whose retention is the one that the table had.
+def test_describe_system_backup(dynamodb, backup_location):
+    with new_table_name(dynamodb) as table:
+        client = table.meta.client
+        before = datetime.now(timezone.utc)
+        description, backup = create_and_delete_table(table, [{'p': 'p'}], HASH_ONLY_SCHEMA, recovery_period=7)
+        after = datetime.now(timezone.utc)
+        # DynamoDB also returns an approximate size of the backup, and the number
+        # of items in the table.
+        backup.pop('BackupSizeBytes', None)
+        created = backup.pop('BackupCreationDateTime')
+        assert before - timedelta(seconds=5) < created < after + timedelta(seconds=5)
+        expires = backup.pop('BackupExpiryDateTime')
+        assert abs(expires - created - timedelta(days=7)) <= timedelta(seconds=2)
+        source = {'TableName': table.name, 'TableId': description['TableId'], 'TableArn': description['TableArn']}
+        arn = backup['BackupArn']
+        details = {'BackupArn': arn, 'BackupName': f'{table.name}$DeletedTableBackup', 'BackupStatus': 'AVAILABLE', 'BackupType': 'SYSTEM'}
+        assert backup == source | details
+        assert arn.startswith(description['TableArn'] + '/backup/')
+        described = client.describe_backup(BackupArn=arn)['BackupDescription']
+        described['BackupDetails'].pop('BackupSizeBytes', None)
+        assert abs(described['BackupDetails'].pop('BackupExpiryDateTime') - expires) <= timedelta(seconds=2)
+        assert described['BackupDetails'] == details | {'BackupCreationDateTime': created}
+        for unknown in ['ItemCount', 'TableSizeBytes']:
+            described['SourceTableDetails'].pop(unknown, None)
+        assert abs(described['SourceTableDetails'].pop('TableCreationDateTime') - description['CreationDateTime']) < timedelta(seconds=1)
+        assert described['SourceTableDetails'] == source | {'KeySchema': HASH_ONLY_SCHEMA['KeySchema'],
+            'BillingMode': 'PAY_PER_REQUEST', 'ProvisionedThroughput': {'ReadCapacityUnits': 0, 'WriteCapacityUnits': 0}}
+        assert described['SourceTableFeatureDetails'] == {}
+        # By default, ListBackups returns only backups of type USER.
+        for types, expected in [({}, []), ({'BackupType': 'USER'}, []), ({'BackupType': 'AWS_BACKUP'}, []), ({'BackupType': 'ALL'}, [arn]), ({'BackupType': 'SYSTEM'}, [arn])]:
+            assert [b['BackupArn'] for b in client.list_backups(TableName=table.name, **types)['BackupSummaries']] == expected
+        # Without a table, it returns the backups of all the tables.
+        start = {'TimeRangeLowerBound': created.replace(microsecond=0), 'BackupType': 'SYSTEM'}
+        assert arn in {b['BackupArn'] for page in client.get_paginator('list_backups').paginate(**start) for b in page['BackupSummaries']}
+
+# Test that DescribeBackup returns the indexes, the billing mode, the stream and
+# the TTL setting that the table had just before it was deleted.
+def test_describe_system_backup_features(dynamodb, backup_location):
+    def throughput(units):
+        return {'ReadCapacityUnits': units, 'WriteCapacityUnits': units + 1}
+    schema = INDEXED_SCHEMA | {'BillingMode': 'PROVISIONED', 'ProvisionedThroughput': throughput(1),
+        'GlobalSecondaryIndexes': [i | {'ProvisionedThroughput': throughput(2)} for i in INDEXED_SCHEMA['GlobalSecondaryIndexes']]}
+    with new_table_name(dynamodb) as table:
+        client = table.meta.client
+        client.create_table(TableName=table.name, **schema)
+        client.get_waiter('table_exists').wait(TableName=table.name)
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(table)
+        client.update_table(TableName=table.name, GlobalSecondaryIndexUpdates=[{'Delete': {'IndexName': 'gsi_yx'}}])
+        wait_for_indexes(table, {'gsi_x', 'lsi_y'})
+        client.update_time_to_live(TableName=table.name, TimeToLiveSpecification={'AttributeName': 'expiration', 'Enabled': True})
+        stream = {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'}
+        client.update_table(TableName=table.name, StreamSpecification=stream)
+        deadline = time.monotonic() + 60
+        while describe(table)['TableStatus'] != 'ACTIVE' or client.describe_time_to_live(TableName=table.name)['TimeToLiveDescription']['TimeToLiveStatus'] != 'ENABLED':
+            assert time.monotonic() < deadline
+            time.sleep(0.5)
+        delete_and_wait(table)
+        [backup] = system_backups(table)
+        description = client.describe_backup(BackupArn=backup['BackupArn'])['BackupDescription']
+        assert description['SourceTableDetails']['BillingMode'] == 'PROVISIONED'
+        assert description['SourceTableDetails']['ProvisionedThroughput'] == throughput(1)
+        assert description['SourceTableDetails']['KeySchema'] == INDEXED_SCHEMA['KeySchema']
+        assert description['SourceTableFeatureDetails'] == {
+            'GlobalSecondaryIndexes': [index('gsi_x', 'x') | {'ProvisionedThroughput': throughput(2)}],
+            'LocalSecondaryIndexes': INDEXED_SCHEMA['LocalSecondaryIndexes'],
+            'StreamDescription': stream,
+            'TimeToLiveDescription': {'TimeToLiveStatus': 'ENABLED', 'AttributeName': 'expiration'},
+        }
+
+# The same for vector indexes.
+def test_describe_system_backup_vector_indexes(dynamodb, need_vector_index_override, backup_location):
+    with new_table_name(dynamodb) as table:
+        _, backup = create_and_delete_table(table, [], VECTOR_SCHEMA)
+        features = table.meta.client.describe_backup(BackupArn=backup['BackupArn'])['BackupDescription']['SourceTableFeatureDetails']
+        assert list(features) == ['VectorIndexes']
+        assert {i['IndexName']: i for i in features['VectorIndexes']} == {'vind': VIND, 'wind': WIND}
+
+# Test the parameters of ListBackups that choose which backups to return. Each
+# time that a table of the same name is deleted there is another backup, and
+# backups don't disappear when a new table is created.
+def test_list_system_backups(dynamodb, backup_location):
+    with new_table_name(dynamodb) as table:
+        backups = [create_and_delete_table(table, [], HASH_ONLY_SCHEMA)[1] for _ in range(3)]
+        arns = [b['BackupArn'] for b in backups]
+        assert len(set(arns)) == 3
+        def listed(**kwargs):
+            return [b['BackupArn'] for b in system_backups(table, **kwargs)]
+        with existing_table(table, HASH_ONLY_SCHEMA):
+            assert listed() == arns
+        for limit in [1, 2, 3, 100]:
+            assert listed(Limit=limit) == arns
+        for i, arn in enumerate(arns):
+            assert listed(ExclusiveStartBackupArn=arn) == arns[i+1:]
+        # Both bounds are inclusive. This needs exact times, like restore().
+        def bounded(**bounds):
+            return [b['BackupArn'] for b in with_exact_times(table.meta.client, 'ListBackups', {'TableName': table.name, 'BackupType': 'SYSTEM'} | bounds)['BackupSummaries']]
+        times = [b['BackupCreationDateTime'] for b in backups]
+        for i, t in enumerate(times):
+            assert bounded(TimeRangeLowerBound=t) == arns[i:]
+            assert bounded(TimeRangeUpperBound=t) == arns[:i+1]
+            assert bounded(TimeRangeLowerBound=t, TimeRangeUpperBound=t) == [arns[i]]
+        assert bounded(TimeRangeLowerBound=times[2] + timedelta(milliseconds=1)) == []
+        assert bounded(TimeRangeUpperBound=times[0] - timedelta(milliseconds=1)) == []
+        # Without a table, these backups may be mixed with those of other tables,
+        # but they have the same order.
+        pages = table.meta.client.get_paginator('list_backups').paginate(BackupType='SYSTEM', Limit=1,
+            TimeRangeLowerBound=times[0].replace(microsecond=0))
+        assert [b['BackupArn'] for page in pages for b in page['BackupSummaries'] if b['TableName'] == table.name] == arns
+
+# Test that only a table that has PITR when it is deleted gets a backup.
+def test_no_system_backup_without_pitr(dynamodb, backup_location):
+    with new_table_name(dynamodb) as table:
+        with existing_table(table, HASH_ONLY_SCHEMA):
+            assert system_backups(table) == []
+        assert system_backups(table) == []
+        with existing_table(table, HASH_ONLY_SCHEMA):
+            update_pitr(table, PointInTimeRecoveryEnabled=True)
+            wait_until_restorable(table)
+            # There is no such backup before the table is deleted.
+            assert system_backups(table) == []
+            update_pitr(table, PointInTimeRecoveryEnabled=False)
+        assert system_backups(table) == []
+
+# Test the errors of ListBackups, DescribeBackup and RestoreTableFromBackup for
+# wrong parameters. They don't need any backup.
+def test_backups_bad_parameters(dynamodb, test_table_s):
+    client = dynamodb.meta.client
+    target = {'TargetTableName': unique_table_name()}
+    bad_arn = get_table_arn(test_table_s) + '/backup/'
+    no_backup = {'BackupArn': bad_arn + '01798364042406-00000000'}
+    for operation, request, error in [
+            (client.list_backups, {'BackupType': 'DOG'}, 'ValidationException'),
+            (client.list_backups, {'Limit': 0}, 'ValidationException'),
+            (client.list_backups, {'Limit': 101}, 'ValidationException'),
+            (client.list_backups, {'Limit': 'x'}, 'SerializationException'),
+            (client.list_backups, {'TableName': 'a$b'}, 'ValidationException'),
+            (client.list_backups, {'TableName': 'a'}, 'ValidationException'),
+            (client.list_backups, {'TimeRangeLowerBound': 1700000001, 'TimeRangeUpperBound': 1700000000}, 'ValidationException'),
+            (client.list_backups, {'ExclusiveStartBackupArn': 'dog'}, 'ValidationException'),
+            (client.list_backups, {'ExclusiveStartBackupArn': bad_arn + 'dog'}, 'ValidationException'),
+            (client.describe_backup, no_backup, 'BackupNotFoundException'),
+            (client.restore_table_from_backup, target | no_backup, 'BackupNotFoundException'),
+            (client.restore_table_from_backup, no_backup, 'ValidationException'),
+            (client.restore_table_from_backup, no_backup | {'TargetTableName': 'a$b'}, 'ValidationException')]:
+        with pytest.raises(ClientError, match=error):
+            operation(**request)
+    for arn in ['', 'dog', get_table_arn(test_table_s), bad_arn, bad_arn + 'dog', bad_arn + '01798364042406', bad_arn + '1798364042406-00000000',
+                bad_arn + '01798364042406-0000', get_table_arn(test_table_s) + 'x' * 70000 + '/backup/01798364042406-00000000']:
+        for operation, request in [(client.describe_backup, {}), (client.restore_table_from_backup, target)]:
+            with pytest.raises(ClientError, match='ValidationException'):
+                operation(BackupArn=arn, **request)
+    # A table that doesn't exist, and never did, has no backups.
+    assert client.list_backups(TableName=unique_table_name(), BackupType='SYSTEM')['BackupSummaries'] == []
+
+# Scylla's ARN of a backup has the microsecond when the table was deleted. Test
+# that each backup has only one ARN: others that mean the same are refused.
+def test_backup_arn_is_unique(dynamodb, scylla_only, pitr_location):
+    with new_table_name(dynamodb) as table:
+        arn = create_and_delete_table(table, [], HASH_ONLY_SCHEMA)[1]['BackupArn']
+        client = table.meta.client
+        assert client.describe_backup(BackupArn=arn)
+        prefix, milliseconds, microseconds = re.fullmatch('(.*/)([0-9]{14})-([0-9]{8})', arn).groups()
+        for other in [f'{prefix}{int(milliseconds) - 1:014}-{int(microseconds) + 1000:08}', arn.replace(':alternator_', ':alternator_x', 1)]:
+            with pytest.raises(ClientError, match='ValidationException'):
+                client.describe_backup(BackupArn=other)
+
+# Test that a deleted table can be restored from its system backup, also under
+# its own name, but not when a new table has this name. The new table has the
+# items and the indexes that the table had when it was deleted, but not its tags.
+# As in RestoreTableToPointInTime, the indexes and the billing mode can be
+# changed.
+def test_restore_table_from_backup(dynamodb, optional_rest_api, restorable_location):
+    items = [{'p': 'p', 'c': str(i), 'x': 'x', 'y': 'y'} for i in range(3)]
+    with new_table_name(dynamodb) as table, new_table_name(dynamodb) as target:
+        client = table.meta.client
+        description, backup = create_and_delete_table(table, items, INDEXED_SCHEMA | {'Tags': INDEXED_SCHEMA['Tags'] + [{'Key': 'animal', 'Value': 'dog'}]})
+        arn = backup['BackupArn']
+        def restore_from_backup(name, **kwargs):
+            return client.restore_table_from_backup(BackupArn=arn, TargetTableName=name, **kwargs)['TableDescription']
+        with existing_table(table, HASH_ONLY_SCHEMA):
+            with pytest.raises(ClientError, match='TableAlreadyExistsException'):
+                restore_from_backup(table.name)
+        for restored, overrides, expected in [
+                (table, {}, {'gsi_x', 'gsi_yx', 'lsi_y'}),
+                (target, {'GlobalSecondaryIndexOverride': [index('gsi_z', 'x')], 'LocalSecondaryIndexOverride': [], 'BillingModeOverride': 'PAY_PER_REQUEST'}, {'gsi_z'})]:
+            with paused_restores(dynamodb, optional_rest_api):
+                for d in [restore_from_backup(restored.name, **overrides), describe(restored)]:
+                    assert d['TableStatus'] == 'CREATING'
+                    assert d['RestoreSummary'] == {'SourceBackupArn': arn, 'SourceTableArn': description['TableArn'],
+                        'RestoreDateTime': backup['BackupCreationDateTime'], 'RestoreInProgress': True}
+                with pytest.raises(ClientError, match='TableInUseException'):
+                    restore_from_backup(restored.name)
+            new_description = wait_for_restore(restored)
+            assert 'RestoreSummary' not in new_description
+            assert new_description['TableId'] != description['TableId']
+            assert index_names(restored) == expected
+            assert multiset(full_scan(restored)) == multiset(items)
+            for name in expected - {'lsi_y'}:
+                assert multiset(full_scan(restored, IndexName=name, ConsistentRead=False)) == multiset(items)
+            tags = client.list_tags_of_resource(ResourceArn=new_description['TableArn'])['Tags']
+            assert 'animal' not in {tag['Key'] for tag in tags}
+            assert describe_pitr(restored)['PointInTimeRecoveryStatus'] == 'DISABLED'
+            # The backup can be used again.
+            assert arn in {b['BackupArn'] for b in system_backups(table)}
+
+# The names of tables and indexes can have the characters '.' and '-', which CQL
+# refuses. Test that such a table can be restored with such indexes, both while
+# it exists and after it was deleted. Check that the indexes have the data, and
+# follow writes to the new table: a new item, changes of the indexed attributes of
+# items that were restored, and a deletion.
+def test_restore_names_with_special_characters(dynamodb, restorable_location):
+    schema = INDEXED_SCHEMA | {
+        'GlobalSecondaryIndexes': [index('by-x', 'x'), index('by.c-y', 'c', 'y')],
+        'LocalSecondaryIndexes': [index('by-p.y', 'p', 'y')],
+    }
+    items = [{'p': 'p', 'c': str(i), 'x': f'x{i % 2}', 'y': f'y{i}', 'z': i} for i in range(4)]
+    with new_table_name(dynamodb, '.a-b') as source, new_table_name(dynamodb, '-c.d') as target:
+        client = source.meta.client
+        def check(restored):
+            wait_for_restore(restored)
+            assert index_names(restored) == {'by-x', 'by.c-y', 'by-p.y'}
+            # Each index, with its keys.
+            indexes = {'by-x': ['x'], 'by.c-y': ['c', 'y'], 'by-p.y': ['p', 'y']}
+            expected = {item['c']: dict(item) for item in items}
+            # Scans and queries each index, also for values that were replaced.
+            def check_indexes():
+                assert multiset(full_scan(restored)) == multiset(list(expected.values()))
+                for name, keys in indexes.items():
+                    consistent = name == 'by-p.y'
+                    in_index = [item for item in expected.values() if all(key in item for key in keys)]
+                    # A GSI is updated a moment after the table.
+                    deadline = time.monotonic() + 60
+                    while (found := multiset(full_scan(restored, IndexName=name, ConsistentRead=consistent))) != multiset(in_index):
+                        assert not consistent and time.monotonic() < deadline, (name, found)
+                        time.sleep(0.05)
+                    for values in {tuple(item[key] for key in keys) for item in items + in_index}:
+                        conditions = {key: {'AttributeValueList': [value], 'ComparisonOperator': 'EQ'} for key, value in zip(keys, values)}
+                        assert multiset(full_query(restored, IndexName=name, ConsistentRead=consistent, KeyConditions=conditions)) == \
+                            multiset([item for item in in_index if tuple(item[key] for key in keys) == values])
+            check_indexes()
+            expected['new'] = {'p': 'p', 'c': 'new', 'x': 'x1', 'y': 'new'}
+            restored.put_item(Item=expected['new'])
+            check_indexes()
+            expected['0'] |= {'x': 'x1', 'y': 'changed'}
+            restored.update_item(Key={'p': 'p', 'c': '0'}, UpdateExpression='SET x = :x, y = :y', ExpressionAttributeValues={':x': 'x1', ':y': 'changed'})
+            check_indexes()
+            # Without this attribute, the item isn't in two of the indexes.
+            del expected['1']['y']
+            restored.update_item(Key={'p': 'p', 'c': '1'}, UpdateExpression='REMOVE y')
+            check_indexes()
+            del expected['2']
+            restored.delete_item(Key={'p': 'p', 'c': '2'})
+            check_indexes()
+        with existing_table(source, schema):
+            update_pitr(source, PointInTimeRecoveryEnabled=True)
+            wait_until_restorable(source)
+            for item in items:
+                source.put_item(Item=item)
+            t = time_between_writes(dynamodb)
+            wait_until_restorable(source, t)
+            restore(source, target.name, RestoreDateTime=t)
+            check(target)
+        deadline = time.monotonic() + 60
+        while not (backups := system_backups(source)):
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        client.restore_table_from_backup(BackupArn=backups[0]['BackupArn'], TargetTableName=source.name)
+        check(source)
+
+# Test that if several tables with the same name were deleted, each one can be
+# restored from its own backup, also when there is another table with this name.
+def test_restore_from_backup_recreated_table(dynamodb, restorable_location):
+    with new_table_name(dynamodb) as table:
+        backups = [create_and_delete_table(table, [item], schema)[1] for item, schema in [
+            ({'p': 'p', 'old': 1}, HASH_ONLY_SCHEMA), ({'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y'}, INDEXED_SCHEMA)]]
+        with existing_table(table, HASH_ONLY_SCHEMA):
+            update_pitr(table, PointInTimeRecoveryEnabled=True)
+            wait_until_restorable(table)
+            table.put_item(Item={'p': 'p', 'new': 1})
+            for backup, expected in zip(backups, [{'p': 'p', 'old': 1}, {'p': 'p', 'c': 'c', 'x': 'x', 'y': 'y'}]):
+                with new_table_name(dynamodb) as target:
+                    table.meta.client.restore_table_from_backup(BackupArn=backup['BackupArn'], TargetTableName=target.name)
+                    wait_for_restore(target)
+                    assert full_scan(target) == [expected]

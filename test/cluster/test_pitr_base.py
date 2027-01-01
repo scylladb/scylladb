@@ -20,6 +20,8 @@ from cassandra.cluster import ConsistencyLevel
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
+from test.alternator.util import full_scan
+from test.cluster.test_alternator import alternator_config, get_alternator
 from test.cluster.test_pitr_archive import backup_objects
 from test.cluster.util import disable_schema_agreement_wait, ensure_group0_leader_on, get_coordinator_host, mark_logs, move_group0_leader, new_test_keyspace, wait_for_any_log
 from test.pylib.object_storage import Storage
@@ -558,6 +560,35 @@ async def test_crash_while_loading_sstables(manager: ScyllaClusterManager, objec
         await cql.run_async(f'INSERT INTO {ks}.t (p, v) VALUES (2, 2)')
         assert 'may have only some of their data' in (await restore(cql, ks, 't', 'restored')).warnings
         assert (2, 2) in await contents(cql, f'{ks}.restored')
+
+
+# The same for an Alternator table that is deleted after sstables were loaded into
+# it, before there is a base that has them. Check that it still has a system
+# backup, which restores it to its state before the load, with a warning.
+async def test_delete_alternator_table_after_loading_sstables(manager: ScyllaClusterManager, object_storage: Storage) -> None:
+    [server] = await add_servers(manager, object_storage, ['r1'], FAST_SCHEDULER | alternator_config)
+    # The sstables should not move while the test copies them.
+    await manager.disable_tablet_balancing()
+    alternator = get_alternator(server.ip_addr)
+    client = alternator.meta.client
+    ks = 'alternator_source'
+    table = await asyncio.to_thread(alternator.create_table, TableName='source', BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    await asyncio.to_thread(client.update_continuous_backups, TableName='source', PointInTimeRecoverySpecification={'PointInTimeRecoveryEnabled': True})
+    await wait_for_base(manager, ks, 'source')
+    await manager.api.enable_injection(server.ip_addr, 'pitr_base_fail_table', one_shot=False, parameters={'value': 'source'})
+    await asyncio.to_thread(table.put_item, Item={'p': 'before'})
+    # Any sstables will do, also those of the same table.
+    await copy_to_upload_dir(manager, server, ks, 'source', 'source')
+    await manager.api.load_new_sstables(server.ip_addr, ks, 'source')
+    await asyncio.to_thread(table.put_item, Item={'p': 'after'})
+    await asyncio.to_thread(table.delete)
+    [backup] = (await asyncio.to_thread(client.list_backups, BackupType='SYSTEM'))['BackupSummaries']
+    await asyncio.to_thread(client.restore_table_from_backup, BackupArn=backup['BackupArn'], TargetTableName='target')
+    row = await wait_for_restore(manager.get_cql(), 'alternator_target', 'target')
+    assert row.status == 'DONE', row.error
+    assert 'missing data from these sstables' in row.warnings
+    assert await asyncio.to_thread(full_scan, alternator.Table('target')) == [{'p': 'before'}]
 
 
 # A restore of a backup into an existing table also loads sstables into it. Check

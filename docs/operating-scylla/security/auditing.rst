@@ -101,13 +101,13 @@ Each Alternator API operation is assigned to one of the standard audit categorie
 Category   Alternator Operations
 =========  ====================================================================================================
 DDL        CreateTable, DeleteTable, UpdateTable, TagResource, UntagResource, UpdateTimeToLive,
-           UpdateContinuousBackups
+           UpdateContinuousBackups, RestoreTableToPointInTime, RestoreTableFromBackup
 ---------  ----------------------------------------------------------------------------------------------------
 DML        PutItem, UpdateItem, DeleteItem, BatchWriteItem
 ---------  ----------------------------------------------------------------------------------------------------
 QUERY      GetItem, BatchGetItem, Query, Scan, DescribeTable, ListTables, DescribeEndpoints,
            ListTagsOfResource, DescribeTimeToLive, DescribeContinuousBackups,
-           ListStreams, DescribeStream, GetShardIterator, GetRecords
+           ListBackups, DescribeBackup, ListStreams, DescribeStream, GetShardIterator, GetRecords
 =========  ====================================================================================================
 
 .. note:: AUTH, DCL, and ADMIN categories do not apply to Alternator operations. These categories

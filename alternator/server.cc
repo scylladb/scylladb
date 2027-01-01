@@ -1073,6 +1073,15 @@ server::server(executor& exec, service::storage_proxy& proxy, gms::gossiper& gos
         {"UpdateContinuousBackups", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
             return e.update_continuous_backups(client_state, std::move(permit), std::move(json_request), audit_info);
         }},
+        {"ListBackups", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+            return e.list_backups(client_state, std::move(permit), std::move(json_request), audit_info);
+        }},
+        {"DescribeBackup", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+            return e.describe_backup(client_state, std::move(permit), std::move(json_request), audit_info);
+        }},
+        {"RestoreTableFromBackup", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+            return e.restore_table_from_backup(client_state, std::move(trace_state), std::move(permit), std::move(json_request), audit_info);
+        }},
         {"RestoreTableToPointInTime", [] (executor& e, executor::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value json_request, std::unique_ptr<request> req, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
             return e.restore_table_to_point_in_time(client_state, std::move(trace_state), std::move(permit), std::move(json_request), audit_info);
         }},

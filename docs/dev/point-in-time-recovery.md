@@ -9,7 +9,8 @@ Point-in-time recovery (PITR), also called continuous backup, lets a table be
 restored to its state at any moment within a retention period. It is
 available through CQL, and through Alternator, which implements the DynamoDB
 operations `UpdateContinuousBackups`, `DescribeContinuousBackups` and
-`RestoreTableToPointInTime`.
+`RestoreTableToPointInTime`, and for deleted tables also `ListBackups`,
+`DescribeBackup` and `RestoreTableFromBackup`.
 
 ## Settings
 
@@ -2011,14 +2012,46 @@ different](#which-times-a-table-can-be-restored-to). The DynamoDB API couldn't
 even describe such a backup: `DescribeContinuousBackups` returns only one
 earliest and one latest time, and none if PITR is disabled.
 
-**Deleted tables.** `RestoreTableToPointInTime` can also restore [a table that
-was deleted](#dropped-tables), to any time before that. In DynamoDB it returns a
-`TableNotFoundException`, and a deleted table can be restored only by
-`RestoreTableFromBackup`, from the backup that DynamoDB makes when a table with
-PITR is deleted, and only to its state just before it was deleted. As in
+**Deleted tables.** In DynamoDB, when a table that has PITR is deleted, a *system
+backup* of its last state is kept for the retention period. `ListBackups` with
+`BackupType` `SYSTEM` or `ALL` finds it, `DescribeBackup` describes the table
+that was deleted, and `RestoreTableFromBackup` restores it. For example:
+
+```
+$ aws dynamodb list-backups --backup-type SYSTEM
+{"BackupSummaries": [{
+    "TableName": "pets",
+    "TableId": "0a1b...",
+    "TableArn": "arn:scylla:alternator:alternator_pets:scylla:table/pets",
+    "BackupArn": "arn:scylla:alternator:alternator_pets:scylla:table/pets/backup/01798364042406-00000123",
+    "BackupName": "pets$DeletedTableBackup",
+    "BackupStatus": "AVAILABLE",
+    "BackupType": "SYSTEM",
+    "BackupCreationDateTime": "2026-12-27T11:34:02.406000+02:00",
+    "BackupExpiryDateTime": "2027-01-31T11:34:02+02:00"}]}
+$ aws dynamodb restore-table-from-backup --target-table-name pets --backup-arn arn:scylla:...
+```
+
+In Scylla this backup isn't a real object that is stored somewhere. It is only
+another name for [a dropped table](#dropped-tables) in
+`system.continuous_backup_periods`, and for the last time that this table can be
+restored to. The number in the ARN is the time when the table was deleted, in
+milliseconds and then, after the dash, the microseconds, and this is enough to
+find the table. So the restore is the same as with `RestoreTableToPointInTime`,
+and there is nothing to create or to delete. Each of several deleted tables with
+the same name has its own backup.
+
+The last time is normally just before the table was deleted. But if sstables
+were loaded into the table, and it was deleted before the next base, a restore
+can't have their data, so it is the time before they were loaded, and the
+restore has a warning.
+
+`RestoreTableToPointInTime` can also restore a deleted table, to any time before
+it was deleted. In DynamoDB it returns a `TableNotFoundException`. As in
 DynamoDB, `DescribeContinuousBackups` doesn't know a deleted table. The tables
-that can be restored are in `system.restorable_tables`, which an Alternator
-client can read with a `Scan` of `.scylla.alternator.system.restorable_tables`.
+that can be restored, and to which times, are in `system.restorable_tables`,
+which an Alternator client can read with a `Scan` of
+`.scylla.alternator.system.restorable_tables`.
 
 **Indexes.** The new table gets the global and local secondary indexes that the
 source has when the restore starts, whatever it had at the requested time, as in
@@ -2160,10 +2193,11 @@ restore doesn't refuse an older time if the backup still has it.
 ### Permissions to restore
 
 `RESTORE TABLE` needs the CREATE permission on the keyspace of the new table,
-and SELECT on ALL OBJECT STORAGE. `RestoreTableToPointInTime` needs CREATE on
-ALL KEYSPACES, because it creates a keyspace, and the same SELECT. The user gets
-all the permissions on the new table, including the indexes of an Alternator
-table.
+and SELECT on ALL OBJECT STORAGE. `RestoreTableToPointInTime` and
+`RestoreTableFromBackup` need CREATE on ALL KEYSPACES, because they create a
+keyspace, and the same SELECT. The user gets all the permissions on the new
+table, including the indexes of an Alternator table. `ListBackups` and
+`DescribeBackup` need no permission, like `ListTables` and `DescribeTable`.
 
 **These permissions are enough to read every table that is backed up.** The
 permission on object storage can't be limited to a table, an endpoint or a

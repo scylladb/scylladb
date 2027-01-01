@@ -8,7 +8,8 @@
 
 // The DynamoDB API to point-in-time recovery (PITR), which DynamoDB calls
 // "continuous backups": UpdateContinuousBackups, DescribeContinuousBackups and
-// RestoreTableToPointInTime.
+// RestoreTableToPointInTime, and also RestoreTableFromBackup, which restores a
+// table that was deleted (see backups.hh).
 // A table's PITR settings are the cluster config options
 // continuous_backup_enabled and continuous_backup_retention_seconds, which
 // UpdateContinuousBackups sets at TABLE scope. See
@@ -18,6 +19,7 @@
 
 #include <seastar/core/coroutine.hh>
 
+#include "alternator/backups.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/restore.hh"
@@ -568,22 +570,40 @@ future<started_restore> start_restore(service::storage_proxy& proxy, gms::gossip
     }
 }
 
+struct executor::restore_params {
+    std::string source_name;
+    // nullopt for the latest possible time.
+    std::optional<api::timestamp_type> restore_timestamp;
+    std::string target_name;
+    // What may be wrong with the restored data, if the caller knows something.
+    std::optional<sstring> warning;
+};
+
+// The name of the new table, for an operation that restores a table.
+static std::string get_restore_target(const rjson::value& request) {
+    auto table_name = get_string_attribute(request, "TargetTableName");
+    validate_table_name(table_name, "TargetTableName");
+    return table_name;
+}
+
+static void check_sse_override(const rjson::value& request) {
+    if (const rjson::value* sse = rjson::find(request, "SSESpecificationOverride"); sse && sse->IsObject() && get_bool_attribute(*sse, "Enabled", false)) {
+        throw api_error::validation("SSESpecificationOverride: configuring encryption-at-rest is not yet supported.");
+    }
+}
+
 future<executor::request_return_type> executor::restore_table_to_point_in_time(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.restore_table_to_point_in_time++;
     if (!_proxy.features().point_in_time_recovery) {
         co_return api_error::unknown_operation("RestoreTableToPointInTime not yet supported. Upgrade all nodes to a version that supports it.");
     }
-    const auto table_name = get_string_attribute(request, "TargetTableName");
-    validate_table_name(table_name, "TargetTableName");
-    const std::string ks_name = KEYSPACE_NAME_PREFIX + table_name;
-    maybe_audit(audit_info, audit::statement_category::DDL, ks_name, table_name, "RestoreTableToPointInTime", request);
+    const auto table_name = get_restore_target(request);
+    maybe_audit(audit_info, audit::statement_category::DDL, KEYSPACE_NAME_PREFIX + table_name, table_name, "RestoreTableToPointInTime", request);
     tracing::add_alternator_table_name(trace_state, table_name);
 
     const auto source_name = get_restore_source(request);
     const auto restore_timestamp = get_restore_timestamp(request);
-    if (const rjson::value* sse = rjson::find(request, "SSESpecificationOverride"); sse && sse->IsObject() && get_bool_attribute(*sse, "Enabled", false)) {
-        co_return api_error::validation("SSESpecificationOverride: configuring encryption-at-rest is not yet supported.");
-    }
+    check_sse_override(request);
 
     co_await verify_create_permission(_enforce_authorization, _warn_authorization, client_state, _stats);
     // Whoever may read the object storage may read all the backups in it, so
@@ -594,9 +614,18 @@ future<executor::request_return_type> executor::restore_table_to_point_in_time(c
         get_stats_from_schema(_proxy, *source->schema())->api_operations.restore_table_to_point_in_time++;
     }
 
-    co_await container().invoke_on(0, [&request, &table_name, &ks_name, &source_name, restore_timestamp, cs = client_state.move_to_other_shard()] (executor& e) -> future<> {
+    co_return co_await restore_table(client_state, std::move(trace_state), std::move(permit), request,
+            {.source_name = source_name, .restore_timestamp = restore_timestamp, .target_name = table_name});
+}
+
+future<executor::request_return_type> executor::restore_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, const rjson::value& request, restore_params params) {
+    const auto& table_name = params.target_name;
+    const std::string ks_name = KEYSPACE_NAME_PREFIX + table_name;
+
+    co_await container().invoke_on(0, [&request, &params, &table_name, &ks_name, cs = client_state.move_to_other_shard()] (executor& e) -> future<> {
         auto& mm = e._mm;
         auto& qp = e._system_keyspace.query_processor();
+        const auto& source_name = params.source_name;
         size_t retries = mm.get_concurrent_ddl_retries();
         std::optional<db::pitr::restore_plan> plan;
         for (;;) {
@@ -614,7 +643,10 @@ future<executor::request_return_type> executor::restore_table_to_point_in_time(c
             if (plan_needed) {
                 // Not with the guard: this reads the object storage.
                 { auto release = std::move(mc); }
-                plan = co_await plan_restore(e._proxy, qp, source_name, restore_timestamp, e._stop_as);
+                plan = co_await plan_restore(e._proxy, qp, source_name, params.restore_timestamp, e._stop_as);
+                if (params.warning) {
+                    plan->warnings.push_back(*params.warning);
+                }
                 continue;
             }
             // As in CreateTable, whoever creates the table may use it. This
@@ -661,6 +693,32 @@ future<executor::request_return_type> executor::restore_table_to_point_in_time(c
         rjson::add(response, "TableDescription", std::move(description));
     }
     co_return rjson::print(std::move(response));
+}
+
+future<executor::request_return_type> executor::restore_table_from_backup(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+    _stats.api_operations.restore_table_from_backup++;
+    if (!_proxy.features().point_in_time_recovery) {
+        co_return api_error::unknown_operation("RestoreTableFromBackup not yet supported. Upgrade all nodes to a version that supports it.");
+    }
+    const auto table_name = get_restore_target(request);
+    maybe_audit(audit_info, audit::statement_category::DDL, KEYSPACE_NAME_PREFIX + table_name, table_name, "RestoreTableFromBackup", request);
+    tracing::add_alternator_table_name(trace_state, table_name);
+    const auto arn = get_string_attribute(request, "BackupArn");
+    check_sse_override(request);
+
+    // The same as in RestoreTableToPointInTime, and for the same reasons.
+    co_await verify_create_permission(_enforce_authorization, _warn_authorization, client_state, _stats);
+    co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::SELECT, _stats);
+
+    const auto backup = co_await find_system_backup(_system_keyspace.query_processor(), arn);
+    // Only one table had this name at this time, so the time is enough to choose
+    // the table of this backup, also if other tables had the same name later.
+    restore_params params{.source_name = backup.table_name(), .restore_timestamp = backup.last_restorable, .target_name = table_name};
+    if (!backup.is_complete()) {
+        params.warning = "sstables were loaded into the table (for example by nodetool refresh) shortly before it was deleted, and no snapshot of it was "
+                "backed up after that. The restored table is missing data from these sstables, and anything that was written after they were loaded";
+    }
+    co_return co_await restore_table(client_state, std::move(trace_state), std::move(permit), request, std::move(params));
 }
 
 } // namespace alternator

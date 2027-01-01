@@ -185,14 +185,15 @@ The following permissions are needed to run the following API operations:
 
  * `SELECT`:      GetItem, Query, Scan, BatchGetItem, GetRecords, ExportTableToPointInTime
  * `MODIFY`:      PutItem, DeleteItem, UpdateItem, BatchWriteItem
- * `CREATE`:      CreateTable, RestoreTableToPointInTime
+ * `CREATE`:      CreateTable, RestoreTableToPointInTime,
+                  RestoreTableFromBackup
  * `DROP`:        DeleteTable
  * `ALTER`:       UpdateTable, TagResource, UntagResource, UpdateTimeToLive,
                   UpdateContinuousBackups
  * _none needed_: ListTables, DescribeTable, DescribeEndpoints,
                   ListTagsOfResource, DescribeTimeToLive,
-                  DescribeContinuousBackups, ListStreams, DescribeStream,
-                  GetShardIterator
+                  DescribeContinuousBackups, ListBackups, DescribeBackup,
+                  ListStreams, DescribeStream, GetShardIterator
 
 Note that the required permissions depend on the type of operation, not on
 what it does. For example, even though the PutItem operation can read the
@@ -204,12 +205,12 @@ OBJECT STORAGE. DescribeExport and ListExports, with or without a TableArn,
 need only SELECT on ALL OBJECT STORAGE, and no permission on the table.
 
 UpdateContinuousBackups also needs MODIFY on ALL OBJECT STORAGE, unless it only
-disables the backup. RestoreTableToPointInTime needs, in addition to CREATE on
-ALL KEYSPACES, SELECT on ALL OBJECT STORAGE, but no permission on the source
-table. So a role with these two permissions can read a copy of **any** table
-that has continuous backup, even one that it isn't allowed to read. The
-permission can't be limited to some of the tables or of the object storage, so
-grant it only to roles that may read all the backed-up tables.
+disables the backup. RestoreTableToPointInTime and RestoreTableFromBackup need,
+in addition to CREATE on ALL KEYSPACES, SELECT on ALL OBJECT STORAGE, but no
+permission on the source table. So a role with these two permissions can read a
+copy of **any** table that has continuous backup, even one that it isn't allowed
+to read. The permission can't be limited to some of the tables or of the object
+storage, so grant it only to roles that may read all the backed-up tables.
 
 Permissions are separate for a base table and each of its GSI/LSI and CDC
 log, so it's possible to give a role permissions to read one index and
@@ -283,12 +284,24 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   SSESpecificationOverride can't enable encryption.
 * If a restore fails, for example because the backup was damaged, the new table
   disappears. The CQL table `system.table_restores` has the reason.
-* A deleted table can be restored with RestoreTableToPointInTime, to any time
-  before it was deleted, if it had PITR then. DynamoDB can restore it only to
-  its state just before it was deleted, with RestoreTableFromBackup, which
-  Alternator doesn't support yet. ListBackups isn't supported either. Instead,
-  to find which deleted tables can be restored, and to which times, use Scan on
-  the CQL table `.scylla.alternator.system.restorable_tables`.
+* As in DynamoDB, when a table that has PITR is deleted, it gets a backup of type
+  SYSTEM, which ListBackups, DescribeBackup and RestoreTableFromBackup can use
+  to restore it to its state just before it was deleted. It is kept for the
+  recovery period that the table had. There are some small differences:
+    * ListBackups and DescribeBackup don't return BackupSizeBytes, ItemCount and
+      TableSizeBytes.
+    * The same backup can be restored into several tables at the same time.
+      DynamoDB returns BackupInUseException.
+    * A table that is deleted so soon after PITR was enabled that its first
+      snapshot wasn't uploaded yet has no such backup.
+    * If sstables were loaded into the table (for example with `nodetool refresh`)
+      shortly before it was deleted, it may be restored to its state before they
+      were loaded. Then the CQL table `system.table_restores` has a warning.
+* In Alternator, a deleted table can also be restored to any earlier time, with
+  RestoreTableToPointInTime. In DynamoDB, this operation returns a
+  TableNotFoundException if the source table was deleted. To find which deleted
+  tables can be restored, and to which times, use Scan on the CQL table
+  `.scylla.alternator.system.restorable_tables`.
 * Old backups aren't deleted yet, also when they are older than the recovery
   period.
 
@@ -553,8 +566,9 @@ they should be easy to detect. Here is a list of these unimplemented features:
   This feature was added to DynamoDB in November 2020.
   <https://github.com/scylladb/scylla/issues/8786>
 
-* The on-demand backup APIs are not supported: CreateBackup, DescribeBackup,
-  DeleteBackup, ListBackups, RestoreTableFromBackup.
+* On-demand backups are not supported: CreateBackup and DeleteBackup don't exist,
+  and ListBackups, DescribeBackup and RestoreTableFromBackup only know the
+  backups of [deleted tables](#point-in-time-recovery).
   For now, users can use ScyllaDB's existing backup solutions such as snapshots
   or ScyllaDB Manager.
   <https://github.com/scylladb/scylla/issues/5063>

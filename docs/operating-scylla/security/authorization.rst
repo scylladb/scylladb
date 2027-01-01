@@ -477,7 +477,7 @@ permissions can be granted on which types of resources, and which statements are
    * - ``SELECT``
      - ``ALL OBJECT STORAGE``
      - Alternator's ``DescribeExport`` and ``ListExports``. ``RESTORE TABLE`` (with ``CREATE`` on the keyspace of the new
-       table) and Alternator's ``RestoreTableToPointInTime`` (with ``CREATE`` on ``ALL KEYSPACES``). Together with ``CREATE``, it is enough for :ref:`reading any table that is backed up <restore-table-statement>`,
+       table) and Alternator's ``RestoreTableToPointInTime`` and ``RestoreTableFromBackup`` (with ``CREATE`` on ``ALL KEYSPACES``). Together with ``CREATE``, it is enough for :ref:`reading any table that is backed up <restore-table-statement>`,
        even without a permission on that table
    * - ``MODIFY``
      - ``ALL OBJECT STORAGE``

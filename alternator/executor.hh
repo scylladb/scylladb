@@ -193,6 +193,9 @@ public:
     future<request_return_type> get_records(client_state& client_state, tracing::trace_state_ptr, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> describe_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> update_continuous_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> list_backups(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> describe_backup(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
+    future<request_return_type> restore_table_from_backup(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> restore_table_to_point_in_time(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> export_table_to_point_in_time(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
     future<request_return_type> describe_export(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info);
@@ -219,6 +222,10 @@ private:
                      std::optional<db::consistency_level> cl = std::nullopt,
                      std::optional<audit::audit_table_set> alternator_batch_tables = std::nullopt);
 
+    // Restores one table into another, for RestoreTableToPointInTime and for
+    // RestoreTableFromBackup. The caller checks the permissions.
+    struct restore_params;
+    future<request_return_type> restore_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, const rjson::value& request, restore_params params);
     // The restore that is filling this table, if there is one.
     future<std::optional<db::pitr::restore>> find_running_restore(const schema& schema);
     // As fill_table_description(), for the table as it is now.

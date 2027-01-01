@@ -1010,6 +1010,35 @@ def test_rbac_restoretabletopointintime(dynamodb, cql, rest_api, pitr_s3_locatio
             finally:
                 authorized(lambda: d.meta.client.delete_table(TableName=target))
 
+# Test the permissions of RestoreTableFromBackup, which are the same: CREATE on ALL
+# KEYSPACES and SELECT on ALL OBJECT STORAGE. ListBackups and DescribeBackup, like
+# ListTables and DescribeTable, don't need any permission.
+def test_rbac_restoretablefrombackup(dynamodb, cql, pitr_s3_location):
+    target = unique_table_name()
+    with new_test_table(dynamodb, **HASH_ONLY_SCHEMA) as table:
+        update_pitr(table, PointInTimeRecoveryEnabled=True)
+        wait_until_restorable(table)
+        table.put_item(Item={'p': 'p'})
+    with new_role(cql) as (role, key), new_dynamodb(dynamodb, role, key) as d:
+        [backup] = d.meta.client.list_backups(TableName=table.name, BackupType='SYSTEM')['BackupSummaries']
+        arn = {'BackupArn': backup['BackupArn']}
+        d.meta.client.describe_backup(**arn)
+        restore = lambda: d.meta.client.restore_table_from_backup(TargetTableName=target, **arn)
+        unauthorized(restore)
+        # Check that each permission alone is not enough.
+        with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
+            unauthorized(restore)
+        with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
+            unauthorized(restore)
+        with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role), temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
+            authorized(restore)
+        # Check that the restoring user may use the new table.
+        try:
+            wait_for_restore(dynamodb.Table(target))
+            assert authorized(lambda: d.Table(target).scan())['Items'] == [{'p': 'p'}]
+        finally:
+            authorized(lambda: d.meta.client.delete_table(TableName=target))
+
 # Test that ExportTableToPointInTime needs both the SELECT permission on the
 # table and the MODIFY permission on ALL OBJECT STORAGE.
 def test_rbac_export_table_to_point_in_time(dynamodb, cql, test_table_s):

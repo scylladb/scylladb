@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 # Tests for the different types of backup and restore features in
-# DynamoDB. The tests for point-in-time recovery (PITR) are in test_pitr.py,
-# except a few for tables that don't have it. On-demand backups aren't
+# DynamoDB. The tests for point-in-time recovery (PITR), and for the backups of
+# deleted tables, are in test_pitr.py, except a few for tables that don't have
+# PITR. On-demand backups aren't
 # implemented yet (see issue #5063).
 
 import pytest

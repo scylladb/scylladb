@@ -10,6 +10,7 @@
 #include <fmt/ranges.h>
 #include <seastar/core/on_internal_error.hh>
 #include "alternator/executor.hh"
+#include "alternator/backups.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/consumed_capacity.hh"
 #include "auth/permission.hh"
@@ -766,10 +767,15 @@ future<std::optional<db::pitr::restore>> executor::find_running_restore(const sc
 
 // Tells from what a table is being restored. As in DynamoDB, this isn't returned
 // after the restore ends.
-static void add_restore_summary(rjson::value& description, const db::pitr::restore& restore) {
+//
+// `backup` is set if it is a restore of a deleted table to its last state.
+static void add_restore_summary(rjson::value& description, const db::pitr::restore& restore, const std::optional<system_backup>& backup) {
     rjson::value summary = rjson::empty_object();
+    if (backup) {
+        rjson::add(summary, "SourceBackupArn", rjson::from_string(backup->arn()));
+    }
     rjson::add(summary, "SourceTableArn", generate_arn_for_table(restore.source_keyspace_name, restore.source_table_name));
-    rjson::add(summary, "RestoreDateTime", rjson::value(seconds_since_epoch(restore.restore_timestamp)));
+    rjson::add(summary, "RestoreDateTime", rjson::value(seconds_since_epoch(backup ? backup->deleted : restore.restore_timestamp)));
     rjson::add(summary, "RestoreInProgress", rjson::value(true));
     rjson::add(description, "RestoreSummary", std::move(summary));
 }
@@ -953,7 +959,7 @@ future<std::variant<rjson::value, api_error>> executor::describe_existing_table(
     auto description = co_await fill_table_description(std::move(schema), restore ? table_status::creating : table_status::active,
             client_state, std::move(trace_state), std::move(permit));
     if (auto* table_description = std::get_if<rjson::value>(&description); table_description && restore) {
-        add_restore_summary(*table_description, *restore);
+        add_restore_summary(*table_description, *restore, co_await find_restored_backup(_system_keyspace.query_processor(), *restore));
     }
     co_return description;
 }

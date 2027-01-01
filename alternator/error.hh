@@ -106,6 +106,9 @@ public:
     static api_error point_in_time_recovery_unavailable(std::string msg) {
         return api_error("PointInTimeRecoveryUnavailableException", std::move(msg));
     }
+    static api_error backup_not_found(std::string msg) {
+        return api_error("BackupNotFoundException", std::move(msg));
+    }
     static api_error continuous_backups_unavailable(std::string msg) {
         return api_error("ContinuousBackupsUnavailableException", std::move(msg));
     }
