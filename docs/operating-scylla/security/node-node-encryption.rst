@@ -4,7 +4,7 @@ Encryption: Data in Transit Node to Node
 Communication between all or some nodes can be encrypted. The controlling parameter is :code:`server_encryption_options`.
 
 Once enabled, all communication between the nodes is transmitted over TLS.
-The libraries used by ScyllaDB for OpenSSL are FIPS 140-2 certified.
+ScyllaDB uses GnuTLS for TLS, built with FIPS 140-3 support.
 
 To build a self-signed certificate chain, see :doc:`generating a self-signed certificate chain using openssl </operating-scylla/security/generate-certificate/>`.
 

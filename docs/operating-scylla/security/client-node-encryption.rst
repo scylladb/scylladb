@@ -3,7 +3,7 @@ Encryption: Data in Transit Client to Node
 
 Follow the procedures below to enable a client to node encryption.
 Once enabled, all communication between the client and the node is transmitted over TLS.
-The libraries used by ScyllaDB for OpenSSL are FIPS 140-2 enabled.
+ScyllaDB uses GnuTLS for TLS, built with FIPS 140-3 support.
 
 Workflow
 ^^^^^^^^

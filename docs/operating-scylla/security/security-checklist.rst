@@ -31,9 +31,8 @@ Encryption on Transit, Client to Node and Node to Node
 Encryption on Transit protects your communication against a 3rd interception on the network connection.
 Configure ScyllaDB to use TLS for all the connections. Use TLS to encrypt communication between ScyllaDB nodes and client applications.
 
-You can run ScyllaDB on FIPS-enabled Ubuntu, 
-which uses FIPS 140-2 certified libraries (such as OpenSSL, GnuTLS, and more) and Linux 
-kernel in FIPS mode.
+You can run ScyllaDB on FIPS-enabled Ubuntu, with the Linux kernel in FIPS mode.
+ScyllaDB uses GnuTLS for TLS, built with FIPS 140-3 support.
 
 * :doc:`Encryption Data in Transit Client to Node </operating-scylla/security/client-node-encryption>`
 
