@@ -12,11 +12,12 @@ import yaml
 import json
 
 from enum import Enum
-from functools import cached_property
+from functools import cache, cached_property
 
 from test import TEST_DIR
 from test.pylib.dockerized_service import DockerizedServer
 from test.pylib.kmip_wrapper import KMIPServerWrapper
+from test.pylib.skip_types import skip_env
 from test.pylib.azure_vault_server_mock import MockAzureVaultServer
 from test.pylib.gcp_kms_server_mock import MockGcpKmsServer
 from test.pylib.aws_kms_proxy import AWSKMSForwardingServer
@@ -144,11 +145,21 @@ class ReplicatedKeyProviderFactory(KeyProviderFactory):
     def additional_cf_options(self):
         return super().additional_cf_options() | {"system_key": self.system_key_file_name}
 
+@cache
+def supports_kmip(scylla_exe) -> bool:
+    """Whether Scylla was built with the KMIP library, which isn't public
+
+    Without it, this executable has an error message instead.
+    """
+    with open(scylla_exe, 'rb') as f:
+        return b'KMIP support not enabled' not in f.read()
+
 class KmipKeyProviderFactory(KeyProviderFactory):
     """KmipKeyProviderFactory proxy"""
-    def __init__(self, tmpdir):
+    def __init__(self, tmpdir, scylla_exe):
         super(KmipKeyProviderFactory, self).__init__(KeyProvider.kmip, tmpdir)
         self.tmpdir = tmpdir
+        self.scylla_exe = scylla_exe
         self.kmip_server_wrapper = None
         self.kmip_host = "kmip_test"
         self.kmip_port = 0
@@ -177,6 +188,8 @@ class KmipKeyProviderFactory(KeyProviderFactory):
         self.kmip_server_wrapper.serve()
 
     async def __aenter__(self):
+        if not supports_kmip(self.scylla_exe):
+            skip_env("Scylla was built without the KMIP library")
         assert os.path.exists(self.certs["certfile"])
         assert os.path.exists(self.certs["keyfile"])
         assert os.path.exists(self.certs["truststore"])
@@ -513,7 +526,7 @@ def make_key_provider_factory(provider: KeyProvider, tmpdir, log_dir, scylla_exe
     elif provider == KeyProvider.replicated:
         res = ReplicatedKeyProviderFactory(tmpdir, scylla_exe)
     elif provider == KeyProvider.kmip:
-        res = KmipKeyProviderFactory(tmpdir)
+        res = KmipKeyProviderFactory(tmpdir, scylla_exe)
     elif provider == KeyProvider.kms:
         res = KMSKeyProviderFactory(tmpdir, log_dir)
     elif provider == KeyProvider.azure:
