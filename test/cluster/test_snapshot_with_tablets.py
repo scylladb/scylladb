@@ -3,12 +3,17 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+import asyncio
 import logging
 import os
 import json
 
+import pytest
+
+from test.cluster.util import new_test_keyspace
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
+from test.pylib.rest_client import HTTPError
 from test.cluster.object_store.test_backup import do_test_snapshot_on_all_nodes
 
 logger = logging.getLogger(__name__)
@@ -99,3 +104,33 @@ async def test_snapshot_on_all_nodes(manager: ScyllaClusterManager):
 
     await do_test_snapshot_on_all_nodes(manager, check)
 
+
+# Check that if a table is dropped while a cluster snapshot flushes it, the
+# snapshot fails with an error that explains why, and not an internal error, and
+# that a snapshot of the other tables can then be taken.
+# Reproduces SCYLLADB-7966.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_drop_table_during_snapshot(manager: ScyllaClusterManager):
+    server = await manager.server_add()
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as ks:
+        for table in ['kept', 'dropped']:
+            await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY)')
+            await cql.run_async(f'INSERT INTO {ks}.{table} (p) VALUES (1)')
+        log = await manager.server_open_log(server.server_id)
+        injection = 'flush_memtable_to_sstable_wait'
+        mark = await log.mark()
+        await manager.api.enable_injection(server.ip_addr, injection, one_shot=False)
+        snapshot = asyncio.create_task(manager.api.take_cluster_snapshot(server.ip_addr, ks, tag='snap', tables=['kept', 'dropped']))
+        # Both tables are being flushed.
+        for _ in range(2):
+            mark, _ = await log.wait_for(f'{injection}: waiting for message', from_mark=mark, timeout=60)
+        drop = cql.run_async(f'DROP TABLE {ks}.dropped')
+        await log.wait_for(f'Dropping {ks}.dropped without snapshot', timeout=60)
+        await manager.api.disable_injection(server.ip_addr, injection)
+        await drop
+        with pytest.raises(HTTPError, match='was dropped during the operation'):
+            await snapshot
+        await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag='snap2', tables=['kept'])
+        assert await get_snapshot_files(manager, server, ks, 'kept', 'snap2')

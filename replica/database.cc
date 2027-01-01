@@ -3467,7 +3467,13 @@ future<> database::snapshot_table_on_all_shards(sharded<database>& sharded_db, t
     if (!opts.skip_flush) {
         co_await flush_table_on_all_shards(sharded_db, uuid);
     }
-    auto table_shards = co_await get_table_on_all_shards(sharded_db, uuid);
+    // The table can be dropped by now, for example during the flush above. The
+    // caller may want to handle this, so throw no_such_column_family. Don't use
+    // get_table_on_all_shards(), where a missing table is an internal error.
+    global_table_ptr table_shards;
+    co_await sharded_db.invoke_on_all([&] (database& db) {
+        table_shards.assign(db, uuid);
+    });
     co_await snapshot_table_on_all_shards(sharded_db, table_shards, tag, opts, ssc);
 }
 
