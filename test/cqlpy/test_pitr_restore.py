@@ -214,14 +214,20 @@ def test_restore_time(cql, keyspace, location):
         cql.execute(restore)
         assert before <= restore_row(cql, target).restore_writetime <= now_micros()
         cql.execute(f'DROP TABLE {target}')
+        # A client whose clock is a few seconds ahead may also mean the present.
+        before = now_micros()
+        cql.execute(restore + f' USING TIMESTAMP {before + 9_000_000}')
+        assert before <= restore_row(cql, target).restore_writetime <= now_micros()
+        cql.execute(f'DROP TABLE {target}')
         for number in [micros, micros // 1000, -1]:
             for value in [f'{number}', f"'{number}'"]:
                 with pytest.raises(InvalidRequest, match='restore_timestamp.*number.*USING TIMESTAMP.*microseconds'):
                     cql.execute(restore + f' WITH restore_timestamp = {value}')
         with pytest.raises(InvalidRequest, match='Invalid restore_timestamp'):
             cql.execute(restore + " WITH restore_timestamp = '2026-01-02T03:04:05.678000Z'")
-        with pytest.raises(InvalidRequest, match='future'):
-            cql.execute(restore + f' USING TIMESTAMP {to_micros(datetime.now(timezone.utc) + timedelta(days=1))}')
+        for ahead in [timedelta(seconds=20), timedelta(days=1)]:
+            with pytest.raises(InvalidRequest, match='future'):
+                cql.execute(restore + f' USING TIMESTAMP {to_micros(datetime.now(timezone.utc) + ahead)}')
         with pytest.raises(InvalidRequest, match='Invalid USING TIMESTAMP'):
             cql.execute(restore + ' USING TIMESTAMP 99999999999999999999')
         with pytest.raises(InvalidRequest, match='both'):

@@ -945,6 +945,19 @@ def test_restorable_tables(dynamodb, scylla_only, restorable_location):
         wait_for_restore(target)
         assert full_scan(target) == [{'p': 'p'}]
 
+# Test that RestoreDateTime can be a few seconds in the future, because the clock
+# of the client may be a little ahead of the server's. DynamoDB doesn't allow
+# this, because it can't restore even the last 5 minutes.
+def test_restore_date_time_slightly_ahead(dynamodb, restorable_location, scylla_only):
+    with new_pitr_table(dynamodb, **HASH_ONLY_SCHEMA) as table, new_table_name(dynamodb) as target:
+        table.put_item(Item={'p': 'p'})
+        wait_until_restorable(table, time_between_writes(dynamodb))
+        with pytest.raises(ClientError, match='InvalidRestoreTimeException'):
+            restore(table, target.name, RestoreDateTime=datetime.now(timezone.utc) + timedelta(seconds=20))
+        restore(table, target.name, RestoreDateTime=datetime.now(timezone.utc) + timedelta(seconds=8))
+        wait_for_restore(target)
+        assert full_scan(target) == [{'p': 'p'}]
+
 # Test that a table can be restored to the times that DescribeContinuousBackups
 # reports, given as they are or without the fraction of the second, and not to
 # times outside this range.

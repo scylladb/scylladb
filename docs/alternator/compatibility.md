@@ -247,7 +247,9 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   time is about 5 minutes ago: when we tried it, LatestRestorableDateTime was
   exactly 5 minutes before the request. In Alternator, LatestRestorableDateTime
   is the current time. This is possible because the nodes upload their last
-  writes when a restore starts. If the last writes are only on nodes that are
+  writes when a restore starts. A RestoreDateTime of up to 10 seconds in the
+  future also means the current time, because the clock of the client may not
+  be exact. If the last writes are only on nodes that are
   down, the restore waits for these nodes to return, or to be removed from the
   cluster.
 * After a disaster in which all the replicas of some data are lost, the writes

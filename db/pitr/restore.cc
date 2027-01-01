@@ -415,6 +415,11 @@ static exceptions::invalid_request_exception cannot_restore(std::string_view rea
     return exceptions::invalid_request_exception(fmt::format("Cannot restore the table: {}", reason));
 }
 
+// A request to restore a table to a time in the future is a mistake. But if it is
+// no more than this, maybe the client asked for the present, and its clock isn't
+// exactly the same as ours.
+static constexpr api::timestamp_type max_future_time = 10'000'000;
+
 // A write timestamp, also as a date.
 static sstring format_time(api::timestamp_type t) {
     if (t < 0) {
@@ -1056,7 +1061,10 @@ future<restore_plan> plan_restore(cql3::query_processor& qp, const sstring& sour
     const auto& last_periods = sources.back().history.periods;
     const auto now = std::max(api::new_timestamp(), last_periods.empty() ? api::min_timestamp : last_periods.back().end.value_or(last_periods.back().first_time()));
     if (restore_timestamp && *restore_timestamp > now) {
-        throw invalid_restore_time("the time to restore to is in the future");
+        if (*restore_timestamp - now > max_future_time) {
+            throw invalid_restore_time("the time to restore to is in the future");
+        }
+        restore_timestamp = now;
     }
     const auto& source = choose_source(sources, restore_timestamp);
     if (source.current) {

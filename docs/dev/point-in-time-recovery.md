@@ -1212,6 +1212,10 @@ the present:
 A restore to any other time is refused, with an error that says which times are
 possible. Without a requested time, the latest possible one is used.
 
+A time in the future is refused. But up to 10 seconds ahead of the clock of the
+node that gets the request it means the present, because the clock of the client
+isn't exact either.
+
 But a restore is refused only when we know that the restored table would not be
 like the source was. If there is only a doubt, it isn't refused, because it may
 be the only way that the user has to get the data back. Instead, there is a

@@ -1524,7 +1524,8 @@ in one of two ways:
 
 .. caution:: ``restore_timestamp`` doesn't accept a number. A number of microseconds can be used only in ``USING TIMESTAMP``.
 
-Without a time, the new table has everything that was written before the statement.
+Without a time, the new table has everything that was written before the statement. A time in the future is refused, but up to 10
+seconds ahead it means the present, because the clock of the client may not be exact.
 
 ``RESTORE TABLE`` is based on the `statement of Amazon Keyspaces
 <https://docs.aws.amazon.com/keyspaces/latest/devguide/cql.ddl.table.html>`_, and isn't available in Apache Cassandra.
