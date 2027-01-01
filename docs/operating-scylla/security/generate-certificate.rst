@@ -10,7 +10,6 @@ To build a self-signed certificate chain, begin by creating a certificate config
    default_bits = 4096
    default_keyfile = <hostname>.key
    distinguished_name = req_distinguished_name
-   req_extensions = v3_req
    prompt = no
    [ req_distinguished_name ]
    C = <country code>
@@ -25,10 +24,13 @@ To build a self-signed certificate chain, begin by creating a certificate config
    authorityKeyIdentifier=keyid:always,issuer:always
    basicConstraints = critical,CA:true
    keyUsage = critical, keyCertSign, cRLSign
-   [v3_req]
-   # Extensions to add to a certificate request
+   [v3_server]
+   # Extensions to add to the signed node certificate
    basicConstraints = CA:FALSE
    keyUsage = nonRepudiation, digitalSignature, keyEncipherment
+   subjectKeyIdentifier = hash
+   authorityKeyIdentifier = keyid
+   subjectAltName = DNS:<hostname>.<domain>, IP:<node IP address>
 
 Substitute the values in <> with whichever suits your organization. For this example, let’s call our host :code:`db`, and our domain :code:`foo.bar`, and create a file called :code:`db.cfg`:
 
@@ -38,7 +40,6 @@ Substitute the values in <> with whichever suits your organization. For this exa
    default_bits = 4096
    default_keyfile = db.key
    distinguished_name = req_distinguished_name
-   req_extensions = v3_req
    prompt = no
    [ req_distinguished_name ]
    C = SE
@@ -53,12 +54,21 @@ Substitute the values in <> with whichever suits your organization. For this exa
    authorityKeyIdentifier=keyid:always,issuer:always
    basicConstraints = critical,CA:true
    keyUsage = critical, keyCertSign, cRLSign
-   [v3_req]
-   # Extensions to add to a certificate request
+   [v3_server]
+   # Extensions to add to the signed node certificate
    basicConstraints = CA:FALSE
    keyUsage = nonRepudiation, digitalSignature, keyEncipherment
+   subjectKeyIdentifier = hash
+   authorityKeyIdentifier = keyid
+   subjectAltName = DNS:db.foo.bar, IP:192.0.2.10
 
-.. note:: Please note that each new signed certificate should have different "CN=" in "req_distinguished_name" section. Otherwise it won't pass `openssl verify` check.
+.. note::
+   Clients that verify the node's identity look for the address they connect to
+   in ``subjectAltName``, and many of them ignore ``CN``. List every DNS name and
+   IP address that clients use to reach the node. Include the IP address even if
+   your contact points are DNS names, because drivers usually connect by IP
+   address to the nodes they discover. If several nodes share the certificate,
+   list the names and addresses of all of them.
 
 Then, begin by generating a self-signing certificate authority key:
 
@@ -70,7 +80,7 @@ And using this, a certificate signing authority:
 
 .. code-block:: shell
 
-   openssl req -x509 -new -nodes -key cadb.key -days 3650 -config db.cfg -extensions v3_ca -out cadb.pem
+   openssl req -x509 -new -nodes -key cadb.key -days 3650 -config db.cfg -extensions v3_ca -subj "/O=foo.bar/CN=foo.bar CA" -out cadb.pem
 
 Now, generate a private key for our certificate:
 
@@ -95,7 +105,7 @@ Then we can finally create and sign our certificate:
 
 .. code-block:: shell
 
-   openssl x509 -req -in db.csr -CA cadb.pem -CAkey cadb.key -CAcreateserial  -out db.crt -days 365 -sha256
+   openssl x509 -req -in db.csr -CA cadb.pem -CAkey cadb.key -CAcreateserial -extfile db.cfg -extensions v3_server -out db.crt -days 365 -sha256
 
 As a result, we should now have:
 
@@ -111,7 +121,7 @@ When node-to-node encryption is active:
 
 .. code-block:: console
 
-   Starting Encrypted Messaging Service on SSL port 7001
+   Starting Encrypted Messaging Service on TLS address 192.0.2.10 port 7001
 
 When client to node encryption is active:
 
