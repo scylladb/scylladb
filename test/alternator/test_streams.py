@@ -2523,6 +2523,31 @@ def test_streams_multiple_items_one_partition(dynamodb, dynamodbstreams, scylla_
             return [['INSERT', {'p': p, 'c': cc}, None, {'p': p, 'c': cc, 'x': cc}] for cc in cs]
         do_test(stream, dynamodb, dynamodbstreams, do_updates, 'NEW_AND_OLD_IMAGES')
 
+# Test that key attributes whose names begin with "cdc$" - the prefix which
+# CDC uses for its own columns in the log table - appear in the stream's
+# Keys and images like any other key. DynamoDB allows such names.
+# Reproduces SCYLLADB-7570.
+@pytest.mark.parametrize('hash_key,range_key', [('cdc$p', None), ('cdc$p', 'c'), ('p', 'cdc$c')])
+def test_streams_key_name_with_cdc_prefix(dynamodb, dynamodbstreams, hash_key, range_key):
+    names = [hash_key, range_key] if range_key else [hash_key]
+    with new_test_table(dynamodb,
+        Tags=TAGS,
+        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'NEW_AND_OLD_IMAGES'},
+        KeySchema=[{'AttributeName': name, 'KeyType': kind} for name, kind in zip(names, ['HASH', 'RANGE'])],
+        AttributeDefinitions=[{'AttributeName': name, 'AttributeType': 'S'} for name in names]
+    ) as table:
+        (arn, label) = wait_for_active_stream(dynamodbstreams, table)
+        iterators = latest_iterators(dynamodbstreams, arn)
+        key = {name: random_string() for name in names}
+        table.put_item(Item={**key, 'x': 1})
+        table.put_item(Item={**key, 'x': 2})
+        table.delete_item(Key=key)
+        expected_events = [
+            ['INSERT', key, None, {**key, 'x': 1}],
+            ['MODIFY', key, {**key, 'x': 1}, {**key, 'x': 2}],
+            ['REMOVE', key, {**key, 'x': 2}, None]]
+        fetch_and_compare_events(dynamodb, dynamodbstreams, iterators, expected_events, 'NEW_AND_OLD_IMAGES')
+
 # Test the CHILD_SHARDS shard filter. In a simple case where the table
 # hasn't been modified since the stream was created, there is just one
 # generation so asking for child shards of the only shard returns nothing.
