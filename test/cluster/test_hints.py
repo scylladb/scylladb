@@ -26,7 +26,7 @@ from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.util import gather_safely, wait_for, wait_for_cql_and_get_hosts
 
 from test.pylib.encryption_provider import LocalFileSystemKeyProviderFactory
-from test.cluster.util import (check_token_ring_and_group0_consistency,
+from test.cluster.util import (new_test_keyspace, new_test_table, check_token_ring_and_group0_consistency,
                                commitlog_sector_has_data, corrupt_commitlog_segment,
                                create_new_test_keyspace, get_commitlog_segment_id,
                                get_topology_coordinator, keyspace_has_tablets)
@@ -849,6 +849,44 @@ async def test_canceling_hint_draining(manager: ScyllaClusterManager):
     # Make sure draining finishes successfully.
     assert await await_sync_point(manager.api.client, s1.ip_addr, sync_point, 60)
     await s1_log.wait_for(f"Removed hint directory for {host_id2}")
+
+@pytest.mark.requires_error_injection
+async def test_shutdown_cancels_queued_hint_draining(manager: ScyllaClusterManager):
+    """
+    Only one endpoint is drained at a time. A shutdown must also handle an endpoint
+    whose draining waits for another one. Reproduces SCYLLADB-7398.
+    """
+    # With one shard, the hints of s2 and s3 have the same manager, which drains one of them at a time.
+    s1, s2, s3, *_ = await manager.servers_add(5, cmdline=["--smp=1"], property_file=[
+        {"dc": "dc1", "rack": "rack1"},
+        {"dc": "dc1", "rack": "rack2"},
+        {"dc": "dc1", "rack": "rack2"},
+        {"dc": "dc1", "rack": "rack2"},
+        {"dc": "dc1", "rack": "rack1"},
+    ])
+    # All writes go through s1, so all hints are stored there.
+    cql = await manager.get_cql_exclusive(s1)
+
+    # With enough tablets, both s2 and s3 have some of the replicas of rack2.
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1', 'rack2']}") as ks, \
+            new_test_table(manager, ks, "pk int PRIMARY KEY, v int", "WITH tablets = {'min_tablet_count': 16}") as table:
+        for s in (s2, s3):
+            await manager.server_stop_gracefully(s.server_id)
+            await manager.others_not_see_server(s.ip_addr)
+        await gather_safely(*[cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES ({i}, {i + 1})", consistency_level=ConsistencyLevel.ANY))
+                              for i in range(200)])
+        await wait_until_hint_writing_settled(manager, [s1])
+        assert await get_hint_metrics(manager.metrics, s1.ip_addr, "written") > 0
+
+        await manager.api.enable_injection(s1.ip_addr, "hinted_handoff_pause_hint_replay", one_shot=False)
+        await manager.remove_node(s1.server_id, s2.server_id, [s3.ip_addr])
+        await manager.remove_node(s1.server_id, s3.server_id)
+        async def drain_is_queued():
+            return await get_hint_metrics(manager.metrics, s1.ip_addr, "pending_drains") > 0 or None
+        await wait_for(drain_is_queued, time.time() + 60)
+
+        # Fails if the node aborts.
+        await manager.server_stop_gracefully(s1.server_id)
 
 @pytest.mark.requires_error_injection
 async def test_hint_to_pending(manager: ScyllaClusterManager):
