@@ -10,6 +10,7 @@
 # for the vector store service and returns the expected results.
 ###############################################################################
 
+from decimal import Decimal
 from http import HTTPStatus
 from itertools import combinations
 import json
@@ -439,3 +440,54 @@ def test_vector_search_now_is_evaluated_per_execution(cql, test_keyspace, vector
 
         first = sent_now()
         assert sent_now() != first
+
+
+# Decimal and varint values must be sent with all their digits, as JSON strings,
+# also when they are elements of an IN list or a tuple. Reproduces SCYLLADB-7580.
+@pytest.mark.parametrize("prepared", [True, False])
+def test_vector_search_filter_decimal_varint_precision(cql, test_keyspace, vector_store_mock, skip_without_tablets, prepared):
+    d1, d2 = "98765432109876543210.12345", "1.230"
+    v1, v2 = "98765432109876543210", "-7"
+    # 1E+400 doesn't fit in a double at all.
+    huge = "1E+400"
+    dec, var, num = Decimal, int, int
+    cases = [
+        # The restriction, its values, and the operator and value which should be sent.
+        ("d = {}", [(dec, d1)], "==", d1),
+        ("d = 1 AND v = {}", [(var, v1)], "==", v1),
+        ("d IN ({}, {})", [(dec, d1), (dec, d2)], "IN", [d1, d2]),
+        ("d IN ({}, {})", [(dec, huge), (dec, d2)], "IN", [huge, d2]),
+        ("d = 1 AND v IN ({}, {})", [(var, v1), (var, v2)], "IN", [v1, v2]),
+        ("d = 1 AND v = 1 AND i IN ({}, {})", [(num, "3"), (num, "4")], "IN", [3, 4]),
+        ("(d, v, i) = ({}, {}, {})", [(dec, d1), (var, v1), (num, "3")], "()==()", [d1, v1, 3]),
+        # An empty value isn't null, but has no digits.
+        ("d = blobAsDecimal(0x)", [], "==", ""),
+        ("d IN (blobAsDecimal(0x), {})", [(dec, d2)], "IN", ["", d2]),
+        ("d = 1 AND v IN (blobAsVarint(0x), {})", [(var, v2)], "IN", ["", v2]),
+        ("(d, v, i) > ({}, {}, {})", [(dec, d1), (var, v1), (num, "3")], "()>()", [d1, v1, 3]),
+        ("(d, v, i) IN (({}, {}, {}), ({}, {}, {}))",
+            [(dec, d1), (var, v1), (num, "3"), (dec, d2), (var, v2), (num, "4")], "()IN()", [[d1, v1, 3], [d2, v2, 4]]),
+    ]
+    if prepared:
+        # Unlike a literal IN with one element, this one isn't rewritten to "=".
+        cases.append(("d IN {}", [(lambda text: [Decimal(text)], d1)], "IN", [d1]))
+    schema = "p int, d decimal, v varint, i int, e vector<float, 3>, PRIMARY KEY (p, d, v, i)"
+    with new_test_table(cql, test_keyspace, schema) as table:
+        cql.execute(f"CREATE CUSTOM INDEX ON {table}(e) USING 'vector_index'")
+        vector_store_mock.set_next_ann_response(200, json.dumps({"primary_keys": {"p": [], "d": [], "v": [], "i": []}, "similarity_scores": []}))
+
+        failures = []
+        for where, values, op, expected in cases:
+            query = f"SELECT p FROM {table} WHERE p = 1 AND {where} ORDER BY e ANN OF [0.1, 0.2, 0.3] LIMIT 1"
+            try:
+                if prepared:
+                    cql.execute(cql.prepare(query.format(*["?"] * len(values))), [to_python(text) for to_python, text in values])
+                else:
+                    cql.execute(query.format(*[text for _, text in values]))
+            except Exception as e:
+                failures.append((where, repr(e)))
+                continue
+            sent = json.loads(vector_store_mock.ann_requests[-1].body)["filter"]["restrictions"][-1]
+            if (sent["type"], sent["rhs"]) != (op, expected):
+                failures.append((where, sent["type"], sent["rhs"]))
+        assert failures == []
