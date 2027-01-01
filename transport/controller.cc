@@ -382,7 +382,9 @@ future<> controller::set_cql_ready(bool ready) {
 }
 
 future<utils::chunked_vector<foreign_ptr<std::unique_ptr<client_data>>>> controller::get_client_data() {
-    return _server ? _server->local().get_client_data() : protocol_server::get_client_data();
+    // Read _server once: shard 0 resets it when it stops the server.
+    auto* server = _server.get();
+    return server ? server->local().get_client_data() : protocol_server::get_client_data();
 }
 
 future<> controller::update_connections_scheduling_group() {

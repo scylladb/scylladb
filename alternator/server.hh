@@ -75,7 +75,7 @@ class server : public peering_sharded_service<server> {
     // though it isn't really relevant for Alternator which defines its own
     // timeouts separately.
     updateable_timeout_config& _timeout_config;
-    client_options_cache_type _connection_options_keys_and_values;
+    lw_shared_ptr<client_options_cache_type> _connection_options_keys_and_values = make_lw_shared<client_options_cache_type>();
 
     alternator_callbacks_map _callbacks;
 

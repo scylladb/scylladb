@@ -1666,16 +1666,16 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_st
     }
 
     if (auto driver_ver_opt = options.find("DRIVER_VERSION"); driver_ver_opt != options.end()) {
-        co_await _client_state.set_driver_version(_server._connection_options_keys_and_values, driver_ver_opt->second);
+        co_await _client_state.set_driver_version(*_server._connection_options_keys_and_values, driver_ver_opt->second);
     }
     if (auto driver_name_opt = options.find("DRIVER_NAME"); driver_name_opt != options.end()) {
-        co_await _client_state.set_driver_name(_server._connection_options_keys_and_values, driver_name_opt->second);
+        co_await _client_state.set_driver_name(*_server._connection_options_keys_and_values, driver_name_opt->second);
     }
 
     // Store all received client options for later exposure in the system.clients 'client_options' column
     // (a frozen map<text, text>). Options are cached to reduce memory overhead by deduplicating
     // identical key/value sets across multiple connections (e.g., same driver name/version).
-    co_await _client_state.set_client_options(_server._connection_options_keys_and_values, options);
+    co_await _client_state.set_client_options(*_server._connection_options_keys_and_values, options);
 
     cql_protocol_extension_enum_set cql_proto_exts;
     for (cql_protocol_extension ext : supported_cql_protocol_extensions()) {
@@ -3242,9 +3242,16 @@ const cql3::cql_metadata_id_type& cql_metadata_id_wrapper::get_response_metadata
 
 future<utils::chunked_vector<foreign_ptr<std::unique_ptr<client_data>>>> cql_server::get_client_data() {
     utils::chunked_vector<foreign_ptr<std::unique_ptr<client_data>>> ret;
-    co_await for_each_gently([&ret] (const generic_server::connection& c) {
+    if (_gate.is_closed()) {
+        co_return ret;
+    }
+    // stop() must not destroy the connection list while it is iterated.
+    auto holder = _gate.hold();
+    co_await for_each_gently([this, &ret] (const generic_server::connection& c) {
         const connection& conn = dynamic_cast<const connection&>(c);
-        ret.emplace_back(make_foreign(std::make_unique<client_data>(conn.make_client_data())));
+        auto cd = std::make_unique<client_data>(conn.make_client_data());
+        cd->options_cache = _connection_options_keys_and_values;
+        ret.emplace_back(make_foreign(std::move(cd)));
     });
     co_return ret;
 }
