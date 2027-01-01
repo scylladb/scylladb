@@ -13,7 +13,6 @@
 #include "types/concrete_types.hh"
 #include "mutation/mutation_partition.hh"
 #include "compaction/compaction_garbage_collector.hh"
-#include "combine.hh"
 #include "idl/mutation.dist.impl.hh"
 
 #include "collection_mutation.hh"
@@ -105,14 +104,18 @@ collection_mutation_view::iterator::iterator(managed_bytes_view data) {
     ++*this;
 }
 
+static collection_mutation_view::iterator::value_type read_collection_element(managed_bytes_view& v) {
+    auto key_size = read_simple<uint32_t>(v);
+    auto key = v.prefix(key_size);
+    v.remove_prefix(key_size);
+    auto vsize = read_simple<uint32_t>(v);
+    auto value = v.prefix(vsize);
+    v.remove_prefix(vsize);
+    return {key, atomic_cell_view::from_bytes(value)};
+}
+
 void collection_mutation_view::iterator::advance() {
-    auto key_size = read_simple<uint32_t>(_remaining);
-    auto key = _remaining.prefix(key_size);
-    _remaining.remove_prefix(key_size);
-    auto vsize = read_simple<uint32_t>(_remaining);
-    auto value = _remaining.prefix(vsize);
-    _remaining.remove_prefix(vsize);
-    _current = value_type{key, atomic_cell_view::from_bytes(value)};
+    _current = read_collection_element(_remaining);
 }
 
 collection_mutation_view::iterator collection_mutation_view::begin() const {
@@ -418,6 +421,11 @@ void collection_mutation_writer::push_back(managed_bytes_view key, atomic_cell_v
     ++_size;
 }
 
+void collection_mutation_writer::append_serialized(managed_bytes_view elements, uint32_t count) {
+    _out.write(elements);
+    _size += count;
+}
+
 collection_mutation collection_mutation_writer::finish() && {
     if (empty()) {
         return {};
@@ -439,52 +447,134 @@ collection_mutation collection_mutation_writer::finish() && {
     });
 }
 
+namespace {
+
+// One side of a merge. Consecutive elements taken from it are written as one run, without re-serializing them.
+class merge_input {
+    collection_mutation_writer& _out;
+    tombstone _other_tomb;
+    managed_bytes_view _run;     // starts at the first element taken but not yet written
+    uint32_t _run_size = 0;
+    uint32_t _next_size;         // the number of elements after the current one
+    managed_bytes_view _pos;     // starts at the current element
+    managed_bytes_view _next;    // starts after the current element
+    std::optional<collection_mutation_view::iterator::value_type> _current;
+
+    bool is_killed() const {
+        // tombstone wins if timestamps equal here, unlike row tombstones
+        // FIXME: should we consider TTLs too?
+        return _other_tomb && _current->second.timestamp() <= _other_tomb.timestamp;
+    }
+
+    void advance() {
+        _pos = _next;
+        if (_next_size) {
+            _current = read_collection_element(_next);
+            --_next_size;
+        } else {
+            _current.reset();
+        }
+    }
+
+    void skip_killed() {
+        while (_current && is_killed()) {
+            drop();
+        }
+    }
+
+    void drop() {
+        flush();
+        advance();
+        _run = _pos;
+    }
+
+public:
+    merge_input(collection_mutation_writer& out, collection_mutation_view v, tombstone other_tomb)
+            : _out(out), _other_tomb(other_tomb), _next(v.data) {
+        read_collection_tombstone(_next); // skip tombstone if present
+        _next_size = read_collection_size(_next);
+        advance();
+        _run = _pos;
+        skip_killed();
+    }
+
+    explicit operator bool() const { return bool(_current); }
+    managed_bytes_view key() const { return _current->first; }
+    atomic_cell_view cell() const { return _current->second; }
+
+    void take() {
+        ++_run_size;
+        advance();
+        skip_killed();
+    }
+
+    void skip() {
+        drop();
+        skip_killed();
+    }
+
+    void flush() {
+        if (_run_size) {
+            _out.append_serialized(_run.prefix(_run.size_bytes() - _pos.size_bytes()), _run_size);
+            _run = _pos;
+            _run_size = 0;
+        }
+    }
+
+    void take_rest() {
+        if (_current && !_other_tomb) {
+            // Nothing left can be killed, so there is no need to look at the elements.
+            _run_size += _next_size + 1;
+            _next.remove_prefix(_next.size_bytes());
+            _next_size = 0;
+            advance();
+        }
+        while (_current) {
+            take();
+        }
+        flush();
+    }
+};
+
+}
+
 template <typename C>
 requires std::is_base_of_v<abstract_type, std::remove_reference_t<C>>
 static collection_mutation
-merge(collection_mutation_view a, collection_mutation_view b, C&& key_type) {
-    using element_type = collection_mutation_view::iterator::value_type;
+merge(collection_mutation_view a_view, collection_mutation_view b_view, C&& key_type) {
+    const auto a_tomb = a_view.tomb();
+    const auto b_tomb = b_view.tomb();
+    collection_mutation_writer merged(std::max(a_tomb, b_tomb));
+    merge_input a(merged, a_view, b_tomb);
+    merge_input b(merged, b_view, a_tomb);
 
-    auto compare = [&] (const element_type& e1, const element_type& e2) {
-        return e1.first.with_linearized([&] (bytes_view k1) {
-            return e2.first.with_linearized([&] (bytes_view k2) {
-                return key_type.less(k1, k2);
-            });
-        });
-    };
-
-    auto merge = [] (const element_type& e1, const element_type& e2) {
-        // FIXME: use std::max()?
-        return std::make_pair(e1.first, compare_atomic_cell_for_merge(e1.second, e2.second) > 0 ? e1.second : e2.second);
-    };
-
-    // applied to a tombstone, returns a predicate checking whether a cell is killed by
-    // the tombstone
-    auto filter_cells = [&] (const collection_mutation_view& v, tombstone t) {
-        return v | std::views::filter([t] (const element_type& e) {
-            if (!t) {
-                return true;
-            }
-            // tombstone wins if timestamps equal here, unlike row tombstones
-            if (t.timestamp < e.second.timestamp()) {
-                return true;
-            }
-            return false;
-            // FIXME: should we consider TTLs too?
-        });
-    };
-
-    collection_mutation_writer merged(std::max(a.tomb(), b.tomb()));
-
-    auto a_filtered = filter_cells(a, b.tomb());
-    auto b_filtered = filter_cells(b, a.tomb());
-
-    combine(
-            a_filtered.begin(), a_filtered.end(),
-            b_filtered.begin(), b_filtered.end(),
-            std::back_inserter(merged),
-            compare,
-            merge);
+    // Before an element is taken from one side, the other side's pending run must be written.
+    while (a && b) {
+        const auto order = key_type.compare(a.key(), b.key());
+        if (order < 0) {
+            b.flush();
+            a.take();
+        } else if (order > 0) {
+            a.flush();
+            b.take();
+        } else if (compare_atomic_cell_for_merge(a.cell(), b.cell()) > 0) {
+            b.skip();
+            a.take();
+        } else if (a.key() == b.key()) {
+            a.skip();
+            b.take();
+        } else {
+            // Keys may be equal without being the same bytes. a's is kept.
+            a.flush();
+            b.flush();
+            merged.push_back(a.key(), b.cell());
+            a.skip();
+            b.skip();
+        }
+    }
+    b.flush();
+    a.take_rest();
+    b.take_rest();
 
     return std::move(merged).finish();
 }
