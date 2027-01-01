@@ -367,7 +367,7 @@ sstable_schema make_sstable_schema(const schema& s, const encoding_stats& enc_st
     sst_sch.columns_in_schema_order = writes_columns_in_schema_order(version);
     sst_sch.header = make_serialization_header(s, enc_stats);
 
-    for (const auto& column : s.v3().all_columns()) {
+    for (const auto& column : s.v3_all_columns()) {
         if (column.is_static()) {
             sst_sch.static_columns.push_back(column);
         } else if (column.is_regular()) {
