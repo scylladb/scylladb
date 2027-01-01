@@ -531,7 +531,7 @@ future<> archiver::store(const std::vector<const archive_part*>& parts) {
     auto out = output_stream<char>(data_sink(std::make_unique<memory_data_sink>(data)));
     std::exception_ptr ex;
     try {
-        co_await write_archive_object(out, parts, object.archived_until);
+        co_await write_archive_object(out, parts, {.host = my_id(), .number = object.number}, object.archived_until);
     } catch (...) {
         ex = std::current_exception();
     }

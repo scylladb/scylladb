@@ -64,7 +64,7 @@ public:
         if (_writer->size() >= _config.max_part_size || _writer->footer_size() >= enough_footer_bytes) {
             co_await _config.store(co_await finish_part(entry.position));
         }
-        co_await _writer->add(entry.position, mapping->second, std::move(*mutation).mutation());
+        co_await _writer->add(entry.position, mapping->second, std::move(*mutation).mutation(), nullptr);
     }
 
     // Returns the current part, which has everything until `end`, and starts

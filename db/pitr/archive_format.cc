@@ -9,12 +9,14 @@
 #include "db/pitr/archive_format.hh"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <ranges>
 
 #include <fmt/format.h>
 #include <zstd.h>
 
+#include <seastar/core/byteorder.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/simple-stream.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -22,6 +24,7 @@
 #include "db/pitr/trim.hh"
 #include "utils/crc.hh"
 #include "utils/fragmented_temporary_buffer.hh"
+#include "utils/on_internal_error.hh"
 #include "idl/pitr_archive.dist.hh"
 #include "idl/pitr_archive.dist.impl.hh"
 #include "idl/frozen_mutation.dist.impl.hh"
@@ -54,12 +57,32 @@ constexpr uint64_t archive_magic = 0x52544950'4c594353;
 constexpr size_t footer_read_size = 32 * 1024;
 constexpr size_t footer_rest_read_size = 128 * 1024;
 
-uint32_t block_checksum(const archive_block_header& header, std::string_view compressed) {
+// A larger footer isn't ours, and reading it could take all the memory. Each
+// section takes less than 1 KB, also with the ID of an encryption key.
+constexpr size_t max_footer_size = 64 << 20;
+
+// The size of what the footer says about the key of one section. Usually it is
+// less than 1 KB.
+constexpr size_t max_encryption_info_size = 64 << 10;
+
+uint32_t block_checksum(const archive_block_header& header, std::string_view stored) {
     utils::crc32 crc;
     crc.process_le(header.size);
     crc.process_le(header.uncompressed_size);
-    crc.process(reinterpret_cast<const uint8_t*>(compressed.data()), compressed.size());
+    crc.process(reinterpret_cast<const uint8_t*>(stored.data()), stored.size());
     return crc.get();
+}
+
+// The part of the header that the encryption of the block authenticates.
+std::array<char, 2 * sizeof(uint32_t)> authenticated_header(const archive_block_header& header) {
+    std::array<char, 2 * sizeof(uint32_t)> ret;
+    write_le<uint32_t>(ret.data(), header.size);
+    write_le<uint32_t>(ret.data() + sizeof(uint32_t), header.uncompressed_size);
+    return ret;
+}
+
+std::string_view as_string_view(const auto& array) {
+    return {array.data(), array.size()};
 }
 
 // `crc` already covers the footer.
@@ -100,17 +123,23 @@ ZSTD_DCtx* decompression_context() {
     return ctx.get();
 }
 
-// Returns the block, including its header.
-temporary_buffer<char> compress_block(std::string_view data) {
+// Returns the block, including its header. `number` is the block's number in its
+// section. `cipher` is null if the section isn't encrypted.
+temporary_buffer<char> compress_block(std::string_view data, uint64_t number, const section_cipher* cipher) {
     static thread_local const std::unique_ptr<char[]> buf(new char[ZSTD_COMPRESSBOUND(block_size)]);
     auto size = check_zstd(ZSTD_compressCCtx(compression_context(), buf.get(), ZSTD_COMPRESSBOUND(block_size),
             data.data(), data.size(), compression_level));
-    archive_block_header header{.size = uint32_t(size), .uncompressed_size = uint32_t(data.size())};
-    header.checksum = block_checksum(header, {buf.get(), size});
-    temporary_buffer<char> block(block_header_size + size);
-    simple_memory_output_stream out(block.get_write(), block.size());
+    const auto stored_size = size + (cipher ? section_cipher::tag_size : 0);
+    archive_block_header header{.size = uint32_t(stored_size), .uncompressed_size = uint32_t(data.size())};
+    temporary_buffer<char> block(block_header_size + stored_size);
+    auto* stored = block.get_write() + block_header_size;
+    std::copy_n(buf.get(), size, stored);
+    if (cipher) {
+        cipher->encrypt_block(number, as_string_view(authenticated_header(header)), stored, size);
+    }
+    header.checksum = block_checksum(header, {stored, stored_size});
+    simple_memory_output_stream out(block.get_write(), block_header_size);
     ser::serialize(out, header);
-    out.write(buf.get(), size);
     return block;
 }
 
@@ -167,6 +196,29 @@ public:
 
 }
 
+// What section_encryption::tag authenticates. A field that is added to
+// table_section can be added here only together with a new
+// archive_format_version, because old versions wouldn't know it.
+static bytes describe(const table_section& s, const archive_object_id& object) {
+    bytes_ostream out;
+    auto add = [&] (const auto&... values) { (ser::serialize(out, values), ...); };
+    add(object.host, object.number);
+    add(s.table, s.shard, s.offset, s.size, s.uncompressed_size, s.writes, s.min_timestamp, s.max_timestamp);
+    add(s.encryption->options, s.encryption->key_id, s.encryption->salt);
+    return to_bytes(out.linearize());
+}
+
+section_cipher make_section_cipher(const table_section& section, bytes_view table_key, const archive_object_id& object) {
+    const auto& e = section.encryption.value();
+    if (e.salt.size() == section_cipher::salt_size && !table_key.empty()) {
+        section_cipher cipher(table_key, e.salt);
+        if (cipher.check_description(describe(section, object), e.tag)) {
+            return cipher;
+        }
+    }
+    throw malformed_archive_error(fmt::format("the section of table {} in an archive object was encrypted with another key, or was changed later", section.table));
+}
+
 // Passes on only the beginning of what is written to it.
 struct prefix_output {
     block_output& out;
@@ -184,15 +236,24 @@ class archive_writer::section {
     utils::chunked_vector<temporary_buffer<char>> _compressed;
     std::unordered_set<table_schema_version> _versions;
     table_section _info;
+    std::optional<section_cipher> _cipher;
 public:
-    explicit section(table_id table) {
+    section(table_id table, const data_key* key) {
         _info.table = table;
+        if (key) {
+            _info.encryption = section_encryption{.options = key->options, .key_id = key->id, .salt = section_cipher::random_salt()};
+            _cipher.emplace(key->key, _info.encryption->salt);
+        }
     }
 
     future<> add(db::replay_position position, const column_mapping& mapping, frozen_mutation mutation, timestamp_range timestamps) {
         archived_write w{position, std::nullopt, std::move(mutation)};
         if (_versions.insert(w.mutation.schema_version()).second) {
-            w.mapping = mapping;
+            auto& columns = w.columns.emplace();
+            for (const auto& c : mapping.columns()) {
+                columns.columns.push_back({.name = c.name(), .type = c.type_name()});
+            }
+            columns.n_static = mapping.n_static();
         }
         auto size = ser::get_sizeof(w);
         ser::serialize(_output, uint32_t(size));
@@ -218,7 +279,7 @@ public:
     // Compresses the full blocks, and with `all` also the last one.
     future<> compress(bool all) {
         for (const auto& block : _output.take(all)) {
-            auto compressed = compress_block({block.get(), block.size()});
+            auto compressed = compress_block({block.get(), block.size()}, _compressed.size(), _cipher ? &*_cipher : nullptr);
             _info.size += compressed.size();
             _compressed.push_back(std::move(compressed));
             co_await coroutine::maybe_yield();
@@ -228,7 +289,7 @@ public:
     future<archive_part::section> finish(uint32_t shard) && {
         co_await compress(true);
         _info.shard = shard;
-        co_return archive_part::section{.info = std::move(_info), .blocks = std::move(_compressed)};
+        co_return archive_part::section{.info = std::move(_info), .cipher = std::move(_cipher), .blocks = std::move(_compressed)};
     }
 
     size_t size() const noexcept {
@@ -244,13 +305,13 @@ archive_writer::archive_writer() = default;
 archive_writer::~archive_writer() = default;
 archive_writer::archive_writer(archive_writer&&) noexcept = default;
 
-future<> archive_writer::add(db::replay_position position, const column_mapping& mapping, frozen_mutation mutation) {
+future<> archive_writer::add(db::replay_position position, const column_mapping& mapping, frozen_mutation mutation, lw_shared_ptr<const data_key> key) {
     const auto timestamps = co_await write_timestamps(mutation);
     if (timestamps.empty()) {
         co_return;
     }
     auto table = mutation.column_family_id();
-    const auto [it, added] = _sections.try_emplace(table, table);
+    const auto [it, added] = _sections.try_emplace(table, table, key.get());
     auto& s = it->second;
     if (added) {
         _footer_size += s.footer_size();
@@ -272,7 +333,7 @@ future<archive_part> archive_writer::finish(db::replay_position archived_until) 
     co_return part;
 }
 
-future<archive_footer> write_archive_object(output_stream<char>& out, const std::vector<const archive_part*>& parts,
+future<archive_footer> write_archive_object(output_stream<char>& out, const std::vector<const archive_part*>& parts, const archive_object_id& object,
         const std::map<uint32_t, db::replay_position>& archived_until) {
     utils::chunked_vector<const archive_part::section*> sections;
     for (const auto* part : parts) {
@@ -287,6 +348,9 @@ future<archive_footer> write_archive_object(output_stream<char>& out, const std:
     for (const auto* s : sections) {
         auto info = s->info;
         info.offset = offset;
+        if (s->cipher) {
+            info.encryption->tag = s->cipher->sign_description(describe(info, object));
+        }
         for (const auto& block : s->blocks) {
             // This copies the block. It may be of another shard.
             co_await out.write(block.get(), block.size());
@@ -312,6 +376,48 @@ future<archive_footer> write_archive_object(output_stream<char>& out, const std:
     co_return footer;
 }
 
+// Any error means that the object was written to confuse us. Its checksums don't
+// protect from this.
+template <typename Input, typename T>
+static T deserialize_untrusted(Input& in, std::type_identity<T> type) {
+    try {
+        return ser::deserialize(in, type);
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::exception& e) {
+        throw malformed_archive_error(fmt::format("wrong serialization in an archive object: {}", e.what()));
+    }
+}
+
+// Throws if these can't be the columns of a table.
+static column_mapping make_mapping(archived_columns columns, uint64_t max_type_depth) {
+    if (columns.n_static > columns.columns.size()) {
+        throw std::runtime_error("too many static columns");
+    }
+    utils::chunked_vector<column_mapping_entry> entries;
+    for (auto& c : columns.columns) {
+        uint64_t depth = 0;
+        for (char ch : c.type) {
+            if (ch == ')' && depth) {
+                --depth;
+            } else if (ch == '(' && ++depth > max_type_depth) {
+                throw std::runtime_error("a type is nested too deeply; if the table really had such a type,"
+                        " raise the cluster config option max_type_nesting and restore the table again");
+            }
+        }
+        entries.emplace_back(std::move(c.name), std::move(c.type));
+    }
+    return column_mapping(std::move(entries), columns.n_static);
+}
+
+static size_t encryption_info_size(const section_encryption& e) {
+    size_t ret = e.key_id ? e.key_id->size() : 0;
+    for (const auto& [name, value] : e.options) {
+        ret += name.size() + value.size();
+    }
+    return ret;
+}
+
 future<archive_footer> read_archive_footer(uint64_t object_size, archive_read_function read) {
     if (object_size < trailer_size) {
         throw malformed_archive_error(fmt::format("archive object is too small: {} bytes", object_size));
@@ -329,7 +435,7 @@ future<archive_footer> read_archive_footer(uint64_t object_size, archive_read_fu
                 trailer.version, archive_format_version));
     }
     const uint64_t footer_size = trailer.footer_size;
-    if (footer_size > object_size - trailer_size) {
+    if (footer_size > object_size - trailer_size || footer_size > max_footer_size) {
         throw malformed_archive_error(fmt::format("wrong size of the archive object's footer: {} bytes", footer_size));
     }
 
@@ -357,7 +463,7 @@ future<archive_footer> read_archive_footer(uint64_t object_size, archive_read_fu
 
     fragmented_temporary_buffer serialized(std::move(fragments), footer_size);
     auto in = fragmented_memory_input_stream(fragmented_temporary_buffer::view(serialized).begin(), footer_size);
-    auto footer = ser::deserialize(in, std::type_identity<archive_footer>());
+    auto footer = deserialize_untrusted(in, std::type_identity<archive_footer>());
     // archive_footer::find() needs the order.
     const auto& sections = footer.sections;
     if (std::ranges::adjacent_find(sections, std::ranges::greater_equal(), [] (const table_section& s) { return std::pair(s.table, s.shard); }) != sections.end()) {
@@ -367,14 +473,23 @@ future<archive_footer> read_archive_footer(uint64_t object_size, archive_read_fu
         if (section.offset > footer_offset || section.size > footer_offset - section.offset) {
             throw malformed_archive_error(fmt::format("the section of table {} is outside the archive object", section.table));
         }
+        if (section.encryption && encryption_info_size(*section.encryption) > max_encryption_info_size) {
+            throw malformed_archive_error(fmt::format("the encryption options of the section of table {} in an archive object are too large", section.table));
+        }
     }
     co_return footer;
 }
 
-section_reader::section_reader(input_stream<char> in, table_section section)
+section_reader::section_reader(input_stream<char> in, table_section section, std::optional<section_cipher> cipher, uint64_t max_type_depth)
     : _in(std::move(in))
     , _section(std::move(section))
-{ }
+    , _cipher(std::move(cipher))
+    , _max_type_depth(max_type_depth)
+{
+    if (_section.encryption.has_value() != _cipher.has_value()) {
+        utils::on_internal_error("section_reader: an encrypted section needs a cipher, and another section can't have one");
+    }
+}
 
 future<> section_reader::close() noexcept {
     return _in.close();
@@ -393,25 +508,38 @@ future<> section_reader::read_block() {
         fail("premature end of data");
     }
     const auto header = ser::deserialize_from_buffer(header_buf, std::type_identity<archive_block_header>());
-    const auto size = header.size;
+    // Without the tag of the encryption.
+    const auto size = header.size - (_cipher ? section_cipher::tag_size : 0);
+    const auto stored_size = header.size;
     const auto uncompressed_size = header.uncompressed_size;
-    if (size > ZSTD_COMPRESSBOUND(block_size) || size > _section.size - _read - block_header_size
+    if (stored_size < (_cipher ? section_cipher::tag_size : 0) || size > ZSTD_COMPRESSBOUND(block_size)
+            || stored_size > _section.size - _read - block_header_size
             || !uncompressed_size || uncompressed_size > block_size) {
         fail("wrong block size");
     }
-    auto data = co_await _in.read_exactly(size);
-    if (data.size() < size) {
+    auto data = co_await _in.read_exactly(stored_size);
+    if (data.size() < stored_size) {
         fail("premature end of data");
     }
-    if (block_checksum(header, {data.get(), size}) != header.checksum) {
+    if (block_checksum(header, {data.get(), stored_size}) != header.checksum) {
         fail("wrong checksum of a block");
     }
+    if (_cipher) {
+        // The buffer may be a part of an object that is kept whole in memory,
+        // and then it must not change.
+        auto decrypted = temporary_buffer<char>::copy_of({data.get(), stored_size});
+        if (!_cipher->decrypt_block(_blocks_read, as_string_view(authenticated_header(header)), decrypted.get_write(), size)) {
+            fail("a block that was changed after it was encrypted");
+        }
+        data = std::move(decrypted);
+    }
+    ++_blocks_read;
     temporary_buffer<char> block(uncompressed_size);
     auto ret = ZSTD_decompressDCtx(decompression_context(), block.get_write(), block.size(), data.get(), size);
     if (ZSTD_isError(ret) || ret != uncompressed_size) {
         fail("a block that can't be decompressed");
     }
-    _read += block_header_size + size;
+    _read += block_header_size + stored_size;
     _uncompressed += uncompressed_size;
     _available += uncompressed_size;
     _blocks.push_back(std::move(block));
@@ -453,10 +581,13 @@ future<std::optional<section_reader::write>> section_reader::next() {
     auto deserialize = [this]<typename T> (size_t size, std::type_identity<T> type) {
         fragmented_temporary_buffer buf(consume(size), size);
         auto in = fragmented_memory_input_stream(fragmented_temporary_buffer::view(buf).begin(), size);
-        return ser::deserialize(in, type);
+        return deserialize_untrusted(in, type);
     };
     co_await ensure_available(sizeof(uint32_t));
     const auto size = deserialize(sizeof(uint32_t), std::type_identity<uint32_t>());
+    if (_uncompressed > _section.uncompressed_size || size > _section.uncompressed_size - _uncompressed + _available) {
+        throw malformed_archive_error(fmt::format("the section of table {} in an archive object has a write of {} bytes, which is too large", _section.table, size));
+    }
     co_await ensure_available(size);
     auto w = deserialize(size, std::type_identity<archived_write>());
     ++_writes;
@@ -466,8 +597,15 @@ future<std::optional<section_reader::write>> section_reader::next() {
     }
 
     const auto version = w.mutation.schema_version();
-    if (w.mapping) {
-        _mappings.insert_or_assign(version, make_lw_shared<const column_mapping>(std::move(*w.mapping)));
+    if (w.columns) {
+        try {
+            _mappings.insert_or_assign(version, make_lw_shared<const column_mapping>(make_mapping(std::move(*w.columns), _max_type_depth)));
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception& e) {
+            throw malformed_archive_error(fmt::format("the section of table {} in an archive object has wrong columns for schema version {}: {}",
+                    _section.table, version, e.what()));
+        }
     }
     auto it = _mappings.find(version);
     if (it == _mappings.end()) {

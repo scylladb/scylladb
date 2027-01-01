@@ -146,7 +146,7 @@ struct test_env {
                 BOOST_REQUIRE(archived.contains(section.info.table));
                 BOOST_REQUIRE_EQUAL(section.info.shard, part.archived_until.shard_id());
                 size += section.info.size;
-                section_reader reader(section_stream(section), section.info);
+                section_reader reader(section_stream(section), section.info, std::nullopt);
                 auto close = defer([&] () noexcept { reader.close().get(); });
                 while (auto w = reader.next().get()) {
                     BOOST_REQUIRE(previous_end <= w->position);

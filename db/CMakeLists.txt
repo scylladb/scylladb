@@ -64,6 +64,7 @@ target_sources(db
     pitr/restore_mark.cc
     pitr/node_object.cc
     pitr/schema_history.cc
+    pitr/section_cipher.cc
     pitr/trim.cc
     rate_limiter.cc
     per_partition_rate_limit_options.cc

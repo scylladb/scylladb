@@ -24,6 +24,9 @@
 #include <seastar/core/temporary_buffer.hh>
 
 #include "db/commitlog/replay_position.hh"
+#include "db/data_key_provider.hh"
+#include "db/pitr/section_cipher.hh"
+#include "locator/host_id.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema.hh"
@@ -44,7 +47,8 @@
 /// * A section is a sequence of blocks. Together, the uncompressed blocks are
 ///   the writes (archived_write), in the order in which they were added, each
 ///   preceded by its size. A write may span blocks. Each block is compressed
-///   and has a checksum.
+///   and has a checksum. If the table is encrypted at rest, each block is also
+///   encrypted, after it is compressed.
 /// * The footer (archive_footer) lists the sections, and tells until where the
 ///   commitlog of each shard was archived.
 /// * The trailer has a fixed size, and holds the footer's size, the version of
@@ -58,8 +62,7 @@
 ///
 /// Objects are kept for as long as the retention period of the tables, so new
 /// versions of Scylla must be able to read objects written by old ones. A
-/// change that an old reader can't ignore, such as encrypting the sections,
-/// must increase archive_format_version.
+/// change that an old reader can't ignore must increase archive_format_version.
 namespace db::pitr {
 
 inline constexpr uint32_t archive_format_version = 1;
@@ -78,14 +81,46 @@ public:
     using malformed_archive_error::malformed_archive_error;
 };
 
+struct archived_column {
+    bytes name;
+    // As in a schema: db::marshal::type_parser.
+    sstring type;
+};
+
+/// A column_mapping. In an object it is kept in this form, which can be checked
+/// before the names of the types are parsed.
+struct archived_columns {
+    utils::chunked_vector<archived_column> columns;
+    uint32_t n_static = 0;
+};
+
+/// How many types can be inside each other in the type of a column, unless the
+/// reader is given a higher limit. Parsing is recursive, and much deeper types
+/// could overflow the stack. CQL has a limit too, max_type_nesting, which allows
+/// by default 65 in the way that we count: frozen<> counts too.
+inline constexpr uint64_t default_max_type_depth = 100;
+
 /// One write in a section.
 struct archived_write {
     // Where the write was recorded in the commitlog.
     db::replay_position position;
     // The columns of the schema version that the mutation uses. Set only in the
     // section's first write with this schema version.
-    std::optional<column_mapping> mapping;
+    std::optional<archived_columns> columns;
     frozen_mutation mutation;
+};
+
+/// How a section is encrypted: see section_cipher. None of this is secret.
+struct section_encryption {
+    // What is needed to find the table's key: see data_key.
+    std::map<sstring, sstring> options;
+    std::optional<bytes> key_id;
+    bytes salt;
+    // Authenticates everything else that the footer says about the section, and
+    // also which object it is in.
+    bytes tag;
+
+    bool operator==(const section_encryption&) const = default;
 };
 
 /// The footer's description of one section.
@@ -101,6 +136,8 @@ struct table_section {
     uint64_t writes = 0;
     api::timestamp_type min_timestamp = api::max_timestamp;
     api::timestamp_type max_timestamp = api::min_timestamp;
+    // Unset if the section isn't encrypted.
+    std::optional<section_encryption> encryption;
 
     bool operator==(const table_section&) const = default;
 };
@@ -120,12 +157,29 @@ struct archive_footer {
     }
 };
 
+/// Which object it is. This isn't in the object itself, only in its name. An
+/// encrypted section can be read only if this is the same as when it was
+/// written, so nobody can move it to another object.
+struct archive_object_id {
+    // The node whose commitlog it archives.
+    locator::host_id host;
+    // The objects of each node are numbered in the order in which it began to
+    // write them.
+    uint64_t number = 0;
+};
+
+/// Checks that this key is the one that encrypted the section, and that the
+/// section's description wasn't changed. Throws malformed_archive_error if not.
+section_cipher make_section_cipher(const table_section& section, bytes_view table_key, const archive_object_id& object);
+
 /// Precedes each compressed block of a section.
 struct archive_block_header {
-    // The size of the block after and before compression, without this header.
+    // The size of the block after compression and encryption, and its original
+    // size. Both are without this header.
     uint32_t size = 0;
     uint32_t uncompressed_size = 0;
-    // Covers the fields above and the compressed block.
+    // Covers the fields above and the block as it is stored. So damage can be
+    // found without the key.
     uint32_t checksum = 0;
 };
 
@@ -141,12 +195,14 @@ struct archive_trailer {
     uint64_t magic = 0;
 };
 
-/// The sections that one shard made for an object. They are already compressed.
-/// Can also be read on another shard.
+/// The sections that one shard made for an object. They are already compressed
+/// and encrypted. Can also be read on another shard.
 struct archive_part {
     struct section {
-        // Without the offset, which depends on the object.
+        // Without the offset, and without the tag of the encryption: they depend
+        // on the object.
         table_section info;
+        std::optional<section_cipher> cipher;
         utils::chunked_vector<temporary_buffer<char>> blocks;
     };
     // Sorted by table.
@@ -163,7 +219,7 @@ struct archive_part {
 /// Doesn't flush or close `out`. `archived_until` are the positions for the
 /// footer, by shard. Returns the footer. All the arguments must stay alive until
 /// the returned future resolves.
-future<archive_footer> write_archive_object(output_stream<char>& out, const std::vector<const archive_part*>& parts,
+future<archive_footer> write_archive_object(output_stream<char>& out, const std::vector<const archive_part*>& parts, const archive_object_id& object,
         const std::map<uint32_t, db::replay_position>& archived_until);
 
 /// Parts are not added to an object that already has a footer of this size, and a
@@ -185,13 +241,14 @@ public:
     archive_writer(archive_writer&&) noexcept;
 
     /// Adds a write to the section of its table. `mapping` describes the
-    /// columns of the schema version that the mutation uses. A mutation that
-    /// doesn't write anything is ignored.
+    /// columns of the schema version that the mutation uses. `key` encrypts the
+    /// table's section, or is null to leave it unencrypted. The first write of
+    /// each table decides. A mutation that doesn't write anything is ignored.
     ///
     /// Until the returned future resolves, the writer must stay alive and add()
     /// must not be called again. If it fails, the writer can't be used any
     /// more.
-    future<> add(db::replay_position position, const column_mapping& mapping, frozen_mutation mutation);
+    future<> add(db::replay_position position, const column_mapping& mapping, frozen_mutation mutation, lw_shared_ptr<const data_key> key);
 
     /// Whether no writes were added.
     bool empty() const noexcept {
@@ -235,6 +292,8 @@ public:
 private:
     input_stream<char> _in;
     table_section _section;
+    std::optional<section_cipher> _cipher;
+    uint64_t _max_type_depth;
     std::unordered_map<table_schema_version, lw_shared_ptr<const column_mapping>> _mappings;
     // The uncompressed blocks that weren't fully consumed yet.
     std::vector<temporary_buffer<char>> _blocks;
@@ -243,10 +302,12 @@ private:
     uint64_t _read = 0;
     uint64_t _uncompressed = 0;
     uint64_t _writes = 0;
+    uint64_t _blocks_read = 0;
 public:
     /// `in` should provide the `section.size` bytes of the object that start at
-    /// `section.offset`.
-    section_reader(input_stream<char> in, table_section section);
+    /// `section.offset`. `cipher` must be set if the section is encrypted.
+    section_reader(input_stream<char> in, table_section section, std::optional<section_cipher> cipher,
+            uint64_t max_type_depth = default_max_type_depth);
 
     /// Returns the next write, or nullopt after the last one. Throws
     /// malformed_archive_error if the section is truncated or corrupted.
