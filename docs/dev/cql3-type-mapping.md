@@ -14,6 +14,7 @@
 | float     | float_type_impl        | float_type                  | org.apache.cassandra.db.marshal.FloatType          |
 | inet      | inet_addr_type_impl    | inet_addr_type              | org.apache.cassandra.db.marshal.InetAddressType    |
 | int       | int32_type_impl        | int32_type                  | org.apache.cassandra.db.marshal.Int32Type          |
+| bson      | bson_type_impl         | bson_type                   | com.scylladb.db.marshal.BsonType (ScyllaDB only)   |
 | smallint  | short_type_impl        | short_type                  | org.apache.cassandra.db.marshal.ShortType          |
 | text      | utf8_type_impl         | utf8_type                   | org.apache.cassandra.db.marshal.UTF8Type           |
 | time      | time_type_impl         | time_type                   | org.apache.cassandra.db.marshal.TimeType           |

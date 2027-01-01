@@ -9,6 +9,11 @@
 #include "castas_fcts.hh"
 #include "utils/big_decimal.hh"
 #include "utils/UUID_gen.hh"
+#include "utils/bson.hh"
+#include "types/concrete_types.hh"
+#include "types/json_utils.hh"
+#include "utils/rjson.hh"
+#include "exceptions/exceptions.hh"
 #include "cql3/functions/native_scalar_function.hh"
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <chrono>
@@ -50,6 +55,34 @@ public:
         auto val_from = from_type->deserialize(managed_bytes_view(*val));
         auto val_to = _func(val_from);
         return managed_bytes(to_type->decompose(val_to));
+    }
+};
+
+// A bson value and the blob holding its encoding have the same serialized
+// form, so the casts between them only check the value. They work on the
+// serialized form, since a value may be too large to be held in one piece,
+// as castas_function_for would hold it.
+class castas_function_between_bson_and_blob : public cql3::functions::native_scalar_function {
+public:
+    castas_function_between_bson_and_blob(data_type to_type, data_type from_type)
+            : native_scalar_function("castas" + to_type->as_cql3_type().to_string(), to_type, {from_type}) {
+    }
+    virtual bool is_pure() const override {
+        return true;
+    }
+    virtual void print(std::ostream& os) const override {
+        os << "cast(" << _arg_types[0]->name() << " as " << _return_type->name() << ")";
+    }
+    virtual managed_bytes_opt execute(std::span<const managed_bytes_opt> parameters) override {
+        auto&& val = parameters[0];
+        if (!val) {
+            return std::nullopt;
+        }
+        // An empty blob is the empty value, which every type has.
+        if (return_type() == bson_type && !val->empty()) {
+            bson::validate(managed_bytes_view(*val));
+        }
+        return *val;
     }
 };
 
@@ -211,6 +244,45 @@ static data_value castas_fctn_from_timeuuid_to_date(data_value from) {
 
 static data_value castas_fctn_from_dv_to_string(data_value from) {
     return from.type()->to_string_impl(from);
+}
+
+// Text is converted to and from bson as JSON text (MongoDB Extended JSON, see
+// types/json_utils.cc), like toJson() and fromJson() do.
+static data_value castas_fctn_from_string_to_bson(data_value from) {
+    const auto& s = value_cast<sstring>(from);
+    rjson::value parsed;
+    try {
+        parsed = rjson::parse(s);
+    } catch (const rjson::error& e) {
+        throw exceptions::invalid_request_exception(format("Cannot cast text to bson: {}", e.what()));
+    }
+    auto doc = bson::document::from_managed_bytes_unsafe(managed_bytes(from_json_object(*bson_type, parsed)));
+    return static_cast<const bson_type_impl&>(*bson_type).make_value(std::move(doc));
+}
+
+static data_value castas_fctn_from_bson_to_string(data_value from) {
+    const auto& doc = value_cast<bson::document>(from);
+    return to_json_string(*bson_type, to_bytes(managed_bytes_view(doc.as_managed_bytes())));
+}
+
+// The cast from a blob accepts only a valid value: a document that passes
+// full BSON validation.
+
+static data_value castas_fctn_from_blob_to_bson(data_value from) {
+    const auto& b = value_cast<bytes>(from);
+    if (!b.empty()) {
+        bson::validate(b);
+    }
+    auto doc = bson::document::from_managed_bytes_unsafe(managed_bytes(b));
+    return static_cast<const bson_type_impl&>(*bson_type).make_value(std::move(doc));
+}
+
+static data_value castas_fctn_from_bson_to_blob(data_value from) {
+    const auto& doc = value_cast<bson::document>(from);
+    if (doc.empty()) {
+        return data_value(bytes{});
+    }
+    return data_value(to_bytes(managed_bytes_view(doc.as_managed_bytes())));
 }
 
 static constexpr unsigned next_power_of_2(unsigned val) {
@@ -417,6 +489,17 @@ castas_fctn get_castas_fctn(data_type to_type, data_type from_type) {
     case cast_switch_case_val(kind::utf8, kind::ascii):
         return castas_fctn_simple<sstring, sstring>;
 
+    case cast_switch_case_val(kind::ascii, kind::bson):
+    case cast_switch_case_val(kind::utf8, kind::bson):
+        return castas_fctn_from_bson_to_string;
+    case cast_switch_case_val(kind::bson, kind::ascii):
+    case cast_switch_case_val(kind::bson, kind::utf8):
+        return castas_fctn_from_string_to_bson;
+    case cast_switch_case_val(kind::bytes, kind::bson):
+        return castas_fctn_from_bson_to_blob;
+    case cast_switch_case_val(kind::bson, kind::bytes):
+        return castas_fctn_from_blob_to_bson;
+
     case cast_switch_case_val(kind::byte, kind::counter):
         return castas_fctn_simple<int8_t, int64_t>;
     case cast_switch_case_val(kind::short_kind, kind::counter):
@@ -443,6 +526,11 @@ castas_fctn get_castas_fctn(data_type to_type, data_type from_type) {
 shared_ptr<function>
 get_castas_fctn_as_cql3_function(data_type to_type, data_type from_type) {
     auto f = get_castas_fctn(to_type, from_type->without_reversed().shared_from_this());
+    const auto& from_type_without_reversed = from_type->without_reversed();
+    if ((to_type == bson_type && &from_type_without_reversed == bytes_type.get())
+            || (to_type == bytes_type && &from_type_without_reversed == bson_type.get())) {
+        return ::make_shared<castas_function_between_bson_and_blob>(to_type, from_type);
+    }
     return make_castas_function(to_type, from_type, f);
 }
 

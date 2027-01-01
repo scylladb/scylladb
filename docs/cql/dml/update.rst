@@ -22,6 +22,7 @@ Updating a row is done using an ``UPDATE`` statement:
    simple_selection: `column_name`
                    : | `column_name` '[' `term` ']'
                    : | `column_name` '.' `field_name`
+                   : | '(' `cql_type` ')' `simple_selection`
    condition: `simple_selection` `condition_operator` `term`
             : | `simple_selection` [ NOT ] IN ( '(' [ `term` ( ',' `term` )* ] ')' | `bind_marker` )
             : | `column_name` ( CONTAINS | CONTAINS KEY ) `term`
@@ -90,6 +91,21 @@ A condition tests a column, a collection element or a field of a user-defined ty
 ``CONTAINS KEY`` test a whole collection column, and their operand cannot be null. In a condition, ``IS NULL`` behaves
 like ``= NULL``, and ``IS NOT NULL`` like ``!= NULL``. A condition on ``token()``, on several columns at once, or on a
 function call is not allowed.
+
+BSON field selection in IF conditions
+'''''''''''''''''''''''''''''''''''''
+
+A member of a ``bson`` column (see :ref:`native types <native-types>`) can be used in an ``IF`` condition, with the
+path syntax of BSON field selection in ``SELECT`` (see :ref:`selection clause <selection-clause>`). The path must have
+a type hint. This allows lightweight transactions to compare individual members of a document against expected
+values::
+
+    UPDATE t SET v = 1 WHERE pk = 1 IF (int)doc.age = 42
+    UPDATE t SET v = 1 WHERE pk = 1 IF (text)doc.address.city = 'London'
+    UPDATE t SET v = 1 WHERE pk = 1 IF (int)doc.scores[0] = 100
+
+If the path does not exist or the member is not compatible with the requested type, the result is ``NULL``.
+You can test for missing fields using ``IF (int)doc.field = null``.
 
 
 :doc:`Apache Cassandra Query Language (CQL) Reference </cql/index>`

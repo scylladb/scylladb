@@ -637,7 +637,6 @@ def testConstantFunctionArgs(cql, test_keyspace):
 # notice. This is CASSANDRA-21735.
 # Reproduces #5411 (terms, such as type hints and collection literals, in the
 # selection clause)
-@pytest.mark.xfail(reason="#5411")
 def testConstantFunctionArgsTimeuuid(cql, test_keyspace, cassandra_bug):
     with create_keyspace(cql, REPLICATION) as KEYSPACE:
         fTimeuuid = createFunction(cql, KEYSPACE,

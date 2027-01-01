@@ -16,6 +16,10 @@
 #include <fmt/ostream.h>
 #include <unordered_map>
 #include <algorithm>
+#include <cmath>
+#include <concepts>
+#include <limits>
+#include <optional>
 #include <ranges>
 
 #include "cql3/selection/selection.hh"
@@ -38,11 +42,16 @@
 #include "cql3/prepare_context.hh"
 #include "cql3/query_options.hh"
 #include "cql3/expr/unset.hh"
+#include "utils/bson.hh"
+#include "utils/small_vector.hh"
 
 namespace cql3 {
 namespace expr {
 
 logging::logger expr_logger("cql_expression");
+
+// Forward declarations for BSON evaluation helpers (defined further below).
+static cql3::raw_value evaluate_bson_member_path(const subscript& outermost, const evaluation_inputs& inputs);
 
 bool operator==(const expression& e1, const expression& e2) {
     if (e1._v->v.index() != e2._v->v.index()) {
@@ -141,13 +150,22 @@ managed_bytes_opt get_value(const column_value& col, const evaluation_inputs& in
 
 managed_bytes_opt
 get_value(const subscript& s, const evaluation_inputs& inputs) {
+    // BSON subscript: a text key selects a document field, and an int key
+    // selects an array element.
+    if (&type_of(s.val)->without_reversed() == bson_type.get()) {
+        return evaluate_bson_member_path(s, inputs).to_managed_bytes_opt();
+    }
+
     raw_value container_val = evaluate(s.val, inputs);
     auto serialized = std::move(container_val).to_managed_bytes_opt();
     if (!serialized) {
         // For null[i] we return null.
         return std::nullopt;
     }
-    auto col_type = static_pointer_cast<const collection_type_impl>(type_of(s.val)->underlying_type());
+
+    auto val_type = type_of(s.val);
+
+    auto col_type = static_pointer_cast<const collection_type_impl>(val_type->underlying_type());
     const auto deserialized = type_of(s.val)->deserialize(managed_bytes_view(*serialized));
     const auto key = evaluate(s.sub, inputs);
     auto&& key_type = col_type->is_list() ? int32_type : col_type->name_comparator();
@@ -1100,14 +1118,15 @@ expression search_and_replace(const expression& e,
                     return cast{c.style, recurse(c.arg), c.type};
                 },
                 [&] (const field_selection& fs) -> expression {
-                    return field_selection{recurse(fs.structure), fs.field, fs.field_idx, fs.type};
+                    field_selection replaced = fs;
+                    replaced.structure = recurse(fs.structure);
+                    return replaced;
                 },
                 [&] (const subscript& s) -> expression {
-                    return subscript {
-                        .val = recurse(s.val),
-                        .sub = recurse(s.sub),
-                        .type = s.type,
-                    };
+                    subscript replaced = s;
+                    replaced.val = recurse(s.val);
+                    replaced.sub = recurse(s.sub);
+                    return replaced;
                 },
                 [&] (const unary_operator& uo) -> expression {
                     return unary_operator{uo.op, recurse(uo.operand)};
@@ -1368,8 +1387,263 @@ cql3::raw_value do_evaluate(const conjunction& conj, const evaluation_inputs& in
     return raw_value::make_value(boolean_type->decompose(true));
 }
 
+// Convert a BSON element value to a CQL managed_bytes for the given target type.
+// Converts a double to an integer type, truncating it toward zero like
+// CAST(double AS int) does. Returns nothing if the truncated value does not
+// fit the type (which includes NaN): the conversion would be undefined.
+template <std::signed_integral Integer>
+static std::optional<Integer> double_to_integer(double d) {
+    // Both bounds are powers of two, so they are exact as doubles; the upper
+    // one is the first value that does not fit.
+    const double lower_bound = static_cast<double>(std::numeric_limits<Integer>::min());
+    const double upper_bound = -lower_bound;
+    const double truncated = std::trunc(d);
+    if (!(truncated >= lower_bound && truncated < upper_bound)) {
+        return std::nullopt;
+    }
+    return static_cast<Integer>(truncated);
+}
+
+// Returns std::nullopt (CQL NULL) if the BSON type is incompatible with the target,
+// or if the value does not fit it.
+template <FragmentedView View>
+static managed_bytes_opt bson_element_to_cql(const bson::element<View>& elem, const data_type& target) {
+    const auto& t = target->without_reversed();
+    // A bson value is a document, so only a member that is one converts.
+    if (&t == bson_type.get()) {
+        if (elem.type == bson::type::document) {
+            return managed_bytes(elem.as_document());
+        }
+        return std::nullopt;
+    }
+    // Helper: decompose returns bytes, wrap in managed_bytes for managed_bytes_opt.
+    auto mb = [](bytes b) -> managed_bytes_opt { return managed_bytes(std::move(b)); };
+    // Numeric conversions — widen or narrow as needed, return NULL on type mismatch.
+    if (&t == int32_type.get()) {
+        switch (elem.type) {
+        case bson::type::int32:  return mb(int32_type->decompose(elem.as_int32()));
+        case bson::type::int64: {
+            const int64_t v = elem.as_int64();
+            if (v < std::numeric_limits<int32_t>::min() || v > std::numeric_limits<int32_t>::max()) {
+                return std::nullopt;
+            }
+            return mb(int32_type->decompose(static_cast<int32_t>(v)));
+        }
+        case bson::type::double_value: {
+            const auto v = double_to_integer<int32_t>(elem.as_double());
+            return v ? mb(int32_type->decompose(*v)) : std::nullopt;
+        }
+        case bson::type::boolean: return mb(int32_type->decompose(static_cast<int32_t>(elem.as_bool())));
+        default: return std::nullopt;
+        }
+    }
+    if (&t == long_type.get()) {
+        switch (elem.type) {
+        case bson::type::int64:  return mb(long_type->decompose(elem.as_int64()));
+        case bson::type::int32:  return mb(long_type->decompose(static_cast<int64_t>(elem.as_int32())));
+        case bson::type::double_value: {
+            const auto v = double_to_integer<int64_t>(elem.as_double());
+            return v ? mb(long_type->decompose(*v)) : std::nullopt;
+        }
+        case bson::type::datetime: return mb(long_type->decompose(elem.as_datetime()));
+        case bson::type::boolean: return mb(long_type->decompose(static_cast<int64_t>(elem.as_bool())));
+        default: return std::nullopt;
+        }
+    }
+    if (&t == double_type.get()) {
+        switch (elem.type) {
+        case bson::type::double_value: return mb(double_type->decompose(elem.as_double()));
+        case bson::type::int32:  return mb(double_type->decompose(static_cast<double>(elem.as_int32())));
+        case bson::type::int64:  return mb(double_type->decompose(static_cast<double>(elem.as_int64())));
+        default: return std::nullopt;
+        }
+    }
+    if (&t == float_type.get()) {
+        switch (elem.type) {
+        case bson::type::double_value: return mb(float_type->decompose(static_cast<float>(elem.as_double())));
+        case bson::type::int32:  return mb(float_type->decompose(static_cast<float>(elem.as_int32())));
+        default: return std::nullopt;
+        }
+    }
+    // String types
+    if (&t == utf8_type.get() || &t == ascii_type.get()) {
+        switch (elem.type) {
+        case bson::type::string:
+        case bson::type::javascript: {
+            return managed_bytes(elem.as_string_view());
+        }
+        default: return std::nullopt;
+        }
+    }
+    // Boolean
+    if (&t == boolean_type.get()) {
+        switch (elem.type) {
+        case bson::type::boolean: return mb(boolean_type->decompose(elem.as_bool()));
+        case bson::type::int32:  return mb(boolean_type->decompose(elem.as_int32() != 0));
+        case bson::type::int64:  return mb(boolean_type->decompose(elem.as_int64() != 0));
+        default: return std::nullopt;
+        }
+    }
+    // Blob — return raw BSON value bytes
+    if (&t == bytes_type.get()) {
+        if (elem.type == bson::type::binary) {
+            auto bin = elem.as_binary();
+            return managed_bytes(bin);
+        }
+        return std::nullopt;
+    }
+    // Timestamp (CQL) ← BSON datetime (millis since epoch)
+    if (&t == timestamp_type.get()) {
+        if (elem.type == bson::type::datetime) {
+            return mb(timestamp_type->decompose(db_clock::time_point(db_clock::duration(std::chrono::milliseconds(elem.as_datetime())))));
+        }
+        return std::nullopt;
+    }
+    // Unsupported target type — return NULL
+    return std::nullopt;
+}
+
+// One step of a path into a bson value: doc.field, doc['key'] or doc[3].
+struct bson_path_step {
+    // The key of the member to select.
+    sstring key;
+    // Set for an integer subscript. In an array, it selects the element at
+    // this position; in a document, the member whose key is the number.
+    std::optional<size_t> position;
+};
+
+using bson_path = utils::small_vector<bson_path_step, 4>;
+
+static bool is_bson(const expression& e) {
+    return &type_of(e)->without_reversed() == bson_type.get();
+}
+
+bool is_bson_member_path(const expression& e) {
+    if (auto* fs = as_if<field_selection>(&e)) {
+        return is_bson(fs->structure);
+    }
+    if (auto* s = as_if<subscript>(&e)) {
+        return is_bson(s->val);
+    }
+    return false;
+}
+
+static void add_bson_path_step(bson_path& path, const field_selection& fs) {
+    path.push_back(bson_path_step{.key = fs.field->to_string()});
+}
+
+// Returns false if the step selects nothing whatever the value is: its key is
+// null, or is a negative position.
+static bool add_bson_path_step(bson_path& path, const subscript& s, const evaluation_inputs& inputs) {
+    const auto key = evaluate(s.sub, inputs);
+    if (key.is_null()) {
+        return false;
+    }
+    if (&type_of(s.sub)->without_reversed() == int32_type.get()) {
+        const auto position = key.view().with_linearized([] (bytes_view bv) {
+            return value_cast<int32_t>(int32_type->deserialize(bv));
+        });
+        if (position < 0) {
+            return false;
+        }
+        path.push_back(bson_path_step{.key = fmt::to_string(position), .position = position});
+    } else {
+        path.push_back(bson_path_step{.key = key.view().with_linearized([] (bytes_view bv) {
+            return sstring(reinterpret_cast<const char*>(bv.data()), bv.size());
+        })});
+    }
+    return true;
+}
+
+// Evaluates a path into a bson value, such as doc.a['b'][3]: a chain of field
+// selections and subscripts. `path` holds the steps found so far, outermost
+// first, and `inner` is what they apply to, which may itself continue the
+// chain. The member at the end of the path is converted to `result_type`; or,
+// if `member_as_document` is set, returned in a document that holds only it,
+// under the key it has in the document or array it was found in.
+//
+// The whole chain is evaluated here, in one walk over the value at its root:
+// evaluating it step by step would copy every intermediate document.
+//
+// Returns NULL if a step does not find its member, or is applied to a value
+// that is not a document or an array.
+static cql3::raw_value evaluate_bson_member_path(bson_path path, const expression* inner, const data_type& result_type,
+        bool member_as_document, const evaluation_inputs& inputs) {
+    for (;;) {
+        if (auto* fs = as_if<field_selection>(inner); fs && is_bson(fs->structure)) {
+            add_bson_path_step(path, *fs);
+            inner = &fs->structure;
+        } else if (auto* s = as_if<subscript>(inner); s && is_bson(s->val)) {
+            if (!add_bson_path_step(path, *s, inputs)) {
+                return cql3::raw_value::make_null();
+            }
+            inner = &s->val;
+        } else {
+            break;
+        }
+    }
+    const cql3::raw_value root = evaluate(*inner, inputs);
+    if (root.is_null() || root.is_empty_value()) {
+        return cql3::raw_value::make_null();
+    }
+    return root.view().with_value(
+        [&](const FragmentedView auto& root_bytes) -> cql3::raw_value {
+            return with_simplified(root_bytes, [&](auto v) -> cql3::raw_value {
+                // The root is a document. A step into an array selects by
+                // position if it can; a step into a document selects by key,
+                // which for a position is the number written in decimal.
+                auto container_type = bson::type::document;
+                auto container = v;
+                for (auto step = path.rbegin(); ; ) {
+                    auto members = bson::reader(container);
+                    auto member = step->position && container_type == bson::type::array
+                            ? members.find_nth(*step->position)
+                            : members.find(step->key);
+                    if (!member) {
+                        return cql3::raw_value::make_null();
+                    }
+                    if (++step == path.rend()) {
+                        if (member_as_document) {
+                            bson::writer holder;
+                            holder.add_element(path.front().key, member->type, member->value);
+                            return cql3::raw_value::make_value(std::move(holder).finish().as_managed_bytes());
+                        }
+                        return cql3::raw_value::make_value(bson_element_to_cql(*member, result_type));
+                    }
+                    if (member->type != bson::type::document && member->type != bson::type::array) {
+                        return cql3::raw_value::make_null();
+                    }
+                    container_type = member->type;
+                    container = member->as_document();
+                }
+            });
+        });
+}
+
+static cql3::raw_value evaluate_bson_member_path(const subscript& outermost, const evaluation_inputs& inputs) {
+    bson_path path;
+    if (!add_bson_path_step(path, outermost, inputs)) {
+        return cql3::raw_value::make_null();
+    }
+    return evaluate_bson_member_path(std::move(path), &outermost.val, outermost.type, outermost.bson_member_as_document, inputs);
+}
+
+static cql3::raw_value evaluate_bson_member_path(const field_selection& outermost, const evaluation_inputs& inputs) {
+    bson_path path;
+    add_bson_path_step(path, outermost);
+    return evaluate_bson_member_path(std::move(path), &outermost.structure, outermost.type, outermost.bson_member_as_document, inputs);
+}
+
 static
 cql3::raw_value do_evaluate(const field_selection& field_select, const evaluation_inputs& inputs) {
+    auto structure_type = type_of(field_select.structure);
+
+    // BSON field selection: navigate into a sub-document by field name.
+    if (&structure_type->without_reversed() == bson_type.get()) {
+        return evaluate_bson_member_path(field_select, inputs);
+    }
+
+    // UDT field selection (original path)
     cql3::raw_value udt_value = evaluate(field_select.structure, inputs);
     if (udt_value.is_null()) {
         // `<null>.field` should evaluate to NULL.

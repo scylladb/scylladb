@@ -780,3 +780,10 @@ JSON.
 
 `SELECT JSON` and `toJson()` always print all of a tuple's components, with
 `null` for a missing component.
+
+## The bson type
+
+ScyllaDB adds a `bson` native type. A `bson` column holds a BSON
+document, as MongoDB stores. See [Working with BSON](types.rst#working-with-bson) for the
+value model and its encoding, which clients need in order to read and
+write `bson` values.

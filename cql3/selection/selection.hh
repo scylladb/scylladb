@@ -462,7 +462,7 @@ public:
     };
 
 private:
-    bytes_opt get_value(data_type t, query::result_atomic_cell_view c);
+    managed_bytes_opt get_value(data_type t, query::result_atomic_cell_view c);
 
     /// True iff the \c current row ends a previously started group, either according to
     /// _group_by_cell_indices or aggregation.

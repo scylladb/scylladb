@@ -487,3 +487,19 @@ when cluster topology is unchanged, without restarting the application.
 Events already have a subscription mechanism similar to protocol extensions (that is,
 the driver only receives the events it explicitly subscribed to), so no additional
 `cql_protocol_extension` key is introduced for this feature.
+
+## The bson type
+
+The `bson` CQL type (a ScyllaDB extension) has no type code in the native
+protocol. It is sent in result and prepared-statement metadata as a
+`CUSTOM` type (`0x0000`) with the class name
+`com.scylladb.db.marshal.BsonType`. Drivers that don't know the class treat
+values as opaque bytes.
+
+A value is a BSON document, encoded as the BSON specification says, with
+nothing added. For example, the document `{"a": 5}` is the 12 bytes
+`0c 00 00 00 10 61 00 05 00 00 00 00`. Any BSON library decodes and encodes
+it. The server rejects bound values that are not valid BSON documents, and
+stores and returns the others without changing a byte. See the
+[data types documentation](../cql/types.rst#working-with-bson) for the
+full rules.

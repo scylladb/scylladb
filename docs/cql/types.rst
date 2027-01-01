@@ -54,6 +54,7 @@ The native types supported by CQL are:
               : | FLOAT
               : | INET
               : | INT
+              : | BSON
               : | SMALLINT
               : | TEXT
               : | TIME
@@ -87,6 +88,8 @@ The following table gives additional information on the native data types and wh
  ``inet``                :token:`string`       An IP address, either IPv4 (4 bytes long) or IPv6 (16 bytes long). Note that
                                                there is no ``inet`` constant, IP address should be input as strings
  ``int``                 :token:`integer`      32-bit signed int
+ ``bson``                n/a                   A BSON document. See `Working with BSON`_
+                                               for details
  ``smallint``            :token:`integer`      16-bit signed int
  ``text | varchar``      :token:`string`       UTF8 encoded string
  ``time``                :token:`integer`,     A time (with no corresponding date value) with nanosecond precision. See
@@ -234,6 +237,116 @@ The values of the UUID type are encoded as 32 hex (base 16) digits,
 in five groups separated by hyphens (-), in the form 8-4-4-4-12 for a total of 36 characters (32 hexadecimal characters and 4 hyphens).
  
 Use an integer literal and not a string. For example ``123e4567-e89b-12d3-a456-426655440000`` and not ``'123e4567-e89b-12d3-a456-426655440000'``.
+
+.. _bson-type:
+
+Working with BSON
+^^^^^^^^^^^^^^^^^
+
+.. note:: The ``bson`` type is a ScyllaDB extension.
+
+A ``bson`` column holds a `BSON <https://bsonspec.org/spec.html>`_ document, as MongoDB stores: an ordered list of
+named members, each of which is a string, a number, a boolean, null, an array, another document, or one of BSON's
+additional types (binary data, datetime, ObjectId, regular expressions, decimal128, and so on).
+
+A ``bson`` value can be written as a literal, using the syntax of map and list literals::
+
+    INSERT INTO t (id, doc) VALUES (1, {'name': 'Alice', 'age': 30, 'tags': ['a', 'b'], 'address': {'city': 'NYC'}});
+
+A map literal becomes a document, whose keys must be string constants; a list literal inside it becomes an array; and
+``{}`` is the empty document. Inside them, string constants become strings, integer constants become 32-bit integers if
+they fit and 64-bit integers otherwise, floating-point constants become doubles, and ``true``, ``false``, and ``null``
+become booleans and null. Only constants are allowed (no bind markers or function calls).
+
+A ``bson`` value can also be written with a bind marker (see the encoding below), or converted from a ``blob`` holding
+the encoding with ``CAST(x AS bson)``, and back with ``CAST(x AS blob)``.
+
+To read part of a document, see :ref:`BSON field selection <selection-clause>`.
+
+JSON text
+~~~~~~~~~
+
+``SELECT JSON``, ``toJson()`` and ``CAST(x AS text)`` render a ``bson`` value as JSON text: ``{'a': [1, true]}``
+becomes ``{"a": [1, true]}``. ``INSERT JSON``, ``fromJson()`` and ``CAST(x AS bson)`` of a ``text`` value read JSON
+text, so the output of the former can be given to the latter. The text must be a JSON object, since a ``bson`` value
+is a document.
+
+The JSON text is `MongoDB Extended JSON <https://www.mongodb.com/docs/manual/reference/mongodb-extended-json/>`_.
+Values that JSON can express are written plainly. A number without a fraction or an exponent is read as a 32-bit
+integer if it fits and a 64-bit integer otherwise, and any other number as a double; a double is written with a
+fraction or an exponent (``5.0``, not ``5``), so that it reads back as a double. The BSON types that JSON lacks are
+written as objects with a single key that starts with ``$``:
+
+=============================================================== ==================================================
+ JSON text                                                       Value
+=============================================================== ==================================================
+ ``{"$numberInt": "5"}``                                         32-bit integer (read only; written as ``5``)
+ ``{"$numberLong": "5"}``                                        64-bit integer (read only; written as ``5``)
+ ``{"$numberDouble": "NaN"}``                                    Double; written this way only for ``NaN``,
+                                                                 ``Infinity`` and ``-Infinity``
+ ``{"$numberDecimal": "1.50"}``                                  decimal128
+ ``{"$oid": "507f1f77bcf86cd799439011"}``                        ObjectId
+ ``{"$date": {"$numberLong": "1700000000000"}}``                 Datetime, in milliseconds since the epoch; a
+                                                                 :ref:`timestamp <timestamps>` string or a plain
+                                                                 number is read too
+ ``{"$binary": {"base64": "AQID", "subType": "00"}}``            Binary data
+ ``{"$regularExpression": {"pattern": "^a", "options": "i"}}``   Regular expression
+ ``{"$timestamp": {"t": 1, "i": 2}}``                            Timestamp
+ ``{"$code": "x = 1"}``                                          JavaScript code
+ ``{"$minKey": 1}``, ``{"$maxKey": 1}``                          MinKey, MaxKey
+=============================================================== ==================================================
+
+Because a 64-bit integer that fits in 32 bits is written like a 32-bit one, it is read back as a 32-bit integer; write
+it as ``{"$numberLong": ...}`` to keep its type. An object that starts with one of these keys but does not have the form
+above is rejected. An object with any other key that starts with ``$`` is an ordinary document.
+
+.. _bson-type-encoding:
+
+Encoding
+~~~~~~~~
+
+A ``bson`` value is encoded as the BSON document that it is. For example, the document ``{"a": 5}`` (where 5 is a
+32-bit integer) is encoded in 12 bytes::
+
+    0c 00 00 00    document length (12)
+    10             element type (int32)
+    61 00          element key: "a"
+    05 00 00 00    element value (5)
+    00             document terminator
+
+The same encoding is used for storage and on the wire: clients receive it in query results, and send it in bound
+values. Any BSON library produces and reads it, and a document that was read from MongoDB can be bound as it is.
+
+A value that is bound is stored without being changed, and selecting the column returns the same bytes. So everything
+that the encoding can express is kept, not only the document's content: the order of its members, the type of each
+number (a 64-bit integer holding 5 stays one), and the representation of each value where it has several.
+
+A ``bson`` value must be valid: it must be a well-formed BSON document, and it must follow the BSON content rules:
+keys, strings, and regular expressions are valid UTF-8, regular expression options are drawn from ``ilmsux`` and are in
+alphabetical order, and array keys are ``"0"``, ``"1"``, ``"2"``, ... in order. The deprecated BSON types (undefined,
+symbol, DBPointer, and code with scope) are not supported. A value can be up to 16 MiB long, and its documents and
+arrays can be nested up to 100 levels deep. These are MongoDB's limits too. Invalid values are rejected.
+
+A ``bson`` column cannot be part of the ``PRIMARY KEY`` of a table or of a materialized view, and cannot be indexed.
+
+A ``bson`` value is written and replaced as a whole. Concurrent writes to a ``bson`` column are not merged, even if
+they change different members of the document: the write with the later timestamp replaces the other. To modify a
+document that other clients may be modifying, use a :ref:`lightweight transaction <update-statement>` (``IF``) or a
+strongly consistent table.
+
+``bson`` values are compared as MongoDB compares them:
+
+* Values of different kinds are ordered by kind: null, numbers, strings, documents, arrays, binary data, ObjectIds,
+  booleans, dates, timestamps, regular expressions.
+* Numbers are compared by their value, whatever their BSON type. So ``5`` stored as a 32-bit integer and ``5.0``
+  stored as a double are equal, and so are ``{'a': 5}`` and ``{'a': 5.0}``.
+* Strings are compared by their bytes.
+* Documents are compared member by member, in order: ``{'a': 1, 'b': 2}`` and ``{'b': 2, 'a': 1}`` are different.
+
+Equal values are not necessarily identical: a value is returned with the types it was written with.
+
+The ``bson`` type can be used in a table or a user-defined type only after all the nodes of the cluster were upgraded
+to a version that supports it.
 
 
 .. _collections:

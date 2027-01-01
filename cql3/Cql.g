@@ -451,6 +451,7 @@ unaliasedSelector returns [uexpression tmp]
                                                                                               std::move(a)}; }
        | f=functionName args=selectionFunctionArgs { tmp = function_call{std::move(f), std::move(args)}; }
        | K_CAST      '(' arg=unaliasedSelector K_AS t=native_type ')'  { tmp = cast{.style = cast::cast_style::sql, .arg = std::move(arg), .type = std::move(t)}; }
+       | '(' ct=comparatorType ')' inner=unaliasedSelector { tmp = cast{.style = cast::cast_style::c, .arg = std::move(inner), .type = std::move(ct)}; }
        )
        ( '.' fi=cident { tmp = field_selection{std::move(tmp), std::move(fi)}; }
        | '[' sub=term ']' { tmp = subscript{std::move(tmp), std::move(sub)}; }
@@ -1926,6 +1927,7 @@ relation returns [uexpression e]
     @init{
         oper_t rt;
         nesting_guard guard(*this);
+        uexpression lhs;
     }
     : K_TOKEN l=tupleOfIdentifiers type=relationType t=term
         {
@@ -1967,9 +1969,19 @@ relation returns [uexpression e]
           }); }
       | K_CONTAINS { rt = oper_t::CONTAINS; } (K_KEY { rt = oper_t::CONTAINS_KEY; })?
           t=term { $e = binary_operator(unresolved_identifier{std::move(name)}, rt, std::move(t)); }
-      | '[' key=term ']' r=elementOrFieldRelation[subscript{.val = unresolved_identifier{std::move(name)}, .sub = std::move(key)}] { $e = std::move(r); }
-      | '.' field=cident r=elementOrFieldRelation[field_selection{unresolved_identifier{std::move(name)}, std::move(field)}] { $e = std::move(r); }
+      | { lhs = unresolved_identifier{std::move(name)}; }
+        ( '.' field=cident { lhs = field_selection{std::move(lhs), std::move(field)}; }
+        | '[' key=term ']' { lhs = subscript{.val = std::move(lhs), .sub = std::move(key)}; }
+        )+
+        r=elementOrFieldRelation[std::move(lhs)] { $e = std::move(r); }
       )
+    // A type hint for a path into a bson value: (int)doc.a.b[0] = 5
+    | ('(' comparatorType ')' cident)=> '(' ct=comparatorType ')'
+      name=cident { lhs = unresolved_identifier{std::move(name)}; }
+      ( '.' field=cident { lhs = field_selection{std::move(lhs), std::move(field)}; }
+      | '[' key=term ']' { lhs = subscript{.val = std::move(lhs), .sub = std::move(key)}; }
+      )+
+      r=elementOrFieldRelation[cast{.style = cast::cast_style::c, .arg = std::move(lhs), .type = std::move(ct)}] { $e = std::move(r); }
     | ids=tupleOfIdentifiers
       ( K_IN
           ( '(' ')'
@@ -2127,6 +2139,7 @@ native_type returns [data_type t]
     | K_TIMEUUID  { $t = timeuuid_type; }
     | K_DATE      { $t = simple_date_type; }
     | K_TIME      { $t = time_type; }
+    | K_BSON      { $t = bson_type; }
     ;
 
 collection_type [bool internal] returns [shared_ptr<cql3::cql3_type::raw> pt]
@@ -2308,6 +2321,7 @@ type_unreserved_keyword returns [sstring str]
         | K_DATE
         | K_TIME
         | K_EMPTY
+        | K_BSON
         ) { $str = $k.text; }
     ;
 
@@ -2411,6 +2425,7 @@ K_RACK:        R A C K;
 K_ASCII:       A S C I I;
 K_BIGINT:      B I G I N T;
 K_BLOB:        B L O B;
+K_BSON:        B S O N;
 K_BOOLEAN:     B O O L E A N;
 K_COUNTER:     C O U N T E R;
 K_DECIMAL:     D E C I M A L;

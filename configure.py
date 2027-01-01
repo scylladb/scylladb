@@ -559,6 +559,8 @@ scylla_tests = set([
     'test/boost/bloom_filter_test',
     'test/boost/bptree_test',
     'test/boost/broken_sstable_test',
+    'test/boost/bson_test',
+    'test/boost/bson_type_test',
     'test/boost/btree_test',
     'test/boost/bytes_ostream_test',
     'test/boost/cache_mutation_reader_test',
@@ -1937,6 +1939,17 @@ deps['test/boost/combined_tests'] += [
     'tools/read_mutation.cc',
     'test/lib/expr_test_utils.cc',
     'test/lib/dummy_sharder.cc',
+]
+
+deps['test/boost/bson_test'] = [
+    "test/boost/bson_test.cc",
+    "bytes.cc",
+    "utils/utf8.cc",
+    "utils/managed_bytes.cc",
+    "utils/logalloc.cc",
+    "utils/labels.cc",
+    "utils/dynamic_bitset.cc",
+    "test/lib/log.cc",
 ]
 
 deps['test/boost/bytes_ostream_test'] = [
@@ -3581,8 +3594,9 @@ def write_build_file(f,
             for cc in grammar.sources('$builddir/{}/gen'.format(mode)):
                 obj = cc.replace('.cpp', '.o')
                 f.write(f'build {obj}: cxx.{mode} {cc} | {profile_dep} || {" ".join(serializers)}\n')
-                # The generated code has unused variables and functions
-                flags = '-Wno-parentheses-equality -Wno-unused-variable -Wno-unused-function'
+                # The generated code has unused variables and functions, and compares
+                # a lookahead token held in an int with token ranges
+                flags = '-Wno-parentheses-equality -Wno-unused-variable -Wno-unused-function -Wno-sign-compare'
                 if cc.endswith('Parser.cpp'):
                     # Unoptimized parsers end up using huge amounts of stack space and overflowing their stack
                     flags += ' -O1' if modes[mode]['optimization-level'] in ['0', 'g', 's'] else ''

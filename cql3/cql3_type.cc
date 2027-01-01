@@ -26,6 +26,7 @@
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
+#include "gms/feature_service.hh"
 
 namespace cql3 {
 
@@ -55,6 +56,7 @@ static cql3_type::kind get_cql3_kind(const abstract_type& t) {
         cql3_type::kind operator()(const reversed_type_impl& r) { return get_cql3_kind(*r.underlying_type()); }
         cql3_type::kind operator()(const tuple_type_impl&) { throwing_assert(0 && "no kind for this type"); }
         cql3_type::kind operator()(const vector_type_impl&) { throwing_assert(0 && "no kind for this type"); }
+        cql3_type::kind operator()(const bson_type_impl&) { return cql3_type::kind::BSON; }
         cql3_type::kind operator()(const collection_type_impl&) { throwing_assert(0 && "no kind for this type"); }
     };
     return visit(t, visitor{});
@@ -104,11 +106,21 @@ unsigned cql3_type::max_nesting(const db::cluster_config_manager& ccm) {
     return std::clamp<int64_t>(ccm.resolve_integer_config(opt, {}), 0, std::numeric_limits<unsigned>::max());
 }
 
+// Every statement that puts a type into the schema prepares it with
+// cql3_type::raw::prepare(), which checks this.
+static void check_bson_type_is_enabled(const abstract_type& type, data_dictionary::database db) {
+    if (type.references_bson() && !db.features().bson_type) {
+        throw exceptions::invalid_request_exception(
+                "The bson type cannot be used until all the nodes in the cluster are upgraded to a version that supports it");
+    }
+}
+
 cql3_type cql3_type::raw::prepare(data_dictionary::database db, const sstring& keyspace) {
     try {
         auto&& ks = db.find_keyspace(keyspace);
         auto type = prepare_internal(keyspace, ks.metadata()->user_types());
         check_nesting(*type.get_type(), _max_nesting);
+        check_bson_type_is_enabled(*type.get_type(), db);
         return type;
     } catch (data_dictionary::no_such_keyspace& nsk) {
         throw exceptions::invalid_request_exception("Unknown keyspace " + keyspace);
@@ -136,6 +148,7 @@ public:
     { }
 public:
     virtual cql3_type prepare(data_dictionary::database db, const sstring& keyspace) override {
+        check_bson_type_is_enabled(*_type.get_type(), db);
         return _type;
     }
     cql3_type prepare_internal(const sstring&, const data_dictionary::user_types_metadata&) override {
@@ -487,6 +500,7 @@ thread_local cql3_type cql3_type::timeuuid{timeuuid_type};
 thread_local cql3_type cql3_type::date{simple_date_type};
 thread_local cql3_type cql3_type::time{time_type};
 thread_local cql3_type cql3_type::inet{inet_addr_type};
+thread_local cql3_type cql3_type::bson{bson_type};
 thread_local cql3_type cql3_type::varint{varint_type};
 thread_local cql3_type cql3_type::decimal{decimal_type};
 thread_local cql3_type cql3_type::counter{counter_type};
@@ -506,6 +520,7 @@ cql3_type::values() {
         cql3_type::float_,
         cql3_type::inet,
         cql3_type::int_,
+        cql3_type::bson,
         cql3_type::smallint,
         cql3_type::text,
         cql3_type::timestamp,
