@@ -69,7 +69,9 @@ struct key_challenge_answer {
 // a point in time. They are sent only after the cluster feature
 // POINT_IN_TIME_RECOVERY is enabled, because there are no restores before that.
 
-// Upload to the archive everything that is now in the node's commitlog.
+// Upload to the archive everything that is now in the node's commitlog, and if it
+// is the leader of group0, what changed in the history of the tables. Also sent
+// by a statement that changes continuous_backup_location.
 verb [[cancellable]] pitr_archive_commitlog ();
 // The state of the archiving of the node's commitlog. Not used by restores, only
 // by the REST API.

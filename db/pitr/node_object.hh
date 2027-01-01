@@ -19,6 +19,7 @@
 #include "db/pitr/archive_storage.hh"
 #include "db_clock.hh"
 #include "locator/host_id.hh"
+#include "mutation/timestamp.hh"
 #include "seastarx.hh"
 
 /// The small object that each node writes about itself to the object storage,
@@ -32,6 +33,10 @@ struct node_object {
     sstring rack;
     // The node left the cluster after it archived all its writes.
     bool complete = false;
+    // All the group0 commands until this timestamp are in the saved history: see
+    // history_uploader.hh. Only in the object of a node that saved it, which is
+    // the group0 leader.
+    std::optional<api::timestamp_type> history_until;
 };
 
 /// The key of the object of this node.

@@ -15,13 +15,14 @@
 #include <boost/regex.hpp>
 #include <fmt/chrono.h>
 #include <fmt/format.h>
+#include <seastar/coroutine/all.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 
 #include "api/api.hh"
 #include "api/api-doc/storage_service.json.hh"
 #include "cql3/query_processor.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "db/pitr/archiver.hh"
+#include "db/pitr/history_uploader.hh"
 #include "db/pitr/pitr.hh"
 #include "db/pitr/replay.hh"
 #include "db/pitr/restore.hh"
@@ -43,9 +44,10 @@ static sstring format_time(db_clock::time_point t) {
     return fmt::format("{:%Y-%m-%dT%H:%M:%S}Z", std::chrono::sys_time<std::chrono::milliseconds>(t.time_since_epoch()));
 }
 
-void set_continuous_backup(routes& r, sharded<db::pitr::archiver>& archiver, sharded<db::pitr::replayer>& replayer) {
-    ss::continuous_backup_sync.set(r, [&archiver] (std::unique_ptr<http::request>) -> future<json_return_type> {
-        co_await archiver.local().sync_node();
+void set_continuous_backup(routes& r, sharded<db::pitr::replayer>& replayer,
+        sharded<db::pitr::history_uploader>& history_uploader) {
+    ss::continuous_backup_sync.set(r, [&history_uploader] (std::unique_ptr<http::request>) -> future<json_return_type> {
+        co_await history_uploader.local().sync_node();
         co_return json_void();
     });
     ss::get_continuous_backup_status.set(r, [&replayer] (std::unique_ptr<http::request>) -> future<json_return_type> {

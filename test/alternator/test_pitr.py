@@ -1027,6 +1027,28 @@ VECTOR_SCHEMA = {
     'Tags': [{'Key': 'system:initial_tablets', 'Value': '0'}],
 }
 
+# Test what is saved in the object storage about the schema of a table with PITR.
+# CQL can't create its indexes, so they are saved as in the DynamoDB API, and not
+# as CQL statements. The name of this table is also one that CQL refuses.
+def test_saved_schema(dynamodb, rest_api, pitr_s3_location, need_vector_index_override):
+    with new_table_name(dynamodb, '.a-b') as table:
+        schema = INDEXED_SCHEMA | {'VectorIndexes': [VIND, WIND], 'Tags': INDEXED_SCHEMA['Tags'] + [{'Key': 'animal', 'Value': 'dog'}]}
+        with existing_table(table, schema):
+            update_pitr(table, PointInTimeRecoveryEnabled=True)
+            requests.post(f'{rest_api}/storage_service/continuous_backup/sync').raise_for_status()
+            [saved] = [json.load(o.get()['Body']) for o in pitr_s3_location() if f'/schemas/alternator_{table.name}/{table.name}/' in o.key]
+            assert saved['table'].startswith(f'CREATE TABLE "alternator_{table.name}"."{table.name}" (')
+            assert saved['indexes'] == saved['views'] == []
+            assert saved['tags']['animal'] == 'dog'
+            indexes = saved['alternator_indexes']
+            def by_name(definitions, key='IndexName'):
+                return sorted(definitions, key=lambda d: d[key])
+            for kind in ['GlobalSecondaryIndexes', 'LocalSecondaryIndexes']:
+                assert by_name(indexes[kind]) == by_name(schema[kind])
+            # Only the keys of the indexes. The sort key of the table isn't one.
+            assert by_name(indexes['AttributeDefinitions'], 'AttributeName') == [{'AttributeName': name, 'AttributeType': 'S'} for name in ['p', 'x', 'y']]
+            assert {i['IndexName'] for i in indexes['VectorIndexes']} == {'vind', 'wind'}
+
 # The definitions of the vector indexes in the output of DescribeTable, by name,
 # with the same format as in CreateTable.
 def vector_indexes(description):

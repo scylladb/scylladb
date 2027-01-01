@@ -57,6 +57,7 @@ target_sources(db
     pitr/base_cut.cc
     pitr/base_loader.cc
     pitr/changed_keyspaces.cc
+    pitr/history_uploader.cc
     pitr/local_keys.cc
     pitr/pitr.cc
     pitr/repair.cc
@@ -64,6 +65,7 @@ target_sources(db
     pitr/restore.cc
     pitr/restore_mark.cc
     pitr/node_object.cc
+    pitr/saved_history.cc
     pitr/schema_history.cc
     pitr/schema_text.cc
     pitr/section_cipher.cc

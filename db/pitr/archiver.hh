@@ -97,6 +97,17 @@ public:
     /// storage doesn't prevent the decommission.
     future<> archive_before_leaving();
 
+    struct saved_history_state {
+        location loc;
+        // See node_object::history_until.
+        api::timestamp_type until;
+    };
+    /// What this node will write, as the leader, in its object in this location.
+    /// Must be called on shard 0.
+    void set_history_until(std::optional<saved_history_state> state) {
+        _history_until = std::move(state);
+    }
+
     /// The state of the archiving on all the shards of this node.
     future<archive_status> node_status();
 
@@ -261,6 +272,8 @@ private:
     // Something may need to be archived. If not, there are no rounds.
     bool _needs_rounds = true;
     std::optional<db_clock::time_point> _archived_until;
+    // See set_history_until(). Only on shard 0.
+    std::optional<saved_history_state> _history_until;
     uint64_t _filesystem_size = 0;
 
     // Rounds are numbered from 1. sync_node() waits for one that started after

@@ -1936,7 +1936,7 @@
          "operations":[
             {
                "method":"POST",
-               "summary":"Uploads everything that was written to this node until now, in tables with continuous backup (point-in-time recovery), without waiting for the next interval. Returns when it is done",
+               "summary":"Uploads everything that was written to this node until now, in tables with continuous backup (point-in-time recovery), without waiting for the next interval. On the group0 leader, also saves the last changes of the schemas of these tables. Returns when it is done",
                "type":"void",
                "nickname":"continuous_backup_sync",
                "produces":[

@@ -37,6 +37,7 @@
 #include "db/pitr/node_object.hh"
 #include "db/pitr/schema_history.hh"
 #include "db/pitr/archiver.hh"
+#include "db/pitr/history_uploader.hh"
 #include "db/pitr/restore_mark.hh"
 #include "db/pitr/saved_progress.hh"
 #include "db/pitr/trim.hh"
@@ -135,9 +136,9 @@ static constexpr size_t max_warnings = 100;
 static constexpr std::chrono::hours max_archiving_delay{1};
 
 replayer::replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
-        const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms,
+        const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, sharded<history_uploader>& history_uploader, netw::messaging_service& ms,
         cql3::query_processor& qp)
-    : _cfg(cfg), _db(db), _proxy(proxy), _sstm(sstm), _ccm(ccm), _stm(stm), _gossiper(gossiper), _archiver(archiver), _ms(ms), _qp(qp)
+    : _cfg(cfg), _db(db), _proxy(proxy), _sstm(sstm), _ccm(ccm), _stm(stm), _gossiper(gossiper), _archiver(archiver), _history_uploader(history_uploader), _ms(ms), _qp(qp)
 {
     namespace sm = seastar::metrics;
     _metrics.add_group("pitr", {
@@ -150,7 +151,7 @@ replayer::replayer(config cfg, replica::database& db, service::storage_proxy& pr
     });
     ser::pitr_replay_rpc_verbs::register_pitr_archive_commitlog(&_ms, [this] () -> future<> {
         const auto holder = _gate.hold();
-        co_await _archiver.sync_node();
+        co_await _history_uploader.local().sync_node();
     });
     ser::pitr_replay_rpc_verbs::register_pitr_archive_status(&_ms, [this] {
         return _archiver.node_status();

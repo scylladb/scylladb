@@ -1672,6 +1672,11 @@ are different, it is in the log of one of them, and the metric ``scylla_pitr_enc
 isn't available now, for example because the key server is down, nothing is backed up until it is available again, and the metric
 ``scylla_pitr_missing_encryption_key`` is 1. The backup then continues from where it stopped.
 
+Only the data is encrypted. Anyone who can read the bucket can see the names of the keyspaces and tables, their full definitions
+(columns, types, indexes, views, comments, and the names of encryption keys, but not the keys), and when and how much was written to
+each table. The few largest partition and clustering keys of a table may also be visible. So limit who can read the bucket, even if
+all the tables are encrypted.
+
 **Permissions.** The statement needs the ``CREATE`` permission on the keyspace of the new table, and ``SELECT`` on ``ALL OBJECT
 STORAGE``. The user gets all the permissions on the new table.
 

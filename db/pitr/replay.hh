@@ -65,6 +65,7 @@ class storage_proxy;
 namespace db::pitr {
 
 class archiver;
+class history_uploader;
 
 /// The text of an error, for storing it in a system table. The error may quote
 /// what is in an object of the archive, which can be anything, so this replaces
@@ -191,7 +192,8 @@ public:
     };
 
     replayer(config cfg, replica::database& db, service::storage_proxy& proxy, sstables::storage_manager& sstm, cluster_config_manager& ccm,
-            const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, netw::messaging_service& ms,
+            const locator::shared_token_metadata& stm, gms::gossiper& gossiper, archiver& archiver, sharded<history_uploader>& history_uploader,
+            netw::messaging_service& ms,
             cql3::query_processor& qp);
     future<> stop();
 
@@ -316,6 +318,7 @@ private:
     // When this node started, more or less.
     const lowres_system_clock::time_point _started = lowres_system_clock::now();
     archiver& _archiver;
+    sharded<history_uploader>& _history_uploader;
     netw::messaging_service& _ms;
     cql3::query_processor& _qp;
     std::unordered_map<table_id, lw_shared_ptr<table_replays>> _replays;

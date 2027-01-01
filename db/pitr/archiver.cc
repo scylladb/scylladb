@@ -945,6 +945,7 @@ future<> archiver::store_node_object() {
         co_return;
     }
     const auto dest = current_archive_storage(_ccm, _sstm);
+    const bool knows_history = _history_until && _history_until->loc == dest.loc;
     const auto& topology = _stm.get()->get_topology();
     const auto text = to_json({
         .archived_until = *s.archived_until,
@@ -952,6 +953,7 @@ future<> archiver::store_node_object() {
         .rack = topology.get_rack(),
         // It will never have more writes to archive.
         .complete = _left_since && *s.archived_until >= *_left_since,
+        .history_until = knows_history ? std::make_optional(_history_until->until) : std::nullopt,
     }, this_smp_shard_count());
     ::memory_data_sink_buffers data;
     data.push_back(temporary_buffer<char>::copy_of(text));

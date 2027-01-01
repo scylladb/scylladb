@@ -555,7 +555,8 @@ node's own value on every node it applies to:
        ``continuous_backup_enabled``. If a node is lost, the writes that only it had and did not
        upload yet are missing from the backup. The object storage usually charges for each upload:
        a node with such writes makes at least two uploads in this time, so a smaller value costs
-       more.
+       more. The schemas of these tables are also saved in the object storage this often, if they
+       changed. They are needed only if the whole cluster is lost.
        Range: 5 to 3600. Default: ``120``.
    * - ``continuous_backup_snapshot_interval_seconds``
      - integer

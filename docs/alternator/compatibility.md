@@ -243,6 +243,10 @@ RestoreTableToPointInTime. There are some differences from DynamoDB:
   Otherwise, `UpdateContinuousBackups` still succeeds, but writes a warning to
   the log. See [encryption at
   rest](../operating-scylla/security/encryption-at-rest.rst).
+  Only the data is encrypted. Anyone who can read the bucket can see the names of
+  the tables, their definitions (key attributes, indexes and tags), and when and
+  how much was written to each table. A few of the keys of the largest items or
+  partitions may also be visible. So limit who can read the bucket.
 * A table can be restored to any time until the present. In DynamoDB the latest
   time is about 5 minutes ago: when we tried it, LatestRestorableDateTime was
   exactly 5 minutes before the request. In Alternator, LatestRestorableDateTime

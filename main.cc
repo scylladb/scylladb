@@ -75,6 +75,7 @@
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/pitr/archiver.hh"
 #include "db/pitr/base_scheduler.hh"
+#include "db/pitr/history_uploader.hh"
 #include "db/pitr/replay.hh"
 #include "db/pitr/restore.hh"
 #include "db/view/view_builder.hh"
@@ -3039,15 +3040,23 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             utils::get_local_injector().inject("stop_after_starting_auth_service",
                 [] { std::raise(SIGSTOP); });
 
+            static sharded<db::pitr::history_uploader> pitr_history_uploader;
+            pitr_history_uploader.start(db::pitr::history_uploader::config{.sched_group = dbcfg.backup_scheduling_group}, std::ref(qp), std::ref(group0_service),
+                    std::ref(cluster_config_manager), std::ref(sstm), std::ref(archiver)).get();
+            auto stop_pitr_history_uploader = defer_verbose_shutdown("point-in-time recovery history", [] {
+                pitr_history_uploader.stop().get();
+            });
+            pitr_history_uploader.invoke_on(0, &db::pitr::history_uploader::start_uploading).get();
+
             static sharded<db::pitr::replayer> pitr_replayer;
             pitr_replayer.start(db::pitr::replayer::config{.sched_group = dbcfg.streaming_scheduling_group}, std::ref(db), std::ref(proxy),
-                    std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper), std::ref(archiver), std::ref(messaging),
+                    std::ref(sstm), std::ref(cluster_config_manager), std::ref(token_metadata), std::ref(gossiper), std::ref(archiver), std::ref(pitr_history_uploader), std::ref(messaging),
                     std::ref(qp)).get();
             auto stop_pitr_replayer = defer_verbose_shutdown("point-in-time replay", [] {
                 pitr_replayer.stop().get();
             });
 
-            api::set_server_continuous_backup(ctx, archiver, pitr_replayer).get();
+            api::set_server_continuous_backup(ctx, pitr_replayer, pitr_history_uploader).get();
             auto stop_continuous_backup_api = defer_verbose_shutdown("continuous backup API", [&ctx] {
                 api::unset_server_continuous_backup(ctx).get();
             });

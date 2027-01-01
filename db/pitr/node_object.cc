@@ -44,6 +44,9 @@ std::string to_json(const node_object& object, unsigned shards) {
     rjson::add(doc, "shards", rjson::value(shards));
     rjson::add(doc, "archived_until_ms", rjson::value(int64_t(object.archived_until.time_since_epoch().count())));
     rjson::add(doc, "complete", rjson::value(object.complete));
+    if (object.history_until) {
+        rjson::add(doc, "history_until_writetime", rjson::value(int64_t(*object.history_until)));
+    }
     return rjson::print(doc);
 }
 
@@ -71,6 +74,7 @@ future<node_object> read_node_object(const archive_storage& storage, locator::ho
             .dc = rjson::get<std::string>(doc, "dc"),
             .rack = rjson::get<std::string>(doc, "rack"),
             .complete = complete && complete->IsTrue(),
+            .history_until = rjson::get_opt<int64_t>(doc, "history_until_writetime"),
         };
     } catch (const rjson::error& e) {
         nlogger.warn("The object that node {} wrote about itself to the archive can't be read, so it is ignored: {}", host, e.what());

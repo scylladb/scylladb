@@ -22,7 +22,7 @@ import urllib.parse
 import pytest
 from cassandra import OperationTimedOut, WriteTimeout
 
-from test.cluster.util import new_test_keyspace, new_test_table
+from test.cluster.util import get_coordinator_host, new_test_keyspace, new_test_table
 from test.pylib.object_storage import Storage
 from test.pylib.rest_client import HTTPError, inject_error
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -310,7 +310,10 @@ async def test_upload_while_table_is_dropped(manager: ScyllaClusterManager, s3_s
     removed from its memory.
     """
     servers = [await add_server(manager, s3_storage) for _ in range(2)]
-    server = servers[0]
+    # The leader can't upload while it applies a command, because first it
+    # uploads the changes of the schema.
+    leader = await get_coordinator_host(manager)
+    server = next(s for s in servers if s.server_id != leader.server_id)
     host_id = await manager.get_host_id(server.server_id)
     cql = manager.get_cql()
     # Only the calls to sync() upload.

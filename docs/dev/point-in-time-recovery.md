@@ -419,7 +419,8 @@ and the [directory of the cluster](#settings):
   the epoch. The node writes it again every `continuous_backup_sealing_seconds`.
   `complete` is true if the node was decommissioned and uploaded all its writes
   before it left. Restores use this object to know [if they miss
-  something](#which-nodes-a-restore-waits-for).
+  something](#which-nodes-a-restore-waits-for). `history_until_writetime` is
+  explained [below](#saving-the-history-of-the-tables).
 
 All the JSON objects also have a `version`, now 1, the version of their format. A
 new version is needed only for a change that an old reader can't ignore. The
@@ -484,6 +485,12 @@ Each shard has these metrics:
 * `scylla_pitr_encryption_differences`: on the group0 leader, how many
   encryption keys or settings [are not the same on all the
   nodes](#comparing-the-encryption-of-the-nodes). It is 0 on the other nodes.
+* `scylla_pitr_saved_history_age_seconds`: on the group0 leader, how long ago all
+  the changes of the tables were [saved](#saving-the-history-of-the-tables).
+  Normally it is up to `continuous_backup_sealing_seconds`. It is 0 on the other
+  nodes. `scylla_pitr_saved_history_objects` and
+  `scylla_pitr_saved_history_errors`: how many objects were written for this, and
+  how many attempts failed.
 * `scylla_pitr_restored_writes` and `scylla_pitr_restored_bytes`: what this shard
   replayed to restore tables. A write is counted once for each replica that
   received it. `scylla_pitr_restore_errors`: requests to replay that failed.
@@ -494,6 +501,8 @@ into alerts. These are good reasons for an alert:
 * `scylla_pitr_missing_encryption_key > 0` for a few minutes.
 * `scylla_pitr_lag_seconds > 300`: the last 5 minutes would be lost in a
   disaster. This covers any reason for which nothing is uploaded.
+* `scylla_pitr_saved_history_age_seconds > 300`: the same for changes of the
+  schemas.
 * `scylla_pitr_archive_directory_bytes` is more than half of
   `scylla_pitr_archive_directory_max_bytes`.
 * The maximum of `scylla_pitr_oldest_snapshot_age_seconds` over the nodes is
@@ -527,7 +536,8 @@ while the cluster is alive: this is where its backup is if the cluster is lost.
 `POST /storage_service/continuous_backup/sync` starts a round on all the shards
 without waiting for the interval, and returns when everything that was written
 before the call was uploaded. It fails if an upload fails. A restore does the
-same on every live node.
+same on every live node. On the group0 leader, the call also [saves the last
+changes of the tables](#saving-the-history-of-the-tables).
 
 ### The cost of requests
 
@@ -719,17 +729,25 @@ What isn't encrypted, so anyone who can read the bucket can see it:
 
 * In the archive: table IDs, the number, sizes and time range of each table's
   writes, the encryption options, and the IDs of nodes, and in the names of the
-  objects also their first write timestamp. The names and the contents of
-  columns are encrypted.
+  objects also their first write timestamp. What was written is encrypted.
 * In the snapshots: the names of keyspaces and tables, tokens and sizes in the
   manifest, and what sstables never encrypt: the components `TOC.txt` and
   `Scylla.db`. If the table has large partitions, rows or cells, `Scylla.db` has
   the keys of the largest ones, so these keys are not encrypted either.
+* In [the saved definitions](#saving-the-history-of-the-tables), everything: the
+  names and types of the columns, the indexes, the views with their conditions,
+  the comment, the tags of an Alternator table, and the encryption options, which
+  have the names of keys and key servers or the path of a key file. They have no
+  data of the table. `nodetool backup` also uploads the definition of the table in
+  plain text, in `schema.cql`.
 
 The tags don't make it safe to let others write to the bucket. An object that is
 deleted isn't noticed, an unencrypted section is accepted also for a table that
-is encrypted, and sstables have no such tags at all. So only Scylla should be
-allowed to write to the bucket.
+is encrypted, and sstables have no such tags at all. Neither do the saved
+definitions: whoever can change them can decide what the restored table has, for
+example that it isn't encrypted. So only Scylla should be allowed to write to the
+bucket. Most object storage services can also keep the old versions of each
+object, which protects the backup from being deleted or replaced.
 
 #### Comparing the encryption of the nodes
 
@@ -1125,6 +1143,102 @@ and the earlier copies are also kept, as long as the bases that have them. So
 the best time for a base is right after a repair. For now, bases are taken
 without regard to repairs.
 
+## Saving the history of the tables
+
+To restore a table, its data isn't enough. We also need to know which schema it
+had at each time, and when it was backed up. All this is in group0, in
+`system.continuous_backup_periods` and `system.continuous_backup_schemas`, and
+restores read it from there. But if the whole cluster is lost, group0 is lost
+too. So the group0 leader also saves it in `continuous_backup_location`, as these
+small JSON objects (`db/pitr/saved_history.hh`):
+
+* `keyspaces/{keyspace}_{hash}`: the `CREATE KEYSPACE` statement of the keyspace,
+  as it is now. Older definitions aren't kept. A change of the replication takes
+  time, and this changes only when it ends. The name has a hash of the statement,
+  so that the names are enough to know if it changed. If there are two for a
+  moment, the one with the later `saved_at_ms` counts.
+* `schemas/{keyspace}/{table}/{table id}/{since}`: the definition that the table
+  had from the write timestamp `since` until that of the next object. It is
+  written once, and never changes. It has the CQL statements that create the
+  user-defined `types`, the `table` with its ID and dropped columns, its
+  `indexes` and its materialized `views`. The `tags` are separate, because a
+  restore copies only some of them. The `table` of an Alternator table is also
+  in CQL, and not in the format of CreateTable, which can't describe the
+  separate columns that tables from old versions have for the keys of their
+  indexes, or properties that were changed with CQL. But CQL can't create the
+  indexes of such a table, so they are in `alternator_indexes`, in the format of
+  the DynamoDB API. It also refuses names with the characters `.` and `-`, so
+  Alternator itself should create the table, with the columns and properties
+  that `table` has.
+* `tables/{keyspace}/{table}/{table id}_{version}`: the `periods` in which the
+  table was backed up, as in `system.continuous_backup_periods`. `version` is the
+  timestamp of the last change. A change writes a new object, and then deletes
+  the older ones, so usually there is only one. If there are more, the one with
+  the latest version counts.
+* `nodes/{host id}`, [which every node writes](#objects): in those of nodes that
+  are, or were, the group0 leader, `history_until_writetime` is a group0
+  timestamp, in microseconds since the epoch. Every change that was made until the
+  latest of them is in the other objects.
+
+For example:
+
+```json
+{"version": 1, "keyspace_name": "ks", "table_name": "t", "table_id": "f5b9a8c0-...",
+ "since_writetime": 1798365600000000, "types": [],
+ "table": "CREATE TABLE ks.t (...) WITH ID = f5b9a8c0-... AND ...;",
+ "indexes": ["CREATE INDEX t_v_idx ON ks.t(v);"], "views": [], "tags": {}}
+```
+
+We save CQL, and not the binary form that `system.continuous_backup_schemas` has,
+because another cluster, maybe of a newer version, will need to read it, and so
+may people and other tools. The other backups of Scylla also save CQL. For an
+Alternator table with a global secondary index, the object also has:
+
+```json
+"alternator_indexes": {
+  "AttributeDefinitions": [{"AttributeName": "x", "AttributeType": "S"}, ...],
+  "GlobalSecondaryIndexes": [{"IndexName": "by_x",
+      "KeySchema": [{"AttributeName": "x", "KeyType": "HASH"}],
+      "Projection": {"ProjectionType": "ALL"}}],
+  "LocalSecondaryIndexes": [], "VectorIndexes": []}
+```
+
+The leader (`db/pitr/history_uploader.hh`) does this every
+`continuous_backup_sealing_seconds`. This option is mainly about the data, but
+the history should not be much older than the data: what was written to a new
+table is useless without its schema. There is no need to do it immediately after
+each change, because until the cluster is lost everything is in group0. In each
+round, the leader:
+
+1. Does a read barrier, so that it knows all the changes until now. Its copy of
+   group0 tells it which keyspaces changed since the previous round, so it reads
+   only their rows in `system.continuous_backup_periods`. The
+   `last_change_writetime` of each table there tells if the table changed.
+2. For each table that changed, writes the definitions that are newer than the
+   last version, and only then the new version of its periods. So if a version is
+   there, everything until it is there, and older definitions don't need to be
+   read or looked for.
+
+Nothing about this is recorded in group0. A new leader takes the latest
+`history_until_writetime` of all the nodes, and begins with the tables that
+changed after it. Of the keyspaces it compares all the definitions once. The old
+leader may still be writing. This does no harm, because both write the same
+definitions, and the latest version of the periods wins.
+
+So if nothing changed, a round makes no requests. A change of a table's schema
+costs two PUT requests, also if the table has a long history or the cluster has
+many tables. The periods of a table are written as a whole, but there are usually
+few of them, and those from before the retention period aren't included.
+
+The history is saved only in the current `continuous_backup_location`, with the
+periods that are backed up there.
+
+`POST /storage_service/continuous_backup/sync` on the leader also starts a round
+now. The metrics `scylla_pitr_saved_history_*` show if there is a problem.
+
+Nothing uses this copy yet: restoring the tables of a lost cluster isn't
+implemented. Nothing deletes it either, like the rest of the backup.
+
 ## Restoring a table
 
 ```cql
@@ -1297,10 +1411,8 @@ after the first base of the period. If some command changed the setting without
 recording it, there would be no such row, and the restore would be refused. So a
 mistake there can't become a table that silently lacks data.
 
-This table is only in the cluster, and not in the object storage. The same is
-true for the schemas of the tables. So if the whole cluster is lost, its backups
-can't be restored, although they have all the data. To allow this, both will
-also have to be uploaded.
+Restores read this table, and not [its copy in the object
+storage](#saving-the-history-of-the-tables).
 
 ### Dropped tables
 
@@ -2545,8 +2657,9 @@ and a schema can be large and is read only by a restore.
 * A table can't be restored to a time between a load of sstables and the next
   base.
 * A backup can be restored only by the cluster that made it. If the whole
-  cluster is lost, the data is still in the object storage, but not [what else
-  is needed to restore it](#which-times-a-table-can-be-restored-to).
+  cluster is lost, the data and the
+  [schemas](#saving-the-history-of-the-tables) are still in the object storage,
+  but there is no command to restore them.
 * The writes of a node whose commitlog is disabled aren't in the backup, and
   there is no warning about it.
 * When the files that wait to be uploaded reach
