@@ -55,6 +55,7 @@ set(idl_headers
   hinted_handoff.idl.hh
   snapshot_backup.idl.hh
   pitr_replay.idl.hh
+  pitr_saved_progress.idl.hh
   sstable_dicts.idl.hh
   sstables.idl.hh
   sstables_loader.idl.hh

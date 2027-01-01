@@ -988,6 +988,60 @@ async def test_removenode_while_loading_base(manager: ScyllaClusterManager, obje
             assert await contents(cql, f'{ks}.restored', host, ConsistencyLevel.ONE) == sorted(rows.items())
 
 
+# The same, for a node that joined only after the base was loaded, and got a
+# replica. Check also that this isn't forgotten when the replay begins again
+# because this node went down.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_removenode_that_joined_after_base(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    # Only one object of each shard is replayed before the progress is saved.
+    config = {'error_injections_at_startup': FAST_SCHEDULER['error_injections_at_startup'] + ['pitr_restore_save_often', 'pitr_replay_short_requests']}
+    servers = await add_servers(manager, s3_storage, ['r1', 'r2'], config)
+    first, moved_from = servers
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.t (p int PRIMARY KEY, v int)')
+        rows = {p: 1 for p in range(100)}
+        await write(cql, f'{ks}.t', rows)
+        await cql.run_async(f'ALTER TABLE {ks}.t {PITR}')
+        await wait_for_base(manager, ks, 't')
+        for i in range(4):
+            part = {p: 2 for p in range(100 + i * 10, 110 + i * 10)}
+            rows |= part
+            await write(cql, f'{ks}.t', part)
+            await asyncio.gather(*[manager.api.client.post('/storage_service/continuous_backup/sync', host=s.ip_addr) for s in servers])
+        pause_replay, pause_save = 'pitr_replay_pause', 'pitr_restore_pause_after_save'
+        for server in servers:
+            await manager.api.enable_injection(server.ip_addr, pause_replay, one_shot=False)
+        await cql.run_async(f'RESTORE TABLE {ks}.restored FROM TABLE {ks}.t')
+        await wait_for_any_log(manager, servers, f'{pause_replay}: waiting for message')
+
+        # The base is already loaded. Give one of its two replicas to a new node.
+        joined = await manager.server_add(config={'object_storage_endpoints': s3_storage.create_endpoint_conf()} | config,
+                property_file={'dc': 'dc1', 'rack': 'r2'})
+        [tablet] = await get_all_tablet_replicas(manager, first, ks, 'restored')
+        from_host = await manager.get_host_id(moved_from.server_id)
+        [from_shard] = [shard for host, shard in tablet.replicas if host == from_host]
+        await manager.api.move_tablet(first.ip_addr, ks, 'restored', from_host, from_shard,
+                await manager.get_host_id(joined.server_id), 0, tablet.last_token)
+        # With three nodes, the leader can change.
+        for server in [*servers, joined]:
+            await manager.api.enable_injection(server.ip_addr, pause_save, one_shot=False)
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, pause_replay)
+        await wait_for_first_completed([manager.api.wait_for_injection_enter(server.ip_addr, pause_save) for server in [*servers, joined]])
+        await manager.server_stop(joined.server_id, convict=True)
+        await manager.remove_node(first.server_id, joined.server_id)
+        cql, hosts = await manager.get_ready_cql(servers)
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, pause_save)
+        row = await wait_for_restore(cql, ks, 'restored')
+        assert row.status == 'DONE'
+        await wait_for_any_log(manager, servers, 'left the cluster before the restored table was repaired, loading the base again')
+        for host in hosts:
+            assert await contents(cql, f'{ks}.restored', host, ConsistencyLevel.ONE) == sorted(rows.items())
+
+
 # Check that the columns that the table had at the requested time are restored
 # from a base and from the writes after it, also if a column was dropped later.
 # If it was added again, it must not get its old data.

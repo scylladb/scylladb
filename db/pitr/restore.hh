@@ -328,13 +328,16 @@ private:
     future<> run(restore r, abort_source& as);
     future<> restore_data(const restore& r, replayer::progress& progress, abort_source& as);
     // Loads the base into the table, unless a previous leader did, and tells
-    // `progress` to begin after it.
+    // `progress` that the replay begins after it.
     future<> load_base(const restore& r, replayer::progress& progress, abort_source& as);
     // If a node that may have had the only copy of a part of the base is lost,
     // throws, and then the base will be loaded again.
     void check_base_nodes(replayer::progress& progress) const;
     // Adds these to what the users see in the state of the restore.
     future<> add_warnings(const restore& r, const std::set<sstring>& warnings, abort_source& as);
+    // Saves the progress, and adds to the warnings that the users see what could
+    // not be read.
+    future<> save_progress(const restore& r, replayer::progress& progress, abort_source& as);
     // Changes the schema of the table to what `make_schema` returns for the
     // current one, unless the restore ended.
     future<> update_schema(const restore& r, std::string_view what, noncopyable_function<schema_ptr(const schema_ptr&)> make_schema, abort_source& as);

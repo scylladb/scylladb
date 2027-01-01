@@ -100,8 +100,8 @@ static restore::status parse_status(std::string_view name) {
     throw std::runtime_error(fmt::format("system.{} has an unknown status: {}", db::system_keyspace::TABLE_RESTORES, name));
 }
 
-// The columns of a restore. The column `views` is not here because it can be
-// large, and is needed only once.
+// The columns of a restore. The columns `views` and `progress` are not here
+// because they can be large, and are needed only once.
 static constexpr std::string_view COLUMNS = "keyspace_name, table_name, table_id, status, error, warnings, "
         "source_keyspace_name, source_table_name, source_table_id, restore_writetime, restore_after_writetime, snapshot_name, "
         "start_time, end_time";
@@ -153,8 +153,8 @@ future<std::vector<table_id>> restore_sources(cql3::query_processor& qp) {
     co_return sources;
 }
 
-// Replaces the whole row of the table, if there is one, except for the column
-// `views`.
+// Replaces the whole row of the table, if there is one, except for the columns
+// `views` and `progress`.
 static future<> add_restore_mutation(cql3::query_processor& qp, const restore& r, service::group0_batch& mc) {
     static thread_local service::client_state cs(service::client_state::internal_tag{});
     service::query_state state(cs, empty_service_permit());
@@ -195,6 +195,30 @@ static future<std::vector<bytes>> read_views(cql3::query_processor& qp, const re
             fmt::format("SELECT views FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
             {r.keyspace_name, r.table_name}, cql3::query_processor::cache_internal::yes);
     co_return rows->one().has("views") ? rows->one().get_list<bytes>("views") : std::vector<bytes>();
+}
+
+// Sets the column `progress` in the row of a restore. This is for the next group0
+// leader. See replayer::save().
+static future<> add_progress_mutation(cql3::query_processor& qp, const restore& r, const std::optional<bytes>& progress, service::group0_batch& mc) {
+    static thread_local service::client_state cs(service::client_state::internal_tag{});
+    service::query_state state(cs, empty_service_permit());
+    if (!progress) {
+        // An internal query can't have a null blob as a parameter.
+        mc.add_mutations(co_await qp.get_mutations_internal(
+                fmt::format("DELETE progress FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
+                state, mc.write_timestamp(), {r.keyspace_name, r.table_name}));
+        co_return;
+    }
+    mc.add_mutations(co_await qp.get_mutations_internal(
+            fmt::format("UPDATE system.{} SET progress = ? WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
+            state, mc.write_timestamp(), {data_value(*progress), r.keyspace_name, r.table_name}));
+}
+
+static future<std::optional<bytes>> read_progress(cql3::query_processor& qp, const restore& r) {
+    const auto rows = co_await qp.execute_internal(
+            fmt::format("SELECT progress FROM system.{} WHERE keyspace_name = ? AND table_name = ?", db::system_keyspace::TABLE_RESTORES),
+            {r.keyspace_name, r.table_name}, cql3::query_processor::cache_internal::no);
+    co_return rows->empty() ? std::nullopt : rows->one().get_opt<bytes>("progress");
 }
 
 // The name, in the value of the tag, of the indexes of an Alternator table.
@@ -1416,7 +1440,7 @@ future<> restorer::run(restore r, abort_source& as) {
     if (!r.warnings.empty()) {
         rlogger.warn("The restore of {}.{} has problems: {}", r.keyspace_name, r.table_name, r.warnings);
     }
-    replayer::progress progress;
+    std::optional<replayer::progress> progress;
     bool replayed = false;
     // Usually a failure is short, for example when a node restarts.
     constexpr std::chrono::milliseconds first_delay{100}, max_delay{30'000};
@@ -1434,16 +1458,20 @@ future<> restorer::run(restore r, abort_source& as) {
                 // Otherwise, another leader already restored the data. It may
                 // also have made the table ready, and then users may have
                 // written to it.
-                const auto left = progress.left.size();
-                const auto writes = progress.writes;
+                if (!progress) {
+                    const auto saved = co_await read_progress(_qp, r);
+                    progress = saved ? _replayer.resume(r.table, *saved) : replayer::progress{};
+                }
+                const auto left = progress->left.size();
+                const auto writes = progress->writes;
                 try {
-                    co_await restore_data(r, progress, as);
+                    co_await restore_data(r, *progress, as);
                     replayed = true;
                 } catch (const restore_error& e) {
                     result = restore_result::failure;
                     error = e.what();
                 } catch (...) {
-                    if (progress.left.size() != left || progress.writes != writes) {
+                    if (progress->left.size() != left || progress->writes != writes) {
                         delay = first_delay;
                     }
                     throw;
@@ -1478,7 +1506,8 @@ future<> restorer::restore_data(const restore& r, replayer::progress& progress, 
     if (!r.base_name.empty() && !progress.base) {
         co_await load_base(r, progress, as);
     }
-    co_await _replayer.replay_in_cluster(r.table, r.source_table, r.restore_after.value_or(api::missing_timestamp), r.restore_timestamp, progress, as);
+    const auto save = [&] { return save_progress(r, progress, as); };
+    co_await _replayer.replay_in_cluster(r.table, r.source_table, r.restore_after.value_or(api::missing_timestamp), r.restore_timestamp, progress, save, as);
     // If this node became the leader during the restore, the requests of the
     // previous leader may still be running.
     co_await _replayer.stop_in_cluster(r.table, as);
@@ -1486,17 +1515,19 @@ future<> restorer::restore_data(const restore& r, replayer::progress& progress, 
     // The previous leader may also have made the table ready just now.
     if (const auto table = _qp.db().try_find_table(r.table); table && is_being_restored(*table->schema())) {
         co_await repair_restored_table(_ss, r.table, make_ready_schema(_qp.db(), table->schema())->tombstone_gc_options().mode(),
-                [&] (locator::host_id host) { return !progress.base && _replayer.has_no_data(progress, host); }, as);
+                [&] (locator::host_id host) { return !progress.base && _replayer.has_no_data(progress, host); }, progress.repair, save, as);
     }
     check_base_nodes(progress);
-    if (!progress.unreadable.empty()) {
-        co_await add_warnings(r, progress.unreadable, as);
-    }
 }
 
 future<> restorer::load_base(const restore& r, replayer::progress& progress, abort_source& as) {
     const auto storage = co_await open_storage(_qp);
     auto b = co_await read_base(storage, r.source_keyspace_name, r.source_table_name, r.base_name, as);
+    if (progress.base_loaded) {
+        // By a previous leader, and progress.base_nodes has the nodes since then.
+        progress.base = std::move(b.positions);
+        co_return;
+    }
     const auto table = _qp.db().try_find_table(r.table);
     if (!table) {
         throw std::runtime_error("the restored table was dropped");
@@ -1511,21 +1542,19 @@ future<> restorer::load_base(const restore& r, replayer::progress& progress, abo
     co_await db::pitr::load_base(_ss, _qp, storage, b, table->schema(), as);
     co_await utils::get_local_injector().inject("pitr_restore_pause_after_base", utils::wait_for_message(std::chrono::minutes(5), &as));
     progress.base = std::move(b.positions);
+    progress.base_loaded = true;
 }
 
 void restorer::check_base_nodes(replayer::progress& progress) const {
     if (!progress.base) {
         return;
     }
-    // Nodes that joined after the base was loaded.
-    for (const auto& [host, generation] : progress.up) {
-        progress.base_nodes.insert(host);
-    }
     const auto tm = _ss.get_token_metadata_ptr();
     for (auto host : progress.base_nodes) {
         const auto* node = tm->get_topology().find_node(host);
         if (!node || !node->is_member() || node->is_excluded()) {
             progress.base.reset();
+            progress.base_loaded = false;
             throw std::runtime_error(fmt::format("node {} left the cluster before the restored table was repaired, loading the base again", host));
         }
     }
@@ -1702,6 +1731,29 @@ future<> restorer::add_warnings(const restore& r, const std::set<sstring>& warni
     }
 }
 
+future<> restorer::save_progress(const restore& r, replayer::progress& progress, abort_source& as) {
+    // If this fails, replay_in_cluster() will save it the next time.
+    progress.changed = true;
+    while (true) {
+        try {
+            service::group0_batch mc(co_await _mm.start_group0_operation(std::nullopt, &as));
+            auto current = co_await find_unended(r);
+            if (!current) {
+                co_return;
+            }
+            if (append_warnings(*current, progress.unreadable)) {
+                co_await add_restore_mutation(_qp, *current, mc);
+            }
+            co_await add_progress_mutation(_qp, r, _replayer.save(r.table, progress), mc);
+            co_await commit(std::move(mc), r, "Save the progress of the restore of", as);
+            progress.changed = false;
+            co_return;
+        } catch (const service::group0_concurrent_modification&) {
+            rlogger.debug("Concurrent change of group0 while saving the progress of the restore of {}.{}, trying again", r.keyspace_name, r.table_name);
+        }
+    }
+}
+
 future<> restorer::make_table_ready(const restore& r, abort_source& as) {
     std::set<sstring> warnings;
     co_await update_schema(r, "Make ready the restored table", [&] (const schema_ptr& s) {
@@ -1758,6 +1810,7 @@ future<bool> restorer::end(const restore& r, restore_result result, sstring erro
             }
             co_await add_restore_mutation(_qp, *current, mc);
             co_await add_views_mutation(_qp, *current, {}, mc);
+            co_await add_progress_mutation(_qp, *current, std::nullopt, mc);
             co_await commit(std::move(mc), r, "End the restore of", as);
             if (success) {
                 rlogger.info("Restored {}.{} (table id {})", r.keyspace_name, r.table_name, r.table);

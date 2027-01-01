@@ -111,8 +111,30 @@ static future<> delete_other_repairs(service::storage_service& ss, table_id tabl
     }
 }
 
+static future<restore_repair_request> request_repair(service::storage_service& ss, table_id table, std::set<locator::host_id> left_out) {
+    // Without a filter, the repair would wait for the nodes that are down.
+    std::unordered_set<locator::host_id> hosts;
+    if (!left_out.empty()) {
+        const auto tm = ss.get_token_metadata_ptr();
+        tm->get_topology().for_each_node([&] (const locator::node& node) {
+            // Not only those that are alive now: if another one just went down,
+            // the repair must not succeed without it.
+            if (node.is_member() && !left_out.contains(node.host_id())) {
+                hosts.insert(node.host_id());
+            }
+        });
+        rlogger.info("Repairing the restored table {} without the nodes that are down: {}", table, left_out);
+    } else {
+        rlogger.info("Repairing the restored table {}", table);
+    }
+    const auto mode = hosts.empty() ? locator::default_tablet_repair_incremental_mode : locator::tablet_repair_incremental_mode::disabled;
+    const auto response = co_await ss.add_repair_tablet_request(table, service::storage_service::all_tokens_tag(), hosts, {}, false, mode);
+    co_return restore_repair_request{.id = utils::UUID(response.at("tablet_task_id")), .left_out = std::move(left_out)};
+}
+
 future<> repair_restored_table(service::storage_service& ss, table_id table, tombstone_gc_mode gc_mode,
-        noncopyable_function<bool(locator::host_id)> has_no_data, abort_source& as) {
+        noncopyable_function<bool(locator::host_id)> has_no_data, std::optional<restore_repair_request>& request,
+        noncopyable_function<future<>()> save, abort_source& as) {
     using repair_state = service::storage_service::tablet_repair_state;
     auto table_exists = [&] {
         return ss.get_token_metadata().tablets().has_tablet_map(table);
@@ -134,27 +156,19 @@ future<> repair_restored_table(service::storage_service& ss, table_id table, tom
     if (!plan.needed || !table_exists()) {
         co_return;
     }
-    co_await delete_other_repairs(ss, table);
-    as.check();
-
-    // Without a filter, the repair would wait for the nodes that are down.
-    std::unordered_set<locator::host_id> hosts;
-    if (!plan.left_out.empty()) {
-        const auto tm = ss.get_token_metadata_ptr();
-        tm->get_topology().for_each_node([&] (const locator::node& node) {
-            // Not only those that are alive now: if another one just went down,
-            // the repair must not succeed without it.
-            if (node.is_member() && !plan.left_out.contains(node.host_id())) {
-                hosts.insert(node.host_id());
-            }
-        });
-        rlogger.info("Repairing the restored table {} without the nodes that are down: {}", table, plan.left_out);
-    } else {
-        rlogger.info("Repairing the restored table {}", table);
+    if (request && (request->left_out != plan.left_out
+            || co_await ss.wait_for_tablet_repair(table, locator::tablet_task_id(request->id), std::chrono::milliseconds(0)) == repair_state::deleted)) {
+        request.reset();
     }
-    const auto mode = hosts.empty() ? locator::default_tablet_repair_incremental_mode : locator::tablet_repair_incremental_mode::disabled;
-    const auto response = co_await ss.add_repair_tablet_request(table, service::storage_service::all_tokens_tag(), hosts, {}, false, mode);
-    const auto id = locator::tablet_task_id(utils::UUID(response.at("tablet_task_id")));
+    if (request) {
+        rlogger.info("Waiting for the repair of the restored table {} that was already requested: {}", table, request->id);
+    } else {
+        co_await delete_other_repairs(ss, table);
+        as.check();
+        request = co_await request_repair(ss, table, plan.left_out);
+        co_await save();
+    }
+    const auto id = locator::tablet_task_id(request->id);
 
     auto check_same_down = [&] () -> future<> {
         const auto now = co_await plan_repair(ss, table, gc_mode);
@@ -177,11 +191,12 @@ future<> repair_restored_table(service::storage_service& ss, table_id table, tom
         }
     }
     if (state == repair_state::deleted) {
+        request.reset();
         throw std::runtime_error("the repair of the restored table was aborted");
     }
     // If a node came back, it was not repaired, but the reasons to leave it out
     // are no longer true.
-    if (!hosts.empty()) {
+    if (!plan.left_out.empty()) {
         co_await check_same_down();
     }
     rlogger.info("Repaired the restored table {}", table);

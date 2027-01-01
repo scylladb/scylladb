@@ -1770,9 +1770,11 @@ would save nothing, because the replicas would need to compare the same data.
 
 A node remembers in `system_distributed.snapshot_sstables` what it downloaded.
 So if the leader or the coordinator changes, or a node restarts, only the rest
-is downloaded. A new leader always asks to load the base, and usually finds that
-everything was already downloaded. But if a tablet of the new table moved to
-another node meanwhile, the whole base is downloaded again.
+is downloaded. If the previous leader [saved](#errors-and-leader-changes) that
+the base was loaded, a new leader doesn't load it again. Otherwise it asks to
+load the base, and usually finds that everything was already downloaded. But if
+a tablet of the new table moved to another node meanwhile, the whole base is
+downloaded again.
 
 Before the repair ends, one node may have the only copy of some of the data. So
 if any node left the cluster before that, or was marked as permanently down, the
@@ -1809,15 +1811,18 @@ before the position of the shard that wrote them.
    batch of each in progress, which limits the memory it needs. A write larger
    than 256 KB is split between rows, to avoid reactor stalls. Its atomicity
    isn't needed, because nobody can read the table yet.
-5. All the live nodes flush the new table.
+5. All the live nodes flush the new table, and the leader [saves the
+   progress](#errors-and-leader-changes). In a long restore this is also done
+   every 5 minutes, before continuing with the rest.
 6. The leader [repairs the new table](#the-repair-at-the-end), so that all the
    replicas have all the data.
 
 The work is sent and answered by RPC, and not through group0, which would be
 slow with many shards: every command would be written by a majority of the
-voters and applied by all the nodes. The replay doesn't write to group0 at all,
-regardless of the number of shards or the amount of data. The repair does, for
-each tablet, like any repair of a table with tablets.
+voters and applied by all the nodes. The only thing that the replay writes to
+group0 is the progress, one command every 5 minutes for all the shards together,
+regardless of the number of shards or the amount of data. The repair writes to
+group0 for each tablet, like any repair of a table with tablets.
 
 #### One replica for each write
 
@@ -1841,16 +1846,17 @@ data to copy.
 Until the repair, there may be only one copy of a write that reached only one
 replica of the source. So the leader must notice if a node lost writes. It
 remembers the gossip generation of each live node, which changes when the node
-restarts. After the replay it asks all of them to flush the new table, and each
-answers with its current generation. If a node restarted before it flushed the
-table, or was up during the replay and is now down, everything is replayed
-again. Writing the same write again has no effect.
+restarts. Every 5 minutes, and at the end of the replay, it asks all of them to
+flush the new table, and each answers with its current generation. If a node
+restarted, everything since the previous flush is replayed again. If a node was
+up during the replay and is now down, everything since the beginning is replayed
+again, because this node may have the only copy of older writes too. Writing the
+same write again has no effect.
 
 It isn't enough to replay only what was sent to that node. Tablets may have
 moved during the restore, and taken with them writes that were sent to other
-nodes. So in the worst case a node that crashes doubles the time of the restore.
-A node that restarts after the flush loses nothing, for example if the restore
-waits for another node.
+nodes. So in the worst case a node that goes down, and doesn't come back soon,
+doubles the time of the restore.
 
 Nodes don't always agree on which nodes are alive. So the leader sends with each
 request the nodes that may be written to: those whose generation it already
@@ -1885,7 +1891,8 @@ a replica that doesn't know yet that the restore ended.
 The leader asks for a repair of all the tablets of the new table, like
 `nodetool cluster repair` does. The request is one group0 command. The topology
 coordinator then repairs the tablets, with a limited number at a time on each
-shard, and tries again if one fails.
+shard, and tries again if one fails. If the leader changes, the new one waits for
+the same repair.
 
 If a node is down, waiting for it isn't always necessary. Then only the live
 replicas are repaired, and the restore ends. As after any write while a node is
@@ -1951,11 +1958,37 @@ again. The other replicas usually have the same writes in their own archives.
 Only an object with an unknown version of the format fails the restore: a newer
 version of Scylla can read it.
 
-The positions that were reached are only in the memory of the leader. So for
-now, if the leader changes, the new one replays the commitlog from the base
-again, also if the previous one had already finished to write the data and was
-repairing the table. The base usually [isn't loaded
-again](#loading-the-base).
+Only the leader has the progress of the whole restore, in its memory: the reply
+to each request says how far it got. The leader, and no other node, also saves
+it in the column `progress` of `system.table_restores`
+(`db/pitr/saved_progress.hh`), with one group0 command for the whole cluster, so
+that if the leader changes, the new one continues from there:
+
+* It is saved every 5 minutes, and when everything was replayed. Before that,
+  the leader stops sending requests, waits for those that are running, which
+  takes up to about 10 seconds, and asks all the nodes to flush the new table.
+  Otherwise, what is saved as done could be lost if a node restarts, because the
+  new table isn't written to the commitlog.
+* It is saved also before the replay begins, because then the nodes have just
+  uploaded their last writes, and when the repair is requested. So this is three
+  group0 commands in a restore that takes less than 5 minutes.
+* It has the object that was reached in each part of the archive of each node, a
+  few bytes for each. A new leader replays again only from there.
+* It also has what is needed to notice that data was lost since then: the
+  generation of each node that was alive, and which nodes were down. So a new
+  leader notices this exactly like the previous one would.
+* There is one thing that it can't know. If a node was down when the progress was
+  saved and is still down, it may have been up between them for a short time, and
+  a tablet may have moved to it. The new leader can rule this out only if it was
+  itself running since the restore began, and then it remembers when it last saw
+  the node alive. Otherwise it begins from the base again. This doesn't help if
+  only the previous leader could reach that node, and the new one couldn't.
+* If the new leader begins again while a node is down, and the previous leader
+  already repaired some of the tablets, the restore waits until this node is up,
+  removed, or excluded: a tablet can be repaired again only after all the nodes
+  know that the previous repair ended.
+* If the leader changes in the first 5 minutes, the new one also begins from the
+  base. The base usually [isn't loaded again](#loading-the-base).
 
 Nothing must be written to the new table by the restore after users can write to
 it. For example, `tombstone_gc` is not `disabled` any more, so an old tombstone

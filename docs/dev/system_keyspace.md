@@ -1675,6 +1675,7 @@ CREATE TABLE system.table_restores (
     table_name text,
     end_time timestamp,
     error text,
+    progress blob,
     restore_after_writetime bigint,
     restore_writetime bigint,
     snapshot_name text,
@@ -1705,6 +1706,9 @@ CREATE TABLE system.table_restores (
 - `snapshot_name`: The snapshot of the source that the restore begins with. Null
   if it begins with an empty table
 - `start_time`, `end_time`: When the restore started and ended
+- `progress`: For internal use: what was already done, so that if the group0
+  leader changes, the new one continues from there. Null before this is first
+  saved, and after the restore ended
 - `views`: For internal use: the schemas of the materialized views, including
   those of indexes, that will be created after the data is restored. Null if
   there are none, and after the restore ended

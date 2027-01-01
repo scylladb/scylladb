@@ -9,8 +9,10 @@
 #include "db/pitr/replay.hh"
 
 #include <algorithm>
+#include <map>
 #include <ranges>
 #include <set>
+#include <unordered_set>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -35,10 +37,13 @@
 #include "db/pitr/schema_history.hh"
 #include "db/pitr/archiver.hh"
 #include "db/pitr/restore_mark.hh"
+#include "db/pitr/saved_progress.hh"
 #include "db/pitr/trim.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
 #include "idl/pitr_replay.dist.hh"
+#include "idl/pitr_saved_progress.dist.hh"
+#include "idl/pitr_saved_progress.dist.impl.hh"
 #include "locator/token_metadata.hh"
 #include "marshal_exception.hh"
 #include "message/messaging_service.hh"
@@ -71,6 +76,14 @@ static constexpr std::chrono::seconds request_duration{10};
 static constexpr std::chrono::seconds write_timeout{30};
 
 static constexpr std::chrono::seconds status_timeout{10};
+
+// How often to flush and save what was restored until now, so that if the leader
+// changes or a node restarts, only what was done since then is done again. All the
+// nodes wait for this. A flush makes small sstables, so it shouldn't be often.
+static constexpr std::chrono::minutes save_interval{5};
+
+// The clocks of different leaders may be different by this much.
+static constexpr std::chrono::seconds max_clock_difference{5};
 
 // How often to check if any node restarted.
 static constexpr std::chrono::seconds check_nodes_interval{1};
@@ -165,8 +178,12 @@ bool replayer::has_no_data(const progress& progress, locator::host_id host) cons
     // It may have been alive for a short time between two checks, and a tablet
     // may have moved to it then.
     const auto downtime = std::chrono::microseconds(_gossiper.get_endpoint_downtime(host));
-    // This is zero for a node that was never alive since this node started.
-    return downtime.count() == 0 || lowres_system_clock::now() - downtime <= progress.began;
+    if (downtime.count() == 0) {
+        // It was never alive since this node started. If another leader began
+        // the replay before that, we don't know.
+        return _started <= progress.began;
+    }
+    return lowres_system_clock::now() - downtime <= progress.began;
 }
 
 void replayer::check_nodes(progress& progress) const {
@@ -196,12 +213,87 @@ void replayer::check_nodes(progress& progress) const {
         }
         const auto generation = state->get_heart_beat_state().get_generation().value();
         progress.down.erase(host);
+        if (progress.base) {
+            // Also a node that joined after the base was loaded: a tablet may
+            // have moved to it. We need to remember it even if it is removed.
+            progress.base_nodes.insert(host);
+        }
         auto [it, added] = progress.up.try_emplace(host, generation);
-        if (it->second != generation) {
-            progress.lost |= !progress.flushed;
+        // The generation only grows. This one may be old, if we got a newer one
+        // from the node itself.
+        if (generation > it->second) {
+            if (!progress.flushed) {
+                progress.lost = std::max(progress.lost, progress::loss::unflushed);
+            }
             it->second = generation;
         }
     });
+}
+
+bytes replayer::save(table_id table, const progress& progress) const {
+    saved_progress saved{
+        .table = table,
+        .parts = progress.parts,
+        .base_loaded = progress.base.has_value(),
+        .base_nodes = progress.base_nodes,
+        .archived = progress.archived,
+        .up = progress.up,
+        .down = progress.down,
+        .began = db_clock::time_point(std::chrono::duration_cast<db_clock::duration>(progress.began.time_since_epoch())),
+        .writes = progress.writes,
+    };
+    for (const auto& [w, flushed] : progress.flushed_until) {
+        saved.writers[w.first].emplace(w.second, saved_progress::writer{.from = flushed.from, .done = flushed.done});
+    }
+    if (const auto& r = progress.repair) {
+        saved.repair.emplace(r->id, r->left_out | std::ranges::to<std::unordered_set>());
+    }
+    return ser::serialize_to_buffer<bytes>(saved);
+}
+
+replayer::progress replayer::resume(table_id table, bytes_view serialized) const {
+    saved_progress saved;
+    try {
+        saved = ser::deserialize_from_buffer(serialized, std::type_identity<saved_progress>());
+    } catch (...) {
+        rlogger.warn("Restoring table {} from the beginning, because the progress that the previous leader saved can't be read: {}",
+                table, std::current_exception());
+        return {};
+    }
+    if (saved.table != table) {
+        return {};
+    }
+    progress ret{
+        .base_loaded = saved.base_loaded,
+        .base_nodes = std::move(saved.base_nodes),
+        .archived = std::move(saved.archived),
+        .parts = saved.parts,
+        .writes = saved.writes,
+        .up = std::move(saved.up),
+        .down = std::move(saved.down),
+        .began = lowres_system_clock::time_point(std::chrono::duration_cast<lowres_system_clock::duration>(saved.began.time_since_epoch()))
+                - max_clock_difference,
+    };
+    for (const auto& [host, parts] : saved.writers) {
+        for (const auto& [part, w] : parts) {
+            ret.flushed_until.emplace(writer(host, part), progress::flushed_writer{.from = w.from, .done = w.done});
+        }
+    }
+    if (const auto& r = saved.repair) {
+        ret.repair.emplace(r->id, r->left_out | std::ranges::to<std::set>());
+    }
+    for (auto host : ret.down) {
+        // If it was up for a short time, it may have got the only copy of some
+        // data, and only the previous leader could have noticed.
+        const auto* node = _stm.get()->get_topology().find_node(host);
+        if (!node || !node->is_member() || (!_gossiper.is_alive(host) && !has_no_data(ret, host))) {
+            rlogger.info("Restoring table {} from the beginning and not from where the previous leader was, because node {} may have been up since then",
+                    table, host);
+            return {.archived = std::move(ret.archived)};
+        }
+    }
+    rlogger.info("Continuing to restore table {} from where the previous leader was: {} writes were restored", table, ret.writes);
+    return ret;
 }
 
 // What the base has of the commitlog of this node.
@@ -212,6 +304,28 @@ static const commitlog_cut& cut_in_base(const replayer::progress& progress, loca
     }
     const auto it = progress.base->nodes.find(host);
     return it == progress.base->nodes.end() ? nothing : it->second;
+}
+
+void replayer::forget_lost(progress& progress) const {
+    const bool all = progress.lost == progress::loss::everything;
+    if (all) {
+        progress.flushed_until.clear();
+        progress.up.clear();
+        progress.down.clear();
+    }
+    for (auto& [w, archive] : progress.archives) {
+        const auto it = progress.flushed_until.find(w);
+        const bool flushed = it != progress.flushed_until.end();
+        archive.from = flushed ? it->second.from : cut_in_base(progress, w.first).first_object.value_or(0);
+        if (!flushed || !it->second.done) {
+            progress.left.add(archive);
+        }
+    }
+    progress.repair.reset();
+    progress.lost = progress::loss::nothing;
+    progress.flushed = true;
+    progress.changed = true;
+    check_nodes(progress);
 }
 
 future<std::vector<locator::host_id>> replayer::archive_in_cluster(const progress& progress, api::timestamp_type until, abort_source& as) {
@@ -372,6 +486,15 @@ void replayer::writer_queue::add(const replay_request& r) {
     }
 }
 
+bool replayer::writer_queue::contains(const replay_request& r) const {
+    const auto rack = _racks.find({r.writer_dc, r.writer_rack});
+    if (rack == _racks.end()) {
+        return false;
+    }
+    const auto host = rack->second.find(r.writer_host);
+    return host != rack->second.end() && host->second.contains(part_index(r));
+}
+
 replayer::writer replayer::writer_queue::take(const sstring& dc, const sstring& rack, locator::host_id host) {
     auto r = _racks.lower_bound({dc, rack});
     if (r == _racks.end() || r->first != std::pair(dc, rack)) {
@@ -399,28 +522,48 @@ replayer::writer replayer::writer_queue::take(const sstring& dc, const sstring& 
 }
 
 future<> replayer::replay_in_cluster(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
-        abort_source& as) {
+        noncopyable_function<future<>()> save_progress, abort_source& as) {
     const auto holder = _gate.hold();
     while (true) {
         check_nodes(progress);
         // A node that was down may have come back, also while the others were
         // replaying, and may have writes that no other node has.
         const auto hosts = co_await archive_in_cluster(progress, until, as);
-        if (!hosts.empty()) {
-            const bool first = progress.archived.empty();
+        // If a previous leader saved its progress, we know these nodes but not
+        // their archives.
+        if (!hosts.empty() || progress.archives.empty()) {
+            const bool first = progress.archives.empty();
             for (auto& request : co_await find_writers(table, source_table, after, until, progress, as)) {
                 const writer w(request.writer_host, part_index(request));
                 const auto begin = request.from;
                 const auto [it, added] = progress.archives.try_emplace(w, std::move(request));
-                // If it was already replayed, there may be more in it now. Also
-                // before what was replayed: the node may have been uploading
-                // several objects at the same time.
-                if (added || std::ranges::contains(hosts, w.first)) {
+                bool done = !added;
+                if (added) {
+                    if (const auto flushed = progress.flushed_until.find(w); flushed != progress.flushed_until.end()) {
+                        it->second.from = flushed->second.from;
+                        done = flushed->second.done;
+                    }
+                }
+                if (std::ranges::contains(hosts, w.first)) {
+                    // If it was already replayed, there may be more in it now.
+                    // Also before what was replayed: the node may have been
+                    // uploading several objects at the same time.
+                    done = false;
                     it->second.from = begin;
+                    if (const auto flushed = progress.flushed_until.find(w); flushed != progress.flushed_until.end()) {
+                        flushed->second = {.from = begin, .done = false};
+                    }
+                }
+                if (!done) {
                     progress.left.add(it->second);
                 }
             }
-            progress.archived.insert(hosts.begin(), hosts.end());
+            if (!hosts.empty()) {
+                // If any of these nodes goes down now and the leader changes,
+                // the new one needs to know that it isn't needed.
+                progress.archived.insert(hosts.begin(), hosts.end());
+                co_await save_progress();
+            }
             rlogger.info("Restoring table {} from {} {}parts of the archived commitlog", table, progress.left.size(), first ? "" : "more ");
         }
         if (!progress.left.empty()) {
@@ -428,7 +571,14 @@ future<> replayer::replay_in_cluster(table_id table, table_id source_table, api:
         }
         // Also if we need to wait now for a node that is down, so that a node
         // that restarts while we wait doesn't lose anything.
-        if (co_await flush_in_cluster(table, progress, as)) {
+        if (!co_await flush_in_cluster(table, progress, as)) {
+            continue;
+        }
+        if (progress.changed) {
+            co_await save_progress();
+            co_await utils::get_local_injector().inject("pitr_restore_pause_after_save", utils::wait_for_message(std::chrono::minutes(5), &as));
+        }
+        if (progress.left.empty()) {
             check_all_archived(progress);
             break;
         }
@@ -456,13 +606,21 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
         }
     }
     progress.flushed = false;
-    auto last_check = lowres_clock::now();
+    progress.changed = true;
+    // It didn't repair what is written now.
+    progress.repair.reset();
+    const auto started = lowres_clock::now();
+    auto last_check = started;
+    const auto time_passed = [&, save_often = utils::get_local_injector().is_enabled("pitr_restore_save_often")] {
+        return save_often || lowres_clock::now() - started >= save_interval;
+    };
+    bool stopped = false;
 
     sstring permanent_error;
     std::exception_ptr error;
     co_await coroutine::parallel_for_each(workers, [&] (worker w) -> future<> {
         co_await coroutine::maybe_yield();
-        while (!progress.left.empty() && !progress.lost && permanent_error.empty() && !as.abort_requested()) {
+        while (!progress.left.empty() && progress.lost == progress::loss::nothing && permanent_error.empty() && !as.abort_requested()) {
             if (const auto now = lowres_clock::now(); now - last_check >= check_nodes_interval) {
                 last_check = now;
                 check_nodes(progress);
@@ -501,6 +659,10 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
                 if (!result.done) {
                     progress.left.add(archive);
                 }
+                if (time_passed()) {
+                    stopped = true;
+                    co_return;
+                }
             } catch (...) {
                 error = std::current_exception();
                 progress.left.add(archive);
@@ -514,7 +676,7 @@ future<> replayer::replay_left(progress& progress, abort_source& as) {
     if (!permanent_error.empty()) {
         throw restore_error(permanent_error);
     }
-    if (!progress.left.empty() && !progress.lost) {
+    if (!progress.left.empty() && progress.lost == progress::loss::nothing && !stopped) {
         std::rethrow_exception(error ? error : std::make_exception_ptr(std::runtime_error("no live nodes")));
     }
 }
@@ -527,8 +689,11 @@ future<bool> replayer::flush_in_cluster(table_id table, progress& progress, abor
         const auto generation = co_await ser::pitr_replay_rpc_verbs::send_pitr_flush(&_ms, host, as, table);
         const auto it = progress.up.find(host);
         // The gossiper may not know yet that the node restarted.
-        if (it != progress.up.end() && it->second != generation) {
-            progress.lost |= !progress.flushed;
+        if (it != progress.up.end() && generation > it->second) {
+            if (!progress.flushed) {
+                progress.lost = std::max(progress.lost, progress::loss::unflushed);
+            }
+            it->second = generation;
         }
     });
     // If a node is down, what it had is lost even if it was flushed. This is also
@@ -536,24 +701,27 @@ future<bool> replayer::flush_in_cluster(table_id table, progress& progress, abor
     check_nodes(progress);
     const auto tm = _stm.get();
     for (const auto& [host, generation] : progress.up) {
-        progress.lost |= !tm->get_topology().find_node(host) || !_gossiper.is_alive(host);
+        if (!tm->get_topology().find_node(host) || !_gossiper.is_alive(host)) {
+            progress.lost = progress::loss::everything;
+        }
     }
     tm->get_topology().for_each_node([&] (const locator::node& node) {
-        progress.lost |= node.is_member() && !progress.up.contains(node.host_id()) && !progress.down.contains(node.host_id());
+        if (node.is_member() && !progress.up.contains(node.host_id()) && !progress.down.contains(node.host_id())) {
+            progress.lost = progress::loss::everything;
+        }
     });
-    if (!progress.lost) {
+    if (progress.lost == progress::loss::nothing) {
         progress.flushed = true;
+        progress.flushed_until.clear();
+        for (const auto& [w, archive] : progress.archives) {
+            progress.flushed_until.emplace(w, progress::flushed_writer{.from = archive.from, .done = !progress.left.contains(archive)});
+        }
         co_return true;
     }
-    rlogger.info("A node went down or restarted while table {} was being restored, replaying the archived commitlog again", table);
-    for (auto& [w, archive] : progress.archives) {
-        archive.from = archive.in_base.first_object.value_or(0);
-        progress.left.add(archive);
-    }
-    progress.up.clear();
-    progress.down.clear();
-    progress.lost = false;
-    check_nodes(progress);
+    rlogger.info("A node {} while table {} was being restored, replaying the archived commitlog again{}",
+            progress.lost == progress::loss::everything ? "went down" : "restarted", table,
+            progress.lost == progress::loss::everything ? "" : " from where it was last flushed");
+    forget_lost(progress);
     co_return false;
 }
 
@@ -629,7 +797,7 @@ future<replay_result> replayer::do_replay(const replay_request& request, abort_s
             std::vector<object> objects;
             // What will be done after these objects.
             auto done_until = result.done_until;
-            while (objects.size() < max_parallel_objects && !time_passed()) {
+            while (objects.size() < (stop_early ? 1 : max_parallel_objects) && !time_passed()) {
                 const auto entry = co_await lister.get();
                 if (!entry) {
                     result.done = true;

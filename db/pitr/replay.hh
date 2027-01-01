@@ -27,10 +27,13 @@
 #include <seastar/core/sharded.hh>
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/util/noncopyable_function.hh>
 
+#include "bytes_fwd.hh"
 #include "db/pitr/archive_status.hh"
 #include "db/pitr/archive_storage.hh"
 #include "db/pitr/base.hh"
+#include "db/pitr/repair.hh"
 #include "db/pitr/replay_request.hh"
 #include "dht/token.hh"
 #include "mutation/mutation.hh"
@@ -93,17 +96,33 @@ public:
         size_t _size = 0;
     public:
         size_t size() const { return _size; }
+        bool contains(const replay_request&) const;
         bool empty() const { return !_size; }
         void add(const replay_request&);
         // Takes out the best one for this node: its own, or of its rack, so that
         // the writes don't need to leave the rack, or of its datacenter.
         writer take(const sstring& dc, const sstring& rack, locator::host_id host);
     };
-    /// What was done, so that after a failure only the rest is tried again.
+    /// What was done, so that after a failure only the rest is tried again. The
+    /// leader saves most of it, for the next leader: see save().
     struct progress {
+        enum class loss {
+            nothing,
+            // What was not flushed yet.
+            unflushed,
+            everything,
+        };
+        struct flushed_writer {
+            uint64_t from;
+            // Its archive was replayed until the end.
+            bool done;
+        };
         // If the table already has the data of a base: where the base ends in
         // the commitlog of each node.
         std::optional<base_positions> base;
+        // The table already has the data of a base. If `base` isn't set, a
+        // previous leader loaded it, and we didn't read yet where it ends.
+        bool base_loaded = false;
         // The nodes that may have the only copy of some data of the base, until
         // the table is repaired: all those that were in the cluster since the
         // load of the base began.
@@ -118,6 +137,9 @@ public:
         std::map<writer, replay_request> archives;
         // Those that weren't replayed until their end.
         writer_queue left;
+        // Where `archives` and `left` were when all the nodes last flushed the
+        // table. If a node restarts, we need to go back only to there.
+        std::map<writer, flushed_writer> flushed_until;
         uint64_t writes = 0;
         // Each node that was alive since the replay began, and its gossip
         // generation then, which changes when a node restarts.
@@ -128,8 +150,13 @@ public:
         lowres_system_clock::time_point began;
         // Everything that was written is in sstables.
         bool flushed = true;
-        // A node restarted, and may have lost what wasn't flushed yet.
-        bool lost = false;
+        // A part of what was written may be lost, because a node restarted or
+        // went down.
+        loss lost = loss::nothing;
+        // The repair at the end, if it was already requested.
+        std::optional<restore_repair_request> repair;
+        // There is something new to save. Set back to false by whoever saves it.
+        bool changed = false;
         // The parts of the archive that could not be read, and why. If there
         // are very many, not all of them.
         std::set<sstring> unreadable;
@@ -150,8 +177,19 @@ public:
     /// are in sstables, and a node for which has_no_data() is true has none of
     /// them. So the table is complete after a repair that leaves out only such
     /// nodes.
+    ///
+    /// Calls save_progress() at the beginning, at the end, and every few minutes
+    /// between them.
     future<> replay_in_cluster(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until, progress& progress,
-            abort_source& as);
+            noncopyable_function<future<>()> save_progress, abort_source& as);
+
+    /// The progress of restoring this table, for another node to continue if it
+    /// becomes the leader. Valid only when replay_in_cluster() calls
+    /// save_progress(), or after it returned.
+    bytes save(table_id table, const progress& progress) const;
+    /// The progress that another leader saved. If this node can't continue from
+    /// there, and needs to start again, returns only what is still true.
+    progress resume(table_id table, bytes_view saved) const;
 
     /// Whether this node was down since the replay began, so it can't have any of
     /// the restored data. This may change from true to false at any time.
@@ -194,6 +232,8 @@ private:
     std::vector<locator::host_id> live_nodes() const;
     // Updates progress.up, down and lost.
     void check_nodes(progress& progress) const;
+    // Goes back to before what was lost.
+    void forget_lost(progress& progress) const;
     // Has every live node that isn't in progress.archived archive what it wrote
     // until now. Returns the nodes to add there: these nodes, and those that are
     // down but had already archived everything until the time to restore to.
@@ -206,11 +246,12 @@ private:
     future<utils::chunked_vector<replay_request>> find_writers(table_id table, table_id source_table, api::timestamp_type after, api::timestamp_type until,
             progress& progress, abort_source& as);
 
-    // Replays what is in progress.left.
+    // Replays what is in progress.left, or a part of it if it takes long.
     future<> replay_left(progress& progress, abort_source& as);
-    // Has all the live nodes flush the table. If a node went down or restarted
-    // since the replay began, some of the writes may be lost. Then it puts all
-    // the archives back into progress.left, and returns false.
+    // Has all the live nodes flush the table. If a node went down since the
+    // replay began, or restarted since the last flush, some of the writes may be
+    // lost. Then it puts what needs to be replayed again back into
+    // progress.left, and returns false.
     future<bool> flush_in_cluster(table_id table, progress& progress, abort_source& as);
 
     // The handlers of the RPC verbs.
@@ -234,6 +275,8 @@ private:
     cluster_config_manager& _ccm;
     const locator::shared_token_metadata& _stm;
     gms::gossiper& _gossiper;
+    // When this node started, more or less.
+    const lowres_system_clock::time_point _started = lowres_system_clock::now();
     archiver& _archiver;
     netw::messaging_service& _ms;
     cql3::query_processor& _qp;

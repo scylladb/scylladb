@@ -358,6 +358,78 @@ async def test_restore_survives_crashes_during_replay(manager: ScyllaClusterMana
             assert await contents(cql, f'{ks}.dst', host=host, consistency_level=ConsistencyLevel.ONE) == ROWS
 
 
+# How many writes the restores of all the tables wrote, on all the nodes since
+# they started. A write that was replayed again is counted again.
+async def restored_writes(manager: ScyllaClusterManager, servers) -> int:
+    metrics = await asyncio.gather(*(manager.metrics.query(s.ip_addr) for s in servers))
+    return int(sum(m.get('scylla_pitr_restored_writes') or 0 for m in metrics))
+
+
+# How many leaders ran the restore into this table, one after the other. If the
+# leader changed more times than the test wanted, each new one replayed again
+# what wasn't saved yet, so restored_writes() can't be known exactly.
+async def count_leaders_of_restore(manager: ScyllaClusterManager, servers, table: str) -> int:
+    logs = await asyncio.gather(*(manager.server_open_log(s.server_id) for s in servers))
+    return sum([len(await log.grep(f'Restoring {table} from ')) for log in logs])
+
+
+# Check that after a part of the commitlog was replayed, and flushed on all the
+# nodes, it isn't replayed again if the leader changes, or if the leader or
+# another node restarts. The new leader continues from there.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize('event', ['leader_change', 'leader_crash', 'other_crash'])
+async def test_restore_continues_replay(manager: ScyllaClusterManager, s3_storage: Storage, event: str) -> None:
+    pause = 'pitr_restore_pause_after_save'
+    # Only one object of each shard is replayed before the progress is saved.
+    servers = await add_servers(manager, s3_storage, 3, ['pitr_restore_save_often', 'pitr_replay_short_requests'])
+    # While a tablet moves, each write is sent to both its old and its new place,
+    # and both archive it, so there would be more writes to restore.
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    async with keyspace(manager, 3) as ks:
+        await create_source(cql, ks)
+        # Each part goes to another object of each shard.
+        parts = 4
+        for i in range(parts):
+            await write(cql, f'{ks}.src', ROWS[i::parts])
+            await asyncio.gather(*(manager.api.client.post('/storage_service/continuous_backup/sync', host=s.ip_addr) for s in servers))
+        for server in servers:
+            await manager.api.enable_injection(server.ip_addr, pause, one_shot=True)
+        await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
+        leader, _ = await wait_for_any_log(manager, servers, f'{pause}: waiting for message')
+        others = [server for server in servers if server != leader]
+        for server in others:
+            await manager.api.disable_injection(server.ip_addr, pause)
+        # Otherwise we don't test anything.
+        assert 0 < await restored_writes(manager, servers) < len(ROWS) * 3
+        forgotten = 0
+        if event == 'leader_change':
+            await ensure_group0_leader_on(manager, others[0])
+        else:
+            crashed = leader if event == 'leader_crash' else others[0]
+            # The metrics of this node start again from zero.
+            forgotten = await restored_writes(manager, [crashed])
+            # If a new leader doesn't wait, it may continue while the node is
+            # down, and then it must replay everything again.
+            for server in servers:
+                if server != crashed:
+                    await manager.api.enable_injection(server.ip_addr, PAUSE, one_shot=False)
+            await manager.server_stop(crashed.server_id, convict=True)
+            await manager.server_start(crashed.server_id)
+            await manager.get_ready_cql(servers)
+            for server in servers:
+                await manager.api.disable_injection(server.ip_addr, PAUSE)
+            if event == 'other_crash':
+                await manager.api.message_injection(leader.ip_addr, pause)
+        cql, hosts = await manager.get_ready_cql(servers)
+        for host in hosts:
+            await wait_for_status(cql, ks, host, 'DONE')
+            assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
+        if await count_leaders_of_restore(manager, servers, f'{ks}.dst') == (1 if event == 'other_crash' else 2):
+            assert await restored_writes(manager, servers) == len(ROWS) * 3 - forgotten
+
+
 # Check that tablets can move while data is being restored. Each step of a move
 # waits until nothing on any node uses the older topology, so the restore must not
 # keep using it for long.
@@ -566,6 +638,42 @@ async def test_restore_without_replica(manager: ScyllaClusterManager, s3_storage
         assert await contents(cql, f'{ks}.dst', hosts[2], ConsistencyLevel.ONE) == ROWS
 
 
+# Check that if a node is down, and the leader changes to a node that started only
+# after the restore began, the new leader doesn't continue from where the previous
+# one was: it can't know if the node that is down was up for a short time since
+# then, and has the only copy of some data.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restore_new_leader_and_node_is_down(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
+    servers = await add_servers(manager, s3_storage, 3, [PAUSE_REPLAY], property_file={'dc': 'dc1', 'rack': 'r1'}, config={
+        'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False})
+    # See SCYLLADB-4773.
+    await manager.disable_tablet_balancing()
+    leader, other, down = servers
+    await ensure_group0_leader_on(manager, leader)
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    async with keyspace(manager, 3) as ks:
+        await create_source(cql, ks)
+        await write(cql, f'{ks}.src', ROWS)
+        await pause_replays(manager, cql, servers, [ks], hosts[0])
+        await manager.server_stop(down.server_id, convict=True)
+        pause = 'pitr_restore_pause_after_save'
+        await manager.api.enable_injection(leader.ip_addr, pause, one_shot=True)
+        for server in [leader, other]:
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
+        await wait_until_paused(manager, leader, pause)
+        await manager.server_restart(other.server_id)
+        await manager.api.disable_injection(other.ip_addr, PAUSE_REPLAY)
+        await manager.get_ready_cql([leader, other])
+        await ensure_group0_leader_on(manager, other)
+        log = await manager.server_open_log(other.server_id)
+        await log.wait_for('from the beginning and not from where the previous leader was', timeout=60)
+        cql, hosts = await manager.get_ready_cql([leader, other])
+        await wait_for_status(cql, ks, hosts[0], 'DONE')
+        for host in hosts:
+            assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
+
+
 # Check that a table with an index isn't restored into a keyspace that can't have
 # views, because its replication factor isn't the number of racks, unless the
 # user asks to restore it without the index.
@@ -584,44 +692,44 @@ async def test_restore_index_to_keyspace_without_views(manager: ScyllaClusterMan
         assert await contents(cql, f'{ks2}.dst') == ROWS
 
 
-# Check that a new leader can continue a restore whose previous leader already
-# began to repair the new table, and that aborting this repair doesn't end the
-# restore without it.
+# Check that if the leader changes while the new table is being repaired, the new
+# leader waits for the same repair, without writing anything again, and that
+# aborting this repair doesn't end the restore without it.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_restore_interrupted_repair(manager: ScyllaClusterManager, s3_storage: Storage) -> None:
     # With two nodes only one is a voter, so the leader can't change.
     servers = await add_servers(manager, s3_storage, 3, [PAUSE_REPAIR])
-    await ensure_group0_leader_on(manager, servers[0])
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
-    logs = [await manager.server_open_log(server.server_id) for server in servers]
 
-    async def wait_for_repair(leader: int, from_mark: int) -> str:
-        _, matches = await logs[leader].wait_for(r'Issued tablet repair by API request .*tablet_task_id=(\S+)', from_mark=from_mark, timeout=60)
-        return matches[0][1].group(1)
+    async def wait_for_repair(marks: list[int]) -> str:
+        _, match = await wait_for_any_log(manager, servers, r'Issued tablet repair by API request .*tablet_task_id=(\S+)', marks)
+        return match.group(1)
 
     async with keyspace(manager, 3) as ks:
         await create_source(cql, ks)
         await write(cql, f'{ks}.src', ROWS)
-        mark = await logs[0].mark()
+        marks = await mark_logs(manager, servers)
         await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {ks}.src')
-        task_id = await wait_for_repair(0, mark)
+        task_id = await wait_for_repair(marks)
         # Abort it when it already runs. What runs is not interrupted, only the
         # request is deleted, so the next request waits until we let it finish.
-        await logs[0].wait_for('Initiating tablet repair', from_mark=mark, timeout=60)
-        mark = await logs[0].mark()
+        await wait_for_any_log(manager, servers, 'Initiating tablet repair', marks)
+        marks = await mark_logs(manager, servers)
         await TaskManagerClient(manager.api).abort_task(servers[0].ip_addr, task_id)
-        await logs[0].wait_for('will try again: .*the repair of the restored table was aborted', from_mark=mark, timeout=60)
-        await wait_for_repair(0, mark)
-        mark = await logs[1].mark()
-        await ensure_group0_leader_on(manager, servers[1])
-        await wait_for_repair(1, mark)
+        task_id = await wait_for_repair(marks)
+        marks = await mark_logs(manager, servers)
+        await move_group0_leader(manager, servers)
+        await wait_for_any_log(manager, servers, f'Waiting for the repair of the restored table .* that was already requested: {task_id}', marks)
         await wait_for_status(cql, ks, hosts[0], 'RESTORING')
         for server in servers:
             await manager.api.disable_injection(server.ip_addr, PAUSE_REPAIR)
         for host in hosts:
             await wait_for_status(cql, ks, host, 'DONE')
             assert await contents(cql, f'{ks}.dst', host, ConsistencyLevel.ONE) == ROWS
+        assert await restored_writes(manager, servers) == len(ROWS) * 3
+        logs = [await manager.server_open_log(server.server_id) for server in servers]
+        assert sum([len(await log.grep('Issued tablet repair by API request')) for log in logs]) == 2
 
 
 # Check that the restored data isn't written to the commitlog: if the new table
@@ -818,6 +926,72 @@ async def test_restore_waits_for_last_writes(manager: ScyllaClusterManager, s3_s
         cql, _ = await manager.get_ready_cql(servers)
         await wait_for_status(cql, ks, None, 'DONE')
         assert await contents(cql, f'{ks}.dst') == ROWS + more_rows + last_rows
+
+
+# Check that the last writes of a node that was down when the restore began, and
+# uploaded them only when it came back, aren't lost if the leader or another node
+# crashes after they were written to the new table but not yet flushed.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize('event', ['leader_crash', 'other_crash'])
+async def test_restore_late_writes_and_crash(manager: ScyllaClusterManager, s3_storage: Storage, event: str) -> None:
+    # With commitlog_sync = batch, a node that is killed doesn't lose writes to
+    # the source table. What is written to the new table isn't in the commitlog.
+    servers = await add_servers(manager, s3_storage, 3, config={'commitlog_sync': 'batch'}, property_file=[
+        {'dc': 'dc1', 'rack': 'r1'}, {'dc': 'dc1', 'rack': 'r2'}, {'dc': 'dc1', 'rack': 'r2'}])
+    # The test depends on where the tablets are.
+    await manager.disable_tablet_balancing()
+    late, leader, other = servers
+    cql = manager.get_cql()
+    # Upload only when the test asks for it.
+    await cql.run_async('ALTER CLUSTER WITH continuous_backup_sealing_seconds = 3600')
+
+    def keyspace_in_rack(rack: str):
+        return new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['{rack}']}} AND tablets = {{'initial': 4}}")
+
+    async with keyspace_in_rack('r1') as source_ks, keyspace_in_rack('r2') as ks:
+        await create_source(cql, source_ks)
+        await write(cql, f'{source_ks}.src', ROWS)
+        await manager.api.client.post('/storage_service/continuous_backup/sync', host=late.ip_addr)
+        # Only this node has these writes, and it doesn't upload them.
+        last_rows = [(p, 1) for p in range(1000, 1100)]
+        await write(cql, f'{source_ks}.src', last_rows)
+        await ensure_group0_leader_on(manager, leader)
+        await manager.server_stop(late.server_id, convict=True)
+        cql, _ = await manager.get_ready_cql([leader, other])
+        # The driver may wait long for the node that is down.
+        with disable_schema_agreement_wait(cql):
+            await cql.run_async(f'RESTORE TABLE {ks}.dst FROM TABLE {source_ks}.src')
+        # Now what was uploaded before was restored and flushed.
+        log = await manager.server_open_log(leader.server_id)
+        await log.wait_for(f'Failed to restore {ks}.dst .*will try again: .*may have writes from before the time to restore to', timeout=60)
+
+        # The node uploads its late writes, and the replay pauses after it wrote
+        # some of them.
+        logs = [await manager.server_open_log(server.server_id) for server in servers]
+        marks = [await log.mark() for log in logs]
+        for server in [leader, other]:
+            await manager.api.enable_injection(server.ip_addr, PAUSE_REPLAY, one_shot=False)
+        await manager.server_update_config(late.server_id, 'error_injections_at_startup', [PAUSE_REPLAY])
+        await manager.server_start(late.server_id)
+
+        async def any_paused():
+            paused = [await log.grep(f'{PAUSE_REPLAY}: waiting for message', from_mark=mark) for log, mark in zip(logs, marks)]
+            return any(paused) or None
+        await wait_for(any_paused, time.time() + 60)
+
+        # The new leader must wait for the node that crashed, because if it's down
+        # everything is replayed again anyway.
+        for server in [late, other]:
+            await manager.api.enable_injection(server.ip_addr, PAUSE, one_shot=False)
+        crashed = leader if event == 'leader_crash' else other
+        await manager.server_stop(crashed.server_id, convict=True)
+        await manager.server_start(crashed.server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+        for server in servers:
+            await manager.api.disable_injection(server.ip_addr, PAUSE)
+            await manager.api.disable_injection(server.ip_addr, PAUSE_REPLAY)
+        await wait_for_status(cql, ks, None, 'DONE')
+        assert await contents(cql, f'{ks}.dst') == ROWS + last_rows
 
 
 # Check that a restore waits for a node that is down if without it there is no
