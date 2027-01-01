@@ -147,6 +147,15 @@ alter_type_statement::add_or_alter::add_or_alter(const ut_name& name, bool is_ad
 {
 }
 
+void alter_type_statement::add_or_alter::validate_field_type(const user_type_impl& to_update, const abstract_type& field_type) const
+{
+    create_type_statement::check_field_type(*_field_type);
+    if (field_type.references_user_type(to_update._keyspace, to_update._name)) {
+        throw exceptions::invalid_request_exception(format("Cannot {} field {} of type {} {} type {} as this would create a circular reference",
+                    _is_add ? "add new" : "change", *_field_name, *_field_type, _is_add ? "to" : "in", _name.to_cql_string()));
+    }
+}
+
 user_type alter_type_statement::add_or_alter::do_add(data_dictionary::database db, user_type to_update) const
 {
     if (to_update->idx_of_field(_field_name->name())) {
@@ -174,17 +183,7 @@ user_type alter_type_statement::add_or_alter::do_add(data_dictionary::database d
     new_names.push_back(_field_name->name());
     std::vector<data_type> new_types(to_update->field_types());
     auto&& add_type = _field_type->prepare(db, keyspace()).get_type();
-    // The same checks as create_type_statement::validate()
-    if (add_type->is_counter()) {
-        throw exceptions::invalid_request_exception("A user type cannot contain counters");
-    }
-    if (add_type->is_user_type() && add_type->is_multi_cell()) {
-        throw exceptions::invalid_request_exception("A user type cannot contain non-frozen user type fields");
-    }
-    if (add_type->references_user_type(to_update->_keyspace, to_update->_name)) {
-        throw exceptions::invalid_request_exception(format("Cannot add new field {} of type {} to type {} as this would create a circular reference",
-                    *_field_name, *_field_type, _name.to_cql_string()));
-    }
+    validate_field_type(*to_update, *add_type);
     new_types.push_back(std::move(add_type));
     return user_type_impl::get_instance(to_update->_keyspace, to_update->_name, std::move(new_names), std::move(new_types), to_update->is_multi_cell());
 }
@@ -202,6 +201,7 @@ user_type alter_type_statement::add_or_alter::do_alter(data_dictionary::database
         throw exceptions::invalid_request_exception(format("Type {} in incompatible with previous type {} of field {} in user type {}",
             *_field_type, previous->as_cql3_type(), *_field_name, _name));
     }
+    validate_field_type(*to_update, *new_type);
 
     std::vector<data_type> new_types(to_update->field_types());
     new_types[*idx] = new_type;
