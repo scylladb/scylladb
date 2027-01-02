@@ -169,7 +169,15 @@ local_file_provider::load_or_create_local(const key_info& info) {
             return make_ready_future<key_ptr>(k);
         }
         // create it.
-        return write_key_file(info);
+        // The file can have more providers, one for each path that names it. Write one at a time,
+        // and keep the keys that the others added after this one had read the file.
+        static thread_local semaphore write_sem(1);
+        return with_semaphore(write_sem, 1, [this, info] {
+            _read_file = false;
+            return read_key_file().then([this, info] {
+                return write_key_file(info);
+            });
+        });
     });
 }
 
@@ -245,8 +253,13 @@ future<key_ptr> local_file_provider::write_key_file(key_info info) {
         if (!_must_exist) {
             f = seastar::recursive_touch_directory((bfs::path(tmpnam).remove_filename()).string());
         }
-        return f.then([this, tmpnam, s] {
-            return write_text_file_fully(tmpnam, s).then([this, tmpnam] {
+        return f.then([tmpnam] {
+            return file_exists(tmpnam);
+        }).then([tmpnam](bool exists) {
+            // A file left by a crash would keep its own permissions.
+            return exists ? remove_file(tmpnam) : make_ready_future<>();
+        }).then([this, tmpnam, s] {
+            return write_text_file_fully(tmpnam, s, file_permissions::user_read | file_permissions::user_write).then([this, tmpnam] {
                 return rename_file(tmpnam, _path);
             });
         }).then([this, k, info] {
