@@ -1571,7 +1571,7 @@ void select_restrictions::plan_query(
     if (_uses_secondary_indexing || _analysis.clustering_key_restrictions_need_filtering()) {
         search_groups.push_back({preds.clustering_key, _analysis.clustering_columns_restrictions});
     } else if (_analysis.ck_is_on_collection) {
-        fail(unimplemented::cause::INDEXES);
+        on_internal_error(rlogger, "CONTAINS restriction on a clustering column must use an index or filtering");
     }
 
     if (!is_empty_restriction(_analysis.nonprimary_key_restrictions)) {
