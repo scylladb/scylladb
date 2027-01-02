@@ -14,6 +14,7 @@
 #include "types/user.hh"
 #include "utils/assert.hh"
 #include <seastar/core/coroutine.hh>
+#include <unordered_set>
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/query_processor.hh"
@@ -396,8 +397,13 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
     using column_change_fn = std::function<void (const alter_table_statement*, const query_options&, const schema&, data_dictionary::table, schema_builder&, std::vector<view_ptr>&, const column_identifier&, const data_type, const column_definition*, bool)>;
 
     auto invoke_column_change_fn = [&] (column_change_fn fn) {
+         std::unordered_set<bytes> names;
          for (auto& [raw_name, raw_validator, is_static] : _column_changes) {
              auto column_name = raw_name->prepare_column_identifier(*s);
+             // fn checks each change against the original schema, so it doesn't see the other changes.
+             if (!names.insert(column_name->name()).second) {
+                 throw exceptions::invalid_request_exception(format("Column {} appears more than once in ALTER TABLE", *column_name));
+             }
              auto validator = raw_validator ? raw_validator->prepare(db, keyspace()).get_type() : nullptr;
              auto* def = get_column_definition(*s, *column_name);
              fn(this, options, *s, cf, cfm, view_updates, *column_name, validator, def, is_static);
@@ -513,11 +519,19 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
 
     case alter_table_statement::type::rename:
     {
+        std::unordered_set<bytes> sources, targets;
         for (auto&& entry : _renames) {
             auto from = entry.first->prepare_column_identifier(*s);
             auto to = entry.second->prepare_column_identifier(*s);
 
             validate_column_rename(db, *s, *from, *to);
+            // The check above uses the original schema, so it doesn't see the other renames.
+            if (!sources.insert(from->name()).second) {
+                throw exceptions::invalid_request_exception(format("Cannot rename column {} more than once", *from));
+            }
+            if (!targets.insert(to->name()).second) {
+                throw exceptions::invalid_request_exception(format("Cannot rename more than one column to {}", *to));
+            }
             cfm.rename_column(from->name(), to->name());
         }
         // New view schemas contain the new column names, so we need to base them on the

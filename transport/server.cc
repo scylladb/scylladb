@@ -3082,7 +3082,8 @@ public:
             }
             return;
         }
-        if (type->is_vector()) {
+        // Types without a protocol id of their own are sent by class name, as in Cassandra.
+        if (type->is_vector() || type == empty_type) {
             r.write_short(uint16_t(type_id::CUSTOM));
             r.write_string(type->name());
             return;
@@ -3107,7 +3108,7 @@ public:
             }
             return;
         }
-        abort();
+        on_internal_error(clogger, format("No CQL protocol encoding for type {}", type->name()));
     }
 };
 

@@ -329,3 +329,14 @@ def test_snake_case_json_function_column_names(cql, table1, cassandra_bug):
     cql.execute(f'INSERT INTO {table1} (p, i) VALUES ({p}, 17)')
     result = cql.execute(f'SELECT to_json(i), tojson(i) FROM {table1} WHERE p = {p}')
     assert result.column_names == ['system.to_json(i)', 'system.tojson(i)']
+
+# enable_injection() and disable_injection() return a type which has no type
+# code in the CQL protocol, enabled_injections() doesn't. Reproduces SCYLLADB-7756.
+def test_error_injection_functions(cql, scylla_only):
+    for call, expected in [("enable_injection('test_no_such_injection', 'false')", None),
+                           ("disable_injection('test_no_such_injection')", None),
+                           ("enabled_injections()", [])]:
+        query = f"SELECT {call} AS r FROM system.local"
+        prepared = cql.prepare(query)
+        assert [row.r for row in cql.execute(prepared)] == [expected]
+        assert [row.r for row in cql.execute(query)] == [expected]
