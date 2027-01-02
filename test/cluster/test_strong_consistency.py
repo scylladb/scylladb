@@ -323,10 +323,10 @@ async def test_basic_write_read(manager: ScyllaClusterManager, build_mode: str, 
                 if not matches:
                     continue
                 done_matches = await log.grep(
-                    f"update\\(\\): raft server for tablet .* and group id {group_id} is started",
+                    f"wait_for_table_leaders\\(\\): the raft group of group id {group_id} is ready to take writes",
                     from_mark=mark)
                 assert done_matches, (
-                    f"Server {i+1}: found 'starting raft server' but not 'is started' "
+                    f"Server {i+1}: found 'starting raft server' but not 'is ready to take writes' "
                     f"for group {group_id}")
                 start_ts = re.search(ts_pattern, matches[0][0])
                 done_ts = re.search(ts_pattern, done_matches[0][0])
@@ -1586,7 +1586,7 @@ async def test_timed_out_queries(manager: ScyllaClusterManager):
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
         async with new_test_table(manager, ks, "pk int PRIMARY KEY, v int") as table:
             # We can only emulate the leader not being chosen yet. Otherwise, we would
-            # prolong completing creating the table (cf. groups_manager::update).
+            # prolong completing creating the table (cf. groups_manager::wait_for_table_leaders).
             await manager.api.enable_injection(s1.ip_addr, "sc_begin_mutate_wait_for_leader", one_shot=False)
             with pytest.raises(WriteTimeout, match=f"Query timed out for {table}"):
                 await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (11, 13) USING TIMEOUT 100ms")

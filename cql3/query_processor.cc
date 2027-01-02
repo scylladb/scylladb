@@ -1330,9 +1330,9 @@ future<> query_processor::announce_schema_statement(const statements::schema_alt
     co_await remote_.get().mm.announce(std::move(m), std::move(guard), description, std::nullopt, as);
 }
 
-future<> query_processor::wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout) {
+future<> query_processor::wait_for_table_leaders_on_all_hosts(table_id table, lowres_clock::time_point timeout) {
     auto [sc_coord, holder] = acquire_strongly_consistent_coordinator();
-    co_await sc_coord.get().wait_for_table_raft_groups_on_all_hosts(table, timeout);
+    co_await sc_coord.get().wait_for_table_leaders_on_all_hosts(table, timeout);
 }
 
 query_processor::migration_subscriber::migration_subscriber(query_processor* qp) : _qp{qp} {
