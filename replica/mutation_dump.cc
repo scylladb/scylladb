@@ -43,6 +43,8 @@ private:
     std::vector<position_range> _pos_ranges;
     schema_ptr _underlying_schema;
     dht::partition_range _underlying_pr;
+    // The sources use the table, so it must outlive them: DROP TABLE waits for this.
+    utils::phased_barrier::operation _read_operation;
     // has to be sorted, because it is part of the clustering key
     std::map<sstring, mutation_source_with_params> _underlying_mutation_sources;
     mutation_reader_opt _underlying_reader;
@@ -411,6 +413,7 @@ public:
         , _ts(std::move(ts))
         , _underlying_schema(std::move(underlying_schema))
         , _underlying_pr(dht::partition_range::make_singular(dk))
+        , _read_operation(_db.find_column_family(_underlying_schema).read_in_progress())
     {
         create_underlying_mutation_sources();
     }

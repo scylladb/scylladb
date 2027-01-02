@@ -16,6 +16,7 @@ from . import nodetool
 from . import util
 from test.pylib.sstable_files import glob_live_data_files
 import pytest
+import re
 import requests
 import subprocess
 import time
@@ -763,3 +764,62 @@ def test_virtual_table(cql, scylla_only):
 
     for row in clients:
         assert row.mutation_source == "virtual-table"
+
+
+# Dropping the cache while MUTATION_FRAGMENTS() reads a partition from it left
+# the reader to free the cached rows, which crashed the node.
+# Reproduces SCYLLADB-7584.
+def test_cache_dropped_during_read(cql, test_keyspace, scylla_only):
+    with util.new_test_table(cql, test_keyspace, 'pk int, ck int, v text, PRIMARY KEY (pk, ck)') as table:
+        insert = cql.prepare(f'INSERT INTO {table} (pk, ck, v) VALUES (0, ?, ?)')
+        # Large enough that the read yields before it reaches the end of the partition.
+        for ck in range(1000):
+            cql.execute(insert, [ck, 'x' * 500])
+        nodetool.flush(cql, table)
+        dump = f"SELECT * FROM MUTATION_FRAGMENTS({table}) WHERE pk = 0 AND mutation_source = 'row-cache'"
+        cached_reads = 0
+        for _ in range(5):
+            read_into_cache(cql, table, 'pk = 0')
+            reads = [cql.execute_async(dump) for _ in range(8)]
+            requests.post(f'{nodetool.rest_api_url(cql)}/system/drop_sstable_caches').raise_for_status()
+            # A read that starts after the drop finds nothing in the cache.
+            cached_reads += sum(1 for r in reads if list(r.result()))
+        assert cached_reads > 0
+        assert len(list(cql.execute(f'SELECT ck FROM {table} WHERE pk = 0'))) == 1000
+
+
+# DROP TABLE didn't wait for a MUTATION_FRAGMENTS() read, which then used the
+# destroyed table and crashed the node. Reproduces SCYLLADB-7326.
+def test_drop_table_during_read(cql, test_keyspace, scylla_only):
+    # Large enough that reading the memtable takes longer than the drop.
+    rows = 40000
+    # All the reads may start after the drop, and then nothing was tested: try again.
+    for _ in range(10):
+        with util.new_test_table(cql, test_keyspace, 'pk int, ck int, v text, PRIMARY KEY (pk, ck)') as table:
+            insert = cql.prepare(f'INSERT INTO {table} (pk, ck, v) VALUES (0, ?, ?)')
+            for start in range(0, rows, 200):
+                batch = cassandra.query.BatchStatement(cassandra.query.BatchType.UNLOGGED)
+                for ck in range(start, start + 200):
+                    batch.add(insert, [ck, 'x' * 100])
+                cql.execute(batch)
+            # Not paged, so that a single read covers the whole partition. Leaves the
+            # row cache as the last source, which is opened after the memtable is read.
+            dump = cassandra.query.SimpleStatement(
+                f"SELECT * FROM MUTATION_FRAGMENTS({table}) WHERE pk = 0 AND mutation_source < 'sstable'", fetch_size=None)
+            reads = [cql.execute_async(dump) for _ in range(4)]
+            cql.execute(f'DROP TABLE {table}')
+            full_reads = 0
+            for read in reads:
+                try:
+                    fragments = list(read.result())
+                except Exception as e:
+                    # A read that starts after the drop finds no table.
+                    assert re.search("does not exist|Can't find a column family", str(e)), e
+                    continue
+                assert len(fragments) == rows + 2  # partition-start and partition-end
+                full_reads += 1
+            # new_test_table() drops the table when it exits.
+            cql.execute(f'CREATE TABLE {table} (pk int PRIMARY KEY)')
+        if full_reads:
+            break
+    assert full_reads > 0
