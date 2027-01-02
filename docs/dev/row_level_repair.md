@@ -354,7 +354,7 @@ partition to the local logstor, replacing the stale version, and Step C computes
 
 Step C has one adjustment. Instead of selecting the rows whose hash is in the set
 diff, `put_row_diff` uses
-`copy_partitions_from_working_row_buf_within_set_diff()`, which sends every row
+`row_diff_selector`, which picks every row
 of a partition that has at least one row in the set diff. A follower must receive
 the complete converged partition; a partial partition would replace its record
 and lose data. The `needs_all_rows` case sends the whole row buffer as before, so
