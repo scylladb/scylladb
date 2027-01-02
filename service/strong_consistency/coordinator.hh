@@ -145,9 +145,9 @@ public:
         std::optional<locator::tablet_version_block> tablet_version_block);
 
     // Sends an RPC to every host that holds a tablet replica of the given table, asking it to wait
-    // until the raft groups for those tablets are started and ready to serve queries.
+    // until the raft groups for those tablets have leaders and are ready to serve queries.
     // For the local node, waits directly without an RPC.
-    future<> wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout);
+    future<> wait_for_table_leaders_on_all_hosts(table_id table, lowres_clock::time_point timeout);
 
     groups_manager& get_groups_manager() const noexcept {
         return _groups_manager;

@@ -521,9 +521,9 @@ public:
     future<> announce_schema_statement(const statements::schema_altering_statement&, service::group0_batch& mc, abort_source* as);
 
     // Sends an RPC to every host that holds a tablet replica of the given table, asking it to wait
-    // until the raft groups for those tablets are started and ready to serve queries.
+    // until the raft groups for those tablets have leaders and are ready to serve queries.
     // For the local node, waits directly without an RPC.
-    future<> wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout);
+    future<> wait_for_table_leaders_on_all_hosts(table_id table, lowres_clock::time_point timeout);
 
     // Whether a statement is prepared for the driver: to serve a PREPARE
     // request, or re-derived from a statement the driver prepared.

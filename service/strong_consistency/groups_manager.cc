@@ -36,10 +36,12 @@
 #include "utils/exceptions.hh"
 #include "utils/on_internal_error.hh"
 #include <seastar/core/lowres_clock.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/as_future.hh>
 #include "utils/chain_abort_source.hh"
+#include "utils/chunked_vector.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"
 
@@ -67,6 +69,11 @@ static constexpr auto group_teardown_timeout = std::chrono::seconds(60);
 static constexpr size_t max_leadership_gains = 3;
 static constexpr auto leadership_gains_window = std::chrono::minutes(1);
 static constexpr auto priority_members_hold = std::chrono::minutes(5);
+
+// How long a booting node waits for the majority of a group to show up before it stops
+// waiting for the group. The raft failure detector pings every 100ms, so live peers show
+// up well within it.
+static constexpr auto live_majority_timeout = std::chrono::seconds(5);
 
 static raft::server_id to_server_id(host_id host_id) {
     return raft::server_id{host_id.uuid()};
@@ -635,15 +642,61 @@ void groups_manager::schedule_raft_groups_deletion(group_deletion_reason reason)
     }
 }
 
-future<> groups_manager::wait_for_groups_to_start(lowres_clock::time_point timeout) {
-    while (!_starting_groups.empty()) {
-        auto& state = _starting_groups.front();
-        co_await state.server_control_op.get_future(timeout); // the state is unlinked when this completes
+future<> groups_manager::wait_for_table_leaders(table_id table, lowres_clock::time_point timeout) {
+    // The effective replication map is released before the wait, which would otherwise hold
+    // up topology changes.
+    utils::chunked_vector<raft::group_id> groups;
+    if (const auto t = _db.get_tables_metadata().get_table_if_exists(table)) {
+        const auto erm = t->get_effective_replication_map();
+        const auto& tmap = erm->get_tablet_map();
+        const auto this_replica = locator::tablet_replica {
+            .host = erm->get_token_metadata().get_my_id(),
+            .shard = this_shard_id()
+        };
+        for (const auto tid : tmap.tablet_ids()) {
+            if (hosts_raft_group(tmap.get_tablet_info(tid), tmap.get_tablet_transition_info(tid), this_replica)) {
+                groups.push_back(tmap.get_tablet_raft_info(tid).group_id);
+            }
+        }
     }
+
+    abort_on_expiry aoe(timeout);
+    auto& as = aoe.abort_source();
+    const auto stop_sub = utils::chain_abort_source(as, _as);
+    // acquire_server() requires that nothing suspends between the lookup of a group in the
+    // tablet map and the call. The loop makes all the calls before it first suspends.
+    co_await coroutine::parallel_for_each(groups, [&] (raft::group_id id) -> future<> {
+        auto srv = co_await acquire_server(table, id, as);
+        while (true) {
+            auto disposition = srv.begin_mutate(as);
+            auto* wait_for_leader = std::get_if<raft_server::need_wait_for_leader>(&disposition);
+            if (!wait_for_leader) {
+                logger.debug("wait_for_table_leaders(): the raft group of group id {} is ready to take writes", id);
+                co_return;
+            }
+            auto f = co_await coroutine::as_future(std::move(wait_for_leader->future));
+            if (!f.failed()) {
+                continue;
+            }
+            auto ex = f.get_exception();
+            if (try_catch<raft::stopped_error>(ex)) {
+                // Being deleted.
+                co_return;
+            }
+            if (!_as.abort_requested()) {
+                const auto conf = srv.server().get_configuration();
+                logger.warn("wait_for_table_leaders(): waiting for the leader of the raft group of group id {} failed: {:t}, "
+                        "this replica is {} of the group's configuration {}", id, ex,
+                        conf.contains(srv.server().id()) ? "a member" : "not a member", conf);
+            }
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+    });
 }
 
 future<> groups_manager::catch_up_with_leaders(abort_source& as) {
     size_t failed = 0;
+    size_t skipped = 0;
     co_await coroutine::parallel_for_each(_raft_groups, [&] (auto& entry) -> future<> {
         auto& [id, state] = entry;
         // The holder also pins the entry: its erase waits for the gate.
@@ -652,9 +705,8 @@ future<> groups_manager::catch_up_with_leaders(abort_source& as) {
             // Being deleted.
             co_return;
         }
-        // Boot may have stopped waiting for the group's start. Wait for it here, so that
-        // the group catches up too. Holder and future are taken atomically, so the future
-        // completes with the start that created this gate, see acquire_server().
+        // Holder and future are taken atomically, so the future completes with the start
+        // that created this gate, see acquire_server().
         auto started = co_await coroutine::as_future(state.server_control_op.get_future(as));
         if (started.failed()) {
             logger.debug("catch_up_with_leaders(): the raft group of group id {} didn't start in time: {:t}",
@@ -662,23 +714,59 @@ future<> groups_manager::catch_up_with_leaders(abort_source& as) {
             ++failed;
             co_return;
         }
-        if (!co_await catch_up_with_leader(id, raft_server(state, std::move(*h)), as)) {
+        const auto srv = raft_server(state, std::move(*h));
+        // A non-voter doesn't count for a commit. A pending replica is one. Its migration waits
+        // for it to catch up at a later stage, sc_snapshot_transfer. Raft elects only a replica
+        // which holds all committed entries, so a leader has nothing to catch up.
+        if (!srv.server().get_configuration().can_vote(srv.server().id()) || srv.server().is_leader()) {
+            co_return;
+        }
+        // Such a group takes no writes, so there is nothing to keep available.
+        if (co_await lacks_live_majority(srv, as)) {
+            logger.debug("catch_up_with_leaders(): the raft group of group id {} has no live majority, skipping it", id);
+            ++skipped;
+            co_return;
+        }
+        if (!co_await catch_up_with_leader(id, srv, as)) {
             ++failed;
         }
     });
     if (failed) {
         logger.info("catch_up_with_leaders(): {} raft groups failed to catch up with their leaders", failed);
     }
+    if (skipped) {
+        logger.info("catch_up_with_leaders(): skipped {} raft groups without a live majority", skipped);
+    }
+}
+
+static bool has_live_majority(const raft::configuration& config, raft::failure_detector& fd) {
+    const auto check = [&fd] (const raft::config_member_set& members) {
+        const size_t live = std::ranges::count_if(members, [&fd] (const raft::config_member& m) {
+            return m.can_vote == raft::is_voter::yes && fd.is_alive(m.addr.id);
+        });
+        return live > raft::configuration::voter_count(members) / 2;
+    };
+    return check(config.current) && (!config.is_joint() || check(config.previous));
+}
+
+future<bool> groups_manager::lacks_live_majority(const raft_server& srv, abort_source& as) {
+    const auto fd = _raft_gr.failure_detector();
+    const auto deadline = lowres_clock::now() + live_majority_timeout;
+    while (!as.abort_requested() && !has_live_majority(srv.server().get_configuration(), *fd)) {
+        if (lowres_clock::now() >= deadline) {
+            co_return true;
+        }
+        try {
+            co_await sleep_abortable(100ms, as);
+        } catch (const sleep_aborted&) {
+            // The loop condition ends the wait.
+        }
+    }
+    co_return false;
 }
 
 future<bool> groups_manager::catch_up_with_leader(raft::group_id id, const raft_server& srv, abort_source& as) {
     auto& server = srv.server();
-    // A non-voter doesn't count for a commit. A pending replica is one. Its migration waits
-    // for it to catch up at a later stage, sc_snapshot_transfer. Raft elects only a replica
-    // which holds all committed entries, so a leader has nothing to catch up.
-    if (!server.get_configuration().can_vote(server.id()) || server.is_leader()) {
-        co_return true;
-    }
     if (const auto leader = server.current_leader()) {
         logger.debug("catch_up_with_leaders(): the raft group of group id {} catches up with its leader {}", id, leader);
     } else {
@@ -728,15 +816,15 @@ future<> groups_manager::wait_for_group_deletion(raft::group_id group_id) {
 }
 
 void groups_manager::init_messaging_service() {
-    ser::groups_manager_rpc_verbs::register_wait_for_raft_groups_to_start(&_ms,
+    ser::groups_manager_rpc_verbs::register_wait_for_table_leaders(&_ms,
         [this] (rpc::opt_time_point timeout, raft::server_id dst_id, table_id table) -> future<> {
             if (_raft_gr.get_my_raft_id() != dst_id) {
                 throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
             }
-            logger.debug("Received a request to wait for the raft groups of table {} to start.", table);
+            logger.debug("Received a request to wait for the leaders of the raft groups of table {}.", table);
             co_await _mm.get_group0_barrier().trigger(_as);
-            co_await container().invoke_on_all([timeout] (groups_manager& gm) {
-                return gm.wait_for_groups_to_start(*timeout);
+            co_await container().invoke_on_all([table, timeout] (groups_manager& gm) {
+                return gm.wait_for_table_leaders(table, *timeout);
             });
         }
     );
@@ -856,7 +944,7 @@ future<bool> groups_manager::truncate_tablet_group(raft::group_id gid, utils::UU
     }
 }
 
-future<> groups_manager::wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout) {
+future<> groups_manager::wait_for_table_leaders_on_all_hosts(table_id table, lowres_clock::time_point timeout) {
     auto& cf = _db.find_column_family(table);
     auto erm = cf.get_effective_replication_map();
     auto& tmap = erm->get_tablet_map();
@@ -872,25 +960,25 @@ future<> groups_manager::wait_for_table_raft_groups_on_all_hosts(table_id table,
         co_await coroutine::maybe_yield();
     }
 
-    logger.debug("wait_for_table_raft_groups_on_all_hosts: waiting for raft groups to start on {} hosts", hosts.size());
+    logger.debug("wait_for_table_leaders_on_all_hosts: waiting for the leaders of raft groups on {} hosts", hosts.size());
 
     const auto my_id = erm->get_token_metadata().get_my_id();
     auto live_members = _gossiper.get_live_members();
 
     co_await coroutine::parallel_for_each(hosts, [&](locator::host_id host) -> future<> {
         if (host == my_id) {
-            co_await container().invoke_on_all([timeout](groups_manager& gm) {
-                return gm.wait_for_groups_to_start(timeout);
+            co_await container().invoke_on_all([table, timeout](groups_manager& gm) {
+                return gm.wait_for_table_leaders(table, timeout);
             });
         } else if (live_members.contains(host)) {
             auto dst = raft::server_id(host.uuid());
             try {
-                co_await ser::groups_manager_rpc_verbs::send_wait_for_raft_groups_to_start(
+                co_await ser::groups_manager_rpc_verbs::send_wait_for_table_leaders(
                         &_ms, host, timeout, dst, table);
             } catch (...) {
                 static thread_local logger::rate_limit rate_limit{std::chrono::seconds(5)};
                 logger.log(log_level::warn, rate_limit,
-                    "wait_for_table_raft_groups_on_all_hosts: failed to complete on node {}: {}",
+                    "wait_for_table_leaders_on_all_hosts: failed to complete on node {}: {}",
                     host, std::current_exception());
             }
         }
@@ -903,6 +991,11 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
     try {
         const auto schema = _db.find_schema(table);
         const auto server_id = state.server->id();
+
+        // A replica which restarted doesn't know the leader, and a leader with nothing to
+        // replicate doesn't contact it. This call makes the server ask its peers, so that
+        // the first request doesn't have to. We pass nullptr for the same reason as below.
+        co_await state.server->wait_for_leader(nullptr);
 
         while (true) {
             const auto current_term = state.server->get_current_term();
@@ -1349,17 +1442,13 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     auto& metrics = get_table_metrics(*table->schema());
     logger.info("update(): starting raft server for tablet {}, group id {}", tablet, id);
     state.gate = make_lw_shared<gate>();
-    // Still linked if the previous start hasn't finished yet.
-    if (!state.is_linked()) {
-        _starting_groups.push_back(state);
-    }
     const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
     // The log commitlog replay recovered for the group, if this is its first start since then.
     recovered_raft_log recovered;
     if (auto node = _recovered_logs.extract(id)) {
         recovered = std::move(node.mapped());
     }
-    chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
+    chain_control_op(state, id, [this, &state, tablet, id, tm, range,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
             recovered = std::move(recovered)] () mutable -> future<> {
@@ -1374,49 +1463,9 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
             state.metrics->add_server(*state.server);
         }
         state.leader_info_updater = leader_info_updater(state, tablet.table, id, range);
-        co_await wait_for_first_leader(tablet, id, state, *g);
-
-        // If a restart is already queued behind us, the group isn't started yet; that
-        // start will unlink the state.
-        if (state.gate.get() == g.get()) {
-            _starting_groups.erase(_starting_groups.iterator_to(state));
-        }
         logger.info("update(): raft server for tablet {} and group id {} is started", tablet, id);
     });
     return state;
-}
-
-future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::group_id id, raft_group_state& state,
-        gate& g) {
-    // Up to a minute, and not beyond a deletion queued for this incarnation: `g` is its
-    // gate, while state.gate may already be a later incarnation's open gate. The server
-    // can't be destroyed meanwhile: a deletion runs only after the start that calls this.
-    abort_on_expiry aoe(lowres_clock::now() + std::chrono::seconds(60));
-    const auto stop_sub = utils::chain_abort_source(aoe.abort_source(), _as);
-    while (auto holder = g.try_hold()) {
-        auto srv = raft_server(state, std::move(*holder));
-        auto res = srv.begin_mutate(aoe.abort_source());
-        auto* w = get_if<raft_server::need_wait_for_leader>(&res);
-        if (!w) {
-            co_return;
-        }
-        logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: {}.", tablet, id,
-                srv.server().current_leader() ? "its leader state isn't ready yet" : "no leader is known");
-        auto f = co_await coroutine::as_future(std::move(w->future));
-        if (f.failed()) {
-            auto ex = f.get_exception();
-            if (_as.abort_requested()) {
-                logger.debug("update(): stopped waiting for leader for tablet {}, group id {}, the manager is stopping",
-                        tablet, id);
-            } else {
-                const auto conf = srv.server().get_configuration();
-                logger.warn("update(): waiting for leader timed out for tablet {}, group id {}: {}, this replica is {} of "
-                        "the group's configuration {}", tablet, id, ex,
-                        conf.contains(srv.server().id()) ? "a member" : "not a member", conf);
-            }
-            co_return;
-        }
-    }
 }
 
 void groups_manager::update(token_metadata_ptr new_tm) {

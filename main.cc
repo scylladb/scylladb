@@ -2866,20 +2866,18 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             }).get();
             stop_signal.ready(false);
 
-            // Give the raft groups of strongly consistent tablets time to elect leaders before CQL opens.
-            // They need gossip, started by join_cluster(), to reach each other. Don't wait in the Raft-based
-            // recovery procedure, where replicas outside the new group 0 look dead and no leader can be elected.
+            // A replica which restarted may lack entries that the others committed while it was
+            // down. Until it has them, it can't help the leader commit new ones: with one more
+            // replica down, the group may take no writes. A rolling restart moves on to the next
+            // node once this one listens for CQL, so catch up before CQL opens.
+            //
+            // The replicas need gossip, started by join_cluster(), to reach each other. Don't wait
+            // in the Raft-based recovery procedure, where replicas outside the new group 0 look
+            // dead and no leader can be elected.
+            //
+            // This is a best-effort step. A failure won't prevent the start-up.
             if (!cfg->recovery_leader.is_set()) {
                 groups_manager.invoke_on_all([] (service::strong_consistency::groups_manager& m) -> future<> {
-                    co_await m.wait_for_groups_to_start(lowres_clock::now() + std::chrono::seconds(30)).handle_exception([] (auto&& e) {
-                        startlog.warn("Not all Raft groups started: {}", e);
-                    });
-                    // A replica which restarted may lack entries that the others committed
-                    // while it was down. Until it has them, it can't help the leader commit
-                    // new ones: with one more replica down, e.g. the next one in a rolling
-                    // restart, the group may take no writes.
-                    //
-                    // This is a best-effort step. A failure won't prevent the start-up.
                     abort_on_expiry catch_up_aoe(lowres_clock::now() + std::chrono::seconds(30));
                     co_await m.catch_up_with_leaders(catch_up_aoe.abort_source());
                 }).get();

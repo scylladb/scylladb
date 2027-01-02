@@ -158,7 +158,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // The exception is reading the leader a non-null `server` knows of, which
     // may be an older incarnation's: the deletion destroys the server and
     // resets `server` without yielding in between.
-    struct raft_group_state : public boost::intrusive::list_base_hook<boost::intrusive::link_mode<boost::intrusive::auto_unlink>> {
+    struct raft_group_state {
         bool has_tablet = false;
         lw_shared_ptr<gate> gate = nullptr;
         raft::server* server = nullptr;
@@ -213,7 +213,6 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // with, so that two entries can never register colliding series.
     using table_metrics_map = std::unordered_map<std::pair<sstring, sstring>, table_metrics, utils::tuple_hash>;
     table_metrics_map _table_metrics;
-    boost::intrusive::list<raft_group_state, boost::intrusive::constant_time_size<false>> _starting_groups;
     locator::token_metadata_ptr _pending_tm = nullptr;
     bool _started = false;
     // Requested on every shard by stop_all_shards() before it does anything else.
@@ -276,11 +275,6 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         std::vector<raft::server_id> priority_members, const locator::token_metadata_ptr& tm,
         lw_shared_ptr<replica::table> table);
 
-    // Waits until a just started server knows a leader, so that it is ready to serve
-    // requests once wait_for_groups_to_start() reports it.
-    future<> wait_for_first_leader(locator::global_tablet_id tablet, raft::group_id group_id,
-        raft_group_state& state, gate& g);
-
     // At node_shutdown, keep the group's commitlog segments and its row for the restart. Drop
     // them at tablet_left: this shard hosts the group again only after a cleanup.
     enum class group_deletion_reason { tablet_left, node_shutdown };
@@ -307,6 +301,11 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // Handle to the group's server, or nullopt if the group is being deleted
     // or (re)started. Unlike acquire_server(), doesn't wait for a start.
     static std::optional<raft_server> try_acquire_server(raft_group_state& state);
+
+    // Tells whether the group has too few live voters to elect a leader or commit. A node
+    // which has just booted sees its peers as dead until it has pinged them, so gives them
+    // a few seconds to show up. Returns false if `as` fires first.
+    future<bool> lacks_live_majority(const raft_server& srv, abort_source& as);
 
     // Returns false if the group didn't catch up. A group whose server stopped, e.g.
     // because it's being deleted, needs no catch-up, so it returns true.
@@ -397,6 +396,8 @@ public:
     void update(locator::token_metadata_ptr new_tm);
 
     // The raft_server instance is used to submit write commands and perform read_barrier() before reads.
+    // Waits for the raft::server to start, but not for the group to have a leader: a caller that needs
+    // one waits for it with begin_mutate() or begin_read().
     future<raft_server> acquire_server(table_id table_id, raft::group_id group_id, abort_source& as);
 
     // Called during node boot. Starts all raft::server instances corresponding
@@ -419,11 +420,15 @@ public:
     // transport down, so we need a separate entry point to trigger stepdown().
     future<> stepdown_leaders();
 
-    future<> wait_for_groups_to_start(lowres_clock::time_point timeout);
+    // Waits until the raft groups of the table on this shard can take writes: each one knows
+    // its leader, and if that is this replica, it has the state it needs to lead. CREATE TABLE
+    // does this so that the first requests don't pay for the elections.
+    future<> wait_for_table_leaders(table_id table, lowres_clock::time_point timeout);
 
     // Runs a read barrier in each group in which this replica is a voting follower. Waits
-    // for a group which is still starting. Logs a failure instead of returning it; a group
-    // which doesn't start before `as` fires counts as one.
+    // for a group which is still starting. Skips a group without a live majority. Logs
+    // a failure instead of returning it; a group which doesn't start before `as` fires
+    // counts as one.
     future<> catch_up_with_leaders(abort_source& as);
 
     // Called by tablet cleanup, the point at which a replica has definitively left the
@@ -439,9 +444,9 @@ public:
     future<> wait_for_group_deletion(raft::group_id group_id);
 
     // Sends an RPC to every host that holds a tablet replica of the given table, asking it to wait
-    // until the raft groups for those tablets are started and ready to serve queries.
+    // until the raft groups for those tablets have leaders and are ready to serve queries.
     // For the local node, waits directly without an RPC.
-    future<> wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout);
+    future<> wait_for_table_leaders_on_all_hosts(table_id table, lowres_clock::time_point timeout);
 
     tablet_group_leader_cache& leader_cache() { return _leader_cache; }
 };

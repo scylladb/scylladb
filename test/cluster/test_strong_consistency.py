@@ -323,10 +323,10 @@ async def test_basic_write_read(manager: ScyllaClusterManager, build_mode: str, 
                 if not matches:
                     continue
                 done_matches = await log.grep(
-                    f"update\\(\\): raft server for tablet .* and group id {group_id} is started",
+                    f"wait_for_table_leaders\\(\\): the raft group of group id {group_id} is ready to take writes",
                     from_mark=mark)
                 assert done_matches, (
-                    f"Server {i+1}: found 'starting raft server' but not 'is started' "
+                    f"Server {i+1}: found 'starting raft server' but not 'is ready to take writes' "
                     f"for group {group_id}")
                 start_ts = re.search(ts_pattern, matches[0][0])
                 done_ts = re.search(ts_pattern, done_matches[0][0])
@@ -1586,7 +1586,7 @@ async def test_timed_out_queries(manager: ScyllaClusterManager):
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
         async with new_test_table(manager, ks, "pk int PRIMARY KEY, v int") as table:
             # We can only emulate the leader not being chosen yet. Otherwise, we would
-            # prolong completing creating the table (cf. groups_manager::update).
+            # prolong completing creating the table (cf. groups_manager::wait_for_table_leaders).
             await manager.api.enable_injection(s1.ip_addr, "sc_begin_mutate_wait_for_leader", one_shot=False)
             with pytest.raises(WriteTimeout, match=f"Query timed out for {table}"):
                 await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (11, 13) USING TIMEOUT 100ms")
@@ -5642,6 +5642,9 @@ async def test_nodes_restarted_together_start_raft_groups(manager: ScyllaCluster
     Reproducer for SCYLLADB-6019: nodes restarted together knew no peer IP until
     join_cluster(), so their tablet raft groups could not elect a leader and each
     node waited the full 30 s for them before opening CQL.
+
+    A node whose peers are slow to start may skip the wait for their groups, so the test
+    checks only that no node waited until the timeout.
     """
     servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
     ks = await create_new_test_keyspace(manager.get_cql(), "WITH replication = {'class': 'NetworkTopologyStrategy', "
@@ -5655,4 +5658,43 @@ async def test_nodes_restarted_together_start_raft_groups(manager: ScyllaCluster
     await gather_safely(*(manager.server_start(s.server_id) for s in servers))
 
     for s, log, mark in zip(servers, logs, marks):
-        assert not await log.grep("Not all Raft groups started", from_mark=mark), f"server {s.server_id}"
+        assert not await log.grep("raft groups failed to catch up with their leaders", from_mark=mark), f"server {s.server_id}"
+
+
+async def test_restarted_replica_does_not_wait_for_group_without_majority(manager: ScyllaClusterManager):
+    """
+    A raft group which lost its majority can't elect a leader, so a replica which restarts
+    can't catch up with it. The node must open CQL without waiting for such a group until
+    the timeout, as that would keep the healthy tables of the node unavailable.
+
+    Setup: 5 nodes in 3 racks, RF=3, 1 tablet. With two replicas stopped, the tablet's group
+    has no majority, while the restarted replica and the two other nodes are a majority
+    of group 0.
+    """
+    servers = await manager.servers_add(5, cmdline=DEFAULT_CMDLINE, property_file=[
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc1', 'rack': 'rack2'},
+        {'dc': 'dc1', 'rack': 'rack2'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+    ])
+    cql, _ = await manager.get_ready_cql(servers)
+    host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
+    ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
+                                             "AND tablets = {'initial': 1} AND consistency = 'global'")
+    await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, c int)")
+    group_id = await get_table_raft_group_id(manager, ks, "t")
+
+    replicas = [servers[host_ids.index(str(host_id))]
+                for host_id, _ in await get_tablet_replicas(manager, servers[0], ks, "t", 0)]
+    assert len(replicas) == 3
+    restarted = replicas[0]
+
+    log = await manager.server_open_log(restarted.server_id)
+    for s in replicas:
+        await manager.server_stop(s.server_id, convict=False)
+    mark = await log.mark()
+    await manager.server_start(restarted.server_id)
+
+    assert await log.grep(f"group id {group_id} has no live majority, skipping it", from_mark=mark)
+    assert not await log.grep("raft groups failed to catch up with their leaders", from_mark=mark)
