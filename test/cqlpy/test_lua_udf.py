@@ -165,6 +165,103 @@ def test_lua_decimal_sub(cql, test_keyspace, scylla_only):
         assert call_lua(cql, test_keyspace, table, "(a decimal, b decimal) CALLED ON NULL INPUT RETURNS decimal",
                         "return a - b", args="val1, val2") == [Decimal(3)]
 
+# Subtraction must keep the order of its operands when only the right one is
+# a decimal. A varint is also passed to Lua as a decimal.
+# Reproduces SCYLLADB-7749.
+@pytest.mark.parametrize('body,expected', [
+    ('return 1 - d', -3.5),
+    ('return 1.5 - d', -3.0),
+    ('return "1" - d', -3.5),
+    ('return "1.25" - d', -3.25),
+    ('return i - d', 5.5),
+    ('return 1 - v', -2.0),
+    ('return 1.5 - v', -1.5),
+    ('return "1" - v', -2.0),
+    ('return i - v', 7.0),
+    ('return d.__sub(1, d)', -3.5),
+    # Controls: the left operand is a decimal, or the order doesn't matter
+    ('return d - 1', 3.5),
+    ('return d - 1.5', 3.0),
+    ('return d - "1"', 3.5),
+    ('return v - 1', 2.0),
+    ('return d - v', 1.5),
+    ('return v - d', -1.5),
+    ('return 1 + d', 5.5),
+    ('return "1" + v', 4.0)])
+def test_lua_decimal_sub_operand_order(cql, test_keyspace, scylla_only, body, expected):
+    with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, d decimal, v varint, i int") as table:
+        cql.execute(f"INSERT INTO {table} (key, d, v, i) VALUES ('foo', 4.5, 3, 10)")
+        assert call_lua(cql, test_keyspace, table, "(d decimal, v varint, i int) CALLED ON NULL INPUT RETURNS double",
+                        body, args="d, v, i") == [expected]
+
+# The methods of a decimal can be reached by the script and called with any
+# arguments. Check that arguments which aren't valid operands are reported as
+# a failure of the function, and don't crash.
+# Reproduces SCYLLADB-7537.
+@pytest.mark.parametrize('body,error', [
+    ('return d.__add(1, 2)', 'decimal arithmetic requires a decimal operand'),
+    ('return d.__sub("1", {})', 'decimal arithmetic requires a decimal operand'),
+    ('return d.__add()', 'decimal arithmetic requires a decimal operand'),
+    ('return setmetatable({}, getmetatable(d)) + 1', 'decimal arithmetic requires a decimal operand'),
+    ('return d + coroutine.create(function() end)', 'unexpected value'),
+    ('return coroutine.create(function() end) - d', 'unexpected value'),
+    ('return coroutine.create(function() end)', 'unexpected value'),
+    # These were always reported correctly
+    ('return d + {}', 'value is not a number'),
+    ('return d + "x"', 'value is not a number'),
+    ('return d + nil', 'unexpected value')])
+def test_lua_decimal_invalid_operand(cql, test_keyspace, scylla_only, body, error):
+    with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val decimal") as table:
+        cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 4.5)")
+        with pytest.raises((InvalidRequest, FunctionFailure), match=error):
+            call_lua(cql, test_keyspace, table, "(d decimal) CALLED ON NULL INPUT RETURNS decimal", body)
+
+# An invalid operand raises an ordinary Lua error: pcall() catches it, and
+# it doesn't crash in a finalizer which runs when the Lua state is closed.
+# Valid operands still work when a method is called directly.
+# Reproduces SCYLLADB-7537.
+@pytest.mark.parametrize('body,expected', [
+    ('local ok, err = pcall(function() return d + {} end) return ok and "no error" or err', 'value is not a number'),
+    ('setmetatable({}, {__gc = function() return d + {} end}) return "ok"', 'ok'),
+    ('return d.__add(d, 1)', '5.5'),
+    ('return d.__sub(d, 1)', '3.5')])
+def test_lua_decimal_operand_error_handling(cql, test_keyspace, scylla_only, body, expected):
+    with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val decimal") as table:
+        cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 4.5)")
+        assert call_lua(cql, test_keyspace, table, "(d decimal) CALLED ON NULL INPUT RETURNS text", body) == [expected]
+
+# A script can finalize a decimal or a varint by calling __gc itself, or still
+# hold a value which the garbage collector finalized. Such a value can't be
+# used anymore, and isn't destroyed again.
+# Reproduces SCYLLADB-7393.
+@pytest.mark.parametrize('body,error', [
+    ('v.__gc(v) return v', 'unexpected value'),
+    ('getmetatable(v).__gc(v) return v', 'unexpected value'),
+    ('v.__gc(v) return v + 1', 'attempt to perform arithmetic on a userdata value'),
+    ('v.__gc(v) return w + v', 'unexpected value'),
+    ('v.__gc(v) return v.__gc', 'attempt to index a userdata value')])
+@pytest.mark.parametrize('typ', ['decimal', 'varint'])
+def test_lua_decimal_use_after_finalization(cql, test_keyspace, scylla_only, typ, body, error):
+    # The value is too large for big_decimal to hold it without an allocation
+    with new_test_table(cql, test_keyspace, f"p int PRIMARY KEY, v {typ}, w {typ}") as table:
+        cql.execute(f"INSERT INTO {table} (p, v, w) VALUES (1, {10**80}, {10**80 + 1})")
+        with pytest.raises(InvalidRequest, match=error):
+            call_lua(cql, test_keyspace, table, f"(v {typ}, w {typ}) CALLED ON NULL INPUT RETURNS {typ}", body, args="v, w")
+
+# Finalizing a value more than once must not free its memory again.
+# Reproduces SCYLLADB-7393.
+@pytest.mark.parametrize('body', [
+    'local gc = v.__gc gc(v) gc(v) return w',
+    'local gc = v.__gc local x = v + 1 gc(x) gc(x) local a = v + 7 local b = v + 9 return a - 6',
+    # The garbage collector finalizes t and x together, x first.
+    'local t = setmetatable({}, {__gc = function(t) ok = pcall(function() return t.x + 0 end) end})'
+    ' t.x = v + 1 t = nil collectgarbage() if ok == false then return w end'])
+def test_lua_decimal_finalize_twice(cql, test_keyspace, scylla_only, body):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v varint, w varint") as table:
+        cql.execute(f"INSERT INTO {table} (p, v, w) VALUES (1, {10**80}, {10**80 + 1})")
+        assert call_lua(cql, test_keyspace, table, "(v varint, w varint) CALLED ON NULL INPUT RETURNS varint",
+                        body, args="v, w") == [10**80 + 1]
+
 def test_lua_decimal_return(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "key text PRIMARY KEY, val1 varint, val2 decimal") as table:
         cql.execute(f"INSERT INTO {table} (key, val1, val2) VALUES ('foo', 42, 42.2)")
