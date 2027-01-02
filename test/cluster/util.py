@@ -25,10 +25,10 @@ from cassandra.cluster import ConnectionException, ConsistencyLevel, NoHostAvail
 from cassandra.pool import Host                          # type: ignore # pylint: disable=no-name-in-module
 from test import TOP_SRC_DIR
 from test.pylib.driver_utils import parse_initial_cluster_config
-from test.pylib.internal_types import ServerInfo, HostID
+from test.pylib.internal_types import ServerInfo, HostID, IPAddress
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError, get_host_api_address, read_barrier, wait_for_apply_committed
-from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, get_available_host, unique_name
+from test.pylib.util import gather_safely, wait_for, wait_for_cql_and_get_hosts, get_available_host, unique_name
 from typing import Optional, List, Union
 
 logger = logging.getLogger(__name__)
@@ -357,6 +357,78 @@ async def find_recovery_leader_after_apply_committed(manager: ScyllaClusterManag
     logging.info(f'Group 0 commit indexes of {servers}: {indexes}')
     assert all(idx > 0 for idx in indexes), f'Unexpected group 0 commit indexes of {servers}: {indexes}'
     return max(zip(servers, indexes), key=lambda p: p[1])[0]
+
+
+async def wait_for_replacement_propagation(
+    manager: ScyllaClusterManager,
+    replaced: ServerInfo,
+    old_host_id: HostID,
+    old_ip: IPAddress,
+    deadline: float,
+) -> None:
+    """Wait until live observers agree on the replacement's identity and reachability.
+
+    Supported replacement matrix:
+      - different-IP, different-host_id
+      - same-IP,      different-host_id
+      - different-IP, same-host_id
+    The same-IP AND same-host_id case is NOT supported: there is no observable
+    identity change to wait on, so it would spin until the deadline.
+    """
+    cql = manager.get_cql()
+    new_host_id = await manager.get_host_id(replaced.server_id)
+    assert not (old_ip == replaced.ip_addr and str(old_host_id) == str(new_host_id)), \
+        "wait_for_replacement_propagation does not support same-IP + same-host_id replace (no observable change)"
+
+    observers = [server for server in await manager.running_servers() if server.server_id != replaced.server_id]
+    if not observers:
+        return
+
+    _, hosts = await manager.get_ready_cql(observers)
+
+    async def observer_sees_replacement(observer: ServerInfo, host: Host) -> bool | None:
+        current_peers = {(str(row.host_id), row.peer) for row in await cql.run_async("select peer, host_id from system.peers", host=host)}
+        expected_old_peer = (str(old_host_id), old_ip)
+        if expected_old_peer in current_peers:
+            logger.info("Observer %s still shows the replaced peer %s in system.peers: %s", observer, expected_old_peer, current_peers)
+            return None
+
+        expected_new_peer = (str(new_host_id), replaced.ip_addr)
+        if expected_new_peer not in current_peers:
+            logger.info("Observer %s has not yet updated system.peers to %s: %s", observer, expected_new_peer, current_peers)
+            return None
+
+        alive_eps = set(await manager.api.get_alive_endpoints(observer.ip_addr))
+        if old_ip != replaced.ip_addr and old_ip in alive_eps:
+            logger.info("Observer %s still reports replaced IP %s as alive", observer, old_ip)
+            return None
+        if replaced.ip_addr not in alive_eps:
+            logger.info("Observer %s does not yet see replacement %s as alive", observer, replaced.ip_addr)
+            return None
+
+        down_eps = set(await manager.api.get_down_endpoints(observer.ip_addr))
+        if old_ip in down_eps:
+            logger.info("Observer %s still reports replaced IP %s as down", observer, old_ip)
+            return None
+
+        actual_host_id_map = {entry['value']: entry['key'] for entry in await manager.api.get_host_id_map(observer.ip_addr)}
+        if actual_host_id_map.get(old_host_id) == old_ip:
+            logger.info("Observer %s still maps replaced host %s to IP %s: %s", observer, old_host_id, old_ip, actual_host_id_map)
+            return None
+        if actual_host_id_map.get(new_host_id) != replaced.ip_addr:
+            logger.info("Observer %s has not yet mapped the new host %s to %s: %s", observer, new_host_id, replaced.ip_addr, actual_host_id_map)
+            return None
+
+        return True
+
+    await gather_safely(*(
+        wait_for(
+            lambda observer=observer, host=host: observer_sees_replacement(observer, host),
+            deadline,
+            label=f"replacement-visible-on-{observer.ip_addr}",
+        )
+        for observer, host in zip(observers, hosts)
+    ))
 
 
 async def delete_discovery_state_and_group0_id(cql: Session, host: Host) -> None:
