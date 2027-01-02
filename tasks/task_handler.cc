@@ -64,6 +64,21 @@ static future<task_status> get_foreign_task_status(const task_manager::foreign_t
     });
 }
 
+// The children and their lock may be accessed only on the shard which owns the task.
+static future<utils::chunked_vector<task_status_variant>> get_foreign_task_children(const task_manager::foreign_task_ptr& task) {
+    co_return co_await smp::submit_to(task.get_owner_shard(), [t = co_await task.copy()] () mutable -> future<utils::chunked_vector<task_status_variant>> {
+        auto local_task = t.release();
+        utils::chunked_vector<task_status_variant> res;
+        co_await local_task->get_children().for_each_task([&res] (const task_manager::foreign_task_ptr& child) -> future<> {
+            res.push_back(co_await child.copy());
+        }, [&res] (const task_manager::task::task_essentials& child) {
+            res.push_back(child);
+            return make_ready_future();
+        });
+        co_return res;
+    });
+}
+
 template<typename T>
 static T get_virtual_task_info(task_id id, std::optional<T> info) {
     // A service associated with the virtual task may have stopped tracking the operation
@@ -158,12 +173,9 @@ future<utils::chunked_vector<task_status>> task_handler::get_status_recursively(
         co_await std::visit(overloaded_functor {
             [&] (const tasks::task_manager::foreign_task_ptr& task) -> future<> {
                 res.push_back(co_await get_foreign_task_status(task));
-                co_await task->get_children().for_each_task([&q] (const tasks::task_manager::foreign_task_ptr& child) -> future<> {
-                    q.push(co_await child.copy());
-                }, [&] (const tasks::task_manager::task::task_essentials& child) {
-                    q.push(child);
-                    return make_ready_future();
-                });
+                for (auto& child : co_await get_foreign_task_children(task)) {
+                    q.push(std::move(child));
+                }
             },
             [&] (const tasks::task_manager::task::task_essentials& task) -> future<> {
                 auto status = task_status{
