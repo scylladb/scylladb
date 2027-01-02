@@ -18,6 +18,7 @@
 #include <random>
 #include <seastar/core/app-template.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/core/units.hh>
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/testing/linux_perf_event.hh>
@@ -41,7 +42,6 @@
 namespace {
 
 constexpr uint64_t seed = 0x5eed;
-constexpr size_t MB = 1024 * 1024;
 // Per value beyond its bytes: key, timestamp and the test description's own struct.
 constexpr uint64_t value_overhead = 128;
 constexpr size_t narrow_columns = 5;
