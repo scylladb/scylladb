@@ -5655,4 +5655,4 @@ async def test_nodes_restarted_together_start_raft_groups(manager: ScyllaCluster
     await gather_safely(*(manager.server_start(s.server_id) for s in servers))
 
     for s, log, mark in zip(servers, logs, marks):
-        assert not await log.grep("Not all Raft groups started", from_mark=mark), f"server {s.server_id}"
+        assert not await log.grep("raft groups failed to catch up with their leaders", from_mark=mark), f"server {s.server_id}"

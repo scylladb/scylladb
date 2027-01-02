@@ -652,9 +652,8 @@ future<> groups_manager::catch_up_with_leaders(abort_source& as) {
             // Being deleted.
             co_return;
         }
-        // Boot may have stopped waiting for the group's start. Wait for it here, so that
-        // the group catches up too. Holder and future are taken atomically, so the future
-        // completes with the start that created this gate, see acquire_server().
+        // Holder and future are taken atomically, so the future completes with the start
+        // that created this gate, see acquire_server().
         auto started = co_await coroutine::as_future(state.server_control_op.get_future(as));
         if (started.failed()) {
             logger.debug("catch_up_with_leaders(): the raft group of group id {} didn't start in time: {:t}",
