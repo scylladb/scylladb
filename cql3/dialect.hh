@@ -16,6 +16,7 @@ struct dialect {
     // operator is spelled in lowercase, as Cassandra spells it)
     bool in_bind_variable_name_uses_uppercase_operator = true;
     unsigned max_type_nesting = 32; // maximum nesting depth of a type, see cql3_type::nesting()
+    bool counters_in_vector = false; // older versions accepted them, so stored CQL may still have them
     bool operator==(const dialect&) const = default;
 };
 
@@ -32,6 +33,7 @@ internal_dialect() {
         .max_relations_in_where_clause = std::numeric_limits<unsigned>::max(),
         .in_bind_variable_name_uses_uppercase_operator = true,
         .max_type_nesting = std::numeric_limits<unsigned>::max(),
+        .counters_in_vector = true,
     };
 }
 
@@ -43,7 +45,7 @@ struct fmt::formatter<cql3::dialect> {
 
     template <typename FormatContext>
     auto format(const cql3::dialect& d, FormatContext& ctx) const {
-        return fmt::format_to(ctx.out(), "cql3::dialect{{duplicate_bind_variable_names_refer_to_same_variable={}, max_relations_in_where_clause={}, in_bind_variable_name_uses_uppercase_operator={}, max_type_nesting={}}}",
-                d.duplicate_bind_variable_names_refer_to_same_variable, d.max_relations_in_where_clause, d.in_bind_variable_name_uses_uppercase_operator, d.max_type_nesting);
+        return fmt::format_to(ctx.out(), "cql3::dialect{{duplicate_bind_variable_names_refer_to_same_variable={}, max_relations_in_where_clause={}, in_bind_variable_name_uses_uppercase_operator={}, max_type_nesting={}, counters_in_vector={}}}",
+                d.duplicate_bind_variable_names_refer_to_same_variable, d.max_relations_in_where_clause, d.in_bind_variable_name_uses_uppercase_operator, d.max_type_nesting, d.counters_in_vector);
     }
 };

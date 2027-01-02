@@ -31,6 +31,28 @@ def test_vector_of_set_using_arguments_binding(cql, test_keyspace):
         assert row.v == value_to_insert
 
 
+# As in other collections and in tuples, counters are not allowed in a vector,
+# at any depth. Cassandra does accept them. Reproduces SCYLLADB-7535.
+@pytest.mark.parametrize("type", [
+    "vector<counter, 3>",
+    "vector<vector<counter, 3>, 2>",
+    "list<frozen<vector<counter, 3>>>",
+    "frozen<map<int, vector<counter, 3>>>",
+    "tuple<int, vector<counter, 3>>",
+])
+def test_vector_of_counters_is_rejected(cql, test_keyspace, scylla_only, type):
+    with pytest.raises(InvalidRequest, match="Counters are not allowed inside vectors"):
+        with new_test_table(cql, test_keyspace, f"pk int primary key, v {type}"):
+            pass
+
+
+# The type is also rejected when it appears in a cast rather than a schema.
+# The grammar rejects it while parsing, as it does a bad dimension.
+def test_cast_to_vector_of_counters_is_rejected(cql, scylla_only):
+    with pytest.raises(InvalidRequest, match="Counters are not allowed inside vectors"):
+        cql.execute("SELECT key FROM system.local WHERE key = (vector<counter, 3>)[1, 2, 3]")
+
+
 # This is an artificial limit set to the value matching the OpenSearch implementation of Vector Search.
 # Cassandra itself does not have a hard limit on the dimension of vectors, except mentioning 2^13 as a recommended maximum in the documentation.
 # Instead, we test with Java's Integer.MAX_VALUE (2^31 - 1).
