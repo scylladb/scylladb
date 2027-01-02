@@ -123,6 +123,10 @@ private:
     uint32_t _disabled_state_count = 0;
 
     bool is_disabled() const { return _state != state::running || _disabled_state_count > 0; }
+    // Disabled only since the local disk is critically full.
+    bool is_disabled_only_by_disk_utilization() const {
+        return _state == state::running && _in_critical_disk_utilization_mode && _disabled_state_count == 1;
+    }
     // precondition: is_disabled() is true.
     std::exception_ptr make_disabled_exception(compaction::compaction_group_view& cg);
 
@@ -267,7 +271,8 @@ private:
     future<tasks::task_manager::task_ptr> start_compaction_task(shared_ptr<compaction::compaction_task_executor> executor, task_params params, tasks::task_info parent_info);
 
     // Return nullopt if compaction cannot be started
-    std::optional<gate::holder> start_compaction(compaction_group_view& t);
+    // `needs_local_disk`: false for a task which can run while the local disk is critically full.
+    std::optional<gate::holder> start_compaction(compaction_group_view& t, bool needs_local_disk = true);
 
     // Holds the gate of a table's compaction state.
     // Throws abort_requested_exception if the manager is stopped.
@@ -525,13 +530,21 @@ public:
     // more than once per sstable, so it must be free of side effects.
     //
     // Returns a map from each old sstable to its rewritten replacement.
+    //
+    // If `in_place_modifier` is set, it replaces the rewrite and each sstable maps to itself.
+    // Unlike the rewrite, it fails if it is stopped, or if the manager is disabled while an
+    // sstable is left to update, so that a caller never takes a partial update for a full one.
+    // Once a stopped manager has no task left, the update runs directly, and nothing stops it.
+    // It writes nothing to the local disk, so it runs also when that disk is critically full.
+    // An updated sstable can move to a view visited later, so `filter` must reject it.
     future<std::unordered_map<sstables::shared_sstable, sstables::shared_sstable>> perform_component_rewrite(
             compaction::compaction_group_view& t,
             tasks::task_info info,
             std::function<bool(const sstables::shared_sstable&)> filter,
             sstables::component_type component,
             std::function<void(sstables::sstable&)> modifier,
-            sstables::update_sstable_id update_id = sstables::update_sstable_id::yes);
+            sstables::update_sstable_id update_id = sstables::update_sstable_id::yes,
+            std::function<future<>(sstables::sstable&)> in_place_modifier = {});
 
     // Submit a table for major compaction.
     // pre_flush_gc_state is engaged if the caller flushed the table's memtables before calling, and

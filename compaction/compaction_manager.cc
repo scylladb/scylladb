@@ -22,6 +22,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/metrics.hh>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/loop.hh>
 #include <seastar/coroutine/all.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
@@ -782,8 +783,8 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_com
     co_return task_executor->get_stats();
 }
 
-std::optional<gate::holder> compaction_manager::start_compaction(compaction_group_view& t) {
-    if (is_disabled()) {
+std::optional<gate::holder> compaction_manager::start_compaction(compaction_group_view& t, bool needs_local_disk) {
+    if (is_disabled() && (needs_local_disk || !is_disabled_only_by_disk_utilization())) {
         return std::nullopt;
     }
 
@@ -2777,6 +2778,28 @@ public:
     }
 };
 
+// Each modification is a small object-storage request. No more are started after a failure.
+static future<> modify_sstables_in_place(const std::vector<sstables::shared_sstable>& sstables,
+        const std::function<future<>(sstables::sstable&)>& modifier,
+        std::unordered_map<sstables::shared_sstable, sstables::shared_sstable>& rewritten_sstables,
+        noncopyable_function<void()> throw_if_stopped = [] {}) {
+    bool failed = false;
+    co_await max_concurrent_for_each(sstables, 16, [&] (const sstables::shared_sstable& sst) -> future<> {
+        // max_concurrent_for_each() goes on after a failure.
+        if (failed) {
+            co_return;
+        }
+        throw_if_stopped();
+        try {
+            co_await modifier(*sst);
+        } catch (...) {
+            failed = true;
+            throw;
+        }
+        rewritten_sstables.emplace(sst, sst);
+    });
+}
+
 class rewrite_sstables_component_compaction_task_executor final : public rewrite_sstables_compaction_task_executor {
     std::unordered_map<sstables::shared_sstable, sstables::shared_sstable>& _rewritten_sstables;
 public:
@@ -2789,14 +2812,55 @@ public:
                                        std::unordered_map<sstables::shared_sstable, sstables::shared_sstable>& rewritten_sstables)
             : rewrite_sstables_compaction_task_executor(mgr, do_throw_if_stopping, t, options, {},
                 std::move(sstables), std::move(compacting), compaction_manager::can_purge_tombstones::no),
-            _rewritten_sstables(rewritten_sstables)
+            _rewritten_sstables(rewritten_sstables),
+            _in_place_modifier(options.as<compaction_type_options::component_rewrite>().in_place_modifier)
     {}
+private:
+    std::function<future<>(sstables::sstable&)> _in_place_modifier;
+
+    future<> modify_in_place() {
+        std::vector<sstables::shared_sstable> sstables;
+        while (!_sstables.empty()) {
+            sstables.push_back(consume_sstable());
+        }
+        co_await coroutine::switch_to(_cm.maintenance_sg());
+        // setup_new_compaction() drops a stop requested so far.
+        if (_compaction_data.is_stop_requested()) {
+            throw make_compaction_stopped_exception();
+        }
+        setup_new_compaction();
+        std::exception_ptr ex;
+        try {
+            co_await utils::get_local_injector().inject("component_rewrite_in_place_wait", utils::wait_for_message(5min));
+            // An updated sstable may move to another view, but stays registered as compacting, which every view honors.
+            co_await modify_sstables_in_place(sstables, _in_place_modifier, _rewritten_sstables, [this] {
+                if (_compaction_data.is_stop_requested()) {
+                    throw make_compaction_stopped_exception();
+                }
+            });
+        } catch (const storage_io_error& e) {
+            // A failed small object-storage request must fail this task, not stop the compaction manager.
+            ex = std::make_exception_ptr(std::runtime_error(fmt::format("In-place component update failed: {}", e.what())));
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        finish_compaction(ex ? state::failed : state::done);
+        if (ex) {
+            std::rethrow_exception(std::move(ex));
+        }
+        _cm.reevaluate_postponed_compactions();
+    }
 protected:
     virtual future<compaction_manager::compaction_stats_opt> do_run() override {
         compaction_stats stats{};
 
         switch_state(state::pending);
         auto maintenance_permit = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+
+        if (_in_place_modifier) {
+            co_await modify_in_place();
+            co_return stats;
+        }
 
         while (!_sstables.empty()) {
             auto sst = consume_sstable();
@@ -2950,8 +3014,26 @@ compaction_manager::rewrite_sstables_component(compaction_group_view& t,
                                      compaction_type_options options,
                                      std::unordered_map<sstables::shared_sstable, sstables::shared_sstable>& rewritten_sstables,
                                      tasks::task_info info) {
-    auto gh = start_compaction(t);
+    auto& opts = options.as<compaction_type_options::component_rewrite>();
+    const bool in_place = bool(opts.in_place_modifier);
+    auto gh = start_compaction(t, !in_place);
     if (!gh) {
+        // A disabled manager runs no task that a stop could fail, so fail here if there is anything to update.
+        if (in_place && is_disabled()) {
+            auto ex = make_disabled_exception(t);
+            // A stopped manager stays so until a restart: failing would block a tablet merge until then.
+            // Checked before collecting the candidates, as a task still running could replace them.
+            const bool no_compaction_left = _state == state::stopped && _tasks.empty();
+            auto candidates = co_await t.all_sstables();
+            std::erase_if(candidates, std::not_fn(filter));
+            if (candidates.empty()) {
+                co_return std::nullopt;
+            }
+            if (!no_compaction_left) {
+                co_return coroutine::exception(std::move(ex));
+            }
+            co_await modify_sstables_in_place(candidates, opts.in_place_modifier, rewritten_sstables);
+        }
         co_return std::nullopt;
     }
 
@@ -2982,7 +3064,7 @@ compaction_manager::rewrite_sstables_component(compaction_group_view& t,
         co_return std::nullopt;
     }
 
-    co_return co_await perform_compaction<rewrite_sstables_component_compaction_task_executor>({.type = "sstables compaction", .entity = "component_rewrite"}, throw_if_stopping::no, info, &t,
+    co_return co_await perform_compaction<rewrite_sstables_component_compaction_task_executor>({.type = "sstables compaction", .entity = "component_rewrite"}, throw_if_stopping(in_place), info, &t,
         std::move(options), std::move(sstables), std::move(compacting), rewritten_sstables);
 }
 
@@ -3479,10 +3561,11 @@ future<std::unordered_map<sstables::shared_sstable, sstables::shared_sstable>> c
             std::function<bool(const sstables::shared_sstable&)> filter,
             sstables::component_type component,
             std::function<void(sstables::sstable&)> modifier,
-            sstables::update_sstable_id update_id) {
+            sstables::update_sstable_id update_id,
+            std::function<future<>(sstables::sstable&)> in_place_modifier) {
     std::unordered_map<sstables::shared_sstable, sstables::shared_sstable> rewritten_sstables;
     co_await rewrite_sstables_component(t, std::move(filter),
-            compaction_type_options::make_component_rewrite(component, std::move(modifier), update_id),
+            compaction_type_options::make_component_rewrite(component, std::move(modifier), update_id, std::move(in_place_modifier)),
             rewritten_sstables, info);
     co_return rewritten_sstables;
 }

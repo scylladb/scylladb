@@ -1720,7 +1720,8 @@ table::perform_component_rewrite(
         std::function<bool(const sstables::shared_sstable&)> filter,
         sstables::component_type component,
         std::function<void(sstables::sstable&)> modifier,
-        sstables::update_sstable_id update_id) {
+        sstables::update_sstable_id update_id,
+        std::function<future<>(sstables::sstable&)> in_place_modifier) {
     std::unordered_map<sstables::shared_sstable, sstables::shared_sstable> rewritten;
     auto cgs = sg.compaction_groups_immediate();
     auto& cm = get_compaction_manager();
@@ -1731,7 +1732,7 @@ table::perform_component_rewrite(
         }
         for (auto* view : cg->all_views()) {
             auto per_view = co_await cm.perform_component_rewrite(
-                    *view, info, filter, component, modifier, update_id);
+                    *view, info, filter, component, modifier, update_id, in_place_modifier);
             rewritten.insert(per_view.begin(), per_view.end());
         }
     }
@@ -1745,7 +1746,8 @@ table::perform_component_rewrite(
         std::function<bool(const sstables::shared_sstable&)> filter,
         sstables::component_type component,
         std::function<void(sstables::sstable&)> modifier,
-        sstables::update_sstable_id update_id) {
+        sstables::update_sstable_id update_id,
+        std::function<future<>(sstables::sstable&)> in_place_modifier) {
     std::unordered_map<sstables::shared_sstable, sstables::shared_sstable> rewritten;
     auto sgs = storage_groups_for_token_range(range);
     for (auto& sg : sgs) {
@@ -1754,10 +1756,16 @@ table::perform_component_rewrite(
             continue;
         }
         auto per_sg = co_await perform_component_rewrite(
-                *sg, info, filter, component, modifier, update_id);
+                *sg, info, filter, component, modifier, update_id, in_place_modifier);
         rewritten.insert(per_sg.begin(), per_sg.end());
     }
     co_return rewritten;
+}
+
+bool table::can_persist_repaired_at_in_place() const {
+    auto* os = std::get_if<data_dictionary::storage_options::object_storage>(&_storage_opts->value);
+    return os && os->layout == data_dictionary::storage_options::object_storage_layout::unified
+            && _sstables_manager.get_features().object_storage_repaired_at_in_ref;
 }
 
 static sstring sstable_desc(const sstables::shared_sstable& sst) {
@@ -1985,7 +1993,8 @@ table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed) {
     auto deletion_guard = co_await get_sstable_list_permit();
     const bool may_use_reference_sharing = _sstables_manager.get_features().sstable_reference_sharing;
     co_await sg.make_sstable_set()->for_each_sstable_gently([&] (const sstables::shared_sstable& sst) -> future<> {
-        ret.push_back(co_await sst->clone(calculate_generation_for_new_table(), leave_unsealed, may_use_reference_sharing));
+        ret.push_back(co_await sst->clone(calculate_generation_for_new_table(), leave_unsealed, may_use_reference_sharing,
+                sst->get_stats_metadata().repaired_at));
     });
     co_return ret;
 }
@@ -2959,6 +2968,11 @@ future<compaction_reenablers_and_lock_holders> table::get_compaction_reenablers_
       auto cgs = sg->compaction_groups_immediate();
       for (auto& cg : cgs) {
         auto gate_holder = cg->async_gate().hold();
+        if (can_persist_repaired_at_in_place()) {
+            // Split, scrub and upgrade also visit the repairing view, and would stop the update of repaired_at there.
+            // Locked before disabling compaction, since a queued major compaction can hold this lock for long.
+            ret.lock_holders.push_back(co_await db.get_compaction_manager().get_incremental_repair_write_lock(cg->view_for_repairing_data(), "row_level_repair"));
+        }
         auto& view = cg->view_for_unrepaired_data();
         auto cre = co_await db.get_compaction_manager().await_and_disable_compaction(view);
         tlogger.info("Disabled compaction for range={} session_id={} for incremental repair", range, guard);
@@ -4693,13 +4707,24 @@ future<> table::update_repaired_at_for_merge() {
         auto filter = [&] (const sstables::shared_sstable& sst) {
             return sst->get_stats_metadata().repaired_at > sstables_repaired_at;
         };
-        auto modifier = [&] (sstables::sstable& new_sst) {
+        auto log_update = [&] (const sstables::sstable& sst) {
             tlogger.info("Updating repaired_at for tablet merge sstable={} old={} new={} sstables_repaired_at={} group_id={} range={}",
-                         new_sst.get_filename(), new_sst.get_stats_metadata().repaired_at, new_repaired_at, sstables_repaired_at, id, sg->token_range());
+                         sst.get_filename(), sst.get_stats_metadata().repaired_at, new_repaired_at, sstables_repaired_at, id, sg->token_range());
+        };
+        auto modifier = [&] (sstables::sstable& new_sst) {
+            log_update(new_sst);
             new_sst.update_repaired_at(new_repaired_at);
         };
+        std::function<future<>(sstables::sstable&)> in_place_modifier;
+        if (can_persist_repaired_at_in_place()) {
+            in_place_modifier = [&] (sstables::sstable& sst) {
+                log_update(sst);
+                return sst.persist_repaired_at(new_repaired_at);
+            };
+        }
+        // In place, a partial reset fails: it would leave stale marks that a later watermark counts as repaired.
         co_await perform_component_rewrite(*sg, tasks::make_empty_task_info(), std::move(filter),
-                sstables::component_type::Statistics, std::move(modifier));
+                sstables::component_type::Statistics, std::move(modifier), sstables::update_sstable_id::yes, std::move(in_place_modifier));
         tlogger.info("Completed updating repaired_at={} for tablet merge in compaction group_id={} range {}",
                      new_repaired_at, id, sg->token_range());
     }
@@ -6527,6 +6552,10 @@ compaction::compaction_group_view& compaction_group::view_for_unrepaired_data() 
     return *_unrepaired_view;
 }
 
+compaction::compaction_group_view& compaction_group::view_for_repairing_data() const {
+    return *_repairing_view;
+}
+
 bool compaction_group::is_repaired_view(const compaction::compaction_group_view* v) const noexcept {
     return v == _repaired_view.get();
 }
@@ -6588,6 +6617,9 @@ future<> table::parallel_foreach_compaction_group_view(std::function<future<>(co
            // for table-wide ops racing a migration, see parallel_foreach_storage_group().
            if (cg.stopped()) {
                co_return;
+           }
+           if (cg.is_repairing_view(view)) {
+               co_await utils::get_local_injector().inject("pause_before_repairing_view", utils::wait_for_message(5min));
            }
            co_await action(*view);
        }

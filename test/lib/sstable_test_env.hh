@@ -102,6 +102,16 @@ public:
     bool is_compaction_state_gate_closed(compaction::compaction_group_view& table_s);
     future<> close_compaction_state_gate(compaction::compaction_group_view& table_s);
 
+    // Like the disk space monitor does when the local disk crosses the critical utilization level.
+    future<> enter_critical_disk_utilization_mode() {
+        _cm._in_critical_disk_utilization_mode = true;
+        return _cm.drain();
+    }
+    void leave_critical_disk_utilization_mode() {
+        _cm._in_critical_disk_utilization_mode = false;
+        _cm.enable();
+    }
+
     void trigger_auto_scrub_timer();
     future<> submit_automatic_scrub(compaction::compaction_group_view& t);
     future<> reevaluate_automatic_scrub();

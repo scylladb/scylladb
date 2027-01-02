@@ -95,6 +95,9 @@ struct sstable_open_config {
     // Keep the cardinality sketch of the Compaction metadata in memory, instead of
     // dropping it after reading Statistics (see sstable::read_compaction_metadata()).
     bool keep_cardinality_sketch = false;
+    // Let the repaired_at on this node's object-storage reference override Statistics.
+    // Should only be disabled for diagnostics: the reference may not be accessible then.
+    bool load_repaired_at_from_reference = true;
 };
 
 }

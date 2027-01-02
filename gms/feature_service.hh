@@ -220,6 +220,8 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // Object storage keeps repaired_at on node references, which older nodes ignore on load.
+    gms::feature object_storage_repaired_at_in_ref { *this, "OBJECT_STORAGE_REPAIRED_AT_IN_REF"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

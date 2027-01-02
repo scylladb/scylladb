@@ -1227,10 +1227,11 @@ future<std::unordered_map<component_type, file>> sstable::readable_file_for_all_
     co_return std::move(files);
 }
 
-future<entry_descriptor> sstable::clone(generation_type new_generation, bool leave_unsealed, bool may_use_reference_sharing) {
+future<entry_descriptor> sstable::clone(generation_type new_generation, bool leave_unsealed, bool may_use_reference_sharing, std::optional<int64_t> repaired_at) {
     return _storage->clone(*this, new_generation, {
         .leave_unsealed = leave_unsealed,
         .may_use_reference_sharing = may_use_reference_sharing,
+        .repaired_at = repaired_at,
     });
 }
 
@@ -1912,15 +1913,58 @@ void sstable::set_scrub_time(db_clock::time_point scrub_time) {
 }
 
 int64_t sstable::update_repaired_at(int64_t repaired_at) {
-    const stats_metadata& old_stats = get_stats_metadata();
-    auto old_repaired_at = old_stats.repaired_at;
-    if (old_repaired_at == repaired_at) {
-        return old_repaired_at;
+    // In place: a live sstable may have outstanding references to its stats_metadata.
+    auto& stats = const_cast<stats_metadata&>(get_stats_metadata());
+    return std::exchange(stats.repaired_at, repaired_at);
+}
+
+future<> sstable::persist_repaired_at(int64_t repaired_at, std::optional<service::session_id> being_repaired) {
+    // The in-place stats update below is not synchronized across shards.
+    if (is_shared()) {
+        on_internal_error(sstlog, fmt::format("persist_repaired_at() on shared sstable {}", get_filename()));
     }
-    auto stats = std::make_unique<stats_metadata>(old_stats);
-    stats->repaired_at = repaired_at;
-    _components->statistics.contents[metadata_type::Stats] = std::move(stats);
-    return old_repaired_at;
+    // Serialized with the other on-disk mutations. An sstable marked for deletion is left
+    // alone, so the put cannot recreate the reference that destroy() deletes.
+    auto lock = co_await get_units(_mutate_sem, 1);
+    if (marked_for_deletion()) {
+        co_return;
+    }
+    std::exception_ptr ex;
+    try {
+        utils::get_local_injector().inject("persist_repaired_at_fail_before_put", [] {
+            throw std::runtime_error("persist_repaired_at_fail_before_put error injection");
+        });
+        co_await _storage->set_repaired_at(*this, repaired_at);
+        utils::get_local_injector().inject("persist_repaired_at_fail_after_put", [] {
+            throw std::runtime_error("persist_repaired_at_fail_after_put error injection");
+        });
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    if (ex) {
+        // The put may have been applied anyway, or still be. Unless it is seen applied, keep the larger value,
+        // which a merge still resets, and have the next update write again even if it carries the same value.
+        // shortcut: a timed-out put applied after a later one, or after the deletion, is not fenced. If ever seen, store the value in the
+        // body and use conditional puts: S3 ETags of the empty object are all equal.
+        auto stored = std::optional<int64_t>();
+        try {
+            utils::get_local_injector().inject("persist_repaired_at_fail_reread", [] {
+                throw std::runtime_error("persist_repaired_at_fail_reread error injection");
+            });
+            stored = co_await _storage->load_repaired_at(*this);
+        } catch (...) {
+            sstlog.warn("Failed to re-read repaired_at of {} after a failed update: {}", get_filename(), std::current_exception());
+        }
+        _repaired_at_unconfirmed = stored != repaired_at;
+        update_repaired_at(_repaired_at_unconfirmed ? std::max({repaired_at, stored.value_or(0), get_stats_metadata().repaired_at}) : repaired_at);
+        std::rethrow_exception(std::move(ex));
+    }
+    // No yield between the two, so the repair classifier never sees one without the other.
+    if (being_repaired) {
+        mark_as_being_repaired(*being_repaired);
+    }
+    update_repaired_at(repaired_at);
+    _repaired_at_unconfirmed = false;
 }
 
 future<> sstable::copy_components(const sstable& src) {
@@ -1930,7 +1974,7 @@ future<> sstable::copy_components(const sstable& src) {
 
 bool sstable::should_update_repaired_at(int64_t repaired_at) const {
     const stats_metadata& stats = get_stats_metadata();
-    return stats.repaired_at != repaired_at;
+    return _repaired_at_unconfirmed || stats.repaired_at != repaired_at;
 }
 
 // Creates a new SSTable generation by hard-linking existing components and rewriting a specific one.
@@ -2683,7 +2727,16 @@ future<> sstable::load_metadata(sstable_open_config cfg) noexcept {
 // This interface is only used during tests, snapshot loading and early initialization.
 // No need to set tunable priorities for it.
 future<> sstable::load(const dht::sharder& sharder, sstable_open_config cfg) noexcept {
-    co_await load_metadata(cfg);
+    // Read even without OBJECT_STORAGE_REPAIRED_AT_IN_REF, as clones always carry the value.
+    // A failed read fails the load: Statistics could wrongly count the sstable as repaired.
+    auto [repaired_at] = co_await coroutine::all(
+            [&] { return load_metadata(cfg); },
+            [&] {
+                return cfg.load_repaired_at_from_reference ? _storage->load_repaired_at(*this) : make_ready_future<std::optional<int64_t>>();
+            });
+    if (repaired_at) {
+        update_repaired_at(*repaired_at);
+    }
     validate_min_max_metadata();
     validate_max_local_deletion_time();
     validate_partitioner();
